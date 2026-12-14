@@ -352,7 +352,9 @@ class FirstTaskCardTests(_WindowBase):
         self._show_card()
         card = getattr(self.window, "first_task_card", None)
         self.assertIsNotNone(card)
-        self.assertTrue(card.isVisible())
+        self.assertFalse(card.isVisible())
+        self.assertFalse(
+            self.window._first_task_ask_row.isVisible())
         texts = [c.text() for c in card.findChildren(
             _QLabel) if hasattr(c, "text")]
         self.assertTrue(any("Try your first task" in t
@@ -479,12 +481,7 @@ class FirstTaskCardTests(_WindowBase):
         self.assertEqual(
             qsettings_get("firstrun/stage/first_task"), "done")
 
-    def test_not_quite_leaves_the_card_and_reenables_try(self):
-        # Phase 4 (I4 retry rule + §2.6): a "not quite" answer
-        # does NOT end the offer — the card stays, Try comes
-        # back for another attempt, guided_task_done stays
-        # unset, and the Done record is NOT set (only a Yes on
-        # the visible result records Done).
+    def test_not_quite_hides_the_card_and_reenables_try(self):
         import tempfile
 
         from voice_assistant.core import milestones as _va_ms
@@ -509,13 +506,19 @@ class FirstTaskCardTests(_WindowBase):
                     entries[0]["data"]["answer"], "not_quite")
             finally:
                 _va_rf.reset_configuration()
-        self.assertTrue(self.window.first_task_card.isVisible())
+        self.assertFalse(self.window.first_task_card.isVisible())
         self.assertFalse(self.window._first_task_ask_row.isVisible())
         self.assertTrue(self.window.btn_first_task_try.isEnabled())
         self.assertFalse(
             bool(qsettings_get("first_run/guided_task_done")))
         self.assertNotEqual(
             qsettings_get("firstrun/stage/first_task"), "done")
+        self.window._first_task_sent_at = "2026-12-05T10:01:00+00:00"
+        self.window._on_suggestion_clicked(
+            "Open Notepad and type my name")
+        self.assertGreater(
+            self.window._first_task_sent_at,
+            "2026-12-05T10:01:00+00:00")
 
     def test_not_quite_attaches_the_last_turn_ledger_entries(self):
         import tempfile

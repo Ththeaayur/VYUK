@@ -235,10 +235,18 @@ class UiP0WindowTests(WindowBase):
         # data/ in tearDown as a backstop).
         import json as _json
         _routines_path = ROOT / "data" / "routines.json"
-        _orig_routines = _routines_path.read_bytes()
-        _routines_path.write_text(_json.dumps([]))
-        self.addCleanup(
-            lambda: _routines_path.write_bytes(_orig_routines))
+        _orig_routines = (_routines_path.read_bytes()
+                          if _routines_path.exists() else None)
+        if _orig_routines is not None:
+            _routines_path.write_text(_json.dumps([]))
+
+        def _restore_routines():
+            if _orig_routines is None:
+                _routines_path.unlink(missing_ok=True)
+            else:
+                _routines_path.write_bytes(_orig_routines)
+
+        self.addCleanup(_restore_routines)
         self._show(1)
         self.window._refresh_reminders()
         self.app.processEvents()

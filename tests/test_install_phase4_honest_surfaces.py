@@ -573,16 +573,23 @@ class CrashDialogGuiTests(unittest.TestCase):
             _crash_outcome = "fresh"
             _crash_prepared = None
 
+            def __init__(self):
+                self.finished = mock.Mock()
+                self.deleteLater = mock.Mock()
+
             def exec(self):
                 return QDialog.DialogCode.Accepted
 
+        stub = _Stub()
         with mock.patch.object(_cd_gui, "build_crash_dialog",
-                               return_value=_Stub()):
+                               return_value=stub):
             self.assertEqual(
                 _cd_gui.present_crash_dialog(self._host(), None,
                                              first_run=True,
                                              unclean=True),
                 ("fresh", None))
+        stub.finished.connect.assert_called_once_with(
+            stub.deleteLater)
 
 
 # ---------------------------------------------------------------------------

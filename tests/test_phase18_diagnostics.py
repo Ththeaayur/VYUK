@@ -110,32 +110,30 @@ class DiagnosticsReportTests(unittest.TestCase):
 
 class DiagnosticsLedgerTests(unittest.TestCase):
     def test_record_names_the_file(self):
-        # The chain is the real one (data/records.jsonl); the
-        # entry is a kind-"diagnostics" chain record, NOT an
-        # egress — writing a local file sends nothing, so it
-        # must not appear in the egress ledger view. Counted as
-        # a delta, not an absolute 1: the worktree's chain is
-        # shared across runs, and an earlier run already
-        # recorded this same fixed filename — asserting exactly
-        # one matching entry would fail on every run after the
-        # first. (read_events is newest-first, so found[0] is
-        # the entry just recorded.)
         _name = "vyuk-diagnostics-20261205-000000.json"
-        before = [e for e in rf.read_events("diagnostics", limit=50)
-                  if (e.get("data") or {}).get("file") == _name]
-        entry_id = rf.record_diagnostics_report(_name)
-        self.assertTrue(entry_id)
-        found = [e for e in rf.read_events("diagnostics", limit=50)
-                 if (e.get("data") or {}).get("file")
-                 == "vyuk-diagnostics-20261205-000000.json"]
-        self.assertEqual(len(found), len(before) + 1)
-        self.assertIn("vyuk-diagnostics-20261205-000000.json",
-                      str((found[0].get("data") or {}).get("why")))
-        egress = [e for e in rf.read_ledger(limit=50)
-                  if (e.get("data") or {}).get("file")
-                  == "vyuk-diagnostics-20261205-000000.json"]
-        self.assertEqual(egress, [])
-        self.assertEqual(rf.record_diagnostics_report(""), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            rf.configure(data_dir=tmp)
+            try:
+                before = [e for e in rf.read_events(
+                    "diagnostics", limit=50)
+                    if (e.get("data") or {}).get("file") == _name]
+                entry_id = rf.record_diagnostics_report(_name)
+                self.assertTrue(entry_id)
+                found = [e for e in rf.read_events(
+                    "diagnostics", limit=50)
+                    if (e.get("data") or {}).get("file")
+                    == "vyuk-diagnostics-20261205-000000.json"]
+                self.assertEqual(len(found), len(before) + 1)
+                self.assertIn(
+                    "vyuk-diagnostics-20261205-000000.json",
+                    str((found[0].get("data") or {}).get("why")))
+                egress = [e for e in rf.read_ledger(limit=50)
+                          if (e.get("data") or {}).get("file")
+                          == "vyuk-diagnostics-20261205-000000.json"]
+                self.assertEqual(egress, [])
+                self.assertEqual(rf.record_diagnostics_report(""), "")
+            finally:
+                rf.reset_configuration()
 
 
 class HelpDetailsTests(unittest.TestCase):

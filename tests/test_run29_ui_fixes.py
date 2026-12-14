@@ -377,23 +377,83 @@ class TestRun29SettingsCards(WindowBase):
         squeezed the side columns into garbled text). It now
         lives in the empty Chat as the first starter chip
         ("Open Notepad and type my name"), and the Home card
-        stays hidden."""
+        stays hidden while the I4 question is not due. The
+        card returns to Home only when that question is due:
+        onboarded, guided task undone, first task completed,
+        and no answer recorded yet. Every input to that
+        decision is pinned here, because the ambient
+        QSettings store, milestone log, and feedback records
+        are shared across lanes and any lane that completes
+        a task makes the question due for this pin."""
+        import json
+        import tempfile
+
         from PySide6.QtWidgets import QPushButton
-        self._show()
-        self.window._show_home_page()
-        self.app.processEvents()
-        tcard = getattr(self.window, "first_task_card", None)
-        self.assertIsNotNone(tcard)
-        self.assertFalse(tcard.isVisible())
-        self.window._show_chat_page()
-        self.app.processEvents()
-        self.window._refresh_chip_row()
-        self.app.processEvents()
-        texts = []
-        for btn in self.window.findChildren(QPushButton):
-            if btn.objectName() == "chipSuggest" and btn.isVisible():
-                texts.append(btn.text())
-        self.assertIn("Open Notepad and type my name", texts)
+
+        from voice_assistant.core import milestones as _va_ms
+        from voice_assistant.core.gui_facade import (
+            qsettings_get, qsettings_set,
+            record_family as _va_rf)
+        priors = {}
+        for key in ("onboarded", "first_run/guided_task_done"):
+            try:
+                priors[key] = qsettings_get(key)
+            except Exception:
+                priors[key] = None
+        ms_prior = _va_ms._path_override
+        tmp = tempfile.TemporaryDirectory(
+            prefix="run29_first_task_")
+        try:
+            _va_ms._path_override = (
+                Path(tmp.name) / "milestones.jsonl")
+            _va_rf.configure(data_dir=tmp.name)
+            qsettings_set("onboarded", True)
+            qsettings_set("first_run/guided_task_done", False)
+            self.window._first_task_sent_at = None
+            self._show()
+            self.window._show_home_page()
+            self.app.processEvents()
+            tcard = getattr(self.window, "first_task_card", None)
+            self.assertIsNotNone(tcard)
+            self.assertFalse(tcard.isVisible())
+            self.assertFalse(
+                self.window._first_task_ask_row.isVisible())
+            self.window._show_chat_page()
+            self.app.processEvents()
+            self.window._refresh_chip_row()
+            self.app.processEvents()
+            texts = []
+            for btn in self.window.findChildren(QPushButton):
+                if (btn.objectName() == "chipSuggest"
+                        and btn.isVisible()):
+                    texts.append(btn.text())
+            self.assertIn("Open Notepad and type my name", texts)
+            _va_ms._path_override.write_text(
+                json.dumps({
+                    "ts": "2026-12-05T10:00:00",
+                    "event": "first_task_completed",
+                    "tool": "notepad",
+                }) + "\n",
+                encoding="utf-8")
+            self.window._show_home_page()
+            self.app.processEvents()
+            self.window._refresh_setup_cards()
+            self.app.processEvents()
+            self.assertTrue(
+                self.window._first_task_ask_row.isVisible())
+            self.assertTrue(tcard.isVisible())
+        finally:
+            _va_ms._path_override = ms_prior
+            try:
+                _va_rf.reset_configuration()
+            except Exception:
+                pass
+            for key, val in priors.items():
+                try:
+                    qsettings_set(key, val)
+                except Exception:
+                    pass
+            tmp.cleanup()
 
     def test_unlock_banner_proves_session(self):
         from voice_assistant.core.gui_facade import (

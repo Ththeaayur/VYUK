@@ -331,8 +331,10 @@ def spec_datas_paths(spec_path) -> list[str]:
             func = node.func
             if (isinstance(func, ast.Attribute)
                     and func.attr == "join"
-                    and isinstance(func.value, ast.Name)
-                    and func.value.id == "os"):
+                    and isinstance(func.value, ast.Attribute)
+                    and func.value.attr == "path"
+                    and isinstance(func.value.value, ast.Name)
+                    and func.value.value.id == "os"):
                 parts = [a.value for a in node.args
                          if isinstance(a, ast.Constant)
                          and isinstance(a.value, str)]
@@ -396,7 +398,7 @@ class SpecDatasScriptsTests(unittest.TestCase):
             probe.write_text(mutated, encoding="utf-8")
             bad = spec_datas_bundles_scripts(
                 spec_datas_paths(probe))
-            self.assertEqual(bad, ["scripts"],
+            self.assertEqual(sorted(set(bad)), ["scripts"],
                              "the guard must flag a scripts/ datas "
                              "entry")
 
@@ -547,6 +549,54 @@ class FrozenAssetLayoutTests(unittest.TestCase):
                      namespace)
                 self.assertEqual(namespace["_ASSETS"],
                                  meipass / "gui" / "assets")
+            finally:
+                if old is None:
+                    delattr(sys, "_MEIPASS")
+                else:
+                    sys._MEIPASS = old
+
+
+class RuntimeDataFilesTests(unittest.TestCase):
+    def test_core_json_and_root_data_files_are_bundled(self):
+        wanted = {
+            path.relative_to(TREE_ROOT).as_posix()
+            for path in (TREE_ROOT / "core").rglob("*.json")
+        }
+        wanted |= {
+            "routine_templates.json",
+            "TUTOR_POLICY.md",
+            "SPOKEN_MATHS_EN.md",
+        }
+        datas = set(spec_datas_paths(SPEC))
+        missing = sorted(name for name in wanted if name not in datas)
+        self.assertEqual(missing, [],
+                         "runtime data files missing from spec datas: "
+                         f"{missing}")
+        manifest = json.loads(
+            (TREE_ROOT / "installer" / "runtime_manifest.json")
+            .read_text(encoding="utf-8"))
+        gated = {entry["path"] for entry in manifest["entries"]}
+        ungated = sorted(
+            name for name in wanted
+            if f"_internal/{name}" not in gated)
+        self.assertEqual(ungated, [],
+                         "runtime data files missing from the "
+                         f"runtime manifest gate: {ungated}")
+
+    def test_game_denylist_path_frozen_aware(self):
+        sys.path.insert(0, str(TREE_ROOT))
+        try:
+            from core import browser_scope
+        finally:
+            sys.path.remove(str(TREE_ROOT))
+        with tempfile.TemporaryDirectory() as tmp:
+            old = getattr(sys, "_MEIPASS", None)
+            try:
+                sys._MEIPASS = tmp
+                self.assertEqual(
+                    browser_scope._game_denylist_path(),
+                    Path(tmp) / "core" / "browser"
+                    / "game_denylist.json")
             finally:
                 if old is None:
                     delattr(sys, "_MEIPASS")

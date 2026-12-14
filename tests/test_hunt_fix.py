@@ -209,6 +209,74 @@ class TestHuntFixBriefingGeometry(WindowBase):
         self.assertGreaterEqual(
             details.height(), details.sizeHint().height(),
             "details squeezed below their sizeHint (§7)")
+        self.assertFalse(window.setup_card.isVisible())
+        self.assertFalse(window.first_task_card.isVisible())
+        window._first_task_ask_row.setVisible(True)
+        window._refresh_setup_cards()
+        _pump(0.5)
+        self.assertFalse(window.first_task_card.isVisible())
+        self.assertGreaterEqual(
+            schedule.height(), 85,
+            "refresh while expanded re-squeezed the schedule")
+        window._toggle_briefing_card()
+        _pump(0.5)
+        self.assertFalse(window._briefing_expanded)
+
+    def test_first_task_question_fits_home_at_1280(self):
+        import tempfile
+        window = self.window
+        from core import milestones as _bare_ms
+        from voice_assistant.core import milestones as _va_ms
+        from voice_assistant.core.gui_facade import (
+            qsettings_get, qsettings_set, record_family as _rf)
+        _priors = {}
+        for _key in ("onboarded", "first_run/guided_task_done"):
+            try:
+                _priors[_key] = qsettings_get(_key)
+            except Exception:
+                _priors[_key] = None
+        _va_prior = _va_ms._path_override
+        _bare_prior = _bare_ms._path_override
+        with tempfile.TemporaryDirectory() as _tmp:
+            _path = pathlib.Path(_tmp) / "milestones.jsonl"
+            _va_ms._path_override = _path
+            _bare_ms._path_override = _path
+            _rf.configure(data_dir=_tmp)
+            try:
+                _va_ms.record_once(
+                    "first_task_completed", tool="notepad")
+                qsettings_set("onboarded", True)
+                qsettings_set("first_run/guided_task_done", False)
+                window.resize(1280, 800)
+                window.show()
+                _pump(0.5)
+                window._show_page(0)
+                _pump(0.5)
+                window._refresh_setup_cards()
+                _pump(0.5)
+                self.assertTrue(
+                    window._first_task_ask_row.isVisible())
+                self.assertFalse(window.setup_card.isVisible())
+                _page = window.pages.widget(0)
+                self.assertLessEqual(
+                    _page.minimumSizeHint().height(),
+                    window.pages.height() + 2,
+                    "Home minimum height exceeds the viewport "
+                    "with the first-task question up")
+                self.assertLessEqual(
+                    window._home_stage.minimumSizeHint().height(),
+                    window._home_stage.height() + 2,
+                    "stage content exceeds its height with the "
+                    "first-task question up")
+            finally:
+                _rf.reset_configuration()
+                _va_ms._path_override = _va_prior
+                _bare_ms._path_override = _bare_prior
+                for _key, _val in _priors.items():
+                    try:
+                        qsettings_set(_key, _val)
+                    except Exception:
+                        pass
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")

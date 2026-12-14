@@ -631,9 +631,11 @@ class TestPlayBriefing(unittest.TestCase):
                        "kind": "extractive"}}
         self.window._play_briefing()
         self._wait_send()
-        self.assertEqual(self.fake_session.sent_text,
-                         "Your day: one meeting.")
-        self.assertEqual(self.noted, ["Your day: one meeting."])
+        self.assertTrue(self.fake_session.sent_text.startswith(
+            "[Notice, not from the user:"))
+        self.assertIn("Your day: one meeting.",
+                      self.fake_session.sent_text)
+        self.assertEqual(self.noted, [self.fake_session.sent_text])
         self.assertEqual(self.system, ["Playing your morning briefing…"])
         self.assertEqual(self.earcon_calls, ["sent"])
         self.assertEqual(self.notified, [])
@@ -645,8 +647,10 @@ class TestPlayBriefing(unittest.TestCase):
             "id": "d0", "text": "Yesterday's digest.", "kind": "extractive"}
         self.window._play_briefing()
         self._wait_send()
-        self.assertEqual(self.fake_session.sent_text,
-                         "Yesterday's digest.")
+        self.assertTrue(self.fake_session.sent_text.startswith(
+            "[Notice, not from the user:"))
+        self.assertIn("Yesterday's digest.",
+                      self.fake_session.sent_text)
         self.assertEqual(self.notified, [])
 
     def test_no_digest_says_so_honestly(self):

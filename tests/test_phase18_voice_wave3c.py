@@ -453,12 +453,15 @@ class TestKeyDeleteByVoice(unittest.TestCase):
         os.environ["OPENAI_API_KEY"] = self.KEY
         # Through the store API, not the raw backend: services are
         # namespaced under "VYUK-" in the OS store.
+        self._ks.set_secret("byok", "openai", self.KEY)
         self._ks.set_secret("VYUK", "byok:openai", self.KEY)
         config.openai_api_key = self.KEY
 
     def _key_present(self):
-        return bool(self._ks.get_secret(
-            "VYUK", "byok:openai").get("ok", False))
+        return bool(
+            self._ks.get_secret("byok", "openai").get("ok", False)
+            or self._ks.get_secret(
+                "VYUK", "byok:openai").get("ok", False))
 
     def tearDown(self):
         self._scan.stop()
