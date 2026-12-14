@@ -679,15 +679,18 @@ keyring>=25,<26
 # differs, and the call site.
 #   AppKit (dist pyobjc) — core/platform/_macos_native.py, NSScreen multi-display union + backingScaleFactor + NSBitmapImageRep TIFF fallback; darwin-only, lazy via importlib; absence falls back to the main display / skips the fallback.
 #   ApplicationServices (dist pyobjc) — core/platform/_macos_native.py, loaded best-effort for the Phase 3b/3c AXUIElement seams; darwin-only, lazy via importlib; absence is tolerated in 3a.
+#   AVFoundation (dist pyobjc) — core/macos_permissions.py, microphone authorization probe; darwin-only, lazy via importlib; absence keeps the prior verdict.
 #   apprise — core/reach.py:184, notification dispatch (BSD-2-Clause; pin >=1.0,<2.0 recorded in reach.py); absence reports the channel not-configured.
 #   av (dist av) — TRANSITIVE with aiortc: core/desktop/call_control.py:347,396 function-level from av import AudioFrame/VideoFrame; aiortc requires av for audio, no separate declaration.
 #   CoreAudio (dist pyobjc) — core/platform/_macos_audio.py, AudioObjectGet/SetPropertyData master volume + mute; darwin-only, lazy via importlib; absence reports the volume engine unavailable.
+#   CoreFoundation (dist pyobjc) — core/platform/_macos_hotkeys.py, CFRunLoop/CFMachPort hotkey tap; darwin-only, lazy via importlib; absence reports pyobjc not installed.
 #   curl_cffi (dist curl-cffi) — core/curl_cffi_lane.py:89, TLS-fingerprint HTTP lane; absence reports the lane engine_unavailable.
 #   darkdetect — core/theme_sync.py:18, OS dark-mode detection; absence keeps the configured theme default.
 #   easy_uiauto (dist easy-uiauto) — core/desktop/desktop_pilots.py, UIA pilot helpers; absence refuses the pilots honestly.
 #   google.auth (dist google-auth) — TRANSITIVE with google-api-python-client: core/google_services_token.py:273 from google.auth.transport.requests import Request; the Google client libraries pull google-auth in, no separate declaration.
 #   markdown_it (dist markdown-it) — core/chat_render.py, Markdown parsing for chat rendering; absence falls back to plain text.
 #   num_to_words — core/voice/mouth_lexicon_numbers.py, number-to-words for speech; absence speaks numbers as digits.
+#   pillow_heif (dist pillow-heif) — core/skills_photo_helpers.py, HEIF opener registration; absence leaves HEIF photos unreadable honestly.
 #   piper (dist piper-tts) — core/desktop/kokoro_voice.py + core/voice/local_client_voices.py, bring-your-own Piper voice; absence keeps Kokoro as the voice (see the commented optional line above).
 #   presidio_analyzer (dist presidio-analyzer) — core/bz6_presidio_v572.py:30, PII analyser, lazy inside _load_analyzer(); omission documented as policy there; absence falls back to the in-tree patterns.
 #   pyaudiowpatch — core/loopback_worker.py, WASAPI loopback capture; absence reports loopback capture engine_unavailable.

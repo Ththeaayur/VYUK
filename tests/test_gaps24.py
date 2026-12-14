@@ -43,6 +43,8 @@ def setUpModule():
 
 
 def tearDownModule():
+    if not _SRC_DATA.exists():
+        return
     if _DATA.exists():
         shutil.rmtree(_DATA)
     shutil.copytree(_SRC_DATA, _DATA)

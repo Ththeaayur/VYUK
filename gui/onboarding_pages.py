@@ -866,11 +866,11 @@ class PagesMixin:
         # Commercial Phase 1: the same consent also unlocks
         # the calendar and mail sending — one sign-in, both.
         # Phase 14 (14a): mail reading joins them (Testing).
+        from voice_assistant.core.gui_facade import privacy_copy
         layout.addWidget(self._choice_row(
             "✓", OK,
-            "Your calendar is on — VYUK knows your day, and can "
-            "send mail or add events when you approve them. "
-            "Mail reading works while the app is in Testing."))
+            privacy_copy.GOOGLE_SERVICES_SUBTITLE
+            + " Adding calendar events needs the same approval."))
         # One honest note about the free tier (the old key page's
         # free-key note, kept): Google may use conversations on a
         # free account to improve its products, and its reviewers
@@ -1101,8 +1101,20 @@ class PagesMixin:
                 permission_grants.has_session_grant("microphone"))
         except Exception:  # noqa: BLE001 — no session grant
             session = False
-        walk = getattr(self, "_walk_grants", {}).get(
-            "microphone")
+        walk_grants = getattr(self, "_walk_grants", {})
+        if not isinstance(walk_grants, dict):
+            walk_grants = {}
+        walk = walk_grants.get("microphone")
+        try:
+            explicit_denied = stored == "denied" and not bool(
+                permission_grants.permission_never_decided(
+                    "microphone"))
+        except Exception:
+            explicit_denied = False
+        if explicit_denied:
+            walk_grants.pop("microphone", None)
+            walk = None
+            session = False
         usable = (stored == "granted" or session
                   or walk in ("session", "durable"))
         if stored == "granted" or walk == "durable":
@@ -1935,6 +1947,11 @@ class PagesMixin:
         _nfont.setBold(True)
         name_head.setFont(_nfont)
         layout.addWidget(name_head)
+        from voice_assistant.core.gui_facade import privacy_copy
+        name_note = QLabel(privacy_copy.NAME_PAGE_SUBTITLE)
+        name_note.setObjectName("muted")
+        name_note.setWordWrap(True)
+        layout.addWidget(name_note)
         self._build_name_field(layout)
         layout.addStretch()
         return page

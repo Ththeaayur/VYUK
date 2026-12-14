@@ -701,6 +701,7 @@ a = Analysis(
         "voice_assistant.core.confirm_gate",
         "voice_assistant.core.confirm_gate_scrub",
         "voice_assistant.core.cost_ledger",
+        "voice_assistant.core.crash_dialog",
         "voice_assistant.core.daily_count",
         "voice_assistant.core.degradation",
         "voice_assistant.core.desktop.action_journal",

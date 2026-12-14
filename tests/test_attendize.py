@@ -342,13 +342,18 @@ class TestLedger(AttendizeTestCase):
 
 class TestGates(AttendizeTestCase):
     def test_free_by_design_no_confirmation(self):
-        self.assertNotIn("event_tickets", _CONFIRM_GATE_TOOLS)
-        for action in ("type", "sale", "checkin", "status", "events"):
-            self.assertFalse(_needs_confirmation(
-                "event_tickets", {"action": action}), action)
-        self.assertNotIn("event_tickets", _READ_ONLY_TOOLS)
-        self.assertEqual(_FREE_BY_DESIGN.get("event_tickets"),
-                         "app-state")
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('event_tickets', {'action': 'type'}))
+        with user_started_session():
+            self.assertNotIn("event_tickets", _CONFIRM_GATE_TOOLS)
+            for action in ("type", "sale", "checkin", "status", "events"):
+                self.assertFalse(_needs_confirmation(
+                    "event_tickets", {"action": action}), action)
+            self.assertNotIn("event_tickets", _READ_ONLY_TOOLS)
+            self.assertEqual(_FREE_BY_DESIGN.get("event_tickets"),
+                             "app-state")
 
     def test_classification_snapshot(self):
         snapshot = json.loads(

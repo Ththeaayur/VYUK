@@ -217,7 +217,12 @@ class BuildSpecTests(unittest.TestCase):
 
     def test_app_config_is_a_spec(self):
         self.assertIsInstance(_live_config, cs.ConfigSpec)
-        fresh = AppConfig()
+        saved_voice = os.environ.pop("VOICE_NAME", None)
+        try:
+            fresh = AppConfig()
+        finally:
+            if saved_voice is not None:
+                os.environ["VOICE_NAME"] = saved_voice
         self.assertEqual(fresh.voice_name, "Charon")
         fresh.tool_router = False
         self.assertIs(fresh.tool_router, False)

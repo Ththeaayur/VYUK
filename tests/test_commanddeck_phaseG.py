@@ -110,8 +110,6 @@ _ALLOWLIST = [
     # contains the phrase (verified: 0 hits).
     ("gui/boot_screen.py", "jarvis-mark-i",
      "pattern citation: the round-7 #2 pick (MIT, own code)"),
-    ("gui/mini_orb.py", "jarvis-mark-i pattern",
-     "pattern citation, not product wording"),
     ("gui/orb_sphere.py", "jarvis-mark-i",
      "pattern citation: the round-7 #2 pick (MIT, own code)"),
     # Tier 8 fixes Group C: the ("gui/orb_sphere.py",
@@ -155,6 +153,8 @@ _ALLOWLIST = [
      "absence check: the test asserts this phrase is gone from gui/visualizer_glass.py"),
     ("tests/test_ui_p0.py", "JARVIS-like",
      "absence check: the test asserts this phrase is gone from gui/style_tokens.py"),
+    ("tests/CANONICAL_CI.md", "JARVIS prose lines reworded",
+     "historical changelog entry recording the removal, not product wording"),
     ("tests/test_ui_p0.py", "J.A.R.V.I.S./Iron Man/Stark",
      "absence check: the test asserts this phrase is gone from gui/orb_sphere.py"),
 ]

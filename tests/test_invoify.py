@@ -142,11 +142,16 @@ class TestGate(_InvoiceBase):
             "invoice", {"action": "send"}))
 
     def test_render_template_seller_and_reads_are_free(self):
-        from core.funnel.tools_gate import _needs_confirmation
-        for action in ("render", "template", "seller", "list", "get",
-                       "status", "events"):
-            self.assertFalse(_needs_confirmation(
-                "invoice", {"action": action}), action)
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('invoice', {'action': 'render'}))
+        with user_started_session():
+            from core.funnel.tools_gate import _needs_confirmation
+            for action in ("render", "template", "seller", "list", "get",
+                           "status", "events"):
+                self.assertFalse(_needs_confirmation(
+                    "invoice", {"action": action}), action)
 
     def test_unknown_action_gates_fail_closed(self):
         from core.funnel.tools_gate import _needs_confirmation

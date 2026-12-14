@@ -442,10 +442,10 @@ class SettingsPrivacyTests(unittest.TestCase):
 
 @unittest.skipUnless(_QT, "Qt-only: the wizard dialog needs PySide6")
 class WizardCopyTests(unittest.TestCase):
-    """L-31 + L-32 (Qt): the wizard name page and Google-services
-    page render the shared subtitles."""
+    """L-31 + L-32 (Qt): the visited hello and sign-in pages
+    render the shared subtitles."""
 
-    def test_name_and_google_pages(self):
+    def test_hello_and_signin_pages(self):
         import tests.test_r3wizard_expand as _wmod
         from tests.test_r3wizard_expand import _DialogMixin
 
@@ -457,14 +457,19 @@ class WizardCopyTests(unittest.TestCase):
         case = _DlgCase()
         dlg = case._make_dialog()
         try:
-            name_page = dlg._page_name()
+            self.assertEqual(
+                dlg._page_order[:3],
+                [dlg._hello_page, dlg._signin_page, dlg._mic_page])
             texts = [lbl.text()
-                     for lbl in name_page.findChildren(_QLabel)]
+                     for lbl in dlg._hello_page.findChildren(_QLabel)]
             self.assertIn(pc.NAME_PAGE_SUBTITLE, texts)
-            google_page = dlg._page_google_services()
             texts = [lbl.text()
-                     for lbl in google_page.findChildren(_QLabel)]
-            self.assertIn(pc.GOOGLE_SERVICES_SUBTITLE, texts)
+                     for lbl in dlg._signin_page.findChildren(_QLabel)]
+            self.assertTrue(
+                any(pc.GOOGLE_SERVICES_SUBTITLE in t for t in texts),
+                texts)
+            self.assertTrue(
+                any(pc.APPROVAL_ROUTE in t for t in texts), texts)
         finally:
             try:
                 case.tearDown()

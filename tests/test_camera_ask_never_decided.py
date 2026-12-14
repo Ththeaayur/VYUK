@@ -1,4 +1,4 @@
-"""Field-check fix #21 (round-2 N4 FAIL 1): the wizard camera ask
+"""Field-check fix #21 (round-2 N4 FAIL 1): the camera ask
 is unanswerable on a fresh install.
 
 On pristine data there is no grants file, so get_state("camera")
@@ -200,8 +200,18 @@ class _StoreMixin(unittest.TestCase):
         if pg is None:
             pg = flat_pg
         self._pg = pg
-        pg.set_path_override(self._store)
-        pg.clear_session_grants()
+        self._pg_mods = [self._pg]
+        for _loaded in list(sys.modules.values()):
+            _cand = getattr(_loaded, "__dict__", {}).get(
+                "permission_grants")
+            if (_cand is not None
+                    and hasattr(_cand, "set_path_override")
+                    and all(_cand is not m
+                            for m in self._pg_mods)):
+                self._pg_mods.append(_cand)
+        for _mod in self._pg_mods:
+            _mod.set_path_override(self._store)
+            _mod.clear_session_grants()
         self._guard = _DataGuard()
         self._guard.__enter__()
         if settings_voice is not None:
@@ -209,8 +219,9 @@ class _StoreMixin(unittest.TestCase):
 
     def tearDown(self):
         self._guard.__exit__()
-        self._pg.clear_path_override()
-        self._pg.clear_session_grants()
+        for _mod in self._pg_mods:
+            _mod.clear_path_override()
+            _mod.clear_session_grants()
         self._tmp.cleanup()
         super().tearDown()
 
@@ -273,7 +284,8 @@ class CameraAskTests(_StoreMixin):
 
     def test_pristine_camera_ask_shows(self):
         dlg = self._dialog()
-        cam = dlg._camera_page
+        self.assertIsNone(dlg._camera_page)
+        cam = dlg._page_ask("camera")
         self.assertFalse(cam._yes_button.isHidden())
         self.assertFalse(cam._skip_button.isHidden())
         self.assertTrue(cam._confirm_label.isHidden())
@@ -287,14 +299,15 @@ class CameraAskTests(_StoreMixin):
         self.assertEqual(
             permission_grants.get_state("camera"), "denied")
         dlg = self._dialog()
-        self.assertFalse(dlg._camera_page._yes_button.isHidden())
-        self.assertFalse(dlg._camera_page._skip_button.isHidden())
+        self.assertFalse(dlg._page_ask("camera")._yes_button.isHidden())
+        self.assertFalse(dlg._page_ask("camera")._skip_button.isHidden())
 
     def test_sibling_asks_show_on_pristine(self):
         # Scope pin: screen/files were never fail-closed, so their
         # asks already showed — the fix changes only camera.
         dlg = self._dialog()
-        for page in (dlg._screen_page, dlg._files_page):
+        for page in (dlg._page_ask("screen"),
+                     dlg._page_ask("files")):
             self.assertFalse(page._yes_button.isHidden())
             self.assertFalse(page._skip_button.isHidden())
 
@@ -302,7 +315,7 @@ class CameraAskTests(_StoreMixin):
         permission_grants.set_permission_state(
             "camera", "denied", via="settings", how="Settings")
         dlg = self._dialog()
-        cam = dlg._camera_page
+        cam = dlg._page_ask("camera")
         self.assertTrue(cam._yes_button.isHidden())
         self.assertTrue(cam._skip_button.isHidden())
         self.assertFalse(cam._confirm_label.isHidden())
@@ -312,7 +325,7 @@ class CameraAskTests(_StoreMixin):
         permission_grants.set_permission_state(
             "camera", "granted", via="settings", how="Settings")
         dlg = self._dialog()
-        cam = dlg._camera_page
+        cam = dlg._page_ask("camera")
         self.assertTrue(cam._yes_button.isHidden())
         self.assertTrue(cam._skip_button.isHidden())
         self.assertFalse(cam._confirm_label.isHidden())
@@ -322,12 +335,12 @@ class CameraAskTests(_StoreMixin):
         # D2 no-ask-again: an unreadable store never re-asks.
         self._store.write_text("{not json", encoding="utf-8")
         dlg = self._dialog()
-        self.assertTrue(dlg._camera_page._yes_button.isHidden())
-        self.assertTrue(dlg._camera_page._skip_button.isHidden())
+        self.assertTrue(dlg._page_ask("camera")._yes_button.isHidden())
+        self.assertTrue(dlg._page_ask("camera")._skip_button.isHidden())
 
     def test_yes_grants_on_pristine(self):
         dlg = self._dialog()
-        cam = dlg._camera_page
+        cam = dlg._page_ask("camera")
         cam._yes_button.click()
         self.assertEqual(cam.ask_result, "granted")
         self.assertEqual(
@@ -337,7 +350,7 @@ class CameraAskTests(_StoreMixin):
 
     def test_skip_writes_nothing(self):
         dlg = self._dialog()
-        cam = dlg._camera_page
+        cam = dlg._page_ask("camera")
         cam._skip_button.click()
         self.assertEqual(cam.ask_result, "skipped")
         self.assertFalse(self._store.exists())

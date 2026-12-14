@@ -1760,7 +1760,7 @@ class MemoryActivityMixin:
         reading.
         """
         try:
-            from voice_assistant.core import crash_dialog as _cd
+            from voice_assistant.core.gui_facade import crash_dialog as _cd
             pending = _cd.pending_crash()
         except Exception:  # noqa: BLE001 — no dialog, no break
             return 0
@@ -1846,7 +1846,7 @@ class MemoryActivityMixin:
         until told). Called from _run_onboarding, before the
         Terms gate and the wizard."""
         try:
-            from voice_assistant.core import crash_dialog as _cd
+            from voice_assistant.core.gui_facade import crash_dialog as _cd
             state = _cd.first_run_crash_state()
         except Exception:  # noqa: BLE001 — no dialog, no break
             return 0

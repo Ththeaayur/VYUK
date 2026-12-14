@@ -46,10 +46,12 @@ def _show_fatal_startup_error(exc_type, exc, tb) -> None:
         "Try opening VYUK again. If it keeps happening, reinstall "
         "VYUK or contact vyuk.support@gmail.com with this message.")
     try:
-        from PySide6.QtWidgets import QApplication, QMessageBox
+        from PySide6.QtWidgets import QApplication
+
+        from voice_assistant.gui.design_system.dialogs import HudDialog
 
         app = QApplication.instance() or QApplication(sys.argv)
-        QMessageBox.critical(None, "VYUK", message)
+        HudDialog.critical(None, "VYUK", message)
         return
     except Exception:
         pass

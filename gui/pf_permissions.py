@@ -889,6 +889,13 @@ class PermissionsWidget(QWidget):
                 continue
             if want != entry.state:
                 changes[entry.permission_id] = want
+            elif want == PERMISSION_DENIED:
+                try:
+                    if _load_grants().has_session_grant(
+                            entry.permission_id):
+                        changes[entry.permission_id] = want
+                except Exception:
+                    pass
         return changes
 
     def _refresh_from_store(self):
@@ -980,7 +987,8 @@ class PermissionsWidget(QWidget):
             return
         record = apply_permission_changes(self.entries, changes)
         parts = []
-        for pid in record["changed"]:
+        for pid in [pid for pid, result
+                    in record["results"].items() if result["ok"]]:
             title = _PERMISSION_TITLES.get(pid, pid)
             parts.append(f"{title} {'on' if record['results'][pid]['new'] == PERMISSION_GRANTED else 'off'}")
         for pid, reason in record["failed"].items():

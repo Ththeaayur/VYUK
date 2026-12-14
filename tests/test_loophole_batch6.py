@@ -781,8 +781,8 @@ class AboutCardTests(_Base):
 
     def _build_about(self, root):
         self._set_app_root(root)
-        layout = _QVBoxLayout()
-        self.harness._build_adv_cards2(layout)
+        self.harness._build_adv_cards2(
+            _QVBoxLayout(), _QVBoxLayout(), _QVBoxLayout())
         return self.harness
 
     def test_rollback_button_visible_when_a_backup_exists(self):

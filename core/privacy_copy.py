@@ -118,7 +118,7 @@ WORLD_CARD = (
     "Connect your Google account so VYUK knows your day — lectures, "
     "deadlines and calendar. She reads your calendar and mail, and she can "
     "send an email or add an event only after you approve "
-    "it — " + APPROVAL_ROUTE + ". She can never delete anything. "
+    "it — " + APPROVAL_ROUTE + ". She can never delete your mail. "
     "Mail reading works while the app is in Testing: she can read, "
     "search and triage your mail and save drafts. Public release "
     "needs Google verification first. Connect Google below signs you in once "

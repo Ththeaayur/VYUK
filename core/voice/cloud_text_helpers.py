@@ -131,7 +131,7 @@ def _provider_model(provider) -> str:
     Defaults are config values, never code constants — a lineup
     change is a setting, not a code change."""
     row = _provider_row(provider)
-    raw = (os.environ.get(row["model_env"]) or "").strip()
+    raw = (config_spec.env_unregistered(row["model_env"]) or "").strip()
     if not raw:
         try:
             raw = str(getattr(config, row["model_field"], "") or "").strip()
@@ -144,7 +144,7 @@ def _provider_fast_model(provider) -> str:
     """The provider's fast/cheap model (Phase 18 smart routing's
     pair — Phase 11 provides the pair, Phase 18 routes between it)."""
     row = _provider_row(provider)
-    raw = (os.environ.get(row["model_env"].replace("_MODEL", "_FAST_MODEL"))
+    raw = (config_spec.env_unregistered(row["model_env"].replace("_MODEL", "_FAST_MODEL"))
            or "").strip()
     if not raw:
         try:
@@ -662,7 +662,7 @@ def _byok_monthly_cap_usd(provider: str) -> float | None:
     except Exception:  # noqa: BLE001 — a missing field reads unset
         raw = None
     if raw in (None, ""):
-        raw = os.environ.get(
+        raw = config_spec.env_unregistered(
             row["key_env"].replace("_API_KEY", "_MONTHLY_CAP_USD"))
     if raw in (None, ""):
         return None

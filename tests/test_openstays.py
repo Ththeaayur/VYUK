@@ -397,7 +397,10 @@ class LodgingTest(unittest.TestCase):
                            if line.strip() == '"bookings",')
         lodging_at = next(i for i, line in enumerate(lines)
                           if line.strip() == '"lodging",')
-        self.assertEqual(lodging_at, bookings_at + 1)
+        trail_at = next(i for i, line in enumerate(lines)
+                        if line.strip() == '"booking_trail",')
+        self.assertLess(bookings_at, trail_at)
+        self.assertLess(trail_at, lodging_at)
 
     def test_audit_totals(self):
         text = (TREE / "TOOLS_LOOPHOLES_AUDIT.md").read_text()

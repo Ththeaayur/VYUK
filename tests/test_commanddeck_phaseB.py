@@ -283,10 +283,7 @@ class TestButtonsNoGradients(unittest.TestCase):
 
     def test_brand_mark_is_solid_accent(self):
         sheet = style.PREMIUM_STYLE
-        mark = self._section(
-            sheet, "QLabel#brandMark {", "QLabel#brandName")
-        self.assertIn("background: #35D6FF", mark)
-        self.assertNotIn("qlineargradient", mark)
+        self.assertNotIn("QLabel#brandMark", sheet)
 
     def test_checked_toggle_is_solid_accent(self):
         sheet = style.PREMIUM_STYLE

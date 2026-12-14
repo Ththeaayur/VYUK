@@ -37,7 +37,7 @@ class ChatHistoryMixin:
             fetched = memory_store.get_recent_history(limit + 1)
         except Exception:  # noqa: BLE001
             return
-        if not fetched:
+        if not isinstance(fetched, (list, tuple)) or not fetched:
             return
         self._chat_history_limit = limit
         self._chat_history_has_older = len(fetched) > limit

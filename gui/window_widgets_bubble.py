@@ -961,6 +961,7 @@ class ChatBubble(QFrame):
         btn.setIconSize(QSize(16, 16))
         btn.setFixedSize(28, 28)
         btn.setAccessibleName(acc_name)
+        btn.setAccessibleDescription(acc_desc)
         btn.setToolTip(acc_desc)
         btn.clicked.connect(slot)
         btn.installEventFilter(self)

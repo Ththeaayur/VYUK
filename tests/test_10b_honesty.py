@@ -1122,7 +1122,11 @@ class CanonicalMonitorTableTests(unittest.TestCase):
 
     def test_grab_default_is_primary_and_zero_is_refused(self):
         import numpy as np
+        from core import capture_guard
         from core.desktop import screen_capture as sc
+
+        capture_guard.set_windows_probe(lambda: [])
+        self.addCleanup(capture_guard.clear_windows_probe)
 
         class _Be:
             backend_name = "dxcam"

@@ -4871,7 +4871,9 @@ class HomeHudMixin:
         try:
             _tcard = getattr(self, "first_task_card", None)
             if _tcard is not None:
-                _tcard.setVisible(False)
+                _ask = getattr(self, "_first_task_ask_row", None)
+                _tcard.setVisible(
+                    _ask is not None and not _ask.isHidden())
         except Exception:  # noqa: BLE001
             pass
         try:

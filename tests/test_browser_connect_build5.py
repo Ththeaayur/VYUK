@@ -11,11 +11,17 @@ Three gaps were in the GUI/copy layer, not the state machine:
   was dead copy: the widget never rendered it, and the computed
   path line names no cost on the "unknown" path. §9.1 step 0
   requires the cost before the tap.
-* F3 — the wizard Browser page had no "Not now" link (§9.1 step
-  0). It records nothing durable — the browser stays unknown,
-  exactly as the wizard's global Continue leaves it.
-* F2 — the first-launch Home-strip offer (§9.1) did not exist:
-  one quiet offer, dismissible, never repeated.
+* F3 — the browser ask had no "Not now" link (§9.1 step 0).
+  It records nothing durable — the browser stays unknown. The
+  wizard Browser page itself is now a deleted None sentinel in
+  the 3-step onboarding redesign; the ask lives in the
+  standalone browser-connect widget and dialog, and the skip
+  contract is pinned there.
+* F2 — the first-launch Home-strip offer (§9.1) did not exist.
+  It has since been removed on purpose: Home's only setup
+  surface is the "Finish setting up" card and Browser is one
+  of its pieces, so a second strip offer would show setup
+  twice. The strip tests pin the removal and the card piece.
 
 Harness mirrors test_first_run_onboarding.py: the GUI reads
 permission_grants / settings_voice / browser_enable through the
@@ -56,6 +62,7 @@ except Exception:  # noqa: BLE001 — sys interpreter has no Qt
     _QT = False
 
 from core import first_run_asks as _asks  # noqa: E402
+from core import setup_pieces as _pieces  # noqa: E402
 
 _APP = None
 _VA_SNAPSHOT = None
@@ -323,14 +330,30 @@ class NotNowTests(_StoreMixin):
         self.assertFalse(widget.skipped)
         self.assertFalse(widget.btn_connect.isHidden())
 
-    def test_wizard_page_records_the_skip(self):
-        dlg = OnboardingDialog()
-        self.addCleanup(dlg.deleteLater)
-        page = dlg._browser_page
-        widget = page.widget
-        self.assertEqual(page.ask_result, "unanswered")
+    def test_standalone_dialog_records_the_skip(self):
+        from PySide6.QtWidgets import QWidget
+
+        wizard = OnboardingDialog()
+        self.addCleanup(wizard.deleteLater)
+        self.assertIsNone(wizard._browser_page)
+        self.assertEqual(
+            wizard._applicable_pages(),
+            [wizard._hello_page, wizard._signin_page,
+             wizard._mic_page])
+        self.assertNotIn(None, wizard._applicable_pages())
+        owner = QWidget()
+        self.addCleanup(owner.deleteLater)
+        open_browser_connect_dialog(owner)
+        dlg = owner._browser_connect_dialog
+        self.assertIsInstance(dlg, BrowserConnectDialog)
+        widget = dlg.widget
+        self.assertFalse(widget.skipped)
         widget.btn_not_now.click()
-        self.assertEqual(page.ask_result, "skipped")
+        _QA.processEvents()
+        self.assertTrue(widget.skipped)
+        self.assertIn("Not now — skipped.",
+                      widget.status_label.text())
+        self.assertIsNone(owner._browser_connect_dialog)
         self.assertFalse(self._store.exists())
         self.assertNotEqual(
             permission_grants.get_state("browser"), "granted")
@@ -523,8 +546,9 @@ class OfferFlagTests(unittest.TestCase):
 
 @unittest.skipUnless(_QT, "Qt required")
 class OfferStripTests(_StoreMixin):
-    """F2 — the first-launch offer on the Home strip (§9.1):
-    one quiet offer, dismissible, never repeated."""
+    """F2, retargeted: the browser offer no longer paints on
+    the Home strip. The "Finish setting up" card owns the
+    Browser piece; the offer flags are left unspent."""
 
     @classmethod
     def setUpClass(cls):
@@ -574,31 +598,34 @@ class OfferStripTests(_StoreMixin):
                  "dismiss")
                 if getattr(ns, f"btn_settings_voice_{name}").isVisible()}
 
-    def test_offer_shows_once_with_dismiss(self):
+    def test_offer_no_longer_shows_on_the_strip(self):
         ns = self._window()
         with mock.patch.object(browser_enable, "_is_connected",
                                return_value=False):
             self._refresh(ns)
-        self.assertTrue(ns.settings_voice_strip.isVisible())
-        self.assertEqual(self._visible_buttons(ns),
-                         {"browser", "dismiss"})
-        self.assertEqual(ns.settings_voice_strip_label.text(),
-                         "Connect my browser — one tap, about a "
-                         "minute.")
-        self.assertTrue(settings_voice.browser_offer_shown())
-        # Same launch, still showing (the session flag keeps it
-        # visible until dismissed or connected).
-        with mock.patch.object(browser_enable, "_is_connected",
-                               return_value=False):
-            self._refresh(ns)
-        self.assertTrue(ns.settings_voice_strip.isVisible())
-        # Dismiss: hidden now, and never again.
-        ns.btn_settings_voice_dismiss.click()
-        self.assertFalse(ns.settings_voice_strip.isVisible())
-        with mock.patch.object(browser_enable, "_is_connected",
-                               return_value=False):
             self._refresh(ns)
         self.assertFalse(ns.settings_voice_strip.isVisible())
+        self.assertEqual(self._visible_buttons(ns), set())
+        self.assertNotIn("Connect my browser",
+                         ns.settings_voice_strip_label.text())
+        self.assertFalse(settings_voice.browser_offer_shown())
+        self.assertFalse(settings_voice.browser_offer_active())
+        self.assertIn("browser", _pieces.SETUP_PIECES)
+        self.assertEqual(_pieces.PIECE_LABELS["browser"], "Browser")
+        signals = _pieces.live_signals(
+            data_dir=self._tmp.name, grants=permission_grants,
+            browser_probe=lambda: False)
+        self.assertFalse(signals["browser"])
+        self.assertEqual(
+            _pieces.piece_states(signals, set())["browser"],
+            "open")
+        signals = _pieces.live_signals(
+            data_dir=self._tmp.name, grants=permission_grants,
+            browser_probe=lambda: True)
+        self.assertTrue(signals["browser"])
+        self.assertEqual(
+            _pieces.piece_states(signals, set())["browser"],
+            "done")
 
     def test_offer_never_shows_when_connected(self):
         ns = self._window()
@@ -607,19 +634,26 @@ class OfferStripTests(_StoreMixin):
             self._refresh(ns)
         self.assertFalse(ns.settings_voice_strip.isVisible())
         self.assertFalse(settings_voice.browser_offer_shown())
+        self.assertFalse(settings_voice.browser_offer_active())
 
-    def test_refusal_outranks_the_offer(self):
+    def test_refusal_no_longer_shows_on_the_strip(self):
         ns = self._window()
         settings_voice.note_browser_no_session()
         with mock.patch.object(browser_enable, "_is_connected",
                                return_value=False):
             self._refresh(ns)
-        self.assertEqual(self._visible_buttons(ns), {"browser"})
-        self.assertIn("isn't connected yet",
-                      ns.settings_voice_strip_label.text())
-        # The offer was not spent by the refusal — it can still
-        # show on a later launch.
+        self.assertFalse(ns.settings_voice_strip.isVisible())
+        self.assertEqual(self._visible_buttons(ns), set())
+        self.assertNotIn("isn't connected yet",
+                         ns.settings_voice_strip_label.text())
         self.assertFalse(settings_voice.browser_offer_shown())
+        self.assertEqual(
+            _pieces.piece_states({"browser": False},
+                                 {"browser"})["browser"],
+            "declined")
+        ns.btn_settings_voice_dismiss.click()
+        self.assertFalse(ns.settings_voice_strip.isVisible())
+        self.assertFalse(settings_voice.browser_offer_active())
 
     def test_offer_connect_clears_the_session_flag(self):
         # Connecting (the widget's success path) clears the

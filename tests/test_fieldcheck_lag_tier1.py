@@ -40,6 +40,14 @@ class _StreamHost:
     def _chat_drop_stopped_arrival(self):
         return False
 
+    def _flush_live_reveal(self, live):
+        from voice_assistant.gui import window_chat_stream as stream_mod
+        return stream_mod.ChatStreamMixin._flush_live_reveal(self, live)
+
+    def _push_live_reveal(self, live):
+        from voice_assistant.gui import window_chat_stream as stream_mod
+        return stream_mod.ChatStreamMixin._push_live_reveal(self, live)
+
     def _chat_set_streaming(self, on):
         pass
 
@@ -146,14 +154,19 @@ class StreamThrottleTests(_LagHarness):
 
     def test_steady_chunks_push_at_most_fifteen_in_one_second(self):
         from voice_assistant.gui import window_chat_stream as stream_mod
-        host, _bubble = self._host_with_bubble()
+        host, bubble = self._host_with_bubble()
+        start = time.monotonic()
         for i in range(30):
             stream_mod.ChatStreamMixin._on_transcript_chunk(
                 host, "assistant", _WORDS[i % len(_WORDS)] + " ")
             self.app.processEvents()
             time.sleep(0.03)
-        self.assertLessEqual(host.pushes, 15)
+        elapsed = time.monotonic() - start
+        self.assertLessEqual(host.pushes, int(elapsed / 0.1) + 2)
         self.assertGreaterEqual(host.pushes, 5)
+        self._pump(0.25)
+        full = " ".join(_WORDS[i % len(_WORDS)] for i in range(30))
+        self.assertEqual(bubble._plain_text, full)
 
 
 class TelemetryHiddenTests(_LagHarness):

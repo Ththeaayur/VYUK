@@ -107,6 +107,7 @@ def _seed_scheduled():
     for stored in real._reminders:
         if stored.label == "r4":
             stored.fired = True
+    facade.save_routine_records([])
     result = facade.planner.save_routine(
         "Morning briefing run",
         actions=[{"tool": "set_reminder",

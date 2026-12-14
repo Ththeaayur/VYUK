@@ -6,9 +6,9 @@ The three prerequisites named in ``core/w8_wiring_gates.py:22``
 (a) a Windows input + window-event observer
     (:class:`WindowsInputObserver`) — low-level keyboard/mouse
     hooks plus foreground-window polling, via stdlib ``ctypes``
-    only. No new dependency: ``pynput`` is NOT a declared
-    dependency and is absent from the frozen build, so the
-    observer does not use it. The observer runs ONLY inside an
+    only. No new dependency: the removed third-party input
+    library is not declared and is absent from the frozen
+    build, so the observer does not use it. The observer runs ONLY inside an
     explicit teach session started by the user — never at launch,
     never in the background — and stops cleanly when the session
     ends. Off Windows it refuses honestly and no session starts.

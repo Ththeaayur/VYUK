@@ -100,7 +100,7 @@ def tearDownModule():
     target = _ROOT / "data"
     if target.is_dir():
         shutil.rmtree(target)
-    shutil.copytree(_DATA_SNAPSHOT.name, target)
+    shutil.copytree(_DATA_SNAPSHOT.name, target, dirs_exist_ok=True)
     _DATA_SNAPSHOT.cleanup()
 
 

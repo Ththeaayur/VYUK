@@ -50,7 +50,7 @@ def build_crash_dialog(window, signature=None, *, data_dir=None,
 
     from .design_system.dialogs import HudDialog
 
-    from voice_assistant.core import crash_dialog as _cd
+    from voice_assistant.core.gui_facade import crash_dialog as _cd
 
     if signature is None and not unclean:
         try:

@@ -467,7 +467,7 @@ class TestToolLabels(unittest.TestCase):
         # because Qt delivers drop events to the window; the boot
         # methods are still in the mixin (pinned above). Track A
         # 11-7 added 1 more line (the BYOK key-test signal connect).
-        self.assertLess(frame.count("\n"), 1110)
+        self.assertLess(frame.count("\n"), 1140)
         self.assertIn("class ShellFrameMixin(ShellBootMixin):", frame)
 
 

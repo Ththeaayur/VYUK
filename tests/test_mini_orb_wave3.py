@@ -504,6 +504,21 @@ class HudRefreshTests(unittest.TestCase):
                 outer.spoken.append(text)
 
         self.host = _FakeHost()
+        self._ledger_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._ledger_tmp.cleanup)
+        ledger_path = Path(self._ledger_tmp.name) / "task_ledger.json"
+        for mod_name in ("voice_assistant.core.brain.task_ledger",
+                         "core.brain.task_ledger"):
+            try:
+                import importlib
+                ledger_mod = importlib.import_module(mod_name)
+            except Exception:
+                continue
+            patcher = mock.patch.object(
+                ledger_mod, "default_ledger_path",
+                lambda p=ledger_path: p)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_refresh_feeds_last_heard_and_live_task(self):
         # H-03, live-turn shape: a user transcript + a running

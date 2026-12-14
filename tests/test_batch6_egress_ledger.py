@@ -234,7 +234,7 @@ COVERED_SITES = {
     "core/google_services_token.py": (6, "direct sign-in, probe, revoke, refresh records"),
     "core/health/updater_transport.py": (3, "opener for recorded update check and download"),
     "core/home_feeds.py": (2, "direct weather, geocode, news records"),
-    "core/homeassistant.py": (3, "direct record in request and registry seams"),
+    "core/homeassistant.py": (4, "direct record in request and registry seams; pinned LAN socket inside both"),
     "core/ip_camera.py": (15, "funnel ip_camera"),
     "core/phase21_tools.py": (1, "funnel open_shared_doc"),
     "core/reach.py": (1, "DNS validation inside recorded Home Assistant connect"),

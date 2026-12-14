@@ -163,6 +163,16 @@ class ChatStreamMixin:
                 return
             if live.get("finalized") or live.get("stopped"):
                 return
+            last_push = live.get("last_push_at")
+            if last_push is not None:
+                remaining = _STREAM_PUSH_MIN_INTERVAL_S - (
+                    time.monotonic() - last_push)
+                if remaining > 0:
+                    live["flush_scheduled"] = True
+                    QTimer.singleShot(
+                        max(1, int(remaining * 1000)),
+                        lambda live=live: self._flush_live_reveal(live))
+                    return
             self._push_live_reveal(live)
         except Exception:  # noqa: BLE001 — a flush never breaks chat
             pass

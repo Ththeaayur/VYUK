@@ -178,17 +178,22 @@ class ShellGateTests(unittest.TestCase):
         """Launches gate for every call, whatever the caller claims;
         job actions are not new commands and stay ungated (policy in
         tools_gate's run_command branch)."""
-        self.assertTrue(_needs_confirmation(
-            "run_command", {"command": "echo hi"}))
-        self.assertTrue(_needs_confirmation(
-            "run_command", {"command": "echo hi", "confirm": True}))
-        self.assertTrue(_needs_confirmation(
-            "uninstall_app", {"name": "Something"}))
-        self.assertTrue(_needs_confirmation(
-            "uninstall_app", {"name": "Something", "confirm": True}))
-        for action in ("poll", "status", "wait", "cancel", "list"):
-            self.assertFalse(_needs_confirmation(
-                "run_command", {"action": action, "job_id": "x"}), action)
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('run_command', {'action': 'cancel', 'job_id': 'x'}))
+        with user_started_session():
+            self.assertTrue(_needs_confirmation(
+                "run_command", {"command": "echo hi"}))
+            self.assertTrue(_needs_confirmation(
+                "run_command", {"command": "echo hi", "confirm": True}))
+            self.assertTrue(_needs_confirmation(
+                "uninstall_app", {"name": "Something"}))
+            self.assertTrue(_needs_confirmation(
+                "uninstall_app", {"name": "Something", "confirm": True}))
+            for action in ("poll", "status", "wait", "cancel", "list"):
+                self.assertFalse(_needs_confirmation(
+                    "run_command", {"action": action, "job_id": "x"}), action)
 
     def test_run_command_refused_without_handler_even_with_confirm(self):
         """Model-supplied confirm=True cannot bypass the human gate:

@@ -849,9 +849,11 @@ class FirstTaskQuestionTests(_WindowBase):
 
     def test_no_question_before_any_task(self):
         self._show_card()
-        self.assertTrue(self.window.first_task_card.isVisible())
+        self.assertFalse(self.window.first_task_card.isVisible())
         self.assertFalse(
             self.window._first_task_ask_row.isVisible())
+        self.assertTrue(
+            self.window._first_task_ask_row.isHidden())
 
     def test_try_alone_never_shows_the_question(self):
         self._show_card()

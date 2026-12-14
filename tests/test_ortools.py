@@ -86,9 +86,14 @@ class OptimiseTestCase(unittest.TestCase):
         self.assertEqual(decl[0]["parameters"]["required"], ["action"])
 
     def test_optimise_is_free_by_design(self):
-        self.assertEqual(_FREE_BY_DESIGN.get("optimise"), "app-state")
-        self.assertNotIn("optimise", _CONFIRM_GATE_TOOLS)
-        self.assertFalse(_needs_confirmation("optimise", {}))
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('optimise', {}))
+        with user_started_session():
+            self.assertEqual(_FREE_BY_DESIGN.get("optimise"), "app-state")
+            self.assertNotIn("optimise", _CONFIRM_GATE_TOOLS)
+            self.assertFalse(_needs_confirmation("optimise", {}))
 
     def test_classification_snapshot(self):
         snap = json.load(open(TREE / "tests" / "_classification_snapshot.json"))

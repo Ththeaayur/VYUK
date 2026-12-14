@@ -31,17 +31,19 @@ LEAVES = ("browser_click", "browser_elements", "browser_interact",
           "browser_nav", "browser_playback", "browser_read")
 EXPECTED_IMPORTS = {
     "browser_click": {"_ELEMENT_TIMEOUT_MS", "_active_page", "_need_connection",
-                      "_page_label", "_settle", "_short", "_read_snapshot"},
+                      "_page_label", "_settle", "_short", "_read_snapshot",
+                      "_NO_ACTIVE_PAGE"},
     "browser_elements": {"_page_label", "_next_snapshot_seq", "_store_snapshot"},
     "browser_interact": {"_ELEMENT_TIMEOUT_MS", "_active_page", "_need_connection",
-                         "_page_label", "_settle", "_short"},
+                         "_page_label", "_settle", "_short", "_NO_ACTIVE_PAGE"},
     "browser_nav": {"_GOTO_TIMEOUT_MS", "_active_page", "_need_connection",
                     "_page_label", "_settle", "_short", "_tracked_page",
-                    "_set_active_page", "_context_pages", "_new_context_page"},
+                    "_set_active_page", "_context_pages", "_new_context_page",
+                    "_focused_live_page", "_NO_ACTIVE_PAGE"},
     "browser_playback": {"_active_page", "_log_browser_event", "_need_connection",
                          "_submit"},
     "browser_read": {"_ELEMENT_TIMEOUT_MS", "_active_page", "_need_connection",
-                     "_page_label", "_short"},
+                     "_page_label", "_short", "_NO_ACTIVE_PAGE"},
 }
 
 

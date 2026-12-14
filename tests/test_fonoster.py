@@ -709,21 +709,26 @@ class TestWiring(unittest.TestCase):
             self.assertIn(name, props)
 
     def test_call_and_serve_gate_but_reads_are_free(self):
-        self.assertTrue(_needs_confirmation(
-            "voice_agent", {"action": "call"}))
-        self.assertTrue(_needs_confirmation(
-            "voice_agent", {"action": "serve"}))
-        self.assertFalse(_needs_confirmation(
-            "voice_agent", {"action": "agent", "mode": "add"}))
-        self.assertFalse(_needs_confirmation(
-            "voice_agent", {"action": "run"}))
-        self.assertFalse(_needs_confirmation(
-            "voice_agent", {"action": "status"}))
-        self.assertFalse(_needs_confirmation(
-            "voice_agent", {"action": "events"}))
-        # Unknown action gates fail-closed.
-        self.assertTrue(_needs_confirmation(
-            "voice_agent", {"action": "nonsense"}))
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('voice_agent', {'action': 'agent', 'mode': 'add'}))
+        with user_started_session():
+            self.assertTrue(_needs_confirmation(
+                "voice_agent", {"action": "call"}))
+            self.assertTrue(_needs_confirmation(
+                "voice_agent", {"action": "serve"}))
+            self.assertFalse(_needs_confirmation(
+                "voice_agent", {"action": "agent", "mode": "add"}))
+            self.assertFalse(_needs_confirmation(
+                "voice_agent", {"action": "run"}))
+            self.assertFalse(_needs_confirmation(
+                "voice_agent", {"action": "status"}))
+            self.assertFalse(_needs_confirmation(
+                "voice_agent", {"action": "events"}))
+            # Unknown action gates fail-closed.
+            self.assertTrue(_needs_confirmation(
+                "voice_agent", {"action": "nonsense"}))
 
     def test_read_class(self):
         self.assertTrue(_is_read_action(

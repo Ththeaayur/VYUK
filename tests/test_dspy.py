@@ -416,45 +416,50 @@ class PromptTuneTest(unittest.TestCase):
         self.assertIn('"prompt_tune",', gui_text)
 
     def test_gates(self):
-        self.assertIn("prompt_tune", _CONFIRM_GATE_TOOLS)
-        self.assertTrue(_needs_confirmation(
-            "prompt_tune", {"action": "evaluate"}))
-        self.assertTrue(_needs_confirmation(
-            "prompt_tune", {"action": "tune"}))
-        self.assertTrue(_needs_confirmation(
-            "prompt_tune", {"action": "propose"}))
-        self.assertTrue(_needs_confirmation(
-            "prompt_tune", {"action": "bogus"}))
-        self.assertFalse(_needs_confirmation(
-            "prompt_tune", {"action": "prompt", "mode": "add"}))
-        self.assertFalse(_needs_confirmation(
-            "prompt_tune", {"action": "prompt", "mode": "list"}))
-        self.assertFalse(_needs_confirmation(
-            "prompt_tune", {"action": "dataset", "mode": "add"}))
-        self.assertFalse(_needs_confirmation(
-            "prompt_tune", {"action": "variants"}))
-        self.assertFalse(_needs_confirmation(
-            "prompt_tune", {"action": "status"}))
-        self.assertFalse(_needs_confirmation(
-            "prompt_tune", {"action": "events"}))
-        self.assertTrue(_is_read_action(
-            "prompt_tune", {"action": "prompt", "mode": "list"}))
-        self.assertTrue(_is_read_action(
-            "prompt_tune", {"action": "prompt", "mode": "get"}))
-        self.assertTrue(_is_read_action(
-            "prompt_tune", {"action": "dataset", "mode": "list"}))
-        self.assertTrue(_is_read_action(
-            "prompt_tune", {"action": "variants"}))
-        self.assertTrue(_is_read_action(
-            "prompt_tune", {"action": "status"}))
-        self.assertFalse(_is_read_action(
-            "prompt_tune", {"action": "evaluate"}))
-        self.assertFalse(_is_read_action(
-            "prompt_tune", {"action": "tune"}))
-        self.assertFalse(_is_read_action(
-            "prompt_tune", {"action": "propose"}))
-        self.assertFalse(_is_read_action(
-            "prompt_tune", {"action": "prompt", "mode": "add"}))
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('prompt_tune', {'action': 'prompt', 'mode': 'add'}))
+        with user_started_session():
+            self.assertIn("prompt_tune", _CONFIRM_GATE_TOOLS)
+            self.assertTrue(_needs_confirmation(
+                "prompt_tune", {"action": "evaluate"}))
+            self.assertTrue(_needs_confirmation(
+                "prompt_tune", {"action": "tune"}))
+            self.assertTrue(_needs_confirmation(
+                "prompt_tune", {"action": "propose"}))
+            self.assertTrue(_needs_confirmation(
+                "prompt_tune", {"action": "bogus"}))
+            self.assertFalse(_needs_confirmation(
+                "prompt_tune", {"action": "prompt", "mode": "add"}))
+            self.assertFalse(_needs_confirmation(
+                "prompt_tune", {"action": "prompt", "mode": "list"}))
+            self.assertFalse(_needs_confirmation(
+                "prompt_tune", {"action": "dataset", "mode": "add"}))
+            self.assertFalse(_needs_confirmation(
+                "prompt_tune", {"action": "variants"}))
+            self.assertFalse(_needs_confirmation(
+                "prompt_tune", {"action": "status"}))
+            self.assertFalse(_needs_confirmation(
+                "prompt_tune", {"action": "events"}))
+            self.assertTrue(_is_read_action(
+                "prompt_tune", {"action": "prompt", "mode": "list"}))
+            self.assertTrue(_is_read_action(
+                "prompt_tune", {"action": "prompt", "mode": "get"}))
+            self.assertTrue(_is_read_action(
+                "prompt_tune", {"action": "dataset", "mode": "list"}))
+            self.assertTrue(_is_read_action(
+                "prompt_tune", {"action": "variants"}))
+            self.assertTrue(_is_read_action(
+                "prompt_tune", {"action": "status"}))
+            self.assertFalse(_is_read_action(
+                "prompt_tune", {"action": "evaluate"}))
+            self.assertFalse(_is_read_action(
+                "prompt_tune", {"action": "tune"}))
+            self.assertFalse(_is_read_action(
+                "prompt_tune", {"action": "propose"}))
+            self.assertFalse(_is_read_action(
+                "prompt_tune", {"action": "prompt", "mode": "add"}))
 
     def test_licence_marker_is_proposed(self):
         src = (TREE / "core" / "prompt_tune.py").read_text(

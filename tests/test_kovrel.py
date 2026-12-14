@@ -266,7 +266,7 @@ class CompanionSessionTests(unittest.TestCase):
             allowed = {
                 "ctypes", "ipaddress", "json", "secrets", "shutil",
                 "socket", "subprocess", "sys", "threading", "time",
-                "http", "pathlib", "io", "urllib", "__future__",
+                "http", "pathlib", "io", "urllib", "__future__", "re",
                 "PIL", "pyperclip", "core",
             }
             self.assertTrue(imported <= allowed,

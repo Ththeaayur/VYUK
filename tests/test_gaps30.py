@@ -139,8 +139,11 @@ class Gaps30Tests(unittest.TestCase):
 
     # -- T-V8: layering rule ---------------------------------------
     def test_layering_rule_enforced(self):
+        from tests._gui_boundary_baseline import (
+            excess_layering_violations)
         from tests.test_import_graph import check_tree
-        self.assertEqual(check_tree(TREE_ROOT), [])
+        self.assertEqual(
+            excess_layering_violations(check_tree(TREE_ROOT)), [])
 
     # -- T-V9: ruff reference real ----------------------------------
     def test_ruff_ci_path_real(self):

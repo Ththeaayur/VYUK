@@ -219,6 +219,20 @@ COMPONENT_RADII = {
     ("hands_free_widget.py", 13),
     ("hands_free_widget.py", 16),
     ("hands_free_widget.py", 12),
+    ("cards.py", 10),
+    ("cards.py", 6),
+    ("cards.py", 8),
+    ("dialogs.py", 8),
+    ("empty.py", 8),
+    ("error_state.py", 8),
+    ("lesson_panel.py", 5),
+    ("status_strip.py", 6),
+    ("style_sheet.py", 14),
+    ("style_sheet.py", 11),
+    ("style_sheet.py", 8),
+    ("summon_window.py", 16),
+    ("summon_window.py", 18),
+    ("summon_window.py", 8),
 }
 _RADIUS_RE = re.compile(r"RADIUS_([A-Z_]+)\s*=\s*(\d+)")
 _QSS_RADIUS_RE = re.compile(r"border-radius:\s*(\d+)px")
@@ -628,7 +642,7 @@ class EmptyTests(unittest.TestCase):
                            action_label="Start", example=True)
         self.assertTrue(state.example_shown)
         self.assertTrue(state.has_action)
-        self.assertEqual(state.sentence_text, "Nothing here")
+        self.assertEqual(state.sentence_text, "Try a mission")
         plain = EmptyState(sentence="Empty")
         self.assertFalse(plain.example_shown)
         self.assertFalse(plain.has_action)
