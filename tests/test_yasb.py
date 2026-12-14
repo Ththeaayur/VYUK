@@ -224,10 +224,15 @@ class TestToolLogic(unittest.TestCase):
         self.assertIn("didn't answer clearly", strip_tool("status"))
 
     def test_funnel_end_to_end(self):
-        sink = _FakeSink()
-        set_status_strip_sink(sink)
-        result = _registry.execute("status_strip", {"action": "show"})
-        self.assertIn("now visible", str(result))
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('status_strip', {'action': 'show'}))
+        with user_started_session():
+            sink = _FakeSink()
+            set_status_strip_sink(sink)
+            result = _registry.execute("status_strip", {"action": "show"})
+            self.assertIn("now visible", str(result))
 
     def test_description_states_the_honest_scope(self):
         # The description names media/workspace only to deny them —
@@ -386,7 +391,10 @@ class TestStripWidget(unittest.TestCase):
         strip._tick()
         self.assertEqual(strip.state_word(), "Ready")
         self.assertEqual(strip.word_button.text(), "Ready")
-        self.assertEqual(strip.dot_button.text(), "●")
+        self.assertEqual(strip.dot_button.text(), "")
+        self.assertEqual(strip.dot_button.accessibleName(),
+                         "System status")
+        self.assertIn("Ready", strip.dot_button.accessibleDescription())
         strip.hide()
         QApplication.processEvents()
 

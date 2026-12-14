@@ -169,6 +169,12 @@ class TestVoiceCardRenders(_VoiceBase):
         self.assertIsNotNone(search, "Settings search box not found")
         search.setText("voice")
         _pump(self.app, 0.6)
+        from PySide6.QtWidgets import QPushButton
+        rows = [b for b in self.window.findChildren(QPushButton)
+                if b.text() == "Voice" and b.isVisible()]
+        self.assertTrue(rows, "Voice search result row missing")
+        rows[0].click()
+        _pump(self.app, 0.6)
         try:
             self.window._refresh_settings_card_values()
         except Exception:  # noqa: BLE001 — refresh is best-effort

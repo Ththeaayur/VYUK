@@ -266,7 +266,8 @@ class RankWindowTests(WindowBase):
                           "Browser control", "Notices",
                           "How VYUK thinks", "Your world", "Presence",
                           "Local brain", "Help", "Power & network",
-                          "Voice", "Home hub"})
+                          "Voice", "Home hub",
+                          "Your own model keys"})
 
     def test_search_never_moves_a_card(self):
         # UI P6: the results view is labels + buttons only — no

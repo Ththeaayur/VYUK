@@ -173,11 +173,16 @@ class TestGate(_TolgeeBase):
             "translations", {"action": "translate"}))
 
     def test_local_actions_and_reads_are_free(self):
-        from core.funnel.tools_gate import _needs_confirmation
-        for action in ("project", "key", "translation", "import",
-                       "export", "status", "events"):
-            self.assertFalse(_needs_confirmation(
-                "translations", {"action": action}), action)
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('translations', {'action': 'project'}))
+        with user_started_session():
+            from core.funnel.tools_gate import _needs_confirmation
+            for action in ("project", "key", "translation", "import",
+                           "export", "status", "events"):
+                self.assertFalse(_needs_confirmation(
+                    "translations", {"action": action}), action)
 
     def test_unknown_action_gates_fail_closed(self):
         from core.funnel.tools_gate import _needs_confirmation

@@ -1,43 +1,43 @@
-"""Wizard polish (round-3 section E follow-up, user-chosen
-2026-11-21: "polish the look").
+"""Wizard polish, retargeted to the 3-step onboarding redesign.
 
-The wizard was correct (E-F301/302/303 fixed) but not premium.
-What this suite proves, on the real dialog offscreen:
+First-run is hello, sign-in, voice. The brain-choice cards live
+in the standalone choice-only dialog (Settings compares the
+three brains there); the tool-profile cards, the permissions
+summary page and the Done page are deleted None sentinels.
+Profile is auto-filled and changed in Settings, permissions
+live in the Settings PermissionsWidget, and the Done moment is
+the one-line card on Home. What this suite proves, offscreen:
 
-* Choice + profile cards: every card's tagline sits at the same y
-  within its card — the RECOMMENDED pill row exists on every card
-  (blank on the unrecommended ones), so the recommended card's
-  tagline no longer sits a pill-row lower than the rest. The blank
-  pill is the same height as the real pill by construction.
-* Card tightening roughly offsets the pill rows: the choice page
-  is no taller than 530 px at 780 (baseline 523) and the profile
-  page no taller than 425 (baseline 425).
-* Permissions page: a one-line body under the title (the page
-  used to jump straight into the rows), and every row action
-  button the same width — including "Take back" — so the state
-  column lines up.
-* Done page: the brain recap line is emphasised (full-text
-  colour, semibold) instead of reading as a third muted line.
+* Choice cards: every tagline sits at the same y within its
+  card, because the RECOMMENDED pill row exists on every card
+  (blank, same height, drawing nothing on the unrecommended
+  ones), and the choice page is no taller than 530 px at 780.
+* Deleted profile page: the sentinel, no cards, an auto-filled
+  valid profile, and a first-run order of exactly three pages
+  at 780 and 1280.
+* Settings permissions: the card title and honest body, one
+  tristate switch per permission with state and source lines,
+  and taking a grant back by switching it off and applying.
+* Home Done card: one emphasised line and one button, hidden
+  until the moment is live, with no brain, greeting or mission
+  lines, and no Done page in the wizard.
 * Guards: the welcome title/body still sit fully inside the
-  viewport at 780 and 760 (E-F301), the dialog size is unchanged,
-  the key page is untouched, the brain-choice gate still holds
-  Continue.
+  viewport at 780 and 760 (E-F301), the dialog size is
+  unchanged, the sign-in page carries its Google button, and
+  the brain-choice gate still holds Continue and explains
+  itself.
 
-Discipline (mirrors tests/test_r3ef301_wizard_title.py): the GUI
-reads permission_grants / config through the
-``voice_assistant.core`` alias, while the flat test world imports
-``core.*`` — two module instances (the dual-import trap). These
-tests therefore drive the ALIASED modules — the ones the GUI code
-actually reads — and assert on them. The grants store is pointed
-at a temp dir per test; the record store is guarded by _DataGuard
-(consumers-batch pattern). First-run progress (QSettings
-firstrun/stage/*) is snapshotted and reset per test — walking
-marks stages done, so a second dialog would otherwise resume
-mid-flow — and restored after. The .env file is snapshotted and
-restored per test, with config.api_key and GEMINI_API_KEY
-restored too. Qt tests need PySide6 (the .venv-qt interpreter);
-on an interpreter without it they skip, following the
-programme's standing optional-dependency skips.
+Discipline: the GUI reads permission_grants / config through
+the ``voice_assistant.core`` alias, while the flat test world
+imports ``core.*``. These tests drive the aliased modules, the
+ones the GUI code actually reads. The grants store is pointed
+at a temp dir per test; the record store is guarded by
+_DataGuard. First-run progress (QSettings firstrun/stage/*) is
+snapshotted and reset per test and restored after, so a walk
+never makes the next dialog resume mid-flow. The .env file is
+snapshotted and restored per test, with config.api_key and
+GEMINI_API_KEY restored too. Qt tests need PySide6; on an
+interpreter without it they skip.
 """
 
 import os
@@ -64,32 +64,42 @@ except Exception:  # noqa: BLE001 — lab has no PortAudio
 
 try:
     from PySide6.QtCore import QPoint as _QPoint
+    from PySide6.QtCore import Qt as _Qt
     from PySide6.QtWidgets import QApplication as _QA
     from PySide6.QtWidgets import QLabel as _QLabel
+    from PySide6.QtWidgets import QVBoxLayout as _QVBoxLayout
+    from PySide6.QtWidgets import QWidget as _QWidget
     _QT = True
 except Exception:  # noqa: BLE001 — sys interpreter has no Qt
     _QA = None
     _QPoint = None
+    _Qt = None
     _QLabel = None
+    _QVBoxLayout = None
+    _QWidget = None
     _QT = False
 
 _APP = None
 _VA_SNAPSHOT = None
 OnboardingDialog = None
+PermissionsWidget = None
+HomeHudMixin = None
+FIRST_TASK_DONE_LINE = None
 config = None
 permission_grants = None
 settings_voice = None
 
-STAGES = ("interaction", "brain", "permissions", "first_mission")
-PERM_BODY = ("One row per permission — what's on, what's off, and "
-             "what you've never decided.")
-PERM_TITLE = "Permissions — your call"
+STAGES = ("hello", "signin", "voice", "interaction", "brain",
+          "permissions", "first_mission", "first_task")
+PERM_IDS = ("microphone", "camera", "screen", "files",
+            "browser", "home_devices")
 
 
 def setUpModule():
     """Mirror test_first_run_onboarding's voice_assistant.* alias."""
     global _APP, _VA_SNAPSHOT, _QT
-    global OnboardingDialog, config
+    global OnboardingDialog, PermissionsWidget, HomeHudMixin
+    global FIRST_TASK_DONE_LINE, config
     global permission_grants, settings_voice
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
                     if k == "voice_assistant"
@@ -107,9 +117,9 @@ def setUpModule():
     sys.modules["voice_assistant"] = pkg
     sys.modules["voice_assistant.core"] = core
     try:
-        from gui.onboarding import (  # noqa: E402
+        from gui.onboarding import (
             OnboardingDialog as _OD)
-        from voice_assistant.core.gui_facade import (  # noqa: E402
+        from voice_assistant.core.gui_facade import (
             config as _cfg,
             permission_grants as _pg,
             settings_voice as _sv)
@@ -119,6 +129,20 @@ def setUpModule():
         settings_voice = _sv
     except Exception:  # noqa: BLE001 — GUI import failed, skip
         _QT = False
+        return
+    try:
+        from gui.pf_permissions import (
+            PermissionsWidget as _PW)
+        PermissionsWidget = _PW
+    except Exception:
+        PermissionsWidget = None
+    try:
+        from gui import window_home_hud as _hud
+        HomeHudMixin = _hud.HomeHudMixin
+        FIRST_TASK_DONE_LINE = _hud.FIRST_TASK_DONE_LINE
+    except Exception:
+        HomeHudMixin = None
+        FIRST_TASK_DONE_LINE = None
 
 
 def tearDownModule():
@@ -284,8 +308,8 @@ class _StoreMixin(unittest.TestCase):
             _QA.instance().processEvents()
             time.sleep(0.02)
 
-    def _dialog(self, w, h):
-        dlg = OnboardingDialog()
+    def _dialog(self, w, h, choice_only=False):
+        dlg = OnboardingDialog(choice_only=choice_only)
         self.addCleanup(dlg.deleteLater)
         dlg.show()
         self._pump()
@@ -308,63 +332,104 @@ class _StoreMixin(unittest.TestCase):
             ys[key] = labels[0].mapTo(card, _QPoint(0, 0)).y()
         return max(ys.values()) - min(ys.values()), ys
 
-    def _perm_button_widths(self, dlg):
-        widths = [w["action"].width()
-                  for w in dlg._perm_rows.values()]
-        widths.append(dlg._sounds_action.width())
-        return widths
+    def _assert_first_run_cut(self, dlg):
+        self.assertEqual(
+            list(dlg._page_order),
+            [dlg._hello_page, dlg._signin_page, dlg._mic_page])
+        self.assertEqual(
+            dlg._applicable_pages(),
+            [dlg._hello_page, dlg._signin_page, dlg._mic_page])
+
+    def _permissions_widget(self):
+        self.assertIsNotNone(
+            PermissionsWidget,
+            "the Settings permissions widget must import")
+        widget = PermissionsWidget()
+        self.addCleanup(widget.deleteLater)
+        widget.resize(780, 560)
+        widget.show()
+        self._pump(0.2)
+        return widget
+
+    def _done_card(self):
+        self.assertIsNotNone(
+            HomeHudMixin, "the Home HUD mixin must import")
+        stub = _types_mod.SimpleNamespace(
+            _home_columns_widget=None,
+            _on_first_task_done_start=lambda: None)
+        stage = _QWidget()
+        self.addCleanup(stage.deleteLater)
+        layout = _QVBoxLayout(stage)
+        HomeHudMixin._build_first_task_done_card(
+            stub, stage, layout,
+            {"surface_2": "#0C1D28", "text": "#E8F4F8",
+             "text_muted": "#8AA5B1"})
+        stage.resize(780, 200)
+        stage.show()
+        self._pump(0.2)
+        return stub, stage
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class WizardPolishTests(_StoreMixin):
-    """The polish contract, pinned structurally (no pixel pins)."""
+    """The polish contract on the current surfaces, pinned
+    structurally (no pixel pins)."""
 
     def test_choice_taglines_aligned_780(self):
-        dlg = self._dialog(780, 560)
+        dlg = self._dialog(780, 560, choice_only=True)
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
         dlg._select_choice("both")
-        self._show_page(dlg, dlg._choice_page)
+        self._pump()
         spread, ys = self._tagline_spread(dlg.choice_cards)
         self.assertLessEqual(
             spread, 1, f"choice taglines must start at the same y "
                        f"(spread={spread} ys={ys})")
 
-    def test_profile_taglines_aligned_780(self):
+    def test_profile_page_deleted_and_autofilled_780(self):
         dlg = self._dialog(780, 560)
-        # P5: the Advanced detour is deleted — a deferred page is
-        # shown directly now.
-        self._show_page(dlg, dlg._profile_page)
-        spread, ys = self._tagline_spread(dlg.profile_cards)
-        self.assertLessEqual(
-            spread, 1, f"profile taglines must start at the same y "
-                       f"(spread={spread} ys={ys})")
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
+        self.assertIsNone(dlg._profile_page)
+        self.assertEqual(dlg.profile_cards, {})
+        self.assertIn(dlg.selected_profile(),
+                      ("assistant", "desktop", "full"))
+        self._assert_first_run_cut(dlg)
+        self.assertIn("Step 1 of 3", dlg._step_label.text())
+        dlg._select_profile("full")
+        self.assertEqual(dlg.selected_profile(), "full")
+        self.assertEqual(dlg.profile_cards, {})
 
     def test_choice_taglines_aligned_1280(self):
-        dlg = self._dialog(1280, 560)
+        dlg = self._dialog(1280, 560, choice_only=True)
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
         dlg._select_choice("both")
-        self._show_page(dlg, dlg._choice_page)
+        self._pump()
         spread, ys = self._tagline_spread(dlg.choice_cards)
         self.assertLessEqual(
             spread, 1, f"choice taglines must start at the same y "
                        f"at 1280 (spread={spread} ys={ys})")
 
-    def test_profile_taglines_aligned_1280(self):
+    def test_profile_page_deleted_and_autofilled_1280(self):
         dlg = self._dialog(1280, 560)
-        self._show_page(dlg, dlg._profile_page)
-        spread, ys = self._tagline_spread(dlg.profile_cards)
-        self.assertLessEqual(
-            spread, 1, f"profile taglines must start at the same y "
-                       f"at 1280 (spread={spread} ys={ys})")
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
+        self.assertIsNone(dlg._profile_page)
+        self.assertEqual(dlg.profile_cards, {})
+        self.assertIn(dlg.selected_profile(),
+                      ("assistant", "desktop", "full"))
+        self._assert_first_run_cut(dlg)
+        self.assertEqual(dlg._step_bar.maximum(), 3)
+        self.assertEqual(dlg.width(), 1280)
 
     def test_blank_pill_same_height_as_real_pill(self):
         """The alignment mechanism: the blank pill on the
-        unrecommended cards is the same height as the RECOMMENDED
-        pill, so the rows below start together. It carries no
-        text and draws nothing (transparent fill + transparent
-        2px border — QLabel is a QFrame subclass, so the card's
-        QFrame border rule would otherwise draw an empty box)."""
-        dlg = self._dialog(780, 560)
+        unrecommended cards is the same height as the
+        RECOMMENDED pill, so the rows below start together. It
+        carries no text and draws nothing (transparent fill and
+        transparent 2px border, because QLabel is a QFrame
+        subclass and the card border rule would otherwise draw
+        an empty box)."""
+        dlg = self._dialog(780, 560, choice_only=True)
         dlg._select_choice("both")
-        self._show_page(dlg, dlg._choice_page)
+        self._pump()
         real = None
         blanks = []
         for key, card in dlg.choice_cards.items():
@@ -385,73 +450,122 @@ class WizardPolishTests(_StoreMixin):
                           "the blank pill must draw nothing")
 
     def test_choice_page_not_taller(self):
-        dlg = self._dialog(780, 560)
+        dlg = self._dialog(780, 560, choice_only=True)
         dlg._select_choice("both")
-        self._show_page(dlg, dlg._choice_page)
+        self._pump()
         self.assertLessEqual(
             dlg._choice_page.sizeHint().height(), 530,
             "the pill rows must be offset by the tightening "
             "(baseline 523)")
 
-    def test_profile_page_not_taller(self):
+    def test_first_run_has_no_profile_page_to_grow(self):
         dlg = self._dialog(780, 560)
-        self._show_page(dlg, dlg._profile_page)
-        self.assertLessEqual(
-            dlg._profile_page.sizeHint().height(), 425,
-            "the profile page must not grow (baseline 425)")
+        self.assertIsNone(dlg._profile_page)
+        self._assert_first_run_cut(dlg)
+        self.assertEqual(dlg._step_bar.maximum(), 3)
+        self.assertEqual((dlg.width(), dlg.height()), (780, 560))
+        for page in dlg._applicable_pages():
+            self.assertIsNotNone(page)
+            self.assertLessEqual(
+                page.sizeHint().width(),
+                dlg._pages_scroll.viewport().width() + 40,
+                "no first-run page may blow out the dialog width")
 
     def test_perm_body_present_and_title_unchanged(self):
         dlg = self._dialog(780, 560)
-        self._show_page(dlg, dlg._permissions_page)
-        texts = [w.text() for w in
-                 dlg._permissions_page.findChildren(_QLabel)]
-        self.assertIn(PERM_BODY, texts,
-                      "the permissions page needs its one-line body")
-        self.assertIn(PERM_TITLE, texts,
-                      "the permissions title text must not change")
+        self.assertIsNone(dlg._permissions_page)
+        self._assert_first_run_cut(dlg)
+        widget = self._permissions_widget()
+        texts = [w.text() for w in widget.findChildren(_QLabel)]
+        self.assertIn("Permissions", texts,
+                      "the Settings card keeps its title")
+        self.assertTrue(
+            any(t.startswith("Everything VYUK can touch, on one "
+                             "page.") for t in texts),
+            "the Settings card needs its honest body")
+        self.assertIn("Microphone and Camera start OFF",
+                      widget.defaults_label.text())
+        self.assertIn("Screen, Files, Browser control and Home "
+                      "devices start ON",
+                      widget.defaults_label.text())
+        self.assertTrue(widget.defaults_label.wordWrap())
 
-    def test_perm_buttons_equal_width(self):
-        dlg = self._dialog(780, 560)
-        self._show_page(dlg, dlg._permissions_page)
-        widths = self._perm_button_widths(dlg)
-        self.assertEqual(len(set(widths)), 1,
-                         f"every row action must be the same width "
-                         f"(widths={widths})")
+    def test_perm_switches_cover_every_permission(self):
+        widget = self._permissions_widget()
+        self.assertEqual(
+            tuple(e.permission_id for e in widget.entries),
+            PERM_IDS)
+        self.assertEqual(set(widget._switches), set(PERM_IDS))
+        self.assertEqual(set(widget._state_labels), set(PERM_IDS))
+        self.assertEqual(set(widget._source_labels), set(PERM_IDS))
+        expected = {
+            "granted": _Qt.CheckState.Checked,
+            "denied": _Qt.CheckState.Unchecked,
+            "unknown": _Qt.CheckState.PartiallyChecked,
+        }
+        for entry in widget.entries:
+            switch = widget._switches[entry.permission_id]
+            self.assertTrue(switch.isTristate(),
+                            "unknown must read as neither on nor off")
+            self.assertEqual(switch.checkState(),
+                             expected[entry.state])
+            self.assertEqual(
+                widget._state_labels[entry.permission_id].text(),
+                entry.state_line())
+            self.assertTrue(
+                widget._source_labels[entry.permission_id]
+                .text().startswith("Source: "))
+        self.assertEqual(widget.apply_btn.text(), "Apply")
 
-    def test_perm_takeback_same_width(self):
-        dlg = self._dialog(780, 560)
-        self._show_page(dlg, dlg._permissions_page)
-        dlg._record_walk_grant("microphone", "durable")
-        dlg._refresh_permissions_page()
+    def test_perm_takeback_switches_the_grant_off(self):
+        permission_grants.set_permission_state(
+            "microphone", "granted", via="settings")
+        self.assertEqual(
+            permission_grants.get_state("microphone"), "granted")
+        widget = self._permissions_widget()
+        switch = widget._switches["microphone"]
+        self.assertEqual(switch.checkState(),
+                         _Qt.CheckState.Checked)
+        switch.setCheckState(_Qt.CheckState.Unchecked)
+        widget.apply_btn.click()
         self._pump()
-        mic_btn = dlg._perm_rows["microphone"]["action"]
-        self.assertEqual(mic_btn.text(), "Take back")
-        widths = self._perm_button_widths(dlg)
-        self.assertEqual(len(set(widths)), 1,
-                         f"Take back must match the other actions "
-                         f"(widths={widths})")
+        self.assertEqual(
+            permission_grants.get_state("microphone"), "denied")
+        self.assertEqual(switch.checkState(),
+                         _Qt.CheckState.Unchecked)
+        self.assertIn("Applied: Microphone off.",
+                      widget.result_label.text())
+        self.assertFalse(widget.mic_notice.isHidden())
 
-    def test_done_page_is_one_line_and_orb(self):
-        # P5: the Done moment is one line + one button + the orb
-        # — the brain recap, greeting line and mission line are
-        # deleted with the redesign.
+    def test_done_moment_is_one_line_on_home(self):
         dlg = self._dialog(780, 560)
-        dlg._select_choice("both")
-        self._show_page(dlg, dlg._done_page)
-        texts = [w.text() for w in
-                 dlg._done_page.findChildren(_QLabel)]
-        self.assertIn("You're all set — just talk", texts,
-                      "the Done moment is one line")
-        self.assertIsNotNone(getattr(dlg, "_done_orb", None),
-                             "the Done moment carries the orb")
+        self.assertIsNone(dlg._done_page)
+        self._assert_first_run_cut(dlg)
         self.assertFalse(hasattr(dlg, "done_brain_line"))
         self.assertFalse(hasattr(dlg, "done_greeting_line"))
         self.assertFalse(hasattr(dlg, "done_mission_line"))
+        stub, stage = self._done_card()
+        card = stub.first_task_done_card
+        self.assertTrue(card.isHidden(),
+                        "the Done card waits for the live moment")
+        texts = [w.text() for w in card.findChildren(_QLabel)]
+        self.assertEqual(texts, [FIRST_TASK_DONE_LINE],
+                         "the Done moment is exactly one line")
+        self.assertTrue(
+            FIRST_TASK_DONE_LINE.startswith("You're all set"))
+        self.assertIn("font-weight: 600",
+                      stub._first_task_done_line.styleSheet(),
+                      "the Done line is emphasised, not muted")
+        self.assertTrue(stub._first_task_done_line.wordWrap())
+        self.assertEqual(stub._first_task_done_btn.text(),
+                         "Start talking")
+        card.setVisible(True)
+        self._pump()
+        self.assertLessEqual(card.width(), stage.width())
 
     def test_welcome_title_body_visible_780(self):
         dlg = self._dialog(780, 560)
-        # Round-3 wizard expansion: the dialog opens on the
-        # language page now — show welcome before measuring it.
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
         self._show_page(dlg, dlg._welcome_page)
         page = dlg._welcome_page
         self.assertIs(dlg.pages.currentWidget(), page)
@@ -473,9 +587,7 @@ class WizardPolishTests(_StoreMixin):
 
     def test_welcome_title_body_visible_760(self):
         dlg = self._dialog(760, 560)
-        # Round-3 wizard expansion: the dialog opens on the
-        # language page now — show welcome before measuring it
-        # (mapping a hidden page's labels reads off-viewport).
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
         self._show_page(dlg, dlg._welcome_page)
         page = dlg._welcome_page
         vp = dlg._pages_scroll.viewport()
@@ -485,6 +597,8 @@ class WizardPolishTests(_StoreMixin):
                 title = w
             elif w.text().startswith("A calm voice"):
                 body = w
+        self.assertIsNotNone(title)
+        self.assertIsNotNone(body)
         tb = title.mapTo(vp, _QPoint(0, title.height())).y()
         bb = body.mapTo(vp, _QPoint(0, body.height())).y()
         self.assertLessEqual(tb, vp.height(),
@@ -495,17 +609,9 @@ class WizardPolishTests(_StoreMixin):
                              "at 760 wide")
 
     def test_choice_gate_intact(self):
-        # P5: the gate lives in the brain-choice dialog — the
-        # first-run cut has no choice page (brain defaults to
-        # "both"). The gate explains itself via _gate_note now,
-        # instead of a silently disabled Continue.
-        dlg = OnboardingDialog(choice_only=True)
-        self.addCleanup(dlg.deleteLater)
-        dlg.show()
-        self._pump()
-        dlg.resize(780, 560)
-        self._pump(0.2)
-        self._show_page(dlg, dlg._choice_page)
+        dlg = self._dialog(780, 560, choice_only=True)
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
+        self.assertIsNone(dlg.brain_choice)
         self.assertFalse(dlg.btn_next.isEnabled(),
                          "Continue must stay disabled until a card is "
                          "picked")
@@ -513,17 +619,22 @@ class WizardPolishTests(_StoreMixin):
                         "the gate must explain itself")
         self.assertIn("Pick a brain to continue",
                       dlg._gate_note.text())
+        dlg._select_choice("cloud")
+        self._pump()
+        self.assertTrue(dlg.btn_next.isEnabled())
+        self.assertFalse(dlg._gate_note.isVisible())
 
     def test_signin_page_present(self):
-        # Round-3 OAuth build: the key page is gone — the wizard
-        # offers "Continue with Google" instead. The polish pass
-        # never touched the auth page; pin the sign-in page and
-        # its primary button copy in its place.
         dlg = self._dialog(780, 560)
-        self.assertIsNotNone(dlg._signin_page)
+        self._assert_first_run_cut(dlg)
+        self._show_page(dlg, dlg._signin_page)
+        self.assertIs(dlg.pages.currentWidget(), dlg._signin_page)
+        self.assertIn("Step 2 of 3", dlg._step_label.text())
         self.assertIsNotNone(getattr(dlg, "ob_btn_signin", None))
         self.assertEqual(dlg.ob_btn_signin.text(),
                          "Continue with Google")
+        self.assertEqual(dlg.ob_btn_signin_skip.text(),
+                         "Continue without signing in")
 
     def test_dialog_size_unchanged(self):
         dlg = self._dialog(780, 560)

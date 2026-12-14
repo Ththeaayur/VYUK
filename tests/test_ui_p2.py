@@ -1390,6 +1390,8 @@ class TestSkillsPage(P2WindowBase):
         w = self.window
         ledger = TaskLedger()
         ledger._ensure_loaded()
+        _orig_records = dict(ledger._records)
+        ledger._records.clear()
         ledger._records["t-p2-badge"] = {
             "task_id": "t-p2-badge", "title": "P2 badge probe",
             "state": "verifying",
@@ -1419,8 +1421,8 @@ class TestSkillsPage(P2WindowBase):
             self.assertFalse(w._badge_activity.isHidden())
         finally:
             ledger._ensure_loaded()
-            ledger._records.pop("t-p2-badge", None)
-            ledger._records.pop("t-p2-goal", None)
+            ledger._records.clear()
+            ledger._records.update(_orig_records)
             ledger._save()
 
 

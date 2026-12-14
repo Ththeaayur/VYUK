@@ -1,45 +1,40 @@
-"""Wizard switch note (round-3 section E finding E-F302, option D).
+"""Wizard switch note (E-F302 option D), retargeted to the
+3-step onboarding redesign.
 
-The user ruled (2026-11-20): the choice and profile card pages
-scroll by design — the item closes as by-design — but the "You
-can switch any time in Settings — nothing here is locked in."
-note must move out of the scrolling pages into the dialog chrome,
-so it is always visible. Before the move it sat at the bottom of
-the choice/profile pages, below the fold (the choice page is 550
-px tall against a 336 px viewport at 780), so the reassurance was
-invisible exactly where it matters.
+The ruling stands: the "You can switch any time in Settings"
+note lives in the dialog chrome, outside the scrolling pages,
+so it is always visible where it matters. What changed is
+where the card page lives. First-run is hello, sign-in, voice
+with the brain defaulting to "both"; the brain-choice cards
+are the standalone choice-only dialog (Settings compares the
+three brains there), and the profile page is a deleted None
+sentinel. The note therefore shows on the choice page only.
 
 What this suite proves, on the real dialog offscreen:
 
-* The note is a chrome label — a direct child of the dialog,
-  outside the scroll area, inside the dialog bounds — visible on
-  the choice and profile pages at both default dialog sizes
-  (780x560 and 760x560), and in the choice-only dialog.
-* The note is gone from inside the choice/profile pages.
-* The note hides on the other pages (welcome, key).
-* The note text is word-for-word, and the dialog size is
-  unchanged.
+* The note is a chrome label, outside the scroll area and
+  inside the dialog bounds, visible on the choice page at
+  780x560 and 760x560, before and after a card is picked, and
+  again after walking to sign-in and back.
+* The note is gone from inside the choice page and from every
+  first-run page (hello, sign-in, voice).
+* The note hides through the whole first-run walk and on the
+  welcome page, and the deleted profile page never revives it.
+* The note text is word-for-word, defined once in the chrome,
+  and the dialog size is unchanged.
 
-The card pages themselves still scroll by design — this suite
-does NOT assert they fit (see the E-F302 investigation report:
-full fit is geometrically impossible at 780x560).
-
-Discipline (mirrors tests/test_r3oauth_build.py and
-tests/test_r3ef301_wizard_title.py): the GUI reads
-permission_grants / config through the ``voice_assistant.core``
-alias, while the flat test world imports ``core.*`` — two module
-instances (the dual-import trap). These tests therefore drive the
-ALIASED modules — the ones the GUI code actually reads — and
-assert on them. The grants store is pointed at a temp dir per
-test; the record store is guarded by _DataGuard
-(consumers-batch pattern). First-run progress (QSettings
-firstrun/stage/*) is snapshotted and reset per test — walking
-marks stages done, so a second dialog would otherwise resume
-mid-flow — and restored after. The .env file is snapshotted and
+Discipline: the GUI reads permission_grants / config through
+the ``voice_assistant.core`` alias, while the flat test world
+imports ``core.*``. These tests drive the aliased modules.
+The grants store is pointed at a temp dir per test; the
+record store is guarded by _DataGuard. First-run progress
+(QSettings firstrun/stage/*) is snapshotted and reset per
+test and restored after. The .env file is snapshotted and
 restored per test, with config.api_key and GEMINI_API_KEY
-restored too. Qt tests need PySide6 (the .venv-qt interpreter);
-on an interpreter without it they skip, following the
-programme's standing optional-dependency skips.
+restored too. Downloads are stubbed on the dialog instance
+where a walk would trigger them; the download trigger itself
+is not under test here. Qt tests need PySide6; on an
+interpreter without it they skip.
 """
 
 import os
@@ -82,7 +77,8 @@ config = None
 permission_grants = None
 settings_voice = None
 
-STAGES = ("interaction", "brain", "permissions", "first_mission")
+STAGES = ("hello", "signin", "voice", "interaction", "brain",
+          "permissions", "first_mission", "first_task")
 NOTE_TEXT = ("You can switch any time in Settings — "
              "nothing here is locked in.")
 
@@ -294,36 +290,22 @@ class _StoreMixin(unittest.TestCase):
         self._pump()
         return dlg
 
-    def _goto_choice(self, dlg):
-        # Round-3 wizard expansion: language is first and name +
-        # voice joined the main flow, so the walk to choice is
-        # five steps now (was welcome -> mic -> choice).
-        dlg._next()  # language -> welcome
-        self._pump()
-        dlg._next()  # welcome -> mic
-        self._pump()
-        dlg._next()  # mic -> name
-        self._pump()
-        dlg._next()  # name -> voice
-        self._pump()
-        dlg._next()  # voice -> choice
-        self._pump()
-        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page,
-                      "the walk must land on the choice page")
+    def _stub_downloads(self, dlg):
+        calls = []
+        dlg._maybe_start_downloads = lambda: calls.append(True)
+        return calls
 
-    def _goto_profile(self, dlg):
-        self._goto_choice(dlg)
-        # Round-3 wizard expansion: the profile page is main
-        # flow now, right after choice — no detour toggle. The
-        # choice gate still applies, so a choice must be picked
-        # before Continue leaves the choice page (the old detour
-        # bypassed the gate, which is why no pick was needed).
-        dlg._select_choice("local")
+    def _walk_first_run(self, dlg):
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
+        self._assert_note_hidden(dlg)
+        dlg._next()
         self._pump()
-        dlg._next()  # choice -> profile
+        self.assertIs(dlg.pages.currentWidget(), dlg._signin_page)
+        self._assert_note_hidden(dlg)
+        dlg.ob_btn_signin_skip.click()
         self._pump()
-        self.assertIs(dlg.pages.currentWidget(), dlg._profile_page,
-                      "the walk must land on the profile page")
+        self.assertIs(dlg.pages.currentWidget(), dlg._mic_page)
+        self._assert_note_hidden(dlg)
 
     def _assert_note_in_chrome(self, dlg):
         """The chrome note: a visible dialog-child label with the
@@ -367,56 +349,73 @@ class _StoreMixin(unittest.TestCase):
                 "the switch note must not live inside the page")
 
 
+
 @unittest.skipUnless(_QT, "Qt unavailable")
 class WizardNoteTests(_StoreMixin):
-    """E-F302 option D: the switch note lives in the chrome."""
+    """E-F302 option D: the switch note lives in the chrome,
+    on the choice page only."""
 
     def test_note_in_chrome_on_choice_780(self):
-        dlg = self._dialog(780, 560)
-        self._goto_choice(dlg)
+        dlg = self._dialog(780, 560, choice_only=True)
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
+        self._assert_note_in_chrome(dlg)
+        dlg._select_choice("both")
+        self._pump()
         self._assert_note_in_chrome(dlg)
 
     def test_note_gone_from_choice_page(self):
-        dlg = self._dialog(780, 560)
-        self._goto_choice(dlg)
+        dlg = self._dialog(780, 560, choice_only=True)
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
         self._assert_note_not_in_page(dlg._choice_page)
-
-    def test_note_in_chrome_on_profile_780(self):
-        dlg = self._dialog(780, 560)
-        self._goto_profile(dlg)
         self._assert_note_in_chrome(dlg)
 
-    def test_note_gone_from_profile_page(self):
+    def test_note_hidden_through_first_run_780(self):
         dlg = self._dialog(780, 560)
-        self._goto_profile(dlg)
-        self._assert_note_not_in_page(dlg._profile_page)
+        self.assertIsNone(dlg._profile_page)
+        self.assertEqual(
+            dlg._applicable_pages(),
+            [dlg._hello_page, dlg._signin_page, dlg._mic_page])
+        calls = self._stub_downloads(dlg)
+        self._walk_first_run(dlg)
+        self.assertEqual(len(calls), 1,
+                         "leaving hello is the download trigger")
+
+    def test_note_gone_from_first_run_pages(self):
+        dlg = self._dialog(780, 560)
+        for page in (dlg._hello_page, dlg._signin_page,
+                     dlg._mic_page, dlg._welcome_page):
+            self._assert_note_not_in_page(page)
+        self.assertIsNone(dlg._profile_page)
+        self.assertEqual(dlg.profile_cards, {})
 
     def test_note_in_chrome_at_760(self):
-        dlg = self._dialog(760, 560)
-        self._goto_choice(dlg)
+        dlg = self._dialog(760, 560, choice_only=True)
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
         self._assert_note_in_chrome(dlg)
-        self._goto_profile(dlg)
-        self._assert_note_in_chrome(dlg)
-
-    def test_note_hidden_on_welcome_and_signin(self):
-        dlg = self._dialog(780, 560)
-        # Round-3 wizard expansion: the dialog opens on the
-        # language page now — walk one step to welcome.
-        dlg._next()  # language -> welcome
-        self._pump()
-        self.assertIs(dlg.pages.currentWidget(), dlg._welcome_page,
-                      "the walk must land on the welcome page")
-        self._assert_note_hidden(dlg)
-        self._goto_choice(dlg)
         dlg._select_choice("cloud")
         self._pump()
-        dlg._next()  # choice -> profile
+        dlg._next()
         self._pump()
-        dlg._next()  # profile -> sign-in (no download for cloud)
-        self._pump()
-        self.assertIs(dlg.pages.currentWidget(), dlg._signin_page,
-                      "the walk must land on the sign-in page")
+        self.assertIs(dlg.pages.currentWidget(), dlg._signin_page)
         self._assert_note_hidden(dlg)
+        dlg._back()
+        self._pump()
+        self.assertIs(dlg.pages.currentWidget(), dlg._choice_page)
+        self._assert_note_in_chrome(dlg)
+
+    def test_note_hidden_on_hello_welcome_signin_and_mic(self):
+        dlg = self._dialog(780, 560)
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
+        self._assert_note_hidden(dlg)
+        dlg.pages.setCurrentWidget(dlg._welcome_page)
+        dlg._sync_nav()
+        self._pump()
+        self._assert_note_hidden(dlg)
+        dlg.pages.setCurrentWidget(dlg._hello_page)
+        dlg._sync_nav()
+        self._pump()
+        self._stub_downloads(dlg)
+        self._walk_first_run(dlg)
 
     def test_note_in_chrome_choice_only(self):
         dlg = self._dialog(780, 560, choice_only=True)
@@ -424,6 +423,12 @@ class WizardNoteTests(_StoreMixin):
                       "the choice-only dialog opens on the choice")
         self._assert_note_in_chrome(dlg)
         self._assert_note_not_in_page(dlg._choice_page)
+        self.assertIsNone(dlg.brain_choice)
+        self.assertFalse(dlg.btn_next.isEnabled())
+        dlg._select_choice("local")
+        self._pump()
+        self.assertTrue(dlg.btn_next.isEnabled())
+        self._assert_note_in_chrome(dlg)
 
     def test_dialog_size_unchanged(self):
         dlg = self._dialog(780, 560)
@@ -435,13 +440,15 @@ class WizardNoteTests(_StoreMixin):
 
 
 class NoteSourceTests(unittest.TestCase):
-    """The note text lives once, in the chrome — not in the pages."""
+    """The note text lives once, in the chrome, and the flow
+    toggles it for the choice page only."""
 
     def test_note_text_defined_once_in_chrome(self):
         chrome = (ROOT / "gui" / "onboarding.py").read_text(
             encoding="utf-8")
-        self.assertIn("You can switch any time in Settings",
-                      chrome, "the chrome must carry the note text")
+        self.assertEqual(
+            chrome.count("You can switch any time in Settings"), 1,
+            "the chrome must carry the note text exactly once")
         self.assertIn("_switch_note", chrome,
                       "the chrome label must be named _switch_note")
         pages = (ROOT / "gui" / "onboarding_pages.py").read_text(
@@ -452,6 +459,9 @@ class NoteSourceTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("_switch_note", flow,
                       "_sync_nav must toggle the chrome note")
+        self.assertIn(
+            "_note.setVisible(current is self._choice_page)", flow,
+            "the note shows on the choice page only")
 
 
 if __name__ == "__main__":

@@ -477,8 +477,10 @@ class TestB09GroqSeparation(GroqTurnTestCase):
         self.assertEqual(len(seen), 2)  # no third model call
         from core import deliberation as _delib
 
-        self.assertEqual(session._history[-1]["content"],
-                         _delib.PERSONA_FAILURE)
+        self.assertTrue(session._history[-1]["content"].startswith(
+            _delib.PERSONA_FAILURE))
+        self.assertTrue(session._history[-1]["content"].endswith(
+            "Used the fast model."))
 
     def test_deliberation_budget_independent_of_tool_rounds(self):
         from core.voice.cloud_text_client import _DeliberationBudget  # Phase 3 V1b INTENTIONAL: moved to core/voice/

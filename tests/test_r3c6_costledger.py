@@ -73,6 +73,23 @@ class TestNoteRecordFailure(_DegradedReset):
 
 
 class TestFeedMarkersPerBrain(_DegradedReset):
+    def setUp(self):
+        super().setUp()
+        from core import audit_chain, config_spec, record_family
+        from core import tool_receipts
+        self._chain_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._chain_tmp.cleanup)
+        record_family.configure(data_dir=Path(self._chain_tmp.name))
+        self.addCleanup(record_family.reset_configuration)
+        tool_receipts.reset_receipt_degraded()
+        tool_receipts.reset_prune_archive_state()
+        cost_mod.reset_preflight_degraded()
+        config_spec.reset_qsettings_write_degraded()
+        self.addCleanup(tool_receipts.reset_receipt_degraded)
+        self.addCleanup(tool_receipts.reset_prune_archive_state)
+        self.addCleanup(cost_mod.reset_preflight_degraded)
+        self.addCleanup(config_spec.reset_qsettings_write_degraded)
+
     def test_markers_name_the_brain(self):
         from core.activity_feed import read_unified
 

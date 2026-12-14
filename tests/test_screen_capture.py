@@ -102,6 +102,13 @@ class _LoopGuard(unittest.TestCase):
     """A loop left running by a failing test would leak into
     the next one (module-level loop state) — stop it always."""
 
+    def setUp(self):
+        super().setUp()
+        from core import capture_guard
+
+        capture_guard.set_windows_probe(lambda: [])
+        self.addCleanup(capture_guard.clear_windows_probe)
+
     def tearDown(self):
         sc.stop_capture()
         super().tearDown()

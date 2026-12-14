@@ -547,12 +547,12 @@ class TestUiP1Gui(WindowBase):
         prompt = self.window.findChild(QLineEdit, "homeCityPrompt")
         self.assertIsNotNone(prompt, "city prompt did not open")
         self.assertTrue(prompt.isVisible(), "city prompt not visible")
-        # Composer: the send button follows the text (leg 52).
+        # Composer: send is never disabled; empty send shakes.
         edit = self.window.input_cmd
         send = self.window.btn_send
         edit.setPlainText("")
         self.app.processEvents()
-        self.assertFalse(send.isEnabled())
+        self.assertTrue(send.isEnabled())
         edit.setPlainText("hello")
         self.app.processEvents()
         self.assertTrue(send.isEnabled())

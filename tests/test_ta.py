@@ -304,14 +304,19 @@ class TestLedger(TaTestCase):
 
 class TestGates(TaTestCase):
     def test_free_by_design_no_confirmation(self):
-        self.assertIn("technical_analysis", _FREE_BY_DESIGN)
-        self.assertEqual(_FREE_BY_DESIGN["technical_analysis"],
-                         "app-state")
-        self.assertNotIn("technical_analysis", _CONFIRM_GATE_TOOLS)
-        self.assertNotIn("technical_analysis", _READ_ONLY_TOOLS)
-        self.assertFalse(_needs_confirmation(
-            "technical_analysis",
-            {"action": "dataset", "mode": "add"}))
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('technical_analysis', {'action': 'dataset', 'mode': 'add'}))
+        with user_started_session():
+            self.assertIn("technical_analysis", _FREE_BY_DESIGN)
+            self.assertEqual(_FREE_BY_DESIGN["technical_analysis"],
+                             "app-state")
+            self.assertNotIn("technical_analysis", _CONFIRM_GATE_TOOLS)
+            self.assertNotIn("technical_analysis", _READ_ONLY_TOOLS)
+            self.assertFalse(_needs_confirmation(
+                "technical_analysis",
+                {"action": "dataset", "mode": "add"}))
 
     def test_classification_snapshot(self):
         snap = json.loads((TREE / "tests" / "_classification_snapshot.json"

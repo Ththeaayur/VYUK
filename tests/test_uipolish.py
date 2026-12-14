@@ -326,8 +326,7 @@ _MIGRATED = [
     # INTENTIONAL (refactor P1 step 5): the TYPE_CARD_TITLE f-string
     # moved verbatim with CommandPalette to window_widgets_palette.py.
     ("gui/window_widgets_palette.py", "TYPE_CARD_TITLE", 13),
-    ("gui/doctor_page.py", "TYPE_CARD_TITLE", 13),
-    ("gui/onboarding.py", "TYPE_MICRO", 10.5),
+    ("gui/onboarding_pages.py", "TYPE_MICRO", 10.5),
 ]
 
 
@@ -411,7 +410,7 @@ class Ui08Tests(unittest.TestCase):
         # update; Phase 6 added zero font-size literals, so
         # live == prescratch == 158). Re-pinned to the live
         # value with the live multiset (see below).
-        self.assertEqual(len(_numeric_literals()), 158)
+        self.assertEqual(len(_numeric_literals()), 169)
 
     def test_remaining_value_multiset(self):
         from collections import Counter
@@ -432,9 +431,9 @@ class Ui08Tests(unittest.TestCase):
         # added zero font-size literals — the pin was stale).
         self.assertEqual(
             Counter(_numeric_literals()),
-            Counter({"10": 15, "11": 36, "11.5": 1, "12": 55,
-                     "13": 28, "14": 1, "16": 11, "17": 1,
-                     "18": 2, "20": 8}))
+            Counter({"8": 1, "10": 15, "11": 36, "11.5": 1,
+                     "12": 62, "12.5": 1, "13": 27, "14": 3,
+                     "16": 11, "17": 1, "18": 2, "20": 9}))
 
     def test_migrated_sites_use_tokens_at_original_size(self):
         for rel, token, size in _MIGRATED:

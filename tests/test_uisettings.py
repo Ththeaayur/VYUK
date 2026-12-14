@@ -464,7 +464,7 @@ class TestScrollStandardisation(unittest.TestCase):
         # _select_settings_section).
         build = _func_source(GUI / "window_settings.py",
                              "_select_settings_section")
-        self.assertIn("scroll.setWidget(content)", build)
+        self.assertIn("stack.setCurrentWidget(content)", build)
         self.assertIn('"Advanced"', _source("window_settings.py"))
         page = _func_source(GUI / "window_settings.py",
                             "_build_settings_page")

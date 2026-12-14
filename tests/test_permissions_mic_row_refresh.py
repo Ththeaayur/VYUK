@@ -1,13 +1,14 @@
-"""Round-2 N4 FAIL 3: the permissions-page mic row is stale within
-the same walk.
+"""Round-2 N4 FAIL 3, current surface: the mic page is stale
+within the same walk.
 
-The wizard builds all pages once at construction and the mic row
-(`_mic_state_block()`) read the live state only at build time, so
-a grant made on the Microphone page still read as off when the
-Permissions page was shown later. The fix refreshes the row in
-`_sync_nav` whenever the permissions page becomes current — the
-same seam that already refreshes the self-test, setup, done, key
-and mic pages on show.
+The wizard builds all pages once at construction, so the mic
+page must re-read the live grant every time it is shown: a
+grant or denial made elsewhere (Settings, the ask itself)
+must be what the page shows on the next show, forward or
+back. The permissions summary page that used to carry the
+mic row is deleted (None sentinel); the row lives in
+Settings Privacy, and the walk surface is the mic page
+itself, refreshed by _sync_nav on show.
 
 Qt tests need PySide6 (the .venv-qt interpreter); on an
 interpreter without it they skip, following the programme's
@@ -200,14 +201,27 @@ class _StoreMixin(unittest.TestCase):
         from voice_assistant.core import (  # noqa: E402
             permission_grants as _pga)
         self.pga = _pga
-        self.pga.set_path_override(self._store)
+        self._pg_mods = [self.pga]
+        for _loaded in list(sys.modules.values()):
+            _cand = getattr(_loaded, "__dict__", {}).get(
+                "permission_grants")
+            if (_cand is not None
+                    and hasattr(_cand, "set_path_override")
+                    and all(_cand is not m
+                            for m in self._pg_mods)):
+                self._pg_mods.append(_cand)
+        for _mod in self._pg_mods:
+            _mod.set_path_override(self._store)
+            _mod.clear_session_grants()
         self._guard = _DataGuard()
         self._guard.__enter__()
         self._saved_hooks = list(self.pga._mic_teardown_hooks)
 
     def tearDown(self):
         self._guard.__exit__()
-        self.pga.clear_path_override()
+        for _mod in self._pg_mods:
+            _mod.clear_session_grants()
+            _mod.clear_path_override()
         self.pga._mic_teardown_hooks[:] = self._saved_hooks
         self._tmp.cleanup()
         super().tearDown()
@@ -219,8 +233,8 @@ class _StoreMixin(unittest.TestCase):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class MicRowRefreshTests(_StoreMixin):
-    """The permissions-page mic row follows the live state on
-    every show — forward, back, and repeated."""
+    """The mic page follows the live state on every show -
+    forward, back, and repeated."""
 
     @classmethod
     def setUpClass(cls):
@@ -231,87 +245,91 @@ class MicRowRefreshTests(_StoreMixin):
         self.addCleanup(dlg.deleteLater)
         return dlg
 
-    def _show_permissions(self, dlg):
-        # The wizard's own navigation: switch + _sync_nav,
-        # the same pair _next/_back use (mirrors
-        # test_ask_pages_never_gate_continue).
-        dlg.pages.setCurrentWidget(dlg._permissions_page)
+    def _show_mic(self, dlg):
+        dlg.pages.setCurrentWidget(dlg._mic_page)
         dlg._sync_nav()
 
-    def _mic_labels(self, dlg):
-        return (dlg._ob_mic_vyuk.text(),
-                dlg._ob_mic_os.text(),
-                dlg._ob_mic_diag.text())
+    def _leave_mic(self, dlg):
+        dlg.pages.setCurrentWidget(dlg._hello_page)
+        dlg._sync_nav()
+
+    def _assert_on(self, dlg):
+        self.assertEqual(dlg.mic_state, "granted")
+        self.assertTrue(dlg._mic_ask_block.isHidden())
+        self.assertTrue(dlg._audition_btn.isEnabled())
+        self.assertTrue(dlg.ob_mic_combo.isEnabled())
+        self.assertEqual(dlg._mic_status.text(),
+                         "Press Test microphone, then speak.")
+        self.assertTrue(dlg._mic_off_note.isHidden())
+        self.assertTrue(dlg._mic_settings_btn.isHidden())
+
+    def _assert_off(self, dlg):
+        self.assertEqual(dlg.mic_state, "denied")
+        self.assertFalse(dlg._audition_btn.isEnabled())
+        self.assertFalse(dlg.ob_mic_combo.isEnabled())
+        self.assertEqual(dlg._mic_status.text(), "")
+        self.assertFalse(dlg._mic_off_note.isHidden())
+        self.assertIn("microphone is switched off",
+                      dlg._mic_off_note.text())
+        self.assertFalse(dlg._mic_settings_btn.isHidden())
 
     def test_granted_before_show_reads_on(self):
         self._grant("granted")
         dlg = self._dialog()
-        self._show_permissions(dlg)
-        vyuk, _os_line, _diag = self._mic_labels(dlg)
-        self.assertEqual(vyuk, "On — VYUK can use this right now.")
+        self.assertIsNone(dlg._permissions_page)
+        self._show_mic(dlg)
+        self._assert_on(dlg)
 
     def test_denied_before_show_reads_off(self):
         self._grant("denied")
         dlg = self._dialog()
-        self._show_permissions(dlg)
-        vyuk, _os_line, diag = self._mic_labels(dlg)
-        self.assertEqual(vyuk, "Off — VYUK cannot use this.")
-        self.assertIn("you switched VYUK's microphone off", diag)
+        self._show_mic(dlg)
+        self._assert_off(dlg)
+        self.assertTrue(dlg._mic_ask_block.isHidden())
 
     def test_grant_between_shows_followed_on_second_show(self):
-        # The round-2 sequence, through the real button: fresh
-        # install, permissions page says off; mic page, "Always
-        # allow"; permissions page again — the row must say on.
         dlg = self._dialog()
-        self._show_permissions(dlg)
-        self.assertEqual(self._mic_labels(dlg)[0],
-                         "Off — VYUK cannot use this.")
-        dlg.pages.setCurrentWidget(dlg._mic_page)
-        dlg._sync_nav()
+        self._show_mic(dlg)
+        self.assertEqual(dlg.mic_state, "denied")
+        self.assertFalse(dlg._mic_ask_block.isHidden())
+        self.assertFalse(dlg._audition_btn.isEnabled())
         dlg._mic_ask_buttons["always"].click()
         self.assertEqual(self.pga.get_state("microphone"),
                          "granted")
-        self._show_permissions(dlg)
-        vyuk, _os_line, diag = self._mic_labels(dlg)
-        self.assertEqual(vyuk, "On — VYUK can use this right now.")
-        self.assertNotIn("you switched VYUK's microphone off", diag)
+        self._leave_mic(dlg)
+        self._show_mic(dlg)
+        self._assert_on(dlg)
 
     def test_deny_between_shows_followed_on_second_show(self):
         self._grant("granted")
         dlg = self._dialog()
-        self._show_permissions(dlg)
-        self.assertEqual(self._mic_labels(dlg)[0],
-                         "On — VYUK can use this right now.")
+        self._show_mic(dlg)
+        self._assert_on(dlg)
         self._grant("denied")
-        self._show_permissions(dlg)
-        vyuk, _os_line, diag = self._mic_labels(dlg)
-        self.assertEqual(vyuk, "Off — VYUK cannot use this.")
-        self.assertIn("you switched VYUK's microphone off", diag)
+        self._leave_mic(dlg)
+        self._show_mic(dlg)
+        self._assert_off(dlg)
 
     def test_back_navigation_also_refreshes(self):
-        # The other entry route: forward to the self-test page,
-        # then Back lands on the permissions page — the row must
-        # still follow a grant made while it was hidden.
         dlg = self._dialog()
-        self._show_permissions(dlg)
-        self.assertEqual(self._mic_labels(dlg)[0],
-                         "Off — VYUK cannot use this.")
+        self._show_mic(dlg)
+        self.assertEqual(dlg.mic_state, "denied")
+        self.assertFalse(dlg._mic_ask_block.isHidden())
         self._grant("granted")
-        dlg.pages.setCurrentWidget(dlg._selftest_page)
-        dlg._sync_nav()
         dlg._back()
         self.assertIs(dlg.pages.currentWidget(),
-                      dlg._permissions_page)
-        self.assertEqual(self._mic_labels(dlg)[0],
-                         "On — VYUK can use this right now.")
+                      dlg._signin_page)
+        dlg._advance_without_signin()
+        self.assertIs(dlg.pages.currentWidget(), dlg._mic_page)
+        self._assert_on(dlg)
 
     def test_show_never_writes_the_store(self):
-        # Display-only: showing the page re-reads, never writes.
         self._grant("granted")
         before = self._store.read_bytes()
         dlg = self._dialog()
-        self._show_permissions(dlg)
-        self._show_permissions(dlg)
+        self._show_mic(dlg)
+        self._leave_mic(dlg)
+        self._show_mic(dlg)
         self.assertEqual(self._store.read_bytes(), before)
 
 

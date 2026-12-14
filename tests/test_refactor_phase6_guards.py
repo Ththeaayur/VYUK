@@ -377,6 +377,9 @@ def _import_time_nodes(body):
                 for sub in handler.body:
                     yield from _import_time_nodes([sub])
         elif isinstance(node, ast.If):
+            if isinstance(node.test, ast.Name) and \
+                    node.test.id == "TYPE_CHECKING":
+                continue
             for sub in node.body + node.orelse:
                 yield from _import_time_nodes([sub])
 

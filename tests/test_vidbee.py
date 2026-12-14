@@ -98,6 +98,11 @@ class _FakeAlStore:
 
 class TestMediaChat(unittest.TestCase):
     def setUp(self):
+        from core.funnel import tools_gate as _gate
+        self._orig_provenance = _gate.session_provenance()
+        _gate.set_session_provenance("user")
+        self.addCleanup(
+            _gate.set_session_provenance, self._orig_provenance)
         self.tmp = tempfile.mkdtemp(prefix="test_vidbee_")
         self._old_data = mc.DATA_DIR
         mc.DATA_DIR = self.tmp

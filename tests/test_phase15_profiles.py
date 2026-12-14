@@ -413,7 +413,7 @@ class TestBootWiring(ProfilesTestBase):
         main_src = (Path(__file__).resolve().parent.parent
                     / "main.py").read_text(encoding="utf-8")
         start = main_src.index("# Second person (Phase 15, 15.5)")
-        end = main_src.index("# Install-tree integrity", start)
+        end = main_src.index("# Undo store", start)
         block = main_src[start:end]
         self.assertIn("apply_active_profile", block)
         # The boot block names no bare data dir itself — the

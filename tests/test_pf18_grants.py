@@ -2780,6 +2780,9 @@ class ActivityRefusalTests(unittest.TestCase):
                                   "session_provenance_lock", False)
         app_config.session_provenance_lock = False
         self._saved_hooks = list(pg._mic_teardown_hooks)
+        from core import record_family as _rf
+        _rf.configure(data_dir=pathlib.Path(self._tmp.name))
+        self._rf = _rf
 
     def tearDown(self):
         from core import confirm_gate, injection
@@ -2788,6 +2791,7 @@ class ActivityRefusalTests(unittest.TestCase):
         injection.clear_taint(force=True)
         self._tools_mod.set_session_provenance(self._orig_prov)
         app_config.session_provenance_lock = self._orig_lock
+        self._rf.reset_configuration()
         self._guard.__exit__()
         self.pg.clear_path_override()
         self.pg._mic_teardown_hooks[:] = self._saved_hooks

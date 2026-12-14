@@ -786,8 +786,10 @@ class RealChainReceiptTests(unittest.TestCase):
         ss.state_path = lambda: str(self.tmp / "state.json")
         self._orig_counters_path = abuse_guard.counters_path
         abuse_guard.counters_path = lambda: self.tmp / "counters.json"
+        rf.configure(data_dir=self.tmp)
 
     def tearDown(self):
+        rf.reset_configuration()
         ss.state_path = self._orig_state_path
         abuse_guard.counters_path = self._orig_counters_path
 

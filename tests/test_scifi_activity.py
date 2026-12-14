@@ -1244,6 +1244,8 @@ class ActivityWindowTests(WindowBase):
         and the checkbox row sits under the add row."""
         self._seed_dense()
         self._show_activity()
+        self.window._activity_tabs.setCurrentIndex(1)
+        self.app.processEvents()
         self.assertEqual(self.window.input_reminder_m.text(), "00")
         self.assertEqual(len(self.window.input_reminder_h.text()), 2)
         # Phase 0: the toggle is a HudSwitch inside its row widget

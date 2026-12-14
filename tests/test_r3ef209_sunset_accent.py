@@ -125,7 +125,7 @@ class TestFixInSource(unittest.TestCase):
         # the new form is (accent, accent_2, bg, text_muted).
         self.assertEqual(
             _func_args(OVERVIEW, "set_palette"),
-            ["self", "accent", "accent_2", "bg", "text_muted"])
+            ["self", "accent", "accent_2", "bg", "text_muted", "text"])
         src = OVERVIEW.read_text(encoding="utf-8")
         self.assertIn("def set_series_color(self, color: str)", src)
         self.assertIn("self._series_color", src)
@@ -275,14 +275,14 @@ class TestAccentFollowsTheme(unittest.TestCase):
             disk.set_reading(1.0, "100%", color=QColor("#FF0000"))
             _pump(self.app, 0.2)
             img = disk.grab().toImage()
-            hot = img.pixelColor(max(img.width() // 2, 1),
-                                 img.height() // 2).name().upper()
+            hot = img.pixelColor(max(img.width() // 4, 1),
+                                 5).name().upper()
             self.assertEqual(hot, "#FF0000")
             disk.set_reading(1.0, "100%")
             _pump(self.app, 0.2)
             img = disk.grab().toImage()
-            base = img.pixelColor(max(img.width() // 2, 1),
-                                  img.height() // 2).name().upper()
+            base = img.pixelColor(max(img.width() // 4, 1),
+                                  5).name().upper()
             self.assertEqual(base, CYAN)
         finally:
             page._on_pause_toggled(False)  # noqa: SLF001

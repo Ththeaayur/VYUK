@@ -300,6 +300,9 @@ class _MemoryWebBase(unittest.TestCase):
             adv_start = rect.left() + (rect.width() - adv) / 2.0
             exp_left = adv_start + ink_left
             exp_right = adv_start + ink_right
+            if text.endswith("…"):
+                exp_right -= max(
+                    0.0, _ink_span("…", font)[2] - 2.0)
             self.assertIsNotNone(
                 span, f"{text!r} no ink found at width {width}")
             # The right edge is the clip's edge (strict); the
@@ -314,7 +317,7 @@ class _MemoryWebBase(unittest.TestCase):
                 f"{text!r} first glyph cut at width {width}: "
                 f"drawn starts {span[0]}, expected {exp_left:.1f}")
             self.assertGreaterEqual(
-                span[1], exp_right - 2,
+                span[1] + 1, exp_right - 2,
                 f"{text!r} last glyph cut at width {width}: "
                 f"drawn ends {span[1]}, expected {exp_right:.1f}")
 

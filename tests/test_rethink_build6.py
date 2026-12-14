@@ -1,4 +1,5 @@
-"""Rethink Build 6: wizard permissions status list, Memory toolbar,
+"""Rethink Build 6: permissions status list (now Settings
+Privacy), Memory toolbar,
 Doctor hero + typed reset, System Pulse rows, Senses rows.
 
 Every behaviour change the build made, pinned against the real
@@ -49,6 +50,9 @@ _mem_when_text = None
 _TypedConfirmDialog = None
 permission_grants = None
 _qsettings_set = None
+_qsettings_get = None
+_qsettings_remove = None
+PermissionsWidget = None
 _VA_SNAPSHOT = None
 
 
@@ -60,6 +64,7 @@ def setUpModule():
     global OnboardingDialog, PulsePage, _metric_word, SensesPage
     global _mem_recency_group, _mem_when_text, _TypedConfirmDialog
     global permission_grants, _qsettings_set
+    global _qsettings_get, _qsettings_remove, PermissionsWidget
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
                     if k == "voice_assistant"
                     or k.startswith("voice_assistant.")}
@@ -81,8 +86,11 @@ def setUpModule():
         _mem_recency_group as _mrg, _mem_when_text as _mwt)
     from gui.window_pages_system import (  # noqa: E402
         _TypedConfirmDialog as _TCD)
+    from gui.pf_permissions import (
+        PermissionsWidget as _PW)
     from voice_assistant.core.gui_facade import (  # noqa: E402
-        permission_grants as _pg, qsettings_set as _qs)
+        permission_grants as _pg, qsettings_get as _qg,
+        qsettings_remove as _qr, qsettings_set as _qs)
     OnboardingDialog = _OD
     PulsePage = _PP
     _metric_word = _mw
@@ -92,6 +100,9 @@ def setUpModule():
     _TypedConfirmDialog = _TCD
     permission_grants = _pg
     _qsettings_set = _qs
+    _qsettings_get = _qg
+    _qsettings_remove = _qr
+    PermissionsWidget = _PW
 
 
 def tearDownModule():
@@ -126,8 +137,18 @@ class _GrantsMixin(unittest.TestCase):
             from core import permission_grants as _flat_pg
             pg = _flat_pg
         self._pg = pg
-        pg.set_path_override(self._store)
-        pg.clear_session_grants()
+        self._pg_mods = [self._pg]
+        for _loaded in list(sys.modules.values()):
+            _cand = getattr(_loaded, "__dict__", {}).get(
+                "permission_grants")
+            if (_cand is not None
+                    and hasattr(_cand, "set_path_override")
+                    and all(_cand is not m
+                            for m in self._pg_mods)):
+                self._pg_mods.append(_cand)
+        for _mod in self._pg_mods:
+            _mod.set_path_override(self._store)
+            _mod.clear_session_grants()
         # The sounds opt-in is QSettings, shared across the
         # process: an earlier window test leaves it on, so the
         # row would read "On" at construction. Reset it — False
@@ -139,8 +160,9 @@ class _GrantsMixin(unittest.TestCase):
 
     def tearDown(self):
         self._guard.__exit__()
-        self._pg.clear_path_override()
-        self._pg.clear_session_grants()
+        for _mod in self._pg_mods:
+            _mod.clear_path_override()
+            _mod.clear_session_grants()
         self._tmp.cleanup()
         super().tearDown()
 
@@ -149,141 +171,212 @@ class _GrantsMixin(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         return dlg
 
-    def _perm_page(self, dlg):
-        dlg.pages.setCurrentWidget(dlg._permissions_page)
-        dlg._refresh_permissions_page()
-        return dlg._permissions_page
+    def _widget(self):
+        widget = PermissionsWidget()
+        self.addCleanup(widget.deleteLater)
+        return widget
 
 
-# ------------------------------------------------------------------ wizard
 @unittest.skipUnless(_QT, "Qt unavailable")
 class WizardPermissionsTests(_GrantsMixin):
-    """The permissions page as a status list: one row per
-    permission, state in plain words, no explainer paragraphs."""
+    """The permissions summary in Settings Privacy: one switch
+    row per permission, state in plain words. The wizard page
+    that carried it is deleted."""
 
     def test_rows_cover_every_permission_and_nothing_else(self):
         dlg = self._dialog()
-        self._perm_page(dlg)
+        self.assertIsNone(dlg._permissions_page)
+        widget = self._widget()
         self.assertEqual(
-            sorted(dlg._perm_rows),
+            sorted(widget._switches),
             ["browser", "camera", "files", "home_devices",
              "microphone", "screen"])
-        # Sounds is a row too (D12) but not a grant — it lives in
-        # its own widgets, not the permission rows.
-        self.assertEqual(dlg._sounds_state.text(), "Off")
-        self.assertEqual(dlg._sounds_action.text(), "Turn on")
+        self.assertEqual(sorted(widget._state_labels),
+                         sorted(widget._switches))
+        self.assertNotIn("sounds", widget._switches)
+        self.assertIn("Microphone and Camera start OFF",
+                      widget.defaults_label.text())
 
     def test_state_words_fresh_install(self):
-        dlg = self._dialog()
-        self._perm_page(dlg)
-        for pid in dlg._perm_rows:
-            self.assertEqual(dlg._perm_rows[pid]["state"].text(),
-                             "Never decided", pid)
+        widget = self._widget()
+        labels = widget._state_labels
+        self.assertEqual(labels["microphone"].text(),
+                         "Off \u2014 VYUK cannot use this.")
+        self.assertEqual(labels["camera"].text(),
+                         "Off \u2014 VYUK cannot use this.")
+        for pid in ("screen", "files", "browser"):
+            self.assertEqual(
+                labels[pid].text(),
+                "Not set yet \u2014 on by default: VYUK can use "
+                "this when you ask, until you switch it off "
+                "here.", pid)
+            self.assertEqual(
+                widget._switches[pid].checkState(),
+                Qt.CheckState.PartiallyChecked, pid)
+        self.assertIn("Not set yet",
+                      labels["home_devices"].text())
+        for pid in ("microphone", "camera"):
+            self.assertEqual(
+                widget._switches[pid].checkState(),
+                Qt.CheckState.Unchecked, pid)
+            self.assertTrue(
+                self._pg.permission_never_decided(pid), pid)
 
     def test_state_words_granted_denied_session(self):
-        dlg = self._dialog()
         self._pg.set_permission_state("microphone", "granted")
         self._pg.set_permission_state("camera", "denied")
         self._pg.grant_session_only("screen")
-        self._perm_page(dlg)
-        rows = dlg._perm_rows
-        self.assertEqual(rows["microphone"]["state"].text(), "On")
-        self.assertEqual(rows["camera"]["state"].text(), "Off")
-        self.assertEqual(rows["screen"]["state"].text(),
+        widget = self._widget()
+        labels = widget._state_labels
+        self.assertEqual(labels["microphone"].text(),
+                         "On \u2014 VYUK can use this right now.")
+        self.assertEqual(
+            widget._switches["microphone"].checkState(),
+            Qt.CheckState.Checked)
+        self.assertEqual(labels["camera"].text(),
+                         "Off \u2014 VYUK cannot use this.")
+        self.assertEqual(
+            widget._switches["camera"].checkState(),
+            Qt.CheckState.Unchecked)
+        self.assertIn("Not set yet", labels["screen"].text())
+        self.assertTrue(
+            self._pg.permission_never_decided("screen"))
+        page = SensesPage(providers={})
+        self.addCleanup(page.deleteLater)
+        page.refresh_state()
+        self.assertEqual(page._sense_rows["screen"].text(),
                          "This session only")
 
-    def test_take_back_durable_grant_undecides_it(self):
+    def test_take_back_durable_grant_switches_it_off(self):
         dlg = self._dialog()
         self.assertEqual(dlg._on_mic_ask("always"), "always")
         self.assertEqual(
             self._pg.get_state("microphone"), "granted")
-        self._perm_page(dlg)
-        rows = dlg._perm_rows
-        self.assertEqual(rows["microphone"]["state"].text(), "On")
-        self.assertEqual(rows["microphone"]["action"].text(), "Take back")
-        rows["microphone"]["action"].click()
-        self.assertTrue(
+        widget = self._widget()
+        self.assertEqual(
+            widget._state_labels["microphone"].text(),
+            "On \u2014 VYUK can use this right now.")
+        widget._switches["microphone"].setCheckState(
+            Qt.CheckState.Unchecked)
+        widget.apply_btn.click()
+        self.assertEqual(
+            self._pg.get_state("microphone"), "denied")
+        self.assertFalse(
             self._pg.permission_never_decided("microphone"))
-        self.assertEqual(rows["microphone"]["state"].text(),
-                         "Never decided")
-        # The walk grant is gone too: a later use re-asks.
+        self.assertFalse(
+            self._pg.has_session_grant("microphone"))
+        self.assertEqual(
+            widget._state_labels["microphone"].text(),
+            "Off \u2014 VYUK cannot use this.")
+        self.assertIn("Microphone off",
+                      widget.result_label.text())
+        dlg.pages.setCurrentWidget(dlg._mic_page)
+        dlg._sync_nav()
+        self.assertEqual(dlg.mic_state, "denied")
+        self.assertFalse(dlg._audition_btn.isEnabled())
         self.assertNotIn("microphone", dlg._walk_grants)
 
     def test_take_back_session_grant(self):
         dlg = self._dialog()
         self.assertEqual(dlg._on_mic_ask("allow_once"), "allow_once")
         self.assertTrue(self._pg.has_session_grant("microphone"))
-        self._perm_page(dlg)
-        rows = dlg._perm_rows
-        self.assertEqual(rows["microphone"]["state"].text(),
+        self.assertTrue(
+            self._pg.permission_never_decided("microphone"))
+        page = SensesPage(providers={})
+        self.addCleanup(page.deleteLater)
+        page.refresh_state()
+        self.assertEqual(page._sense_rows["microphone"].text(),
                          "This session only")
-        rows["microphone"]["action"].click()
+        widget = self._widget()
+        self.assertEqual(
+            widget._switches["microphone"].checkState(),
+            Qt.CheckState.Unchecked)
+        widget.apply_btn.click()
         self.assertFalse(self._pg.has_session_grant("microphone"))
-        self.assertEqual(rows["microphone"]["state"].text(),
-                         "Never decided")
+        self.assertEqual(
+            self._pg.get_state("microphone"), "denied")
+        self.assertFalse(
+            self._pg.permission_never_decided("microphone"))
+        self.assertIn("Microphone off",
+                      widget.result_label.text())
 
     def test_take_back_files_removes_the_chosen_folder(self):
-        dlg = self._dialog()
         self._pg.set_permission_state("files", "granted")
         self.assertTrue(
             self._pg.add_folder("/tmp/somewhere", via="settings"))
-        dlg._files_page.chosen_folder = "/tmp/somewhere"
-        dlg._record_walk_grant("files", "durable")
-        self._perm_page(dlg)
-        rows = dlg._perm_rows
-        self.assertEqual(rows["files"]["action"].text(), "Take back")
-        rows["files"]["action"].click()
-        self.assertTrue(self._pg.permission_never_decided("files"))
+        widget = self._widget()
+        texts = [widget.folder_list.item(i).text()
+                 for i in range(widget.folder_list.count())]
+        self.assertIn("/tmp/somewhere", texts)
+        widget.folder_list.setCurrentRow(
+            texts.index("/tmp/somewhere"))
+        widget.folder_remove_btn.click()
         self.assertNotIn("/tmp/somewhere", self._pg.list_folders())
-        self.assertNotIn("files", dlg._walk_grants)
+        self.assertEqual(
+            widget._switches["files"].checkState(),
+            Qt.CheckState.Checked)
+        widget._switches["files"].setCheckState(
+            Qt.CheckState.Unchecked)
+        widget.apply_btn.click()
+        self.assertEqual(self._pg.get_state("files"), "denied")
+        self.assertFalse(
+            self._pg.permission_never_decided("files"))
+        self.assertEqual(widget._state_labels["files"].text(),
+                         "Off \u2014 VYUK cannot use this.")
 
-    def test_ask_me_navigates_to_the_ask_page(self):
+    def test_camera_ask_is_just_in_time_not_a_wizard_page(self):
         dlg = self._dialog()
-        self._perm_page(dlg)
-        rows = dlg._perm_rows
-        self.assertEqual(rows["camera"]["action"].text(), "Ask me")
-        rows["camera"]["action"].click()
-        self.assertIs(dlg.pages.currentWidget(), dlg._camera_page)
+        self.assertIsNone(dlg._camera_page)
+        self.assertTrue(
+            self._pg.permission_never_decided("camera"))
+        page = dlg._page_ask("camera")
+        self.assertFalse(page._yes_button.isHidden())
+        self.assertFalse(page._skip_button.isHidden())
+        widget = self._widget()
+        self.assertIn("camera", widget._switches)
 
-    def test_sounds_row_toggles_the_opt_in(self):
+    def test_sounds_opt_in_is_not_a_wizard_row(self):
+        _qsettings_remove("sounds_enabled")
         dlg = self._dialog()
-        self._perm_page(dlg)
-        self.assertFalse(dlg._sound_checkbox.isChecked())
-        dlg._sounds_action.click()
-        self.assertTrue(dlg._sound_checkbox.isChecked())
-        self.assertEqual(dlg._sounds_state.text(), "On")
-        self.assertEqual(dlg._sounds_action.text(), "Turn off")
-        dlg._sounds_action.click()
-        self.assertFalse(dlg._sound_checkbox.isChecked())
-        self.assertEqual(dlg._sounds_state.text(), "Off")
+        self.assertFalse(hasattr(dlg, "_sound_checkbox"))
+        self.assertFalse(hasattr(dlg, "_sounds_action"))
+        self.assertFalse(bool(_qsettings_get("sounds_enabled")))
+        dlg._persist_sound_choice()
+        self.assertFalse(bool(_qsettings_get("sounds_enabled")))
+        widget = self._widget()
+        self.assertNotIn("sounds", widget._switches)
 
     def test_mic_row_stays_live_in_the_same_walk(self):
-        # Fix #29's hook survives the rebuild: grant the mic on
-        # the mic ask page, reach the permissions page, the mic
-        # row says on — with the pinned diagnostic labels filled.
         dlg = self._dialog()
         self.assertEqual(dlg._on_mic_ask("always"), "always")
-        self._perm_page(dlg)
-        self.assertEqual(dlg._perm_rows["microphone"]["state"].text(),
-                         "On")
-        self.assertTrue(dlg._ob_mic_vyuk.text())
-        self.assertTrue(dlg._ob_mic_os.text())
-        self.assertTrue(dlg._ob_mic_diag.text())
+        widget = self._widget()
+        self.assertEqual(
+            widget._state_labels["microphone"].text(),
+            "On \u2014 VYUK can use this right now.")
+        self.assertTrue(
+            widget._os_labels["microphone"].text())
+        self.assertTrue(
+            widget._diagnosis_labels["microphone"].text())
+        self._pg.set_permission_state("microphone", "denied")
+        widget._refresh_from_store()
+        self.assertEqual(
+            widget._state_labels["microphone"].text(),
+            "Off \u2014 VYUK cannot use this.")
+        self.assertFalse(widget.mic_notice.isHidden())
 
     def test_advanced_setup_button_is_gone(self):
-        # P5: the "Advanced setup" button is DELETED — it was
-        # hidden with an unreachable handler and an empty detour
-        # behind it. The deferred pages are reached from
-        # Settings, not from first-run.
         dlg = self._dialog()
         self.assertFalse(hasattr(dlg, "btn_advanced"))
         self.assertFalse(hasattr(dlg, "_toggle_advanced"))
+        self.assertIsNone(dlg._permissions_page)
+        self.assertFalse(hasattr(dlg, "_perm_rows"))
+        self.assertFalse(
+            hasattr(dlg, "_refresh_permissions_page"))
 
     def test_no_memory_or_cloud_explainers(self):
-        dlg = self._dialog()
-        page = self._perm_page(dlg)
+        widget = self._widget()
         from PySide6.QtWidgets import QLabel
-        texts = [lb.text() for lb in page.findChildren(QLabel)]
+        texts = [lb.text() for lb in widget.findChildren(QLabel)]
         self.assertFalse(any("Cloud" in t for t in texts))
         self.assertFalse(any("Remember everything" in t for t in texts))
 
@@ -363,7 +456,7 @@ class MemoryBuild6Tests(WindowBase):
         # misses the pill (dual identity, 2026-11-24).
         pill = win.findChild(QWidget, "memorySearchPill")
         self.assertIsNotNone(pill)
-        self.assertTrue(getattr(pill, "glass", False))
+        self.assertFalse(getattr(pill, "glass", False))
         self.assertIs(pill.findChild(type(win._memory_search)),
                       win._memory_search)
         self.assertFalse(hasattr(win, "btn_mem_filter"))
@@ -645,6 +738,7 @@ class SensesBuild6Tests(_GrantsMixin):
         _app()
         page = SensesPage(providers={})
         self.addCleanup(page.deleteLater)
+        page.refresh_state()
         self.assertEqual(sorted(page._sense_rows),
                          ["camera", "microphone", "screen"])
         from PySide6.QtWidgets import QCheckBox
@@ -656,6 +750,7 @@ class SensesBuild6Tests(_GrantsMixin):
         _app()
         page = SensesPage(providers={})
         self.addCleanup(page.deleteLater)
+        page.refresh_state()
         # UI Phase 4 (D-P4-11, 2026-11-26): the grant store's
         # unknown reads "Unknown" on the App column — the screen
         # grant has never been set, so it no longer reads "Off".

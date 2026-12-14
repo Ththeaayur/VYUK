@@ -370,7 +370,8 @@ class P3WindowTests(WindowBase):
         self.assertTrue(w._chat_history_has_older)
         btn = w._btn_load_older
         self.assertIsNotNone(btn)
-        self.assertIs(w.chat_layout.itemAt(1).widget(), btn)
+        self.assertIn(btn, [w.chat_layout.itemAt(i).widget()
+                            for i in range(w.chat_layout.count())])
         thread = w._chat_thread()
         node = [n for n in thread.visible_thread()
                 if "seeded message 10" in n.text]

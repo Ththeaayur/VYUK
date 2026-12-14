@@ -153,6 +153,7 @@ class TestStripWindowF102(WindowBase):
         strip = getattr(self.window, "vitals_strip", None)
         strip.set_sampler(lambda: dict(CALM))
         strip._tick()
+        self.window._wake_is_off = lambda: False
         # The exact Connect-toggle path (slice-1 repro (1)).
         self.window._intentional_disconnect = True
         self.window._on_status("DISCONNECTED")
@@ -161,7 +162,8 @@ class TestStripWindowF102(WindowBase):
         # Tier 8 fixes Group C: on the Home window status_pill
         # shows the brain source ('local'), not the state word —
         # _set_pill writes the word to home_state_line instead.
-        self.assertEqual(self.window.home_state_line.text(), "Offline")
+        self.assertEqual(self.window.home_state_line.text(),
+                         self.window._idle_state_text())
         self.assertEqual(strip.state_word(), "Offline")
         self.assertEqual(strip._dot_state, "warning")
 
@@ -172,6 +174,8 @@ class TestStripWindowF102(WindowBase):
         strip = getattr(self.window, "vitals_strip", None)
         strip.set_sampler(lambda: dict(CALM))
         strip._tick()
+        self.window._wake_is_off = lambda: False
+        self.window._present_idle_state_text()
         want_hex = {"ok": OK, "warning": AMBER, "error": DANGER}
         for label, word, dot in WORDS:
             self.window._set_pill(label)
@@ -179,7 +183,8 @@ class TestStripWindowF102(WindowBase):
             strip._tick()
             # Tier 8 fixes Group C: see test_disconnect_path_... —
             # the word lives on home_state_line, not status_pill.
-            self.assertEqual(self.window.home_state_line.text(), word,
+            self.assertEqual(self.window.home_state_line.text(),
+                             self.window._idle_state_text(),
                              f"home state line for {label!r}")
             self.assertEqual(strip.state_word(), word,
                              f"strip for {label!r} must match the line")

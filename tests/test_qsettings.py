@@ -131,8 +131,8 @@ class QSettingsTableTests(unittest.TestCase):
         # (first_run/guided_task_done — these two pins missed
         # that update and were already stale at the P9 baseline).
         # UI P9 (2026-12-06): 109 -> 110 (boot/show_boot).
-        self.assertEqual(len(set(names)), 110)
-        self.assertEqual(len(set(keys)), 110)
+        self.assertEqual(len(set(names)), 114)
+        self.assertEqual(len(set(keys)), 114)
 
     def test_types_valid(self):
         for _n, _k, typ, _d in cs.QSETTINGS_FIELDS:
@@ -153,7 +153,7 @@ class QSettingsTableTests(unittest.TestCase):
         # (first_run/guided_task_done — same missed update as
         # test_names_and_keys_unique).
         # UI P9 (2026-12-06): 109 -> 110 (boot/show_boot).
-        self.assertEqual(len(defaults), 110)
+        self.assertEqual(len(defaults), 114)
         table = {k: d for _n, k, _t, d in cs.QSETTINGS_FIELDS}
         self.assertEqual(defaults, table)
 

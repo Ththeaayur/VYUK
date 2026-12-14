@@ -600,6 +600,11 @@ class RoomWindowTests(WindowBase):
         from PySide6.QtWidgets import QLabel as _QLabel
         import voice_assistant.core.home_feeds as _hf
         _orig = _hf.fetch_news_headlines
+        _worker = getattr(self.window, "_home_news_worker", None)
+        while _worker is not None and _worker.isRunning():
+            QTest.qWait(50)
+            self.app.processEvents()
+        self.app.processEvents()
         try:
             self.window._skip_boot_sequence()
         except Exception:  # noqa: BLE001 — the rule works either way
@@ -618,6 +623,7 @@ class RoomWindowTests(WindowBase):
             QTest.qWait(300)
             self.app.processEvents()
             self.window._home_news_done = False
+            self.window._home_news_last_try = 0.0
             self.window._refresh_home_news()
             QTest.qWait(300)
             self.app.processEvents()
@@ -693,7 +699,12 @@ class RoomWindowTests(WindowBase):
         """Step 2 F1: with no documents the card reads "No
         documents in memory yet." — never "Documents
         unavailable."."""
-        self.window._refresh_home_docs()
+        from unittest import mock
+        import voice_assistant.core.document_memory as _dm
+        with mock.patch.object(
+                _dm, "list_documents",
+                return_value={"files": []}):
+            self.window._refresh_home_docs()
         self.assertEqual(
             self.window._home_docs_body.text(),
             "No documents in memory yet.")

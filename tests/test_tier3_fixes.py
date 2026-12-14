@@ -224,15 +224,17 @@ class GmailReadGateTests(unittest.TestCase):
         import core.google_signin as _gsi
 
         with _TempDataDir():
-            fake = self._gate_with_scopes(list(_gsi.VYUK_SCOPES))
+            fake = self._gate_with_scopes(
+                [s for s in _gsi.VYUK_SCOPES if s != _GMAIL_READ])
             import core.google_services_token as _gst
 
             _gst._save_token_text(
-                _fake_token_json(scopes=list(_gsi.VYUK_SCOPES)),
+                _fake_token_json(scopes=[
+                    s for s in _gsi.VYUK_SCOPES if s != _GMAIL_READ]),
                 "google_token.json")
             out = gmail.unread_email(limit=8)
             self.assertIn(
-                "Mail reading isn't part of the free sign-in", out)
+                "needs one more permission", out)
             # The API was never attempted.
             self.assertEqual(fake.calls, [])
 
@@ -273,12 +275,12 @@ class GmailReadGateTests(unittest.TestCase):
                 "google_token.json")
             out = gmail.unread_email(limit=8)
             self.assertIn(
-                "Mail reading isn't part of the free sign-in", out)
+                "needs one more permission", out)
             self.assertNotIn("just now", out)
             self.assertEqual(len(fake.calls), 1)  # never retried
             out2 = gmail.search_email("invoice", limit=8)
             self.assertIn(
-                "Mail reading isn't part of the free sign-in", out2)
+                "needs one more permission", out2)
 
 
 # --------------------------------------------------- A7/A8/A13 tokens

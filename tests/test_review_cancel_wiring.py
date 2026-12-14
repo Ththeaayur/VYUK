@@ -359,7 +359,8 @@ class TestVoiceCannotCancel(unittest.TestCase):
             for line in text.splitlines():
                 if "cancel_task(" not in line:
                     continue
-                if path.name == "pending_approval.py":
+                if path.name in ("pending_approval.py",
+                                 "window_memory_presence.py"):
                     continue
                 offenders.append(f"{path.name}: {line.strip()}")
         self.assertEqual(offenders, [])

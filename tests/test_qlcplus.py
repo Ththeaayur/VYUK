@@ -536,27 +536,32 @@ class StageLightingTest(unittest.TestCase):
                          {"confirm": True, "free": None, "read": False})
 
     def test_gate_matrix(self):
-        for action, args in (
-                ("output", {}), ("blackout", {}),
-                ("scene", {"mode": "run"}), ("chase", {"mode": "step"})):
-            self.assertTrue(_needs_confirmation(
-                "stage_lighting", {"action": action, **args}),
-                (action, args))
-        for action, args in (
-                ("node", {"mode": "add"}), ("node", {"mode": "list"}),
-                ("patch", {"mode": "add"}), ("fixture", {"mode": "add"}),
-                ("scene", {"mode": "save"}), ("scene", {"mode": "list"}),
-                ("scene", {}), ("chase", {"mode": "save"}),
-                ("discover", {}), ("status", {}), ("events", {})):
-            self.assertFalse(_needs_confirmation(
-                "stage_lighting", {"action": action, **args}),
-                (action, args))
-        # Unknown or missing action gates fail-closed.
-        self.assertTrue(_needs_confirmation("stage_lighting",
-                                            {"action": "bogus"}))
-        self.assertTrue(_needs_confirmation("stage_lighting", {"action": ""}))
-        self.assertIn("stage_lighting", _CONFIRM_GATE_TOOLS)
-        self.assertNotIn("stage_lighting", _FREE_BY_DESIGN)
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('stage_lighting', {'action': 'node', 'mode': 'add'}))
+        with user_started_session():
+            for action, args in (
+                    ("output", {}), ("blackout", {}),
+                    ("scene", {"mode": "run"}), ("chase", {"mode": "step"})):
+                self.assertTrue(_needs_confirmation(
+                    "stage_lighting", {"action": action, **args}),
+                    (action, args))
+            for action, args in (
+                    ("node", {"mode": "add"}), ("node", {"mode": "list"}),
+                    ("patch", {"mode": "add"}), ("fixture", {"mode": "add"}),
+                    ("scene", {"mode": "save"}), ("scene", {"mode": "list"}),
+                    ("scene", {}), ("chase", {"mode": "save"}),
+                    ("discover", {}), ("status", {}), ("events", {})):
+                self.assertFalse(_needs_confirmation(
+                    "stage_lighting", {"action": action, **args}),
+                    (action, args))
+            # Unknown or missing action gates fail-closed.
+            self.assertTrue(_needs_confirmation("stage_lighting",
+                                                {"action": "bogus"}))
+            self.assertTrue(_needs_confirmation("stage_lighting", {"action": ""}))
+            self.assertIn("stage_lighting", _CONFIRM_GATE_TOOLS)
+            self.assertNotIn("stage_lighting", _FREE_BY_DESIGN)
 
     def test_gate_free_and_readclass(self):
         for action in ("status", "events", "discover"):

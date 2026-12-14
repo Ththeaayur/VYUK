@@ -230,12 +230,14 @@ class TestMainMiniParity(unittest.TestCase):
             mini._tick()
         self.assertEqual(mini._orbit, orbit_before)
         self.assertEqual(mini._breathe, breathe_before)
-        # Energy still smooths while frozen (unmuting resumes).
         mini.update_audio_data(0.9)
         for _ in range(10):
             mini._tick()
-        self.assertGreater(mini._energy, 0.0)
+        self.assertEqual(mini._energy, 0.0)
         mini.set_muted(False)
+        for _ in range(10):
+            mini._tick()
+        self.assertGreater(mini._energy, 0.0)
         mini.set_reduced_motion(True)
         orbit_before = mini._orbit
         for _ in range(10):

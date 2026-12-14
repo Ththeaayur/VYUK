@@ -242,33 +242,32 @@ class TestBubbleFocusPath(unittest.TestCase):
         self.parent.close()
 
     def test_bubble_and_action_names(self):
-        # Chat UI build (2026-11-16): the hover row is Copy,
-        # Regenerate (VYUK's) / Edit (user's), overflow — Read
-        # aloud moved behind the overflow menu, so no speak
-        # button exists on either bubble any more.
         self.assertEqual(_eff_name(self.bubble_nova), "Message from VYUK")
-        self.assertEqual(_eff_name(self.bubble_nova._btn_copy),
-                         "Copy message")
-        self.assertEqual(_eff_desc(self.bubble_nova._btn_copy),
-                         "Copy this message to the clipboard")
-        self.assertEqual(_eff_name(self.bubble_nova._btn_regen),
-                         "Regenerate answer")
-        self.assertEqual(_eff_desc(self.bubble_nova._btn_regen),
-                         "Ask for a different answer to the same message")
-        self.assertIsNone(self.bubble_nova._btn_edit)
+        self.assertEqual(
+            [(_eff_name(b), _eff_desc(b))
+             for b in self.bubble_nova._action_buttons],
+            [("Copy message", "Copy this message to the clipboard"),
+             ("Regenerate answer", "Ask VYUK to answer again"),
+             ("Read aloud", "Hear this message spoken"),
+             ("More actions", "More actions for this message")])
+        self.assertIs(self.bubble_nova._action_buttons[-1],
+                      self.bubble_nova._btn_overflow)
         self.assertEqual(_eff_name(self.bubble_user), "Message from You")
-        self.assertIsNone(self.bubble_user._btn_regen)
-        self.assertEqual(_eff_name(self.bubble_user._btn_edit),
-                         "Edit message")
-        self.assertEqual(_eff_desc(self.bubble_user._btn_edit),
-                         "Fix this message and get a new answer")
-        self.assertEqual(_eff_name(self.bubble_user._btn_copy),
-                         "Copy message")
-        self.assertFalse(hasattr(self.bubble_nova, "_btn_speak"))
-        self.assertFalse(hasattr(self.bubble_user, "_btn_speak"))
+        self.assertEqual(
+            [(_eff_name(b), _eff_desc(b))
+             for b in self.bubble_user._action_buttons],
+            [("Copy message", "Copy this message to the clipboard"),
+             ("Edit message", "Edit and resend this message"),
+             ("More actions", "More actions for this message")])
+        self.assertIs(self.bubble_user._action_buttons[-1],
+                      self.bubble_user._btn_overflow)
+        for bubble in (self.bubble_nova, self.bubble_user):
+            for old in ("_btn_copy", "_btn_regen", "_btn_edit",
+                        "_btn_speak", "_actions_row"):
+                self.assertFalse(hasattr(bubble, old), old)
 
     def test_focus_shows_row_and_leaving_hides(self):
-        row = self.bubble_nova._actions_row
+        row = self.bubble_nova._actions_bar
         self.assertFalse(row.isVisible())
         self.bubble_nova.setFocus()
         _pump()
@@ -278,17 +277,17 @@ class TestBubbleFocusPath(unittest.TestCase):
         self.assertFalse(row.isVisible())
 
     def test_focus_into_row_keeps_row_visible(self):
-        row = self.bubble_nova._actions_row
+        row = self.bubble_nova._actions_bar
         self.bubble_nova.setFocus()
         _pump()
         self.assertTrue(row.isVisible())
-        self.bubble_nova._btn_copy.setFocus()
+        self.bubble_nova._action_buttons[0].setFocus()
         _pump()
         self.assertTrue(row.isVisible())
-        # Chat UI build (2026-11-16): the speak button is gone —
-        # Read aloud is a menu action now. Focus moves through
-        # the row's Regenerate button instead.
-        self.bubble_nova._btn_regen.setFocus()
+        self.bubble_nova._action_buttons[1].setFocus()
+        _pump()
+        self.assertTrue(row.isVisible())
+        self.bubble_nova._action_buttons[2].setFocus()
         _pump()
         self.assertTrue(row.isVisible())
         self.outside.setFocus()
@@ -298,9 +297,9 @@ class TestBubbleFocusPath(unittest.TestCase):
     def test_mouse_leave_with_keyboard_focus_keeps_row(self):
         from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QApplication
-        row = self.bubble_nova._actions_row
+        row = self.bubble_nova._actions_bar
         self.bubble_nova.setFocus()
-        self.bubble_nova._btn_copy.setFocus()
+        self.bubble_nova._action_buttons[0].setFocus()
         _pump()
         self.assertTrue(row.isVisible())
         QApplication.sendEvent(self.bubble_nova,
@@ -417,14 +416,13 @@ class TestBubbleTabWiring(unittest.TestCase):
         self.add_bubble(self.fake, "You", "Hi.", True)
         b2 = self.fake._last_bubble
         chain = _tab_chain(self.anchor, self.input_cmd)
-        # Chat UI build (2026-11-16): the hover row is Copy,
-        # Regenerate/Edit, overflow — the chain walks each
-        # bubble's row in order before the next bubble.
         self.assertEqual(
             chain,
-            [b1, b1._btn_copy, b1._btn_regen, b1._btn_overflow,
-             b2, b2._btn_copy, b2._btn_edit, b2._btn_overflow,
-             self.input_cmd])
+            [b1] + list(b1._action_buttons)
+            + [b2] + list(b2._action_buttons)
+            + [self.input_cmd])
+        self.assertEqual(len(b1._action_buttons), 4)
+        self.assertEqual(len(b2._action_buttons), 3)
 
 
 class TestStaticTabOrder(unittest.TestCase):
@@ -582,9 +580,8 @@ class TestSettingsOnboardingNames(unittest.TestCase):
         src = _settings_source()
         for pin in (
                 'setAccessibleName("Search settings")',
-                'setAccessibleName("Cloud brain provider")',
-                'setAccessibleName("Gemini API key")',
-                'setAccessibleName("Groq API key")',
+                'setAccessibleName(\n            "Cloud brain provider")',
+                'field.setAccessibleName(f"{display} API key")',
                 'setAccessibleName("Voice")',
                 'setAccessibleName("Microphone")',
                 'setAccessibleName("Whisper hours start time")',
@@ -604,6 +601,10 @@ class TestSettingsOnboardingNames(unittest.TestCase):
                 'setAccessibleName("Local model")',
                 ):
             self.assertIn(pin, src, f"missing settings a11y pin: {pin}")
+        self.assertIn('display = "Gemini" if provider == "gemini"', src)
+        provider_src = (ROOT / "core" / "provider_identity.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"display": "Groq"', provider_src)
 
     def test_onboarding_names(self):
         # INTENTIONAL (GUI split #13 batch 1): both a11y pins moved
@@ -633,27 +634,20 @@ class TestBubbleMechanismPresent(unittest.TestCase):
                     "def _tab_tail",
                     "installEventFilter(self)",
                     'setAccessibleName(f"Message from {who}")',
-                    # INTENTIONAL (chat UI build, 2026-11-16): the
-                    # hover row is built by _make_action_button
-                    # now — the labels ride as its arguments and
-                    # the helper sets them (btn.setAccessibleName
-                    # (acc_name)); Read aloud moved behind the one
-                    # overflow menu, as a menu action.
                     '"Copy message"',
                     '"Read aloud"',
                     'btn.setAccessibleName(acc_name)',
+                    'btn.setAccessibleDescription(acc_desc)',
                     'setAccessibleName("Command palette search")',
                     'setAccessibleName("Matching commands")',
                     'setAccessibleDescription("Copy this code block")'):
             self.assertIn(pin, src, f"missing bubble a11y pin: {pin}")
 
     def test_bubble_focus_style(self):
-        # INTENTIONAL (GUI split #6): the bubble focus rules live in
-        # the QSS template, which moved verbatim from gui/style.py to
-        # gui/style_sheet.py. Assertion unchanged.
         src = _read("style_sheet.py")
-        self.assertIn("QFrame#bubbleUser:focus, QFrame#bubbleNova:focus",
-                      src)
+        self.assertIn("QFrame#chatBubble:focus", src)
+        self.assertNotIn("QFrame#bubbleUser:focus", src)
+        self.assertNotIn("QFrame#bubbleNova:focus", src)
 
 
 class TestKeyboardPassPins(unittest.TestCase):

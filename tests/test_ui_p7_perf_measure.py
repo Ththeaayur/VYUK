@@ -28,8 +28,8 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
-import threading
 import time
 import types as _types_mod
 from pathlib import Path
@@ -218,19 +218,15 @@ def measure(scale, idle_s=4.0, live_s=4.0, load_s=15.0, recover_s=20.0):
     repaint_ms = round((time.monotonic() - t0) * 1000.0, 1)
 
     # ---- load: the degrade ladder, demonstrated, not reviewed ------
-    stop = threading.Event()
-
-    def _hog():
-        x = 0
-        while not stop.is_set():
-            x += 1
-            x = (x * 1103515245 + 12345) % (2 ** 31)
-
-    hogs = [threading.Thread(target=_hog, daemon=True)
+    hog_code = ("import time\n"
+                "end = time.time() + 600\n"
+                "x = 0\n"
+                "while time.time() < end:\n"
+                "    x = (x * 1103515245 + 12345) % (2 ** 31)\n")
+    hogs = [subprocess.Popen([sys.executable, "-c", hog_code])
             for _ in range(4)]
-    for h in hogs:
-        h.start()
     load_start_level = orb.degrade_level
+    load_samples0 = orb._watchdog.samples
     transitions = []
     breathe0, orbit0 = orb.breathe_phase, orb._orbit
     load_wall0, load_cpu0 = time.monotonic(), _cpu_times()
@@ -251,7 +247,21 @@ def measure(scale, idle_s=4.0, live_s=4.0, load_s=15.0, recover_s=20.0):
     sampler.setInterval(250)
     sampler.timeout.connect(_sample_load)
     sampler.start()
-    _run_loop(app, load_s)
+    while True:
+        _run_loop(app, 2.0)
+        _reshow()
+        _sample_load()
+        elapsed = time.monotonic() - load_wall0
+        peak = max([t["level"] for t in transitions]
+                   + [load_start_level])
+        if elapsed >= load_s and peak >= 2:
+            break
+        rate = (orb._watchdog.samples - load_samples0) / elapsed
+        cadence_cap = load_s
+        if rate > 0:
+            cadence_cap = max(load_s, min(240.0, 90.0 / rate))
+        if elapsed >= cadence_cap:
+            break
     sampler.stop()
     _reshow()
     load_wall = time.monotonic() - load_wall0
@@ -271,14 +281,30 @@ def measure(scale, idle_s=4.0, live_s=4.0, load_s=15.0, recover_s=20.0):
         "watchdog_ema_ms": (round(orb._watchdog.ema_ms, 2)
                             if orb._watchdog.ema_ms is not None else None),
     }
-    stop.set()
     for h in hogs:
-        h.join(timeout=2.0)
+        h.terminate()
+    for h in hogs:
+        try:
+            h.wait(timeout=5.0)
+        except Exception:
+            h.kill()
 
     # ---- recovery --------------------------------------------------
     recover_wall0 = time.monotonic()
-    _run_loop(app, recover_s)
-    _reshow()
+    recover_samples0 = orb._watchdog.samples
+    while True:
+        _run_loop(app, 2.0)
+        _reshow()
+        elapsed = time.monotonic() - recover_wall0
+        if elapsed >= recover_s and \
+                orb.degrade_level < load["peak_level"]:
+            break
+        rate = (orb._watchdog.samples - recover_samples0) / elapsed
+        cadence_cap = recover_s
+        if rate > 0:
+            cadence_cap = max(recover_s, min(240.0, 135.0 / rate))
+        if elapsed >= cadence_cap:
+            break
     recovery = {
         "wall_s": round(time.monotonic() - recover_wall0, 2),
         "level_end": orb.degrade_level,
@@ -388,7 +414,7 @@ def _run_scale(scale):
          "--idle-s", "4", "--live-s", "4",
          "--load-s", "15", "--recover-s", "30"],
         cwd=str(ROOT), env=env, capture_output=True, text=True,
-        timeout=240)
+        timeout=420)
     try:
         return json.loads(proc.stdout)
     except Exception as exc:  # noqa: BLE001

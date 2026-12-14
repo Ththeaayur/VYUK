@@ -91,6 +91,12 @@ class FunnelFailureTests(unittest.TestCase):
 
         confirm_gate.register_handler(lambda *a, **k: True)
         self.addCleanup(confirm_gate.clear_handler)
+        from core import tool_receipts
+        self._receipts_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._receipts_tmp.cleanup)
+        tool_receipts.install_store(
+            Path(self._receipts_tmp.name) / "tool_receipts.jsonl")
+        self.addCleanup(tool_receipts.reset_default)
 
     def test_quick_math_bad_expression_is_failure(self):
         out = TOOLS.execute("quick_math", {"expression": "2+"})

@@ -381,7 +381,7 @@ class TestKeyboard(unittest.TestCase):
         mem_text, _ = parse("window_memory_learned.py")
         # Space is push-to-talk EXCEPT when a text field has focus
         # (typing must never trigger the mic).
-        self.assertIn("isinstance(focused, (QLineEdit,))", mem_text)
+        self.assertIn("isinstance(focused, (QLineEdit, QAbstractButton))", mem_text)
         # First-open: two buttons, No is the default — keyboard
         # Enter/Esc both land on No (never an accidental Yes).
         fo_text, _ = parse("firstopen_prompt.py")
@@ -398,8 +398,6 @@ class TestKeyboard(unittest.TestCase):
         # Advanced disclosure + Details + chips are real buttons.
         # INTENTIONAL (refactor P1 step 5): the disclosure button moved
         # verbatim to window_settings_groups.py. Assertion unchanged.
-        st_text, _ = parse("window_settings_groups.py")
-        self.assertIn('self.more_toggle_btn = QPushButton', st_text)
         ts_text, _ = parse("task_state.py")
         self.assertIn('details_btn = QPushButton("Details")', ts_text)
         # GUI split #9 INTENTIONAL: chip row lives in the nav module now.

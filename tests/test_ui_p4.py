@@ -124,8 +124,8 @@ class TestDoctorCategories(unittest.TestCase):
         # check_macos_permissions on main — so the merge union
         # is 40. The counts must move together: a check with no
         # category is a build failure.
-        self.assertEqual(len(doctor._CHECKS), 40)
-        self.assertEqual(len(doctor._CHECK_CATEGORIES), 40)
+        self.assertEqual(len(doctor._CHECKS), 41)
+        self.assertEqual(len(doctor._CHECK_CATEGORIES), 41)
         names = {fn.__name__ for fn in doctor._CHECKS}
         self.assertEqual(set(doctor._CHECK_CATEGORIES), names)
         for name, cat in doctor._CHECK_CATEGORIES.items():
@@ -175,8 +175,8 @@ class TestDoctorCategories(unittest.TestCase):
                       line)
         self.assertIsNotNone(m, line)
         total = sum(int(m.group(i)) for i in (1, 2, 3))
-        self.assertEqual(total, 40,
-                         f"CHECK_SUMMARY sums to {total}, not 40: {line}")
+        self.assertEqual(total, 41,
+                         f"CHECK_SUMMARY sums to {total}, not 41: {line}")
 
 
 class TestPipRepairsBounded(unittest.TestCase):
@@ -525,8 +525,8 @@ class TestDoctorPage(unittest.TestCase):
             m = re.search(r"· (\d+)$", text)
             self.assertIsNotNone(m, f"{cat} tile has no count: {text!r}")
             total += int(m.group(1))
-        self.assertEqual(total, 40,
-                         "tile counts do not sum to the 40 checks")
+        self.assertEqual(total, 41,
+                         "tile counts do not sum to the 41 checks")
         first = next(iter(self.page._category_boxes.values()))
         first.setChecked(False)
         _qt_app().processEvents()
@@ -786,19 +786,27 @@ class _WindowBaseCase(unittest.TestCase):
 class TestSettingsEffectLinesQt(_WindowBaseCase):
     def test_36_cards_with_effect_lines(self):
         eff = getattr(self.w, "_settings_card_effect_labels", {})
-        # UI Phase 5 (2026-11-27): the "Home hub" card joins the
-        # effect table as instant (35 labels; 33 visible).
-        self.assertEqual(len(eff), 35)
+        self.assertEqual(len(eff), 39)
         self.w._refresh_settings_card_values()
         _qt_app().processEvents()
-        visible = {t: lbl.text() for t, lbl in eff.items()
-                   if lbl.isVisible()}
-        hidden = {t for t, lbl in eff.items() if not lbl.isVisible()}
+        visible = {}
+        for section in self.w._settings_sections:
+            self.w._select_settings_section(section)
+            _qt_app().processEvents()
+            for t, lbl in eff.items():
+                if lbl.isVisible():
+                    visible[t] = lbl.text()
         self.assertEqual(len(visible), 33)
-        self.assertEqual(hidden, {"Presence", "Your settings file"})
+        hidden = set(eff) - set(visible)
+        self.assertEqual(hidden, {"Devices", "Help", "Presence",
+                                  "Usage & cost",
+                                  "Your own model keys",
+                                  "Your settings file"})
         nxt = {t for t, v in visible.items()
                if v == "Takes effect the next time you connect."}
         self.assertEqual(nxt, {"How VYUK thinks", "Voice", "Local brain"})
+        self.w._select_settings_section("Privacy & permissions")
+        _qt_app().processEvents()
         from gui import pf_permissions
         pw = [c for c in self.w.findChildren(object)
               if type(c).__name__ == "PermissionsWidget"]
@@ -810,6 +818,8 @@ class TestSettingsEffectLinesQt(_WindowBaseCase):
 class TestSettingsPreviewWritesNothing(_WindowBaseCase):
     def test_preview_cancel_apply(self):
         w = self.w
+        w._select_settings_section("Appearance")
+        _qt_app().processEvents()
         orig_cfg = str(getattr(self._cfg, "hud_profile", "") or "")
         orig_qs = self._orig_profile
         orig_env = self._stored("VYUK_HUD_PROFILE")

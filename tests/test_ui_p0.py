@@ -99,8 +99,11 @@ class UiP0WindowTests(WindowBase):
             page = self.window.pages.widget(index)
             self.assertTrue(page.findChildren(QLabel, "pageKicker"),
                             f"stack {index}: no pageKicker")
-            self.assertEqual(page.findChildren(QLabel, "pageTitle"), [],
-                             f"stack {index}: pageTitle left")
+            titles = page.findChildren(QLabel, "pageTitle")
+            self.assertTrue(
+                all(t is self.window._settings_section_title
+                    for t in titles),
+                f"stack {index}: pageTitle left")
 
     def test_home_wordmark_is_kicker_face(self):
         self._show(0)
@@ -155,7 +158,10 @@ class UiP0WindowTests(WindowBase):
         empty = self.window.mem_empty
         self.assertIsInstance(empty, EmptyState)
         self.assertTrue(empty.has_action)
-        self.assertIn("hasn't learned anything", empty.sentence_text)
+        self.assertIn("hasn't learned anything", empty.headline_text)
+        self.window.show()
+        self.window.activateWindow()
+        self.app.processEvents()
         empty.action_requested.emit()
         self.app.processEvents()
         self.assertTrue(self.window.input_mem_k.hasFocus())

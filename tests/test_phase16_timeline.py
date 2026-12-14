@@ -57,6 +57,9 @@ class _TmpData(unittest.TestCase):
         self._di_cfg = mock.patch.object(_di, "DATA_DIR",
                                          str(self.data_dir))
         self._di_cfg.start()
+        self._sl_cfg = mock.patch.object(
+            _sl, "DATA_DIR", str(self.data_dir))
+        self._sl_cfg.start()
         # The opt-in change writes one audit-chain line (the
         # privacy ledger); point the chain at the temp dir too.
         _chain.configure(data_dir=self.data_dir)
@@ -64,6 +67,7 @@ class _TmpData(unittest.TestCase):
 
     def tearDown(self):
         _chain.reset_configuration()
+        self._sl_cfg.stop()
         self._di_cfg.stop()
         self._cfg.stop()
         _sl.reset_session_state()

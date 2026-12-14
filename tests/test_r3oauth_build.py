@@ -151,6 +151,7 @@ _VA_CONFIG_MOD = None
 _VA_FACADE_MOD = None
 _VA_OAUTH_MOD = None
 _VA_GST_MOD = None
+_VA_MODULES = {}
 OnboardingDialog = None
 config = None
 permission_grants = None
@@ -174,19 +175,14 @@ def _ensure_alias():
     never fires. Re-registering the ORIGINAL package/module
     objects (same identities, not fresh ones) before each wizard
     test restores the alias exactly. No-op when it is intact."""
-    import importlib as _importlib
-
-    if _VA_PKG is not None and "voice_assistant" not in sys.modules:
-        sys.modules["voice_assistant"] = _VA_PKG
-    if _VA_CORE is not None and "voice_assistant.core" not in sys.modules:
-        sys.modules["voice_assistant.core"] = _VA_CORE
-    for name, mod in (
-            ("voice_assistant.core.config", _VA_CONFIG_MOD),
-            ("voice_assistant.core.gui_facade", _VA_FACADE_MOD),
-            ("voice_assistant.core.gemini_oauth", _VA_OAUTH_MOD),
-            ("voice_assistant.core.google_services_token", _VA_GST_MOD)):
-        if mod is not None and name not in sys.modules:
-            sys.modules[name] = mod
+    if not _VA_MODULES:
+        return
+    for name in list(sys.modules):
+        if (name == "voice_assistant"
+                or name.startswith("voice_assistant.")) \
+                and name not in _VA_MODULES:
+            del sys.modules[name]
+    sys.modules.update(_VA_MODULES)
 
 STAGES = ("interaction", "brain", "permissions", "first_mission")
 
@@ -244,7 +240,7 @@ def setUpModule():
     """Mirror test_first_run_onboarding's voice_assistant.* alias."""
     global _APP, _VA_SNAPSHOT, _QT
     global _VA_PKG, _VA_CORE, _VA_CONFIG_MOD
-    global _VA_FACADE_MOD, _VA_OAUTH_MOD, _VA_GST_MOD
+    global _VA_FACADE_MOD, _VA_OAUTH_MOD, _VA_GST_MOD, _VA_MODULES
     global OnboardingDialog, config
     global permission_grants, settings_voice, gemini_oauth, gst
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
@@ -286,6 +282,9 @@ def setUpModule():
             "voice_assistant.core.gui_facade")
         _VA_OAUTH_MOD = _oauth
         _VA_GST_MOD = _gst
+        _VA_MODULES = {k: v for k, v in sys.modules.items()
+                       if k == "voice_assistant"
+                       or k.startswith("voice_assistant.")}
     except Exception:  # noqa: BLE001 — GUI import failed, skip
         _QT = False
 

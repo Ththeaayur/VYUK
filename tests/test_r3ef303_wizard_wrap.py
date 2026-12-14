@@ -1,41 +1,39 @@
-"""Wizard key-page warning wrap (round-3 section E finding E-F303).
+"""Wizard warning wrap (E-F303), retargeted to the 3-step
+onboarding redesign.
 
-The key page's amber warning label (``ob_key_status``) had no
-``setWordWrap(True)``, unlike every neighbour on the page — so its
-unwrapped ~200-character line made the key page's minimum width
-~1,193 px, blowing out the shared QStackedWidget, and every later
-wizard page rendered cut off at the dialog's right edge (setup
-"Waiting" labels, permissions Details buttons and state words,
-self-test result labels, the done page's proof card, and the
-"Full" profile card all sat past the visible width).
+The original finding: an unwrapped ~200-character warning
+label blew out the shared QStackedWidget minimum width and
+every later wizard page rendered cut off at the right edge.
+The key page that carried it is deleted. The same lesson now
+lives on the sign-in page: its status label carries the long
+no-sign-in warning and wraps, so hello, sign-in and voice all
+fit inside the dialog. The profile, browser, permissions and
+Done pages are deleted None sentinels, so none of them can
+blow out the stack either; the Done moment is the one-line
+card on Home and must fit there.
 
 What this suite proves, on the real dialog offscreen:
 
-* The status label wraps (the one-line fix), and the warning
-  text itself is unchanged word-for-word.
-* After the warning, the key page and the stacked widget fit
-  inside the dialog's visible width — and the setup, profile,
-  permissions, self-test and done pages' controls all sit
-  inside it.
-* The same walk WITHOUT the warning (a stored key skips it)
-  fits too — the control that proves the warning, not the
-  pages, was the cause.
+* Continue on the sign-in page without signing in stays,
+  warns in the exact words, and the warning wraps.
+* After the warning, the sign-in page and then the voice
+  (mic) page fit inside the visible width, controls included.
+* The deleted pages are None sentinels outside the first-run
+  order, which is exactly hello, sign-in, voice.
+* The Home Done card, its line and its button fit a 780-wide
+  stage.
 
-Discipline (mirrors tests/test_cloudkey_wizard.py): the GUI reads
-permission_grants / config through the ``voice_assistant.core``
-alias, while the flat test world imports ``core.*`` — two module
-instances (the dual-import trap). These tests therefore drive the
-ALIASED modules — the ones the GUI code actually reads — and
-assert on them. The grants store is pointed at a temp dir per
-test; the record store is guarded by _DataGuard
-(consumers-batch pattern). First-run progress (QSettings
-firstrun/stage/*) is snapshotted and reset per test — walking
-marks stages done, so a second dialog would otherwise resume
-mid-flow — and restored after. The .env file is snapshotted and
+Discipline: the GUI reads permission_grants / config through
+the ``voice_assistant.core`` alias, while the flat test world
+imports ``core.*``. These tests drive the aliased modules.
+The grants store is pointed at a temp dir per test; the
+record store is guarded by _DataGuard. First-run progress
+(QSettings firstrun/stage/*) is snapshotted and reset per
+test and restored after. The .env file is snapshotted and
 restored per test, with config.api_key and GEMINI_API_KEY
-restored too. Qt tests need PySide6 (the .venv-qt interpreter);
-on an interpreter without it they skip, following the
-programme's standing optional-dependency skips.
+restored too. Downloads are stubbed on the dialog instance
+where a walk would trigger them. Qt tests need PySide6; on
+an interpreter without it they skip.
 """
 
 import os
@@ -63,33 +61,43 @@ except Exception:  # noqa: BLE001 — lab has no PortAudio
 try:
     from PySide6.QtCore import QPoint as _QPoint
     from PySide6.QtWidgets import QApplication as _QA
+    from PySide6.QtWidgets import QLabel as _QLabel
+    from PySide6.QtWidgets import QPushButton as _QPushButton
+    from PySide6.QtWidgets import QVBoxLayout as _QVBoxLayout
+    from PySide6.QtWidgets import QWidget as _QWidget
     _QT = True
 except Exception:  # noqa: BLE001 — sys interpreter has no Qt
     _QA = None
     _QPoint = None
+    _QLabel = None
+    _QPushButton = None
+    _QVBoxLayout = None
+    _QWidget = None
     _QT = False
 
 _APP = None
 _VA_SNAPSHOT = None
 OnboardingDialog = None
+HomeHudMixin = None
+FIRST_TASK_DONE_LINE = None
 config = None
 permission_grants = None
 settings_voice = None
 
-FAKE_KEY = "AIzaSy" + "F" * 33  # 39 chars, single-line, clearly fake
-STAGES = ("interaction", "brain", "permissions", "first_mission")
+STAGES = ("hello", "signin", "voice", "interaction", "brain",
+          "permissions", "first_mission", "first_task")
 WARNING_TEXT = (
-    "No key saved yet — you picked the cloud brain, "
-    "so she'll think on this PC until you add your "
-    "Gemini key in Settings. Press Continue again "
-    "to go on without a key, or paste your key "
-    "above.")
+    "You haven't signed in yet — VYUK will think on "
+    "this PC until you sign in, in Settings. Use "
+    "'Continue without signing in' below to go on, or "
+    "sign in with Google above.")
 
 
 def setUpModule():
     """Mirror test_first_run_onboarding's voice_assistant.* alias."""
     global _APP, _VA_SNAPSHOT, _QT
-    global OnboardingDialog, config
+    global OnboardingDialog, HomeHudMixin
+    global FIRST_TASK_DONE_LINE, config
     global permission_grants, settings_voice
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
                     if k == "voice_assistant"
@@ -107,9 +115,9 @@ def setUpModule():
     sys.modules["voice_assistant"] = pkg
     sys.modules["voice_assistant.core"] = core
     try:
-        from gui.onboarding import (  # noqa: E402
+        from gui.onboarding import (
             OnboardingDialog as _OD)
-        from voice_assistant.core.gui_facade import (  # noqa: E402
+        from voice_assistant.core.gui_facade import (
             config as _cfg,
             permission_grants as _pg,
             settings_voice as _sv)
@@ -119,6 +127,14 @@ def setUpModule():
         settings_voice = _sv
     except Exception:  # noqa: BLE001 — GUI import failed, skip
         _QT = False
+        return
+    try:
+        from gui import window_home_hud as _hud
+        HomeHudMixin = _hud.HomeHudMixin
+        FIRST_TASK_DONE_LINE = _hud.FIRST_TASK_DONE_LINE
+    except Exception:
+        HomeHudMixin = None
+        FIRST_TASK_DONE_LINE = None
 
 
 def tearDownModule():
@@ -300,21 +316,10 @@ class _StoreMixin(unittest.TestCase):
         dlg.btn_next.click()
         self._pump()
 
-    def _walk_to_key(self, dlg, choice="both"):
-        self.assertIs(self._cur(dlg), dlg._welcome_page)
-        self._go_next(dlg)  # welcome -> mic
-        self._go_next(dlg)  # mic -> choice
-        dlg._select_choice(choice)
-        self._pump()
-        self._go_next(dlg)  # choice -> key (cloud/both)
-        self.assertIs(self._cur(dlg), dlg._key_page)
-
-    def _warn(self, dlg):
-        """First Continue on the empty key page: warns, stays."""
-        self._go_next(dlg)
-        self.assertIs(self._cur(dlg), dlg._key_page,
-                      "first Continue with an empty key must stay")
-        self.assertIn("No key saved yet", dlg.ob_key_status.text())
+    def _stub_downloads(self, dlg):
+        calls = []
+        dlg._maybe_start_downloads = lambda: calls.append(True)
+        return calls
 
     def _viewport(self, dlg):
         return dlg._pages_scroll.viewport().width()
@@ -322,58 +327,104 @@ class _StoreMixin(unittest.TestCase):
     def _right_edge(self, widget, page):
         return widget.mapTo(page, _QPoint(widget.width(), 0)).x()
 
-    def _walk_to_permissions(self, dlg):
-        for _ in range(8):
-            if self._cur(dlg) is dlg._permissions_page:
-                return
-            self._go_next(dlg)
-        self.assertIs(self._cur(dlg), dlg._permissions_page)
+    def _assert_page_fits(self, dlg, page):
+        self.assertIs(self._cur(dlg), page)
+        vw = self._viewport(dlg)
+        self.assertLessEqual(
+            page.width(), vw + 1,
+            f"the page is wider than the viewport "
+            f"(page={page.width()} viewport={vw})")
+        for widget in page.findChildren(_QWidget):
+            if not widget.isVisible():
+                continue
+            if isinstance(widget, (_QLabel, _QPushButton)):
+                self.assertLessEqual(
+                    self._right_edge(widget, page), page.width() + 1,
+                    f"{widget.__class__.__name__} "
+                    f"{getattr(widget, 'text', lambda: '')()!r} "
+                    f"is cut off at the right edge")
+
+    def _done_card(self):
+        self.assertIsNotNone(
+            HomeHudMixin, "the Home HUD mixin must import")
+        stub = _types_mod.SimpleNamespace(
+            _home_columns_widget=None,
+            _on_first_task_done_start=lambda: None)
+        stage = _QWidget()
+        self.addCleanup(stage.deleteLater)
+        layout = _QVBoxLayout(stage)
+        HomeHudMixin._build_first_task_done_card(
+            stub, stage, layout,
+            {"surface_2": "#0C1D28", "text": "#E8F4F8",
+             "text_muted": "#8AA5B1"})
+        stage.resize(780, 200)
+        stage.show()
+        self._pump(0.2)
+        return stub, stage
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class WizardWrapTests(_StoreMixin):
-    """E-F303: the key-page warning must not blow out the dialog."""
+    """E-F303: the long warning must not blow out the dialog."""
 
-
-
-
-
-
-    def test_profile_full_card_visible(self):
-        # P5: the key-page walk this test used is gone with the
-        # key page (Round-3), and the Advanced detour it toggled
-        # is deleted — the profile page is shown directly now.
-        # The assertion itself (the Full card fits) still stands.
+    def test_signin_warning_wraps_and_pages_fit(self):
         dlg = self._dialog()
-        dlg.pages.setCurrentWidget(dlg._profile_page)
-        dlg._sync_nav()
-        self._pump()
-        self.assertIs(self._cur(dlg), dlg._profile_page)
-        vw = self._viewport(dlg)
-        full = dlg.profile_cards.get("full")
-        self.assertIsNotNone(full, "the Full profile card must exist")
-        self.assertLessEqual(
-            self._right_edge(full, dlg._profile_page), vw,
-            "the Full profile card is cut off")
-
-
-
-    def test_done_page_fits(self):
-        # P5: the W9 proof widget is deleted with the Done
-        # redesign — the Done moment is one line + the orb, and
-        # the fit assertion now covers those.
-        dlg = self._dialog()
-        dlg.pages.setCurrentWidget(dlg._done_page)
-        dlg._sync_nav()
+        for attr in ("_profile_page", "_browser_page",
+                     "_permissions_page", "_done_page"):
+            self.assertIsNone(getattr(dlg, attr), attr)
+        self.assertEqual(dlg.profile_cards, {})
+        dlg._select_profile("full")
+        self.assertEqual(dlg.selected_profile(), "full")
+        self.assertEqual(
+            dlg._applicable_pages(),
+            [dlg._hello_page, dlg._signin_page, dlg._mic_page])
+        calls = self._stub_downloads(dlg)
+        self._assert_page_fits(dlg, dlg._hello_page)
+        self._go_next(dlg)
+        self.assertEqual(len(calls), 1)
+        self._assert_page_fits(dlg, dlg._signin_page)
+        self._go_next(dlg)
+        self.assertIs(self._cur(dlg), dlg._signin_page,
+                      "Continue unsigned must stay and warn")
+        self.assertEqual(dlg.ob_signin_status.text(), WARNING_TEXT)
+        self.assertTrue(dlg.ob_signin_status.wordWrap(),
+                        "the warning label must wrap (E-F303)")
         self._pump(0.3)
-        self.assertIs(self._cur(dlg), dlg._done_page)
-        vw = self._viewport(dlg)
-        orb = getattr(dlg, "_done_orb", None)
-        self.assertIsNotNone(orb, "the Done moment carries the orb")
+        self._assert_page_fits(dlg, dlg._signin_page)
         self.assertLessEqual(
-            self._right_edge(orb, dlg._done_page), vw,
-            "the Done orb is cut off")
+            self._right_edge(dlg.ob_signin_status,
+                             dlg._signin_page),
+            self._viewport(dlg) + 1,
+            "the wrapped warning is cut off")
+        self._go_next(dlg)
+        self.assertIs(self._cur(dlg), dlg._signin_page,
+                      "a second Continue must not advance unsigned")
+        dlg.ob_btn_signin_skip.click()
+        self._pump(0.3)
+        self._assert_page_fits(dlg, dlg._mic_page)
 
+    def test_done_moment_card_fits_on_home(self):
+        dlg = self._dialog()
+        self.assertIsNone(dlg._done_page)
+        self.assertNotIn(None, dlg._applicable_pages())
+        stub, stage = self._done_card()
+        card = stub.first_task_done_card
+        self.assertTrue(card.isHidden())
+        card.setVisible(True)
+        self._pump(0.3)
+        self.assertEqual(stub._first_task_done_line.text(),
+                         FIRST_TASK_DONE_LINE)
+        self.assertTrue(stub._first_task_done_line.wordWrap())
+        self.assertLessEqual(card.width(), stage.width(),
+                             "the Done card is cut off")
+        self.assertLessEqual(
+            self._right_edge(stub._first_task_done_line, stage),
+            stage.width() + 1,
+            "the Done line is cut off")
+        self.assertLessEqual(
+            self._right_edge(stub._first_task_done_btn, stage),
+            stage.width() + 1,
+            "the Done button is cut off")
 
 
 if __name__ == "__main__":

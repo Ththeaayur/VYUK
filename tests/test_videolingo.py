@@ -194,14 +194,19 @@ class TestAudioLocalise(unittest.TestCase):
                          {"confirm": True, "free": None, "read": False})
 
     def test_translate_and_localise_gate(self):
-        from core.funnel.tools_gate import _needs_confirmation as _nc
-        self.assertTrue(_nc("audio_localise", {"action": "translate"}))
-        self.assertTrue(_nc("audio_localise", {"action": "localise"}))
-        self.assertFalse(_nc("audio_localise", {"action": "transcribe"}))
-        self.assertFalse(_nc("audio_localise", {"action": "dub"}))
-        self.assertFalse(_nc("audio_localise", {"action": "status"}))
-        self.assertFalse(_nc("audio_localise",
-                             {"action": "project", "mode": "add"}))
+        from core.funnel.tools_gate import _needs_confirmation as _gate_nc
+        from tests._gate_state import unproven_session, user_started_session
+        with unproven_session():
+            self.assertTrue(_gate_nc('audio_localise', {'action': 'project', 'mode': 'add'}))
+        with user_started_session():
+            from core.funnel.tools_gate import _needs_confirmation as _nc
+            self.assertTrue(_nc("audio_localise", {"action": "translate"}))
+            self.assertTrue(_nc("audio_localise", {"action": "localise"}))
+            self.assertFalse(_nc("audio_localise", {"action": "transcribe"}))
+            self.assertFalse(_nc("audio_localise", {"action": "dub"}))
+            self.assertFalse(_nc("audio_localise", {"action": "status"}))
+            self.assertFalse(_nc("audio_localise",
+                                 {"action": "project", "mode": "add"}))
 
     def test_status_and_events_are_read_class(self):
         from core.funnel.tools_gate_readclass import _is_read_action as _ra
