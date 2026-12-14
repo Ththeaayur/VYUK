@@ -42,36 +42,6 @@ class _TeeStdout:
                 pass
 
 
-class _TeeStdout:
-    """A write tee: every write goes to the real stdout AND the
-    capture buffer (D-09). The old in-process fallback globally
-    redirected stdout into the buffer for the whole process while
-    checks ran, so concurrent prints from other threads were
-    swallowed into the report buffer and lost from the logs.
-    Teeing keeps the report capture and lets concurrent prints
-    reach the log as well — a stray line may also land in the
-    buffer, but the report parser only reads [PASS|WARN|FAIL] /
-    SUMMARY lines, so it is harmless there."""
-
-    def __init__(self, *streams):
-        self._streams = streams
-
-    def write(self, data):
-        for stream in self._streams:
-            try:
-                stream.write(data)
-            except Exception:  # noqa: BLE001 — a dead stream
-                pass  # never breaks the check run.
-        return len(data)
-
-    def flush(self):
-        for stream in self._streams:
-            try:
-                stream.flush()
-            except Exception:  # noqa: BLE001
-                pass
-
-
 def _doctor_interpreter(doctor_py):
     import sys
     from pathlib import Path

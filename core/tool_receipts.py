@@ -93,6 +93,7 @@ import hashlib  # noqa: F401
 import json  # noqa: F401
 import os  # noqa: F401
 import tempfile  # noqa: F401
+import threading
 import time  # noqa: F401
 import urllib.parse  # noqa: F401
 import uuid  # noqa: F401
@@ -156,6 +157,7 @@ _default_store: ReceiptStore | None = None
 _store_disabled = False
 _logged_once = False
 _failures: dict[str, dict] = {}
+_failures_lock = threading.Lock()
 
 
 def _log_once(message: str) -> None:
@@ -171,14 +173,15 @@ def _note_failure(kind: str, exc: BaseException) -> None:
     the once-per-process log line. Never raises."""
     try:
         now = time.time()
-        rec = _failures.get(kind)
-        if rec is None:
-            rec = {"count": 0, "last_error": "", "first_at": now,
-                   "last_at": now}
-            _failures[kind] = rec
-        rec["count"] = int(rec.get("count", 0)) + 1
-        rec["last_error"] = str(exc)
-        rec["last_at"] = now
+        with _failures_lock:
+            rec = _failures.get(kind)
+            if rec is None:
+                rec = {"count": 0, "last_error": "", "first_at": now,
+                       "last_at": now}
+                _failures[kind] = rec
+            rec["count"] = int(rec.get("count", 0)) + 1
+            rec["last_error"] = str(exc)
+            rec["last_at"] = now
     except Exception:  # noqa: BLE001 — bookkeeping never breaks
         pass
     _log_once(f"receipt {kind} failed: {exc}")
@@ -187,8 +190,9 @@ def _note_failure(kind: str, exc: BaseException) -> None:
 def failure_count(kind: str) -> int:
     """Failures recorded for one helper kind ("guard",
     "attempt", "outcome", "cancelled")."""
-    rec = _failures.get(kind)
-    return int(rec.get("count", 0)) if rec else 0
+    with _failures_lock:
+        rec = _failures.get(kind)
+        return int(rec.get("count", 0)) if rec else 0
 
 
 def guard_failure_count() -> int:
@@ -203,8 +207,9 @@ def attempt_failure_count() -> int:
 
 def last_receipt_failure(kind: str) -> dict | None:
     """A copy of one kind's sticky failure record, or None."""
-    rec = _failures.get(kind)
-    return dict(rec) if rec else None
+    with _failures_lock:
+        rec = _failures.get(kind)
+        return dict(rec) if rec else None
 
 
 def receipt_failure_remedy(kind: str) -> str:
@@ -231,14 +236,16 @@ def receipt_degraded_state() -> dict:
     """The whole sticky failure state (copies): which receipt
     sinks have failed in this process, how often, and the last
     error each. Empty dict means no receipt failure yet."""
-    return {kind: dict(rec) for kind, rec in _failures.items()}
+    with _failures_lock:
+        return {kind: dict(rec) for kind, rec in _failures.items()}
 
 
 def reset_receipt_degraded() -> None:
     """Clear sticky failure state + the once-per-process log
     flag. Tests only: production never forgets a failure."""
     global _logged_once
-    _failures.clear()
+    with _failures_lock:
+        _failures.clear()
     _logged_once = False
 
 

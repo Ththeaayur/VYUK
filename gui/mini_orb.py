@@ -1405,6 +1405,7 @@ class MiniOrb(QWidget):
     def contextMenuEvent(self, event):  # noqa: N802 (Qt naming)
         menu = self.build_context_menu()
         menu.exec(event.globalPos())
+        menu.deleteLater()
         event.accept()
 
     # ------------------------------------------------------- Wave 2: drop

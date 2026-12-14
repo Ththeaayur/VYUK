@@ -234,6 +234,7 @@ class GeminiLiveSessionSendMixin:
             # context) are told not to be answered, so they must
             # never arm the clock — the same guard the taint
             # lift above uses.
+            self._reply_turn_active = True
             if not (text or "").lstrip().startswith("["):
                 self._last_text_at = time.monotonic()
             if self.on_transcript:

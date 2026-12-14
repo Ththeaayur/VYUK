@@ -121,20 +121,19 @@ class AuthDetailTests(unittest.TestCase):
     def test_full_error_text_survives(self):
         from core.google_services_helpers import _auth_detail, _short
 
-        long = ("invalid_client: The OAuth client was not found. "
-                "If you are using a Desktop client, check the "
-                "client type, the redirect URI list, and that the "
-                "project has the Gmail and Calendar APIs enabled. "
-                + "x" * 200)
-        err = Exception(long)
-        self.assertEqual(_auth_detail(err), long)
-        # _short still exists for log lines — it is the old
-        # 120-char cut, and auth paths must not use it any more.
+        prose = ("invalid_client: The OAuth client was not found. "
+                 "If you are using a Desktop client, check the "
+                 "client type, the redirect URI list, and that the "
+                 "project has the Gmail and Calendar APIs enabled.")
+        err = Exception(prose + " " + "x" * 200)
+        self.assertEqual(_auth_detail(Exception(prose)), prose)
+        self.assertEqual(_auth_detail(err), prose + " [redacted]")
+        self.assertGreater(len(_auth_detail(err)), 120)
         self.assertEqual(len(_short(err)), 120)
-        # The 2000-char guard caps only giant texts, never a
-        # real Google refusal.
-        self.assertEqual(len(_auth_detail(Exception("y" * 5000))),
-                         2000)
+        self.assertEqual(
+            len(_auth_detail(Exception("word " * 1000))), 2000)
+        self.assertEqual(_auth_detail(Exception("y" * 5000)),
+                         "[redacted]")
 
     def test_auth_paths_use_full_detail(self):
         token_src = _tree_text("core/google_services_token.py")

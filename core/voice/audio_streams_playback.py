@@ -5,9 +5,13 @@ AudioManager by the facade. Methods resolve bare names in
 this module's globals."""
 
 import queue
+import threading
 from typing import Any
 
 import numpy as np
+
+
+_SENTENCE_FIFO_LOCK = threading.Lock()
 
 
 class AudioStreamsPlaybackMixin:
@@ -17,17 +21,19 @@ class AudioStreamsPlaybackMixin:
         consumed included. Stays 0 when nothing was ever begun —
         Gemini Live audio never calls begin_sentence, so its count
         is honestly 0 rather than a guess."""
-        return len(self._sentence_fifo)
+        with _SENTENCE_FIFO_LOCK:
+            return len(self._sentence_fifo)
 
     @property
     def speech_sentence(self) -> tuple[int, int, str] | None:
         """(index, total, text) of the sentence whose blocks are
         leaving the queue now, or None. Derived from the FIFO head,
         which the playback callback retires as blocks are consumed."""
-        if not self._sentence_fifo:
-            return None
-        head = self._sentence_fifo[0]
-        return (head["index"], head["total"], head["text"])
+        with _SENTENCE_FIFO_LOCK:
+            if not self._sentence_fifo:
+                return None
+            head = self._sentence_fifo[0]
+            return (head["index"], head["total"], head["text"])
 
     def display_bands(self, speaking: bool) -> list[float]:
         """The bands the orb should perform (v5.42): her own
@@ -339,21 +345,23 @@ class AudioStreamsPlaybackMixin:
         consume it, so the FIFO head would stick forever."""
         if block_count <= 0:
             return
-        self._sentence_fifo.append({
-            "remaining": int(block_count),
-            "index": int(index),
-            "total": int(total),
-            "text": str(text),
-        })
+        with _SENTENCE_FIFO_LOCK:
+            self._sentence_fifo.append({
+                "remaining": int(block_count),
+                "index": int(index),
+                "total": int(total),
+                "text": str(text),
+            })
 
     def _note_block_consumed(self):
         """Counts one queue block out of the head sentence record,
         retiring the record when its last block leaves."""
-        if self._sentence_fifo:
-            head = self._sentence_fifo[0]
-            head["remaining"] -= 1
-            if head["remaining"] <= 0:
-                self._sentence_fifo.popleft()
+        with _SENTENCE_FIFO_LOCK:
+            if self._sentence_fifo:
+                head = self._sentence_fifo[0]
+                head["remaining"] -= 1
+                if head["remaining"] <= 0:
+                    self._sentence_fifo.popleft()
 
     def set_playback_paused(self, paused: bool):
         """Pauses or resumes playback in place (v5.17). Pausing
@@ -373,15 +381,16 @@ class AudioStreamsPlaybackMixin:
         exactly that many leaves the next sentence's blocks
         untouched. Works while paused (the drain is silent either
         way). Returns False when nothing is tracked."""
-        if not self._sentence_fifo:
-            return False
-        remaining = self._sentence_fifo[0]["remaining"]
-        for _ in range(max(0, remaining)):
-            try:
-                self.playback_queue.get_nowait()
-            except queue.Empty:
-                break
-        self._sentence_fifo.popleft()
+        with _SENTENCE_FIFO_LOCK:
+            if not self._sentence_fifo:
+                return False
+            remaining = self._sentence_fifo[0]["remaining"]
+            for _ in range(max(0, remaining)):
+                try:
+                    self.playback_queue.get_nowait()
+                except queue.Empty:
+                    break
+            self._sentence_fifo.popleft()
         self.expire_aec_reference()
         return True
 
@@ -398,7 +407,8 @@ class AudioStreamsPlaybackMixin:
         must survive. The sentence FIFO is cleared here, at
         interrupt time: any record appended after this point
         belongs to a post-interrupt turn."""
-        self._sentence_fifo.clear()
+        with _SENTENCE_FIFO_LOCK:
+            self._sentence_fifo.clear()
         self._interrupt_drain_blocks = self.playback_queue.qsize()
         self._interrupt_dropped_at = getattr(
             self, "playback_dropped_blocks", 0)
@@ -422,4 +432,5 @@ class AudioStreamsPlaybackMixin:
         (which counted the drained blocks) would otherwise linger
         on sentences that will never play, freezing the karaoke
         caption and the sentences-left count."""
-        self._sentence_fifo.clear()
+        with _SENTENCE_FIFO_LOCK:
+            self._sentence_fifo.clear()

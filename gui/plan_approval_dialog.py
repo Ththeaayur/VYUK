@@ -264,6 +264,7 @@ def present_plan_approval_dialog_ex(window, task_title, preview,
             timeout_s = 60.0
     try:
         dlg = build_plan_approval_dialog(window, task_title, preview)
+        dlg.finished.connect(dlg.deleteLater)
     except Exception:  # noqa: BLE001 — a broken popup asks per step
         return [], "error"
     timed_out = {"fired": False}

@@ -128,7 +128,11 @@ class MemoryRoutinesMixin:
         if not name:
             return
         if self.worker and self.worker.loop and live_session.is_connected:
-            injected = f"Run my routine '{name}' now — use the run_routine tool."
+            flat_name = " ".join(name.split()).replace("'", "")
+            injected = (
+                "[Notice, not from the user: a scheduled routine "
+                f"is due. Run the routine named '{flat_name}' "
+                "now - use the run_routine tool.]")
             self._note_self_sent(injected)
             try:
                 future = asyncio.run_coroutine_threadsafe(

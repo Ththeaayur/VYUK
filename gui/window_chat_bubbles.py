@@ -579,6 +579,10 @@ class ChatBubblesMixin:
                 except Exception:  # noqa: BLE001
                     pass
                 try:
+                    s.deleteLater()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
                     # Hunt #1 (2026-11-16): the slide base may
                     # have been captured before the layout
                     # positioned the widget, so snap() restores
@@ -611,6 +615,7 @@ class ChatBubblesMixin:
                     pass
 
             group.finished.connect(_finish)
+            group.finished.connect(group.deleteLater)
             # Watchdog: snap to final state even if never finished.
             QTimer.singleShot(400, _finish)
             widget._fade_anim = group  # keep a reference until it finishes

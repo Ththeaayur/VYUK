@@ -349,10 +349,10 @@ class NotNowTests(_StoreMixin):
         widget = dlg.widget
         self.assertFalse(widget.skipped)
         widget.btn_not_now.click()
-        _QA.processEvents()
         self.assertTrue(widget.skipped)
         self.assertIn("Not now — skipped.",
                       widget.status_label.text())
+        _QA.processEvents()
         self.assertIsNone(owner._browser_connect_dialog)
         self.assertFalse(self._store.exists())
         self.assertNotEqual(

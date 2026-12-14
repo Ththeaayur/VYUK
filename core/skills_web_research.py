@@ -26,8 +26,10 @@ module never touches the registry singleton itself.
 """
 
 import hashlib
+import http.client
 import json
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,40 +51,154 @@ _WATCH_FILE = "page_watch.json"
 # ---------------------------------------------------------------------------
 
 
+def _guard_target(url: str):
+    from .reach import url_target_refusal
+
+    refusal, _addresses = url_target_refusal(url, resolve=False)
+    if refusal:
+        return refusal, []
+    refusal, addresses = url_target_refusal(url)
+    if refusal:
+        scheme = urllib.parse.urlsplit(url).scheme.lower()
+        if senses._proxy_for_scheme(scheme):
+            return None, []
+        return refusal, []
+    return None, addresses
+
+
+def _stamp_target(req, url: str, addresses) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    req._vyuk_target_host = (parsed.hostname or "").lower().rstrip(".")
+    req._vyuk_target_port = parsed.port or (
+        443 if parsed.scheme.lower() == "https" else 80)
+    req._vyuk_pinned = list(addresses or [])
+
+
+def _pinned_connect(addresses, port, timeout):
+    last_error = None
+    for address in addresses:
+        try:
+            return socket.create_connection(
+                (address, port), timeout=timeout)
+        except OSError as exc:
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+    raise OSError("no validated address to connect to")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    pinned_addresses: tuple = ()
+    pinned_port: int = 80
+
+    def connect(self):
+        self.sock = _pinned_connect(
+            self.pinned_addresses, self.pinned_port, self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    pinned_addresses: tuple = ()
+    pinned_port: int = 443
+
+    def connect(self):
+        raw = _pinned_connect(
+            self.pinned_addresses, self.pinned_port, self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(
+                raw, server_hostname=self.host)
+        except Exception:
+            raw.close()
+            raise
+
+
+def _connection_factory(req, pinned_class, plain_class):
+    pinned = tuple(getattr(req, "_vyuk_pinned", ()) or ())
+    target_host = getattr(req, "_vyuk_target_host", "")
+    target_port = getattr(req, "_vyuk_target_port", None)
+
+    def factory(host, timeout=None, **kwargs):
+        host_text = str(host or "").lower()
+        if host_text.startswith("["):
+            name = host_text[1:].split("]", 1)[0]
+        else:
+            name = host_text.rsplit(":", 1)[0].rstrip(".")
+        if pinned and name == target_host:
+            conn = pinned_class(host, timeout=timeout, **kwargs)
+            conn.pinned_addresses = pinned
+            conn.pinned_port = int(target_port or conn.port)
+            return conn
+        return plain_class(host, timeout=timeout, **kwargs)
+
+    return factory
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(
+            _connection_factory(
+                req, _PinnedHTTPConnection, http.client.HTTPConnection),
+            req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(
+            _connection_factory(
+                req, _PinnedHTTPSConnection,
+                http.client.HTTPSConnection),
+            req, context=self._context,
+            check_hostname=self._check_hostname)
+
+
+class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        refusal, addresses = _guard_target(newurl)
+        if refusal:
+            raise urllib.error.URLError(
+                "the redirect was refused: " + refusal)
+        new_req = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            _stamp_target(new_req, newurl, addresses)
+        return new_req
+
+
 def _opener():
-    """The proxy-aware opener from core/senses (its sniff policy)."""
-    return senses._build_sniff_opener()
+    return senses._build_sniff_opener(
+        (_GuardedRedirect(), _PinnedHTTPHandler(),
+         _PinnedHTTPSHandler()))
 
 
 def _normalise_url(raw: str) -> tuple[str, str]:
-    """(full_url, host). A bare domain gets https://; anything
-    without a usable host comes back with an empty host."""
     text = (raw or "").strip()
     if not text:
         return "", ""
     full = text if "://" in text else f"https://{text}"
-    host = urllib.parse.urlsplit(full).hostname or ""
+    parsed = urllib.parse.urlsplit(full)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return "", ""
+    host = parsed.hostname or ""
     return full, host
 
 
 def _fetch(url: str, cap: int) -> tuple[bytes | None, object, str]:
-    """GET through the proxy-aware opener. Returns (body, response,
-    error_line): body is None on failure, with error_line saying why
-    in plain words; on success error_line is ''."""
+    refusal, addresses = _guard_target(url)
+    if refusal:
+        return None, None, "the fetch was refused: " + refusal
     req = urllib.request.Request(
         url, headers={"User-Agent": _UA, "Accept": "*/*"})
+    _stamp_target(req, url, addresses)
     try:
         with _opener().open(req, timeout=_TIMEOUT) as resp:
             return resp.read(cap), resp, ""
     except urllib.error.HTTPError as e:
         try:
             body = e.read(cap)
-        except Exception:  # noqa: BLE001 — the status is the news
+        except Exception:
             body = b""
         return body, e, ""
-    except Exception as e:  # noqa: BLE001 — classified plainly by callers
+    except Exception as e:
         return None, None, f"the fetch failed: {e}"
-
 
 # ---------------------------------------------------------------------------
 # RSS DIGEST — a feed's headlines (read-only)

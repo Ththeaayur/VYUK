@@ -802,6 +802,14 @@ class CommandPalette(QDialog):
                 anim.setEndValue(1.0)
                 anim.setEasingCurve(EASE_DIALOG)
                 anim.finished.connect(lambda: self.setWindowOpacity(1.0))
+                anim.finished.connect(anim.deleteLater)
+                _prev_anim = getattr(self, "_enter_anim", None)
+                if _prev_anim is not None:
+                    try:
+                        _prev_anim.stop()
+                        _prev_anim.deleteLater()
+                    except Exception:  # noqa: BLE001
+                        pass
                 anim.start()
                 self._enter_anim = anim
             except Exception:  # noqa: BLE001

@@ -1293,6 +1293,7 @@ class HomeHudMixin:
             menu.exec(_btn.mapToGlobal(_btn.rect().bottomLeft()))
         else:
             menu.exec(QCursor.pos())
+        menu.deleteLater()
 
     # -- columns ---------------------------------------------------------
     def _build_home_columns(self, stage, stage_layout, keep, th):
@@ -2747,6 +2748,9 @@ class HomeHudMixin:
         self._home_weather_worker = worker
 
     def _on_home_weather_done(self, worker):
+        if worker is not getattr(
+                self, "_home_weather_worker", None):
+            return
         result = getattr(worker, "result", None) or {}
         temp = getattr(self, "_home_weather_temp", None)
         glyph = getattr(self, "_home_weather_glyph", None)
@@ -2923,6 +2927,9 @@ class HomeHudMixin:
         from PySide6.QtWidgets import QSizePolicy as _QSizePolicy
         from PySide6.QtWidgets import QVBoxLayout as _QVBoxLayout
         from PySide6.QtWidgets import QWidget as _QWidget
+        if worker is not getattr(
+                self, "_home_news_worker", None):
+            return
         block = getattr(self, "_home_news_block", None)
         if block is None:
             return
@@ -4888,6 +4895,51 @@ class HomeHudMixin:
                     if card is not None:
                         card.hide()
         except Exception:  # noqa: BLE001
+            pass
+        try:
+            if getattr(self, "_briefing_expanded", False):
+                for name in ("setup_card", "first_task_card",
+                             "first_task_done_card"):
+                    card = getattr(self, name, None)
+                    if card is not None:
+                        card.hide()
+        except Exception:
+            pass
+        try:
+            _ask = getattr(self, "_first_task_ask_row", None)
+            _ask_live = _ask is not None and not _ask.isHidden()
+            _offer = [
+                getattr(self, "_first_task_body", None),
+                getattr(self, "_first_task_chip", None),
+                getattr(self, "btn_first_task_try", None),
+                getattr(self, "_first_task_examples_label", None),
+            ]
+            _offer += list(
+                getattr(self, "_first_task_examples", []) or [])
+            for _part in _offer:
+                if _part is not None:
+                    _part.setVisible(not _ask_live)
+            _tcard = getattr(self, "first_task_card", None)
+            if (_ask_live and _tcard is not None
+                    and not _tcard.isHidden()):
+                _setup = getattr(self, "setup_card", None)
+                if _setup is not None:
+                    _setup.hide()
+        except Exception:
+            pass
+        try:
+            _stage = getattr(self, "_home_stage", None)
+            if (_stage is not None and self.width() > 770
+                    and self.height() >= 600):
+                for _name in ("setup_card", "first_task_done_card",
+                              "home_download_card"):
+                    if (_stage.minimumSizeHint().height()
+                            <= self.height() - 100):
+                        break
+                    _card = getattr(self, _name, None)
+                    if _card is not None and not _card.isHidden():
+                        _card.hide()
+        except Exception:
             pass
 
     # -- pending approval --------------------------------------------------

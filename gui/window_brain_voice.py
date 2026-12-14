@@ -106,6 +106,14 @@ class BrainVoiceMixin:
         # <voice>__b.wav / <voice>__c.wav.
         script = getattr(self, "_preview_script", "a")
         name = f"{voice}.wav" if script == "a" else f"{voice}__{script}.wav"
+        import sys
+
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(meipass)
+            if sys.platform == "darwin":
+                base = base / "_internal"
+            return base / "gui" / "assets" / "voice_previews" / name
         return Path(__file__).resolve().parent / "assets" / "voice_previews" / name
 
     def _on_preview_script_selected(self, script: str):

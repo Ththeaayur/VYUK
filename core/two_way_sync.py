@@ -107,9 +107,14 @@ def _state_path(folder_a: str, folder_b: str) -> Path:
 def _load_state(folder_a: str, folder_b: str) -> dict | None:
     path = _state_path(folder_a, folder_b)
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return None
+    if not isinstance(data, dict):
+        return None
+    if not isinstance(data.get("files", {}), dict):
+        return None
+    return data
 
 
 def _content_sha256(path: Path) -> str | None:
@@ -628,11 +633,23 @@ def two_way_sync_status() -> str:
     for path in sorted(state_dir.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict):
             continue
         folders = data.get("folders", [])
+        if not isinstance(folders, list):
+            folders = []
+        folders = [str(f) for f in folders]
         summary = data.get("last_summary", {})
+        if not isinstance(summary, dict):
+            summary = {}
         conflicts = data.get("last_conflicts", [])
+        if not isinstance(conflicts, list):
+            conflicts = []
+        conflicts = [str(c) for c in conflicts]
+        if not isinstance(data.get("files", {}), dict):
+            data = dict(data, files={})
         pairs.append(
             f"{' <-> '.join(folders) or path.name}: "
             f"{len(data.get('files', {}))} file(s) in step, last sync "

@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -33,37 +34,90 @@ def _usable_proxy(value) -> str | None:
     return value
 
 
+class _RefusedSchemeHandler(urllib.request.BaseHandler):
+    def _refuse(self, req):
+        raise urllib.error.URLError(
+            "only http and https web addresses can be fetched")
+
+    file_open = _refuse
+    ftp_open = _refuse
+    data_open = _refuse
+
+
+class _RefusedFileHandler(_RefusedSchemeHandler,
+                          urllib.request.FileHandler):
+    pass
+
+
+class _RefusedFTPHandler(_RefusedSchemeHandler,
+                         urllib.request.FTPHandler):
+    pass
+
+
+class _RefusedDataHandler(_RefusedSchemeHandler,
+                          urllib.request.DataHandler):
+    pass
+
+
+class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, refusal_for):
+        super().__init__()
+        self._refusal_for = refusal_for
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        refusal = self._refusal_for(newurl)
+        if refusal:
+            raise urllib.error.URLError(
+                "the redirect was refused: " + refusal)
+        return super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+
+
+def _clean_proxies() -> dict:
+    found: dict = {}
+    try:
+        found = urllib.request.getproxies() or {}
+    except Exception:
+        found = {}
+    merged: dict[str, str] = {}
+    for scheme in ("http", "https"):
+        value = found.get(scheme)
+        if isinstance(value, str) and value.strip():
+            merged[scheme] = value.strip()
+    for scheme in ("http", "https"):
+        for var in (f"{scheme.upper()}_PROXY", f"{scheme}_proxy"):
+            value = (os.environ.get(var) or "").strip()
+            if value:
+                merged[scheme] = value
+                break
+    return {s: u for s, v in merged.items()
+            if (u := _usable_proxy(v))}
+
+
+def _proxy_for_scheme(scheme: str):
+    try:
+        return _clean_proxies().get(str(scheme or "").lower())
+    except Exception:
+        return None
+
+
 def _build_sniff_opener(extra_handlers=()):
     """An opener that honours the system proxy (getproxies() +
     HTTP(S)_PROXY env, env winning) with invalid values dropped,
     falling back to an explicitly proxy-free opener — the same
     policy as the download path in core.voice.local_assets. Never raises."""
+    refused = (_RefusedFileHandler(), _RefusedFTPHandler(),
+               _RefusedDataHandler())
     try:
-        found: dict = {}
-        try:
-            found = urllib.request.getproxies() or {}
-        except Exception:  # noqa: BLE001
-            found = {}
-        merged: dict[str, str] = {}
-        for scheme in ("http", "https"):
-            value = found.get(scheme)
-            if isinstance(value, str) and value.strip():
-                merged[scheme] = value.strip()
-        for scheme in ("http", "https"):
-            for var in (f"{scheme.upper()}_PROXY", f"{scheme}_proxy"):
-                value = (os.environ.get(var) or "").strip()
-                if value:
-                    merged[scheme] = value
-                    break
-        clean = {s: u for s, v in merged.items()
-                 if (u := _usable_proxy(v))}
+        clean = _clean_proxies()
         if clean:
             return urllib.request.build_opener(
-                urllib.request.ProxyHandler(clean), *extra_handlers)
-    except Exception:  # noqa: BLE001 — fall through to direct
+                urllib.request.ProxyHandler(clean), *refused,
+                *extra_handlers)
+    except Exception:
         pass
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), *extra_handlers)
+        urllib.request.ProxyHandler({}), *refused, *extra_handlers)
 
 
 # ---------------------------------------------------------------------------

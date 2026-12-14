@@ -266,6 +266,7 @@ class GeminiLiveSessionLifecycleMixin:
         # emitting a second bubble. Cleared by the flush — a
         # flush is always a turn end.
         self._reply_stop_requested: bool = False
+        self._reply_turn_active: bool = False
 
     def _notify_status(self, status: str):
         if self.on_status_change:
@@ -476,6 +477,8 @@ class GeminiLiveSessionLifecycleMixin:
         self._input_transcript_open = False
         self._held_output_chunks = []
         self._output_flush_deferred = False
+        self._reply_stop_requested = False
+        self._reply_turn_active = False
         self._voice_episode_rms = None
         self._voice_episode_started_at = None
         self._voice_episode_last_chunk_at = None

@@ -634,6 +634,10 @@ def time_tracker(action=None, project=None, name=None, mode=None,
                     cfg = json.loads(cfg_json)
                 except ValueError:
                     cfg = {}
+                if not isinstance(cfg, dict):
+                    cfg = {}
+                if not isinstance(cfg.get("tags"), list):
+                    cfg["tags"] = []
                 lines.append("  #%d %s — default tags: %s, decimal: %s"
                              % (_id, pname,
                                 ", ".join(cfg.get("tags") or []) or "none",
@@ -669,6 +673,8 @@ def time_tracker(action=None, project=None, name=None, mode=None,
                 cfg = json.loads(row[2])
             except ValueError:
                 cfg = {}
+            if not isinstance(cfg, dict):
+                cfg = {}
             recs = store.record_list(project_id=row[0], limit=1000)
             total = sum((r[3] or time.time()) - r[2] for r in recs)
             return ("Project %r (#%d) — default tags: %s, decimal: %s,"
@@ -697,6 +703,8 @@ def time_tracker(action=None, project=None, name=None, mode=None,
             try:
                 cfg = json.loads(old[2])
             except ValueError:
+                cfg = {"tags": [], "decimal": True}
+            if not isinstance(cfg, dict):
                 cfg = {"tags": [], "decimal": True}
             if tags is not None:
                 cfg["tags"] = _parse_tags(tags)
@@ -765,6 +773,9 @@ def time_tracker(action=None, project=None, name=None, mode=None,
                     t_list = json.loads(t_json)
                 except ValueError:
                     t_list = []
+                if not isinstance(t_list, list):
+                    t_list = []
+                t_list = [str(t) for t in t_list]
                 span = ("%s to %s (%s)" % (_fmt_time(s), _fmt_time(e),
                                            _fmt_hours(e - s))
                         if e is not None else
@@ -785,6 +796,9 @@ def time_tracker(action=None, project=None, name=None, mode=None,
                 t_list = json.loads(row[4])
             except ValueError:
                 t_list = []
+            if not isinstance(t_list, list):
+                t_list = []
+            t_list = [str(t) for t in t_list]
             span = ("%s to %s (%s)" % (_fmt_time(row[2]),
                                        _fmt_time(row[3]),
                                        _fmt_hours(row[3] - row[2]))
@@ -927,6 +941,9 @@ def time_tracker(action=None, project=None, name=None, mode=None,
                 t_list = json.loads(t_json)
             except ValueError:
                 t_list = []
+            if not isinstance(t_list, list):
+                t_list = []
+            t_list = [str(t) for t in t_list]
             for tag in t_list:
                 per_tag[tag] = per_tag.get(tag, 0.0) + span
             day = datetime.fromtimestamp(s).strftime("%Y-%m-%d")

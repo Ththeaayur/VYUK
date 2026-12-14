@@ -130,6 +130,7 @@ class ShellBriefingMixin:
         act_health.setEnabled(False)
         menu.exec(self.btn_header_overflow.mapToGlobal(
             self.btn_header_overflow.rect().bottomLeft()))
+        menu.deleteLater()
 
     # ------------------------------------------------- v5.57 home additions
     def _refresh_voice_chip(self):
@@ -219,6 +220,7 @@ class ShellBriefingMixin:
             if anchor is None:
                 anchor = self.voice_chip
             menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+            menu.deleteLater()
         except Exception:  # noqa: BLE001 — the chip never breaks home
             pass
 
@@ -419,7 +421,11 @@ class ShellBriefingMixin:
         same schedule line, and keeping a 3-line summary in the
         header squeezes the details (the card is capped at 272 px)
         so the 5-line schedule clips. Hiding it on expand frees
-        the 51 px the details need."""
+        the 51 px the details need. The setup and first-task
+        offer cards yield the same way while expanded: with
+        both up, the stage hints overflow the stage and the
+        layout squeezes the schedule below its height for
+        width. Collapsing refreshes them back to their state."""
         expanded = not getattr(self, "_briefing_expanded", False)
         self._briefing_expanded = expanded
         details = getattr(self, "_briefing_details", None)
@@ -443,6 +449,19 @@ class ShellBriefingMixin:
         news = getattr(self, "_home_news_block", None)
         if news is not None:
             news.setVisible(not expanded)
+        if expanded:
+            for _name in ("setup_card", "first_task_card",
+                          "first_task_done_card"):
+                _card = getattr(self, _name, None)
+                if _card is not None:
+                    _card.setVisible(False)
+        else:
+            _refresh = getattr(self, "_refresh_setup_cards", None)
+            if _refresh is not None:
+                try:
+                    _refresh()
+                except Exception:
+                    pass
         btn = getattr(self, "btn_briefing_expand", None)
         if btn is not None:
             btn.setText("▴" if expanded else "▾")

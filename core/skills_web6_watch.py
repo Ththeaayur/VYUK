@@ -343,6 +343,14 @@ def _probe(url: str) -> dict:
     hops: list[str] = []
     current = url
     for _ in range(7):
+        from .reach import metadata_url_refusal
+        hop_scheme = urllib.parse.urlsplit(current).scheme.lower()
+        refusal = metadata_url_refusal(
+            current, proxied=bool(senses._proxy_for_scheme(hop_scheme)))
+        if refusal:
+            return {"status": None, "final_url": current,
+                    "hops": hops,
+                    "error": "refused: " + refusal}
         status = None
         location = ""
         for method in ("HEAD", "GET"):

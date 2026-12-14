@@ -458,7 +458,7 @@ class GeminiLiveSessionReceiveMixin:
             self._output_flush_deferred = False
             self._flush_output_transcript()
 
-    def stop_reply(self) -> bool:
+    def stop_reply(self, *, force: bool = False) -> bool:
         """Stop the reply in flight (chat UI, 2026-11-16).
 
         Sets the stop flag: further transcription chunks are
@@ -469,9 +469,21 @@ class GeminiLiveSessionReceiveMixin:
         hard cut) alongside this; this method only owns the
         text side, so it is safe to call from any thread (a
         plain attribute set, no loop or queue touched).
-        Returns True: the flag is set for the current turn
-        whether or not any text has arrived yet.
+        Returns True when the flag is set for the current turn,
+        whether or not any text has arrived yet. With no turn
+        in flight it returns False and sets nothing: a Stop
+        click landing just after turn_complete (the GUI status
+        flip still queued) must not latch onto the NEXT reply
+        and silence its audio and text. force=True is the typed
+        cancel-all path: an explicit "stop" must latch even
+        before the first chunk of a pending reply arrives, or
+        that reply would speak in full.
         """
+        if not force and not (
+                getattr(self, "_reply_turn_active", False)
+                or getattr(self, "_output_transcript_buf", "")
+                or getattr(self, "_input_transcript_open", False)):
+            return False
         self._reply_stop_requested = True
         return True
 
@@ -495,6 +507,7 @@ class GeminiLiveSessionReceiveMixin:
             if _out_tr is not None:
                 _chunk = getattr(_out_tr, "text", None) or ""
                 if _chunk:
+                    self._reply_turn_active = True
                     if not self._output_transcript_buf:
                         # Field-check fix #19: a chunk arriving
                         # on an empty buffer starts a new reply,
@@ -605,6 +618,7 @@ class GeminiLiveSessionReceiveMixin:
             if _in_tr is not None:
                 _chunk = getattr(_in_tr, "text", None) or ""
                 if _chunk:
+                    self._reply_turn_active = True
                     self._input_transcript_buf += _chunk
                     # Round-3 section C fix queue item 9 (C1-F2):
                     # the utterance is open — its words are
@@ -1018,6 +1032,8 @@ class GeminiLiveSessionReceiveMixin:
                         if model_turn:
                             for part in model_turn.parts:
                                 # Audio playback
+                                if part.inline_data:
+                                    self._reply_turn_active = True
                                 if part.inline_data and not getattr(
                                         self, "_reply_stop_requested",
                                         False):
@@ -1144,10 +1160,12 @@ class GeminiLiveSessionReceiveMixin:
                         # emits).
                         if getattr(server_content, "turn_complete", False):
                             self._reply_stop_requested = False
+                            self._reply_turn_active = False
                             self._finalize_turn_latency()
 
                         # Interruption detection: user started speaking while model was outputting
                         if server_content.interrupted:
+                            self._reply_turn_active = False
                             audio_manager.interrupt_playback()
                             # Round-3 section C fix queue item 9
                             # (C1-F2): the barge-in itself is a

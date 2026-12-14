@@ -490,6 +490,7 @@ def present_missed_approvals_dialog(window, *, data_dir=None):
 
     try:
         dlg = build_missed_approvals_dialog(window, data_dir=data_dir)
+        dlg.finished.connect(dlg.deleteLater)
     except Exception:  # noqa: BLE001 — a broken popup decides nothing
         return None
     try:
@@ -547,6 +548,7 @@ def present_pending_dialog(window, pending, *, timeout_s=None,
                 tool, summary, **crop_kw)
         except Exception:  # noqa: BLE001 — a broken popup
             return False  # denies, never allows.
+    dlg.finished.connect(dlg.deleteLater)
     timer = _attach_approval_countdown(
         dlg, pending, timeout_s, task_id=task_id)
     try:
@@ -718,6 +720,7 @@ def present_pending_dialog_with_cancel(window, pending, *,
     except Exception:  # noqa: BLE001 — a Review dialog
         raise RuntimeError(  # without its cancel affordance
             "Review dialog cannot carry the cancel button")
+    dlg.finished.connect(dlg.deleteLater)
     timer = _attach_approval_countdown(
         dlg, pending, timeout_s, task_id=task_id)
     try:

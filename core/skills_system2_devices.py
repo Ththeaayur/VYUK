@@ -675,6 +675,9 @@ def vpn_control(action: str = "status", name: str = "",
         return ("Tell me which saved VPN connection to dial, "
                 "e.g. name='Office VPN'. Only connections with saved "
                 "credentials can connect — rasdial can't prompt here.")
+    if wanted.startswith(("/", "-")):
+        return (f"'{name}' doesn't look like a saved VPN connection "
+                "name (it can't start with '/' or '-').")
     rc, out, err = _run(["rasdial", wanted], timeout=90,
                         cancel_token=cancel_token)
     text = out or err

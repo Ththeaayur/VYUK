@@ -160,15 +160,27 @@ def search_file_contents(query: str, folder: str = "",
     skipped_large = 0
     skipped_binary = 0
     skipped_error = 0
+    skipped_protected = 0
     hit_scan_cap = False
     hit_match_cap = False
+    from .funnel.tools_gate_paths import _is_protected_path
+
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames.sort()
+        kept_dirs = []
+        for dirname in sorted(dirnames):
+            if _is_protected_path(str(Path(dirpath) / dirname)):
+                skipped_protected += 1
+            else:
+                kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
         for fname in sorted(filenames):
             if hit_match_cap:
                 break
             fpath = Path(dirpath) / fname
             if fpath.suffix.lower() not in exts:
+                continue
+            if _is_protected_path(str(fpath)):
+                skipped_protected += 1
                 continue
             if scanned >= _SEARCH_FILE_CAP:
                 hit_scan_cap = True
@@ -228,6 +240,9 @@ def search_file_contents(query: str, folder: str = "",
         notes.append(f"skipped {skipped_binary} binary-looking file(s)")
     if skipped_error:
         notes.append(f"couldn't open {skipped_error} file(s)")
+    if skipped_protected:
+        notes.append(
+            f"skipped {skipped_protected} protected file(s)/folder(s)")
     summary = "; ".join(notes) + "."
     if not matches:
         return f"No matches for '{needle_raw}' — {summary}"

@@ -33,18 +33,26 @@ class ChatNavMixin:
             pass
         anim = getattr(self, "_page_anim", None)
         if anim is not None:
+            self._page_anim = None
             try:
                 anim.stop()
             except Exception:  # noqa: BLE001
                 pass
-            self._page_anim = None
+            try:
+                anim.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
         slide = getattr(self, "_page_slide", None)
         if slide is not None:
+            self._page_slide = None
             try:
                 slide.snap()
             except Exception:  # noqa: BLE001
                 pass
-            self._page_slide = None
+            try:
+                slide.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
         page = getattr(self, "_page_anim_page", None)
         if page is not None:
             try:
@@ -765,7 +773,16 @@ class ChatNavMixin:
             self._refresh_chip_row()
             self._set_hero_collapsed(True)
     def _on_suggestion_clicked(self, text: str):
-        # Route through the existing typed-send path verbatim.
+        if str(text or "").strip() == (
+                "Open Notepad and type my name"):
+            try:
+                import datetime
+
+                self._first_task_sent_at = (
+                    datetime.datetime.now().astimezone().isoformat(
+                        timespec="seconds"))
+            except Exception:
+                self._first_task_sent_at = None
         self._mark_chat_has_messages()
         try:
             self.input_cmd.setText(text)

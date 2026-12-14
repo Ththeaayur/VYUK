@@ -141,6 +141,7 @@ def present_crash_dialog(window, signature=None, *, data_dir=None,
                                  data_dir=data_dir,
                                  first_run=first_run,
                                  unclean=unclean)
+        dlg.finished.connect(dlg.deleteLater)
     except Exception:  # noqa: BLE001 — a broken popup decides nothing
         return ("continue", None)
     try:

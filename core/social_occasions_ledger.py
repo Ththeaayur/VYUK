@@ -50,15 +50,92 @@ def default_store_path():
     return os.path.normpath(DEFAULT_STORE)
 
 
+_KINDS = ("occasions", "promises", "gifts", "debts", "nudges")
+
+_ENTRY_DEFAULTS = {
+    "occasions": {"id": "", "person": "", "type": "custom",
+                  "date": None, "lead_times": [], "note": ""},
+    "promises": {"id": "", "counterparty": "", "text": "",
+                 "due": "", "wait": "", "until": "", "depends": [],
+                 "recur_days": None, "party": "me",
+                 "status": "open", "annotations": []},
+    "gifts": {"id": "", "person": "", "kind": "idea",
+              "description": "", "date": "", "occasion": ""},
+    "debts": {"id": "", "counterparty": "", "amount_minor": 0,
+              "currency": "", "direction": "i_owe",
+              "settled": False, "loaned_at": "", "settled_at": ""},
+    "nudges": {"person": "", "cadence_days": 0,
+               "last_contact_logged": "", "snoozed_until": "",
+               "paused": False},
+}
+
+
+def _empty():
+    return {key: [] for key in _KINDS}
+
+
+def _quarantine(path):
+    try:
+        import time
+        aside = f"{path}.corrupt-{int(time.time())}"
+        os.replace(path, aside)
+    except OSError:
+        pass
+
+
+def _normalise_entry(kind, entry):
+    out = dict(_ENTRY_DEFAULTS[kind])
+    out.update(entry)
+    for field in ("depends", "annotations", "lead_times"):
+        if field in out and not isinstance(out[field], list):
+            out[field] = []
+    if kind == "occasions":
+        out["lead_times"] = [t for t in out["lead_times"]
+                             if isinstance(t, int)
+                             and not isinstance(t, bool)]
+    for field in ("due", "wait", "until", "snoozed_until",
+                  "last_contact_logged"):
+        if field in out:
+            if not isinstance(out[field], str):
+                out[field] = ""
+            elif out[field]:
+                try:
+                    _parse_day(out[field])
+                except ValueError:
+                    out[field] = ""
+    if kind == "debts" and (not isinstance(out["amount_minor"], int)
+                            or isinstance(out["amount_minor"], bool)):
+        out["amount_minor"] = 0
+    if kind == "nudges" and (not isinstance(out["cadence_days"], int)
+                             or isinstance(out["cadence_days"], bool)):
+        out["cadence_days"] = 0
+    return out
+
+
 def _load(path):
     if not os.path.exists(path):
-        return {"occasions": [], "promises": [], "gifts": [],
-                "debts": [], "nudges": []}
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-    for key in ("occasions", "promises", "gifts", "debts", "nudges"):
-        data.setdefault(key, [])
-    return data
+        return _empty()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError, RecursionError):
+        _quarantine(path)
+        return _empty()
+    if not isinstance(data, dict):
+        _quarantine(path)
+        return _empty()
+    out = {}
+    for key in _KINDS:
+        entries = data.get(key, [])
+        if not isinstance(entries, list) or any(
+                not isinstance(e, dict) for e in entries):
+            _quarantine(path)
+            return _empty()
+        out[key] = [_normalise_entry(key, e) for e in entries]
+    for key, value in data.items():
+        if key not in out:
+            out[key] = value
+    return out
 
 
 def _save(path, data):
@@ -120,7 +197,10 @@ def upcoming_occasions(store_path, today, horizon_days=60):
     data = _load(store_path)
     out = []
     for entry in data["occasions"]:
-        nxt = next_occurrence(entry["date"], today_d.isoformat())
+        try:
+            nxt = next_occurrence(entry["date"], today_d.isoformat())
+        except Exception:
+            continue
         nxt_d = date(*nxt)
         delta = (nxt_d - today_d).days
         fired = [t for t in entry["lead_times"] if delta <= t]

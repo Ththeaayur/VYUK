@@ -391,6 +391,7 @@ def open_always_allow_dialog(owner) -> None:
                 pass  # on its own next open
 
         dlg.finished.connect(_on_finished)
+        dlg.finished.connect(dlg.deleteLater)
         owner._always_allow_dialog = dlg
         dlg.show()
     except Exception:  # noqa: BLE001 — the card stays the way back

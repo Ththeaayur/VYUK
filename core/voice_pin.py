@@ -72,16 +72,32 @@ def set_voice_pin(data_dir: str, pin: str) -> str:
     path = _pin_path(data_dir)
     pin = str(pin or "").strip()
     if not pin:
+        envelope = None
+        try:
+            with open(path, "rb") as fh:
+                envelope = fh.read()
+        except OSError:
+            envelope = None
         try:
             os.unlink(path)
         except OSError:
+            pass
+        try:
+            from .secrets_store import delete_protected
+
+            delete_protected(
+                key_id=f"voice-pin:{os.path.abspath(data_dir)}",
+                envelope=envelope)
+        except Exception:
             pass
         return path
     if not pin.isdigit() or not MIN_PIN_LEN <= len(pin) <= MAX_PIN_LEN:
         raise ValueError(
             "A voice PIN is 4 to 8 digits — nothing else.")
     os.makedirs(data_dir, exist_ok=True)
-    blob = protect_bytes(pin.encode("utf-8"))
+    blob = protect_bytes(
+        pin.encode("utf-8"),
+        key_id=f"voice-pin:{os.path.abspath(data_dir)}")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.write(fd, blob)

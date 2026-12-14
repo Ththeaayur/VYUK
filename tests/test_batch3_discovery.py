@@ -39,6 +39,8 @@ class TestRanking(unittest.TestCase):
             "compose a song": "compose_song",
             "put a shortcut on the desktop": "create_shortcut",
             "send a whatsapp message": "social_send",
+            "send a whatsapp message to mom": "social_send",
+            "what is the weather today": "get_weather",
             "reply to that email": "send_email",
             "write a python script": "write_file",
             "schedule a meeting": "create_calendar_event",

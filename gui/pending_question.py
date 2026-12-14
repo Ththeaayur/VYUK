@@ -233,6 +233,7 @@ def present_question_dialog(window, pending, *, timeout_s=None,
             timeout_s = 60.0
     try:
         dlg = build_question_dialog(window, pending)
+        dlg.finished.connect(dlg.deleteLater)
     except Exception:  # noqa: BLE001 — a broken popup
         return {"answer": None, "outcome": "error"}  # answers nothing.
 

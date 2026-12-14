@@ -129,7 +129,9 @@ def _is_pinned(record):
 
 def _render_line(record):
     flat = " ".join(str(record.get("value", "")).split())
-    return f"{record.get('category', '')}: {record.get('key', '')} — {flat}"
+    category = " ".join(str(record.get("category", "")).split())
+    key = " ".join(str(record.get("key", "")).split())
+    return f"{category}: {key} — {flat}"
 
 
 def score_record(record, query=None, today=None):

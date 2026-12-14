@@ -334,6 +334,18 @@ def _camera_allowed() -> str | None:
     return None
 
 
+def _mic_allowed() -> str | None:
+    try:
+        from . import capture_guard as _cg
+
+        _allowed, _why = _cg.ensure_capture_allowed("microphone")
+    except Exception as e:
+        return f"Microphone refused: the capture guard could not run ({e})."
+    if not _allowed:
+        return f"Microphone refused: {_why}"
+    return None
+
+
 def _capture_camera():
     """One webcam frame as (image_bytes, mime), or None.
 
@@ -461,6 +473,9 @@ def _frame_summary(image_bytes: bytes) -> dict:
 
 def mic_check() -> str:
     """Three seconds of listening, judged in words."""
+    refused = _mic_allowed()
+    if refused is not None:
+        return refused
     try:
         samples, _rate = _record_seconds(_MIC_CHECK_SECONDS)
         peak, rms = _levels(samples)
@@ -531,6 +546,9 @@ def speaker_check() -> str:
 
 def room_noise_level() -> str:
     """Five seconds of the room, averaged and judged in words."""
+    refused = _mic_allowed()
+    if refused is not None:
+        return refused
     try:
         samples, _rate = _record_seconds(_NOISE_SECONDS)
         _peak, rms = _levels(samples)
@@ -566,6 +584,9 @@ def room_noise_level() -> str:
 def voice_note(seconds: int = 10, title: str = "") -> str:
     """Record a memo to ~/Music/Nova, with a transcript beside it
     when the ears are set up on this PC."""
+    refused = _mic_allowed()
+    if refused is not None:
+        return refused
     try:
         try:
             secs = int(float(seconds))
@@ -933,6 +954,9 @@ def listen_for_sound(action: str = "status") -> str:
         if act == "status":
             return _listen_status_line()
         if act == "start":
+            refused = _mic_allowed()
+            if refused is not None:
+                return refused
             with _LISTEN_LOCK:
                 if _LISTEN["stream"] is not None:
                     return ("The sound watcher is already running. "

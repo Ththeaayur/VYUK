@@ -194,7 +194,12 @@ def _read_declared(skill_dir):
     if manifest_path.is_file():
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            grants = [str(g) for g in data.get("capabilities", [])]
+            if not isinstance(data, dict):
+                return [], ""
+            caps = data.get("capabilities", [])
+            if not isinstance(caps, list):
+                caps = []
+            grants = [str(g) for g in caps]
             return grants, str(data.get("version", ""))
         except Exception:  # noqa: BLE001 -- bad manifest = no grants
             return [], ""

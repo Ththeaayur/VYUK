@@ -142,11 +142,26 @@ def _fetch_once(url: str) -> dict:
     capped at _BODY_CAP. Returns {'outcome': 'response', ...} for ANY
     HTTP answer (including 4xx/5xx — the site did answer) or
     {'outcome': 'error', 'kind': ...} when no answer arrived."""
+    from .reach import metadata_url_refusal
+    from .senses_wifi import (_build_sniff_opener,
+                              _GuardedRedirectHandler,
+                              _proxy_for_scheme)
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    refusal = metadata_url_refusal(
+        url, proxied=bool(_proxy_for_scheme(scheme)))
+    if refusal:
+        return {"outcome": "error", "kind": "other",
+                "detail": "refused: " + refusal}
     req = urllib.request.Request(
         url, headers={"User-Agent": _UA, "Accept": "*/*"})
     started = time.perf_counter()
+    opener = _build_sniff_opener((_GuardedRedirectHandler(
+        lambda target: metadata_url_refusal(
+            target,
+            proxied=bool(_proxy_for_scheme(
+                urllib.parse.urlsplit(target).scheme.lower())))),))
     try:
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
+        with opener.open(req, timeout=_FETCH_TIMEOUT) as resp:
             resp.read(_BODY_CAP)
             ms = int((time.perf_counter() - started) * 1000)
             return {"outcome": "response",

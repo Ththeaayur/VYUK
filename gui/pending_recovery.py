@@ -559,6 +559,7 @@ def present_recovery_dialog(window, offer, *, timeout_s=None,
             timeout_s = 60.0
     try:
         dlg = build_recovery_dialog(window, offer)
+        dlg.finished.connect(dlg.deleteLater)
     except Exception:  # noqa: BLE001 — a broken popup
         return "error"  # decides nothing.
     if task_id is None:
@@ -693,6 +694,7 @@ def present_away_report_dialog(window, offer):
 
     try:
         dlg = build_away_report_dialog(window, offer)
+        dlg.finished.connect(dlg.deleteLater)
     except Exception:  # noqa: BLE001 — a broken popup
         return "error"  # decides nothing.
     try:

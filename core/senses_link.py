@@ -11,7 +11,8 @@ from pathlib import Path
 
 # INTENTIONAL (senses split B4): _build_sniff_opener lives in
 # senses_wifi (proxy family); sniff_link imports it from there.
-from .senses_wifi import _build_sniff_opener
+from .reach import metadata_url_refusal
+from .senses_wifi import _build_sniff_opener, _proxy_for_scheme
 
 # INTENTIONAL (senses split B4): _UA moves with its sole consumer
 # (sniff_link below); it was defined beside the proxy opener in
@@ -114,6 +115,13 @@ def sniff_link(url) -> dict:
         current = raw
         final: dict = {}
         for _ in range(_MAX_REDIRECTS + 1):
+            hop_scheme = urllib.parse.urlsplit(current).scheme.lower()
+            refusal = metadata_url_refusal(
+                current, proxied=bool(_proxy_for_scheme(hop_scheme)))
+            if refusal:
+                return {"ok": False, "url": raw, "hops": hops,
+                        "shortener": is_shortener(raw),
+                        "verdict": "I stopped before that hop: " + refusal + "."}
             req = urllib.request.Request(
                 current, headers={"User-Agent": _UA, "Accept": "*/*"})
             try:

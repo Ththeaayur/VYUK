@@ -379,6 +379,7 @@ class HudDialog(QDialog):
         dialog.add_title(title, eyebrow=eyebrow)
         dialog.add_body(text)
         dialog.add_buttons([("ok", "OK", "accept", True, False)])
+        dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
         return None
 
@@ -415,6 +416,7 @@ class HudDialog(QDialog):
             ("yes", "Yes", "accept", bool(default), bool(destructive)),
             ("no", "No", "reject", not bool(default), False),
         ])
+        dialog.finished.connect(dialog.deleteLater)
         return dialog.exec() == QDialog.Accepted
 
     @classmethod
@@ -425,6 +427,7 @@ class HudDialog(QDialog):
         dialog.add_body(text)
         dialog.add_details(details_text)
         dialog.add_buttons([("ok", "OK", "accept", True, False)])
+        dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
         return None
 
@@ -457,6 +460,7 @@ class HudDialog(QDialog):
             ("cancel", "Cancel", "reject", False, False),
         ])
         field.setFocus()
+        dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return None
         return field.text()
@@ -475,6 +479,7 @@ class HudDialog(QDialog):
             ("choose", choose_label, "accept", True, False),
             ("cancel", "Cancel", "reject", False, False),
         ])
+        dialog.finished.connect(dialog.deleteLater)
         return dialog.exec() == QDialog.Accepted
 
     @classmethod
@@ -641,6 +646,7 @@ class HudDialog(QDialog):
         dialog.content_layout().addLayout(row)
         dialog._buttons = {"ok": btn_ok, "cancel": btn_cancel}
         first.setFocus()
+        dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return None
         return first.text()
@@ -805,6 +811,7 @@ class HudDialog(QDialog):
         dialog.content_layout().addLayout(row)
         dialog._buttons = {"ok": btn_ok, "cancel": btn_cancel}
         hex_field.setFocus()
+        dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return None
         return state["selected"]

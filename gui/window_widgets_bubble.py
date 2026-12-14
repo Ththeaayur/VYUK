@@ -1034,6 +1034,7 @@ class ChatBubble(QFrame):
         else:
             pos = self.mapToGlobal(QPoint(0, 0))
         menu.exec(pos)
+        menu.deleteLater()
 
     def set_pinned_state(self, pinned):
         self._pinned = bool(pinned)

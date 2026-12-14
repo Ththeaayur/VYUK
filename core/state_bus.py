@@ -384,12 +384,27 @@ _BUS_LOCK = threading.Lock()
 
 
 def get_state_bus() -> StateBus:
-    """Process-wide bus singleton (created on first use, on the
-    caller's thread — production creates it on the GUI thread)."""
+    """Process-wide bus singleton, created on first use.
+
+    The bus is a QObject and its queued drain runs on the
+    thread the bus lives on, so a bus first created by a core
+    producer thread would deliver subscribers there — widget
+    touches off the GUI thread, or no delivery at all when that
+    thread has no event loop. A newly created bus therefore
+    moves to the application thread whenever one exists."""
     global _BUS
     with _BUS_LOCK:
         if _BUS is None:
             _BUS = StateBus()
+            if QT_AVAILABLE:
+                try:
+                    from PySide6.QtCore import QCoreApplication
+
+                    app = QCoreApplication.instance()
+                    if app is not None and _BUS.thread() is not app.thread():
+                        _BUS.moveToThread(app.thread())
+                except Exception:
+                    pass
         return _BUS
 
 

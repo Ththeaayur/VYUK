@@ -69,6 +69,7 @@ def open_browser_connect_dialog(owner) -> None:
         dlg = BrowserConnectDialog(owner)
         dlg.finished.connect(
             lambda *_: setattr(owner, "_browser_connect_dialog", None))
+        dlg.finished.connect(dlg.deleteLater)
         owner._browser_connect_dialog = dlg
         dlg.show()
     except Exception:  # noqa: BLE001 — the offer stands

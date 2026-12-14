@@ -953,7 +953,16 @@ def check_price_table_freshness():
     import json
     from datetime import date
 
-    table_path = ROOT / "core" / "byok_price_table.json"
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        from pathlib import Path as _Path
+
+        base = _Path(meipass)
+        if sys.platform == "darwin":
+            base = base / "_internal"
+        table_path = base / "core" / "byok_price_table.json"
+    else:
+        table_path = ROOT / "core" / "byok_price_table.json"
     if not table_path.exists():
         report("PASS", "BYOK price table",
                "no BYOK price table in this tree, so the "

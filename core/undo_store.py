@@ -75,13 +75,14 @@ class UndoStore:
                 raw = handle.read()
         except FileNotFoundError:
             return []
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise UndoStoreError(
                 f"could not read undo history {self.store_path!r}: {exc}"
             ) from exc
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError,
+                RecursionError) as exc:
             raise UndoStoreError(
                 f"undo history {self.store_path!r} is corrupt; "
                 "refusing to replace it"
@@ -90,6 +91,19 @@ class UndoStore:
             raise UndoStoreError(
                 f"undo history {self.store_path!r} is not a JSON list; "
                 "refusing to replace it")
+        for entry in data:
+            if not isinstance(entry, dict) \
+                    or not isinstance(entry.get("id"), str) \
+                    or not isinstance(entry.get("class"), str) \
+                    or not isinstance(entry.get("undoable"), bool) \
+                    or "before" not in entry or "after" not in entry \
+                    or not isinstance(entry.get("history"), list) \
+                    or any(not isinstance(h, dict)
+                           for h in entry["history"]):
+                raise UndoStoreError(
+                    f"undo history {self.store_path!r} holds a "
+                    "record with the wrong shape; refusing to "
+                    "replace it")
         return data
 
     def _save(self, records: list) -> None:

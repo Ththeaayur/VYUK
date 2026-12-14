@@ -52,7 +52,19 @@ try:
 except Exception:  # noqa: BLE001
     _AVAILABLE = False
 
-_ASSETS = Path(__file__).resolve().parent / "assets" / "audition" / "kenney"
+def _audition_assets_dir() -> Path:
+    import sys
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass)
+        if sys.platform == "darwin":
+            base = base / "_internal"
+        return base / "gui" / "assets" / "audition" / "kenney"
+    return Path(__file__).resolve().parent / "assets" / "audition" / "kenney"
+
+
+_ASSETS = _audition_assets_dir()
 
 #: The shipped-earcon loudness standard (w9_wiring_canon measures
 #: every shipped cue at -20.00 dBFS RMS by design). Audition

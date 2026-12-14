@@ -752,8 +752,17 @@ def byok_spend_meter(provider: str, now=None) -> dict:
         "error": None,
     }
     try:
-        table_path = (Path(__file__).resolve().parent.parent
-                      / "byok_price_table.json")
+        import sys
+
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(meipass)
+            if sys.platform == "darwin":
+                base = base / "_internal"
+            table_path = base / "core" / "byok_price_table.json"
+        else:
+            table_path = (Path(__file__).resolve().parent.parent
+                          / "byok_price_table.json")
         table = json.loads(table_path.read_text(encoding="utf-8"))
         checked = str(table.get("checked_date") or "")
         if checked:

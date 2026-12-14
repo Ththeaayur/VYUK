@@ -321,6 +321,7 @@ class MemoryWebMixin:
                 self._on_mem_filter_toggled(c, checked))
             menu.addAction(act)
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()
 
     def _show_mem_overflow_menu(self):
         """Export, Import, Forget selected, Tour, Clear
@@ -337,6 +338,7 @@ class MemoryWebMixin:
         menu.addAction(self._mem_clear_action)
         menu.exec(button.mapToGlobal(
             button.rect().bottomLeft()))
+        menu.deleteLater()
 
     def _add_memory_fact(self):
         """The add-fact row: a plain save, or — while an edit is

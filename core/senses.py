@@ -50,8 +50,10 @@ from pathlib import Path
 # work unchanged and with identical function objects.
 from .senses_wifi import (
     _build_sniff_opener,
+    _GuardedRedirectHandler,
     _parse_netsh_networks,
     _parse_nmcli_networks,
+    _proxy_for_scheme,
     _usable_proxy,
     _wifi_command_output,
     wifi_scan,

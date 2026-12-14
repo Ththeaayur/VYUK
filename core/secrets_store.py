@@ -235,6 +235,11 @@ def _keyring_module():
     return keyring
 
 
+def _keyring_ref(key_id: str) -> str:
+    return "vyuk-" + hashlib.sha256(
+        f"VYUK-secrets-v1:{key_id}".encode("utf-8")).hexdigest()[:24]
+
+
 def _keyring_protect(data: bytes, key_id: str | None = None) -> bytes:
     """Stores the blob in the OS credential store and returns
     the reference id as the payload. Raises on any keyring
@@ -248,8 +253,7 @@ def _keyring_protect(data: bytes, key_id: str | None = None) -> bytes:
     if kr is None:
         raise RuntimeError("keyring is not importable")
     if key_id is not None:
-        ref = "vyuk-" + hashlib.sha256(
-            f"VYUK-secrets-v1:{key_id}".encode("utf-8")).hexdigest()[:24]
+        ref = _keyring_ref(key_id)
     else:
         ref = base64.urlsafe_b64encode(os.urandom(18)).decode("ascii")
     kr.set_password(_KEYRING_SERVICE, ref,
@@ -648,6 +652,51 @@ __all__ = [
     "tighten_windows_file_acl",
     "protect_bytes",
     "unprotect_bytes",
+    "delete_protected",
     "protect_text",
     "unprotect_text",
 ]
+
+
+def delete_protected(key_id: str | None = None, envelope=None) -> bool:
+    refs = set()
+    envelope_backend_name = None
+    if key_id is not None:
+        refs.add(_keyring_ref(key_id))
+    if envelope is not None:
+        text = envelope.decode("utf-8", "replace") \
+            if isinstance(envelope, bytes) else str(envelope)
+        envelope_backend_name = envelope_backend(text.strip())
+        if envelope_backend_name == BACKEND_KEYRING:
+            payload_b64 = text.strip().partition(":")[2].partition(":")[2]
+            try:
+                refs.add(base64.b64decode(
+                    payload_b64, validate=True).decode("ascii"))
+            except Exception:
+                return False
+    if not refs:
+        return True
+    if envelope_backend_name != BACKEND_KEYRING \
+            and not _keyring_usable():
+        return True
+    kr = _keyring_module()
+    if kr is None:
+        return False
+    ok = True
+    for ref in refs:
+        try:
+            kr.delete_password(_KEYRING_SERVICE, ref)
+        except Exception as exc:
+            if type(exc).__name__ != "PasswordDeleteError":
+                try:
+                    if kr.get_password(_KEYRING_SERVICE, ref) is not None:
+                        ok = False
+                except Exception:
+                    ok = False
+                continue
+        try:
+            if kr.get_password(_KEYRING_SERVICE, ref) is not None:
+                ok = False
+        except Exception:
+            ok = False
+    return ok

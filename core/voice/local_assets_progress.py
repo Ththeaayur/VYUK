@@ -128,44 +128,45 @@ def _download_state_path() -> Path:
     return DATA_DIR / _STATE_FILE_NAME
 
 
+def _load_download_state_locked() -> dict:
+    global _dl_state
+    if _dl_state is None:
+        state: dict = {"last_error": None, "last_failed_at": None,
+                       "last_served_by": None}
+        try:
+            raw = json.loads(
+                _download_state_path().read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for key in state:
+                    if key in raw:
+                        state[key] = raw[key]
+        except Exception:  # noqa: BLE001 — history is a nicety
+            pass
+        _dl_state = state
+    return _dl_state
+
+
 def _download_state() -> dict:
     """{"last_error", "last_failed_at", "last_served_by"} — the
     persisted record of the pack's download history. Never raises:
     a missing or corrupt file reads as an empty history."""
-    global _dl_state
     with _dl_state_lock:
-        if _dl_state is None:
-            state: dict = {"last_error": None, "last_failed_at": None,
-                           "last_served_by": None}
-            try:
-                raw = json.loads(
-                    _download_state_path().read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    for key in state:
-                        if key in raw:
-                            state[key] = raw[key]
-            except Exception:  # noqa: BLE001 — history is a nicety
-                pass
-            _dl_state = state
-        return dict(_dl_state)
+        return dict(_load_download_state_locked())
 
 
 def _save_download_state(patch: dict) -> None:
     """Merges `patch` into the persisted download history. Guarded:
     failing to persist must never break a download."""
-    global _dl_state
     with _dl_state_lock:
-        if _dl_state is None:
-            _dl_state = {"last_error": None, "last_failed_at": None,
-                         "last_served_by": None}
-        _dl_state.update(patch)
-        snapshot = dict(_dl_state)
-    try:
-        path = _download_state_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(snapshot), encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
+        state = _load_download_state_locked()
+        state.update(patch)
+        snapshot = dict(state)
+        try:
+            path = _download_state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(snapshot), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def last_download_error() -> str | None:
@@ -242,9 +243,6 @@ def clear_brain_consent() -> None:
         _brain_consent_path().unlink(missing_ok=True)
     except Exception:  # noqa: BLE001 — a stale record re-asks at worst
         pass
-
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def _record_download_failure(error_text: str) -> None:

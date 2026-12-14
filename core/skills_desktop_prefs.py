@@ -724,6 +724,7 @@ def _build_toast_command(title: str, message: str) -> str:
 # supersedes the earlier one (Windows may still list both
 # in the Action Center).
 _ACTIVE_TAGS: dict = {}
+_ACTIVE_TAGS_LOCK = threading.Lock()
 _MAX_ACTIVE_TAGS = 50  # B-36: the tag store only ever grew
 
 
@@ -732,9 +733,10 @@ def _remember_tag(tag_key: str, heading: str, body: str) -> None:
     _MAX_ACTIVE_TAGS entries — the old code let the module-level
     dict grow without bound, one entry per tagged notification.
     The oldest tag is dropped first (dicts keep insertion order)."""
-    while len(_ACTIVE_TAGS) >= _MAX_ACTIVE_TAGS and tag_key not in _ACTIVE_TAGS:
-        _ACTIVE_TAGS.pop(next(iter(_ACTIVE_TAGS)))
-    _ACTIVE_TAGS[tag_key] = (heading, body)
+    with _ACTIVE_TAGS_LOCK:
+        while len(_ACTIVE_TAGS) >= _MAX_ACTIVE_TAGS and tag_key not in _ACTIVE_TAGS:
+            _ACTIVE_TAGS.pop(next(iter(_ACTIVE_TAGS)))
+        _ACTIVE_TAGS[tag_key] = (heading, body)
 
 
 def notify_user(title: str, message: str, tag: str = "") -> str:
@@ -759,7 +761,8 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
     from . import tool_outcome as _outcome  # R1b: seam wiring
 
     if tag_key:
-        earlier = _ACTIVE_TAGS.get(tag_key)
+        with _ACTIVE_TAGS_LOCK:
+            earlier = _ACTIVE_TAGS.get(tag_key)
         _remember_tag(tag_key, heading, body)
         if earlier is not None:
             return _outcome.unverified(

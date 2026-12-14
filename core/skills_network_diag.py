@@ -231,9 +231,10 @@ def trace_route(host: str, max_hops: int = 15) -> str:
     target = (host or "").strip()
     if not target:
         return "Give me a host to trace to — e.g. trace_route('8.8.8.8')."
-    if target.startswith("-") or any(ch.isspace() for ch in target):
+    if target.startswith(("-", "/")) \
+            or any(ch.isspace() for ch in target):
         return (f"'{host}' doesn't look like a host name or IP address "
-                "(no spaces, and it can't start with '-').")
+                "(no spaces, and it can't start with '-' or '/').")
     hops = _clamp_int(max_hops, 1, 30, 15)
     timeout = min(60, max(10, hops * 3))
     if _is_windows():

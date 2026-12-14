@@ -916,6 +916,7 @@ class ShellAssistantMixin:
         _t_ex.setSpacing(8)
         _t_ex_label = QLabel("Or try:")
         _t_ex_label.setObjectName("muted")
+        self._first_task_examples_label = _t_ex_label
         _t_ex.addWidget(_t_ex_label)
         self._first_task_examples = []
         for _example in ("What time is it?", "Open Calculator",
@@ -1780,6 +1781,7 @@ class ShellAssistantMixin:
             lambda _checked=False: self.btn_screen.click())
         menu.exec(self._btn_overflow.mapToGlobal(
             QPoint(0, self._btn_overflow.height())))
+        menu.deleteLater()
 
     def _refresh_setup_cards(self):
         """Round-3 wizard expansion: show or hide the two

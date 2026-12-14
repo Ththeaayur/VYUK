@@ -156,7 +156,16 @@ def list_installed_apps(search: str = "", limit: int = 30) -> str:
 _UNINSTALL_SHELL_EXECUTABLES = {
     "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe",
     "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe",
-    "bash.exe", "sh.exe",
+    "bash.exe", "sh.exe", "python.exe", "pythonw.exe",
+    "python3.exe", "py.exe", "node.exe", "perl.exe", "ruby.exe",
+    "php.exe", "deno.exe", "bun.exe", "java.exe", "javaw.exe",
+    "dotnet.exe", "msbuild.exe", "regedit.exe", "mmc.exe",
+    "wmic.exe", "forfiles.exe", "pcalua.exe",
+    "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta",
+    "rundll32", "regsvr32", "bash", "sh", "python", "pythonw",
+    "python3", "py", "node", "perl", "ruby", "php", "deno",
+    "bun", "java", "javaw", "dotnet", "msbuild", "regedit",
+    "mmc", "wmic", "forfiles", "pcalua",
 }
 
 # Metacharacters that only make sense to a shell. They are
@@ -220,7 +229,8 @@ def validate_uninstall_target(argv: list) -> str:
     """
     exe = argv[0]
     base = exe.replace("/", "\\").rsplit("\\", 1)[-1].lower()
-    if base in _UNINSTALL_SHELL_EXECUTABLES:
+    if base in _UNINSTALL_SHELL_EXECUTABLES \
+            or base.startswith(("python3.", "python2.")):
         raise ValueError(
             f"uninstall executable refused: {base!r} is a "
             f"shell/interpreter, not an uninstaller")

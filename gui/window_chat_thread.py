@@ -1123,6 +1123,7 @@ class ChatThreadMixin:
             btn = getattr(self, "_btn_pinned", None)
             if btn is not None:
                 menu.exec(btn.mapToGlobal(QPoint(0, btn.height())))
+            menu.deleteLater()
         except Exception:  # noqa: BLE001
             pass
 

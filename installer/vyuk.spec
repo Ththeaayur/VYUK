@@ -502,6 +502,14 @@ a = Analysis(
         # verify against yet.
         (os.path.join(TREE_DIR, "browser_extension"),
          "browser_extension"),
+        (os.path.join(TREE_DIR, "core", "browser",
+                      "game_denylist.json"),
+         os.path.join("core", "browser")),
+        (os.path.join(TREE_DIR, "core", "byok_price_table.json"),
+         "core"),
+        (os.path.join(TREE_DIR, "routine_templates.json"), "."),
+        (os.path.join(TREE_DIR, "TUTOR_POLICY.md"), "."),
+        (os.path.join(TREE_DIR, "SPOKEN_MATHS_EN.md"), "."),
         # GAPS-23 (F-V7): the gui/skills_catalog_data.py datas entry
         # is REMOVED — nothing reads that file as data anymore. The
         # catalogue tables live in core/catalogue_groups_data.py
