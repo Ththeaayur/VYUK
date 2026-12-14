@@ -167,12 +167,13 @@ def _calendar(snap: dict) -> None:
         if first is None:
             snap["next_calendar_event"] = None
             return
-        title = str(first.get("title") or "").strip() or "Event"
+        title = " ".join(
+            str(first.get("title") or "").split()) or "Event"
         start = first.get("start")
         if isinstance(start, datetime.datetime):
             when = start.strftime("%a %H:%M")
         elif start:
-            when = str(start)
+            when = " ".join(str(start).split())
         else:
             when = ""
         snap["next_calendar_event"] = {"title": title, "when": when}
@@ -189,7 +190,7 @@ def _timeline(snap: dict) -> None:
         for event in events:
             if not isinstance(event, dict):
                 continue
-            kind = str(event.get("kind") or "").strip()
+            kind = " ".join(str(event.get("kind") or "").split())
             if kind and kind not in kinds:
                 kinds.append(kind)
             if len(kinds) >= 5:

@@ -441,10 +441,21 @@ def dom_input_is_password(node) -> bool:
 
 import json as _json  # noqa: E402
 import pathlib as _pathlib  # noqa: E402
+import sys as _sys  # noqa: E402
 
-_GAME_DENYLIST_PATH = (
-    _pathlib.Path(__file__).resolve().parent
-    / "browser" / "game_denylist.json")
+
+def _game_denylist_path():
+    meipass = getattr(_sys, "_MEIPASS", None)
+    if meipass:
+        base = _pathlib.Path(meipass)
+        if _sys.platform == "darwin":
+            base = base / "_internal"
+        return base / "core" / "browser" / "game_denylist.json"
+    return (_pathlib.Path(__file__).resolve().parent
+            / "browser" / "game_denylist.json")
+
+
+_GAME_DENYLIST_PATH = _game_denylist_path()
 
 
 def load_game_denylist():

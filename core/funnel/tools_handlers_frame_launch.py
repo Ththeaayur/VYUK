@@ -341,7 +341,9 @@ def _browser_controller(wanted: str):
     module's own names first, then locates the executable on PATH."""
     import shutil
 
-    names, exes = _BROWSER_LOOKUP.get(wanted, ((wanted,), (wanted,)))
+    if wanted not in _BROWSER_LOOKUP:
+        return None
+    names, exes = _BROWSER_LOOKUP[wanted]
     for name in names:
         try:
             return webbrowser.get(name)

@@ -300,11 +300,17 @@ class AppConfig(ConfigSpec):
         # wipe is what stops VYUK using the key.
         # (2) keyring delete (verified by the store's read-back).
         keyring_gone = True
+        envelope_gone = True
         keyring_detail = None
         try:
             from .desktop import keyring_store as _ks
 
-            res = _ks.delete_secret("VYUK", f"byok:{wanted}")
+            res = _ks.delete_secret(BYOK_KEYRING_SERVICE, wanted)
+            _ks.delete_secret("VYUK", f"byok:{wanted}")
+            from . import secrets_store as _ss
+
+            envelope_gone = _ss.delete_protected(
+                key_id=f"env:{env_key}")
             if isinstance(res, dict) and res.get("ok"):
                 keyring_gone = True
             elif isinstance(res, dict) and (
@@ -321,7 +327,11 @@ class AppConfig(ConfigSpec):
                                   if isinstance(res, dict) else "")
         except Exception as e:  # noqa: BLE001 — a broken store
             keyring_gone = False
+            envelope_gone = False
             keyring_detail = f"the keyring delete failed ({e})"
+        if not envelope_gone:
+            keyring_gone = False
+            keyring_detail = "the protected settings copy remains"
         # (3) overwrite the .env line with a tombstone, then
         # remove the line. The tombstone goes first so the secret
         # bytes are gone even if the removal fails.
@@ -352,9 +362,11 @@ class AppConfig(ConfigSpec):
         try:
             from .desktop import keyring_store as _ks
 
-            res = _ks.get_secret("VYUK", f"byok:{wanted}")
-            keyring_absent = not (isinstance(res, dict)
-                                  and res.get("ok"))
+            res = _ks.get_secret(BYOK_KEYRING_SERVICE, wanted)
+            legacy = _ks.get_secret("VYUK", f"byok:{wanted}")
+            keyring_absent = not (
+                (isinstance(res, dict) and res.get("ok"))
+                or (isinstance(legacy, dict) and legacy.get("ok")))
         except Exception:  # noqa: BLE001 — an unreadable store
             keyring_absent = False  # cannot verify: report it
         env_absent = _stored_env_file_value(env_key) is None
@@ -614,6 +626,12 @@ def _replace_env_with_marker(key_env: str) -> None:
     marker as a value. Best-effort: a failed file write leaves the
     envelope working and the caller reports it."""
     _write_env({key_env: KEYRING_MIGRATED_MARKER})
+    try:
+        from . import secrets_store as _ss
+
+        _ss.delete_protected(key_id=f"env:{key_env}")
+    except Exception:
+        pass
     os.environ.pop(key_env, None)
     _sync_singleton(key_env)
 
@@ -706,15 +724,13 @@ def delete_provider_key(provider) -> dict:
 
         res = _kr_del(BYOK_KEYRING_SERVICE, provider)
     except Exception as exc:  # noqa: BLE001 — vault unreadable
-        return {"ok": False, "reason": "engine_unavailable",
-                "detail": str(exc), "provider": provider,
-                "scan": {"vault": False, "env_file": False}}
-    if isinstance(res, dict) and not res.get("ok"):
-        if res.get("reason") == "engine_unavailable":
-            return {"ok": False, "reason": "engine_unavailable",
-                    "detail": str(res.get("detail") or ""),
-                    "provider": provider,
-                    "scan": {"vault": False, "env_file": False}}
+        res = {"ok": False, "reason": "engine_unavailable",
+               "detail": str(exc)}
+    vault_unreachable = bool(
+        isinstance(res, dict) and not res.get("ok")
+        and res.get("reason") == "engine_unavailable")
+    if isinstance(res, dict) and not res.get("ok") \
+            and not vault_unreachable:
         # A delete that failed may still mean "nothing was stored":
         # verify with a read instead of trusting the refusal text
         # (backends differ in what they raise for a missing entry).
@@ -755,10 +771,23 @@ def delete_provider_key(provider) -> dict:
                                       KEYRING_MIGRATED_MARKER)
     except Exception:  # noqa: BLE001 — unreadable file
         scan["env_file"] = False
+    try:
+        from . import secrets_store as _ss
+
+        if not _ss.delete_protected(key_id=f"env:{key_env}"):
+            scan["vault"] = False
+    except Exception:
+        scan["vault"] = False
+    if vault_unreachable:
+        scan["vault"] = False
     ok = all(scan.values())
-    return {"ok": ok,
-            "reason": "" if ok else "verification scan found a "
-                        "remaining copy — see scan",
+    if ok:
+        reason = ""
+    elif vault_unreachable:
+        reason = "engine_unavailable"
+    else:
+        reason = "verification scan found a remaining copy — see scan"
+    return {"ok": ok, "reason": reason,
             "provider": provider, "scan": scan}
 
 

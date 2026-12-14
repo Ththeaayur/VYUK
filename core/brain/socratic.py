@@ -158,7 +158,14 @@ def _content_words(text):
 # ------------------------------------------------------------------
 
 def _default_policy_path() -> Path:
-    # core/brain/socratic.py -> parents[2] is the tree root.
+    import sys
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass)
+        if sys.platform == "darwin":
+            base = base / "_internal"
+        return base / POLICY_FILENAME
     return Path(__file__).resolve().parents[2] / POLICY_FILENAME
 
 

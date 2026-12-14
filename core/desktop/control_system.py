@@ -396,7 +396,8 @@ def write_clipboard(text: str) -> str:
 _EXECUTABLE_SUFFIXES = frozenset({
     ".exe", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js",
     ".jse", ".wsf", ".wsh", ".msi", ".com", ".scr", ".lnk", ".hta",
-    ".py", ".pyw",
+    ".py", ".pyw", ".jar", ".reg", ".msc", ".cpl", ".msix", ".url",
+    ".appref-ms", ".scf",
 })
 
 
@@ -412,10 +413,13 @@ def open_path(path: str, confirm: bool = False) -> str:
     target = Path(str(path)).expanduser()
     if not target.exists():
         return f"Path not found: {target}"
-    if target.suffix.lower() in _EXECUTABLE_SUFFIXES and not confirm:
+    judged_name = target.name.split(":", 1)[0].rstrip(". ").lower()
+    judged_suffix = ("." + judged_name.rpartition(".")[2]
+                     if "." in judged_name else "")
+    if judged_suffix in _EXECUTABLE_SUFFIXES and not confirm:
         return (
             "Blocked by VYUK's trust layer: opening "
-            f"'{target}' would RUN it ({target.suffix} is executable), "
+            f"'{target}' would RUN it ({judged_suffix} is executable), "
             "not just open a document. If you really mean to run it, "
             "say yes to confirm it in VYUK's window."
         )

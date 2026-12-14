@@ -195,9 +195,16 @@ _SUPERSCRIPTS = {
 # ------------------------------------------------------------------
 
 def _default_table_path(language):
-    # core/brain/spoken_maths.py -> parents[2] is the tree root.
-    return Path(__file__).resolve().parents[2] / (
-        TABLE_FILENAME.format(lang=str(language or "en").upper()))
+    import sys
+
+    name = TABLE_FILENAME.format(lang=str(language or "en").upper())
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass)
+        if sys.platform == "darwin":
+            base = base / "_internal"
+        return base / name
+    return Path(__file__).resolve().parents[2] / name
 
 
 def _table_block(text):

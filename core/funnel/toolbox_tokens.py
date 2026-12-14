@@ -208,7 +208,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "world_clock": ("time in another city", "time zone",
                     "what time is it in", "time in tokyo",
                     "time in london", "time in new york"),
-    "get_weather": ("will it rain", "forecast today", "temperature outside"),
+    "get_weather": ("will it rain", "forecast today", "temperature outside",
+                    "weather today", "weather outside"),
     "battery_info": ("how much charge", "battery level", "power left"),
     "adjust_volume": ("louder", "quieter", "turn the sound up", "volume down"),
     "set_volume_level": ("set the loudness", "volume to a level"),
@@ -582,6 +583,14 @@ NEGATIVE_PAIR_PENALTY = 1000
 #: one of its prefixes, or a listed phrase appears verbatim.
 #: "phrases" and "exclude_phrases" are raw lowercased substrings.
 NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "whatsapp-vs-email",
+        "groups": (("whatsapp",),),
+        "forbidden": ("send_email", "save_email_draft",
+                      "get_email_triage"),
+        "reason": "a WhatsApp message is not an email",
+        "unsupported": None,
+    },
     {
         "id": "translate-vs-type",
         "groups": (("translat",),),

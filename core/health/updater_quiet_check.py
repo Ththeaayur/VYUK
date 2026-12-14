@@ -63,6 +63,7 @@ check for an engine error.
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -99,6 +100,7 @@ _OFFER_NAME = "update_offer.json"
 _QUIET_INTERVAL = timedelta(hours=24)
 _ERROR_RETRY = timedelta(hours=1)
 _MANUAL_DEBOUNCE = timedelta(seconds=60)
+_CHECK_LOCK = threading.RLock()
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +295,15 @@ def maybe_quiet_check(*, now: datetime | None = None,
     was fetched (not due / metered / mid-turn) — and a check
     that never fetches records no ledger line, because check()
     is never called."""
+    with _CHECK_LOCK:
+        return _maybe_quiet_check_locked(
+            now=now, data_dir=data_dir, check_fn=check_fn,
+            voice_active_fn=voice_active_fn)
+
+
+def _maybe_quiet_check_locked(*, now=None, data_dir=None,
+                              check_fn=None,
+                              voice_active_fn=None) -> dict:
     moment = now or _now()
     due, reason = quiet_check_due(moment, data_dir)
     if not due:
@@ -337,6 +348,13 @@ def manual_check(*, now: datetime | None = None,
     check() runs and reports it. Never raises; the returned dict
     is the check() result, plus {"cached": True} on a debounce
     hit."""
+    with _CHECK_LOCK:
+        return _manual_check_locked(
+            now=now, data_dir=data_dir, check_fn=check_fn)
+
+
+def _manual_check_locked(*, now=None, data_dir=None,
+                         check_fn=None) -> dict:
     moment = now or _now()
     last = read_last_check(data_dir)
     if last:

@@ -452,7 +452,7 @@ def _remove_env_keys(keys) -> list[str]:
         stripped = line.strip()
         matched = None
         for key in wanted:
-            if stripped.startswith(f"{key}="):
+            if re.match(rf"{re.escape(key)}\s*=", stripped):
                 matched = key
                 break
         if matched is None:
@@ -461,14 +461,27 @@ def _remove_env_keys(keys) -> list[str]:
             removed.append(matched)
         # else: a duplicate of a removed key — it collapses away.
     tmp_path = env_path.with_name(env_path.name + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
-        f.flush()
+    try:
+        tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(new_lines)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+    except Exception:
         try:
-            os.fsync(f.fileno())
+            tmp_path.unlink(missing_ok=True)
         except OSError:
-            pass  # fsync is a durability nicety, never a failure mode
+            pass
+        raise
     os.replace(tmp_path, env_path)
+    _chmod_0600(env_path)
     return removed
 
 

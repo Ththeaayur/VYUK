@@ -61,6 +61,7 @@ import ipaddress
 import re
 import socket
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 
 __all__ = [
@@ -74,6 +75,8 @@ __all__ = [
     "AppriseNotifier",
     # HM-1 Home Assistant (consume-only)
     "is_lan_target",
+    "url_target_refusal",
+    "metadata_url_refusal",
     "validate_pkce_params",
     "oauth_pkce_shape",
     "HomeAssistantScope",
@@ -269,6 +272,9 @@ def is_lan_target(host: str) -> Outcome:
     host = (host or "").strip()
     if not host:
         return refuse("empty Home Assistant target; refusing", target=host)
+    if any(ch in host for ch in "/@\\?# \t\r\n"):
+        return refuse("Home Assistant target is not a plain host; refusing",
+                      target=host)
     try:
         ip = ipaddress.ip_address(host)
         candidates = [ip]
@@ -300,6 +306,122 @@ def is_lan_target(host: str) -> Outcome:
             addresses.append(text)
     return Outcome(True, "ok", "LAN target",
                    {"target": host, "addresses": addresses})
+
+
+_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.google",
+    "instance-data.ec2.internal",
+    "instance-data",
+})
+_METADATA_NETWORKS = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("192.0.0.0/24"),
+)
+_METADATA_ADDRESSES = frozenset({
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+_NUMERIC_LABEL = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+
+
+def _unwrap_ip(ip):
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        return mapped
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None:
+        return sixtofour
+    teredo = getattr(ip, "teredo", None)
+    if teredo is not None:
+        return teredo[1]
+    return ip
+
+
+def _literal_ip(host: str):
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if not 1 <= len(labels) <= 4:
+        return None
+    if not all(_NUMERIC_LABEL.match(label) for label in labels):
+        return None
+    try:
+        return ipaddress.ip_address(socket.inet_aton(host))
+    except (OSError, ValueError):
+        return None
+
+
+def _ip_refusal(ip, allow_private: bool) -> str | None:
+    ip = _unwrap_ip(ip)
+    if ip.is_unspecified or ip.is_multicast:
+        return "that address is not a usable web server address"
+    if ip in _METADATA_ADDRESSES or any(
+            ip in net for net in _METADATA_NETWORKS):
+        return "that address is a cloud metadata or link-local address"
+    if not allow_private and not ip.is_global:
+        return "that address is not a public internet address"
+    return None
+
+
+def url_target_refusal(url: str, allow_private: bool = False,
+                       resolve: bool = True):
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+        port = parsed.port
+    except ValueError:
+        return "that web address could not be read", []
+    if parsed.scheme.lower() not in ("http", "https"):
+        return "only http and https web addresses can be fetched", []
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or "%" in host or any(
+            ch in host for ch in " \t\r\n/@\\"):
+        return "that web address has no usable host", []
+    if host in _METADATA_HOSTS:
+        return "that host is a cloud metadata endpoint", []
+    literal = _literal_ip(host)
+    if literal is not None:
+        refusal = _ip_refusal(literal, allow_private)
+        if refusal:
+            return refusal, []
+        return None, [str(_unwrap_ip(literal))]
+    if not resolve:
+        return None, []
+    try:
+        infos = socket.getaddrinfo(
+            host, port or (443 if parsed.scheme.lower() == "https" else 80),
+            type=socket.SOCK_STREAM)
+    except Exception:
+        return "that host name could not be resolved", []
+    addresses = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except (ValueError, IndexError):
+            continue
+        refusal = _ip_refusal(ip, allow_private)
+        if refusal:
+            return refusal, []
+        text = str(ip)
+        if text not in addresses:
+            addresses.append(text)
+    if not addresses:
+        return "that host name resolved to no address", []
+    return None, addresses
+
+
+def metadata_url_refusal(url: str, proxied: bool = False):
+    refusal, _addresses = url_target_refusal(
+        url, allow_private=True, resolve=False)
+    if refusal:
+        return refusal
+    refusal, _addresses = url_target_refusal(url, allow_private=True)
+    if refusal and proxied and "could not be resolved" in refusal:
+        return None
+    return refusal
 
 
 def oauth_pkce_shape() -> dict:

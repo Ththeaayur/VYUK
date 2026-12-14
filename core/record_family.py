@@ -141,7 +141,8 @@ UNDO_ALLOWED = frozenset({
 
 _SENSITIVE_SUBSTRINGS = ("password", "passwd", "token", "secret",
                          "api_key", "apikey", "auth", "credential",
-                         "private_key")
+                         "private_key", "passphrase", "cookie",
+                         "authorization")
 _MASK = "•••"
 
 _lock = threading.Lock()
@@ -156,13 +157,34 @@ def _redact(data: dict) -> dict:
     out = {}
     for key, value in data.items():
         lowered = str(key).lower()
-        if any(s in lowered for s in _SENSITIVE_SUBSTRINGS):
+        segments = {part for part in lowered.replace("-", "_").split("_")
+                    if part}
+        if segments & {"pin", "otp", "passcode"} or any(
+                s in lowered for s in _SENSITIVE_SUBSTRINGS):
             out[key] = _MASK
         elif isinstance(value, dict):
             out[key] = _redact(value)
+        elif isinstance(value, (list, tuple)):
+            out[key] = [
+                _redact(item) if isinstance(item, dict)
+                else _scrubbed(item) if isinstance(item, str)
+                else item
+                for item in value]
+        elif isinstance(value, str) and not lowered.endswith(
+                ("_id", "id", "_hash", "hash", "sha256")):
+            out[key] = _scrubbed(value)
         else:
             out[key] = value
     return out
+
+
+def _scrubbed(text: str) -> str:
+    try:
+        from .distribution_hardening import _scrub_text
+
+        return _scrub_text(text)
+    except Exception:
+        return text
 
 
 def configure(data_dir=None, max_bytes=None, max_age_days=None) -> None:

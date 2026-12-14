@@ -64,12 +64,12 @@ class ActivityCaptureSession:
                  indicator_listener=None):
         # None -> defaults (denylist always applied). An explicit
         # iterable (even empty) is honoured as the caller's list.
-        self._processes = (frozenset(
-            str(p).strip().lower() for p in processes)
-            if processes is not None else DEFAULT_DENYLIST_PROCESSES)
-        self._keywords = (frozenset(
-            str(k).strip().lower() for k in title_keywords if str(k).strip())
-            if title_keywords is not None else DEFAULT_DENYLIST_TITLE_KEYWORDS)
+        self._processes = DEFAULT_DENYLIST_PROCESSES | frozenset(
+            str(p).strip().lower() for p in (processes or ())
+            if str(p).strip())
+        self._keywords = DEFAULT_DENYLIST_TITLE_KEYWORDS | frozenset(
+            str(k).strip().lower() for k in (title_keywords or ())
+            if str(k).strip())
         self._opted_in = False
         self._indicator_kind = None
         self._indicator_listener = indicator_listener

@@ -537,6 +537,7 @@ ENV_ALIAS: dict[str, str] = {
 # field's raw value anyway.
 # ---------------------------------------------------------------------------
 _SPEC_DIAGNOSTICS: list[dict[str, str]] = []
+_FIELD_TYPE_HINTS: dict[str, Any] | None = None
 
 
 def _record_spec_diagnostic(env_key: str, field_name: str, raw: str,
@@ -619,8 +620,10 @@ def _field_type(name: str) -> Any:
     """A field's declared type, resolved (the module uses
     ``from __future__ import annotations``, so the raw
     ``field.type`` is a string — ``get_type_hints`` resolves it)."""
-    hints = typing.get_type_hints(ConfigSpec)
-    return hints[name]
+    global _FIELD_TYPE_HINTS
+    if _FIELD_TYPE_HINTS is None:
+        _FIELD_TYPE_HINTS = typing.get_type_hints(ConfigSpec)
+    return _FIELD_TYPE_HINTS[name]
 
 
 def env(key: str, environ: Mapping[str, str] | None = None) -> Any:

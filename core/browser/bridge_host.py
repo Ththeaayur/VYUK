@@ -111,7 +111,17 @@ def read_rendezvous() -> dict:
     traceback)."""
     path = rendezvous_path()
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("rendezvous is not an object")
+        port = data.get("port")
+        if not isinstance(port, int) or isinstance(port, bool) \
+                or not 1 <= port <= 65535:
+            raise ValueError("rendezvous port is not usable")
+        if not isinstance(data.get("token"), str) \
+                or not data["token"]:
+            raise ValueError("rendezvous token is missing")
+        return data
     except FileNotFoundError:
         raise FileNotFoundError(
             "VYUK not running — start the app (no browser rendezvous file "

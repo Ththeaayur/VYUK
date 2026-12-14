@@ -1350,6 +1350,12 @@ def present_file_handler(path: str = "", app: str = "") -> str:
     target = Path(given).expanduser()
     if not target.is_file():
         return _error(f"No file at {given} — nothing to present.")
+    from .funnel.tools_gate_shell import _is_executable_path
+
+    if _is_executable_path(given):
+        return _error(
+            f"'{target.name}' is an executable, not a presentation "
+            "file, so nothing was opened.")
     opened = _open_file(str(target))
     if opened.startswith("Could not open"):
         return _error(opened)
@@ -1381,6 +1387,12 @@ def _open_url(url: str) -> str:
         return str(_PHASE21_INJECT["open_url"](url))
     import webbrowser
 
+    for raw_ch, encoded in ((" ", "%20"), ('"', "%22"),
+                            ("<", "%3C"), (">", "%3E"),
+                            ("`", "%60")):
+        url = url.replace(raw_ch, encoded)
+    url = "".join(
+        ch for ch in url if ord(ch) >= 32 and ord(ch) != 127)
     try:
         if webbrowser.open(url):
             return f"Opened {url} in your default browser."

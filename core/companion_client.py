@@ -57,8 +57,19 @@ def _urllib_transport(method, url, body, headers):
     request = urllib.request.Request(url, data=body, method=method)
     for key, value in (headers or {}).items():
         request.add_header(key, value)
+    from .senses_wifi import (_RefusedDataHandler, _RefusedFileHandler,
+                              _RefusedFTPHandler)
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirect(),
+        _RefusedFileHandler(), _RefusedFTPHandler(),
+        _RefusedDataHandler())
     try:
-        with urllib.request.urlopen(request, timeout=15) as resp:
+        with opener.open(request, timeout=15) as resp:
             from . import record_family as _rf
 
             _rf.record_egress_quiet(
@@ -96,32 +107,43 @@ class CompanionClient:
 
     # -- internals ----------------------------------------------------
     def _check_lan(self):
-        """(True, '') when the target is a private/loopback
-        address, else (False, reason). Resolves the host first;
-        a name that does not resolve refuses."""
         if not self.host:
-            return False, "No target host given."
+            return False, "No target host given.", None
+        if any(ch in self.host for ch in "/@\\?# \t\r\n"):
+            return False, "%r is not a plain host." % self.host, None
         try:
             infos = socket.getaddrinfo(
                 self.host, self.port, proto=socket.IPPROTO_TCP)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return False, ("Could not resolve %r (%s) — is it on "
-                           "this network?" % (self.host, exc))
+                           "this network?" % (self.host, exc)), None
         if not infos:
-            return False, "Could not resolve %r." % self.host
-        try:
-            address = ipaddress.ip_address(infos[0][4][0])
-        except ValueError:
-            return False, "%r is not an IP address." % self.host
-        if address.is_private or address.is_loopback:
-            return True, ""
-        return False, ("%s (%s) is not a private LAN address — "
-                       "PC-to-PC control is LAN-only, so I will "
-                       "not contact it." % (self.host, address))
+            return False, "Could not resolve %r." % self.host, None
+        networks = (
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+            ipaddress.ip_network("127.0.0.0/8"),
+            ipaddress.ip_network("::1/128"),
+        )
+        pinned = None
+        for info in infos:
+            try:
+                address = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                return False, "%r is not an IP address." % self.host, None
+            if not any(address in net for net in networks):
+                return False, (
+                    "%s (%s) is not a private LAN address — "
+                    "PC-to-PC control is LAN-only, so I will "
+                    "not contact it." % (self.host, address)), None
+            if pinned is None:
+                pinned = str(address)
+        return True, "", pinned
 
     def _request(self, method, path, body=None, auth=True):
         """(True, (status, headers, body-bytes)) or (False, reason)."""
-        ok, reason = self._check_lan()
+        ok, reason, pinned = self._check_lan()
         if not ok:
             return False, reason
         headers = {"Content-Type": "application/json"}
@@ -134,8 +156,10 @@ class CompanionClient:
             except (TypeError, ValueError) as exc:
                 return False, "Could not encode the request (%s)." % exc
         try:
+            authority = ("[%s]" % pinned if ":" in pinned else pinned)
             status, resp_headers, raw = self._transport(
-                method, self.base_url + path, payload, headers)
+                method, "http://%s:%d%s" % (authority, self.port, path),
+                payload, headers)
         except CompanionError as exc:
             return False, str(exc)
         except Exception as exc:  # noqa: BLE001 — a broken transport

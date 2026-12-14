@@ -210,16 +210,22 @@ class CrashReports:
 
 _SENSITIVE_KEY_WORDS = (
     "key", "token", "secret", "password", "passwd", "auth",
-    "credential", "bearer", "private",
+    "credential", "bearer", "private", "passphrase", "cookie",
+    "authorization",
 )
+_SENSITIVE_KEY_EXACT = frozenset({"pin", "otp", "passcode"})
 
 # Secret-shaped text inside otherwise ordinary strings. Each
 # pattern replaces only the secret part, keeping the surrounding
 # words so the report stays readable.
 _CREDENTIAL_ASSIGN_RE = re.compile(
-    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret"
-    r"|password|passwd|bearer)\b\s*[:=]\s*(\"[^\"]*\"|'[^']*'|\S+)")
+    r"(?i)\b([a-z0-9_-]*(?:api[_-]?key|access[_-]?token"
+    r"|auth[_-]?token|refresh[_-]?token|id[_-]?token|token|secret"
+    r"|password|passwd|passphrase|bearer|pin|otp|passcode|cookie"
+    r"|authorization))\b\s*[:=]\s*(\"[^\"]*\"|'[^']*'|\S+)")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.~+/=]+")
+_BASIC_AUTH_RE = re.compile(
+    r"(?i)(\bAuthorization\s*:\s*Basic\s+)\S+")
 _URL_CREDENTIAL_RE = re.compile(r"(?i)(://[^:/@\s]+:)[^@\s]+@")
 _LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{32,}")
 
@@ -239,7 +245,8 @@ _PASSWORD_FLAG_RE = re.compile(
 # * `password is X` / `passphrase is X` (prose — the assign rule
 #   above only covers `password:` / `password=`).
 _PASSWORD_IS_RE = re.compile(
-    r"(?i)\b(password|passwd|passphrase|api[_-]?key|secret)\b\s+is\s+"
+    r"(?i)\b(password|passwd|passphrase|api[_-]?key|secret|pin"
+    r"|otp|passcode|token)\b\s+is\s+"
     r"(\"[^\"]*\"|'[^']*'|\S+)")
 # * Bare `user:pass@host` with no URL scheme in front of it.
 #   The password may itself contain "@" (it is matched greedily
@@ -260,13 +267,24 @@ def _scrub_text(text: str) -> str:
     """Remove secret-shaped values from one string, keeping prose."""
     text = _CREDENTIAL_ASSIGN_RE.sub(r"\1: [redacted]", text)
     text = _BEARER_RE.sub("Bearer [redacted]", text)
+    text = _BASIC_AUTH_RE.sub(r"\1[redacted]", text)
     text = _URL_CREDENTIAL_RE.sub(r"\1[redacted]@", text)
     text = _BASIC_AUTH_FLAG_RE.sub(r"\1[redacted]", text)
     text = _PASSWORD_FLAG_RE.sub(r"\1[redacted]", text)
     text = _PASSWORD_IS_RE.sub(r"\1 is [redacted]", text)
     text = _BARE_CREDENTIAL_RE.sub(r"\1:[redacted]@\3", text)
-    text = _LONG_TOKEN_RE.sub("[redacted]", text)
+    text = _LONG_TOKEN_RE.sub(_long_token_replacement, text)
     return text
+
+
+def _long_token_replacement(match) -> str:
+    token = match.group(0)
+    segments = [seg for seg in re.split(r"[-_]+", token) if seg]
+    if len(segments) > 1 and all(
+            (seg.isalpha() and seg.islower()) or seg.isdigit()
+            for seg in segments):
+        return token
+    return "[redacted]"
 
 
 def _sanitize_value(value):
@@ -301,7 +319,11 @@ def _sanitize_value(value):
                     if isinstance(item, str) else _sanitize_value(item)
                 continue
             lowered = str(key).lower()
-            if any(word in lowered for word in _SENSITIVE_KEY_WORDS):
+            segments = {part for part in
+                        re.split(r"[^a-z0-9]+", lowered) if part}
+            if segments & _SENSITIVE_KEY_EXACT or any(
+                    word in lowered
+                    for word in _SENSITIVE_KEY_WORDS):
                 out[key] = "[redacted]"
             elif naming_keys and isinstance(item, str):
                 out[key] = "[redacted]"

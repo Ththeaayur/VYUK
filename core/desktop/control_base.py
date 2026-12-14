@@ -5,6 +5,9 @@ import sys
 
 from ..config import DATA_DIR as _DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 
+_logger = logging.getLogger(__name__)
+_failsafe_consult_warned = False
+
 
 def _is_windows() -> bool:
     return sys.platform.startswith("win")

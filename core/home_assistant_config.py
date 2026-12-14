@@ -190,7 +190,15 @@ def save_ha_token(token: str) -> tuple[bool, str]:
                        "memory for this session only, and asked for again "
                        "next launch.")
     try:
-        envelope = secrets_store.protect_text(token)
+        envelope = secrets_store.protect_text(
+            token, key_id="ha-token")
+        if secrets_store.envelope_backend(envelope) == \
+                secrets_store.BACKEND_NONE:
+            return False, ("No protecting store is available on "
+                           "this machine, so the token can't be "
+                           "saved — it will be held in memory for "
+                           "this session only, and asked for again "
+                           "next launch.")
     except Exception:  # noqa: BLE001 — protection failing refuses, too
         return False, ("The token couldn't be protected for storage — "
                        "nothing was saved.")
@@ -226,9 +234,19 @@ def save_ha_token(token: str) -> tuple[bool, str]:
 def clear_ha_token_file() -> None:
     """Delete the stored token envelope. Never raises (a missing
     file is already clear)."""
+    envelope = None
+    try:
+        envelope = _token_path().read_text(encoding="utf-8")
+    except OSError:
+        envelope = None
     try:
         _token_path().unlink(missing_ok=True)
     except OSError:  # noqa: BLE001 — best effort
+        pass
+    try:
+        secrets_store.delete_protected(
+            key_id="ha-token", envelope=envelope)
+    except Exception:
         pass
 
 

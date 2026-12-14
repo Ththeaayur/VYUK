@@ -126,7 +126,28 @@ def _pinned_lan_socket(config, timeout):
             "plain HTTP is refused outside your home "
             "network: the hub token would travel "
             "unencrypted, so HTTPS is required there.")
-    addresses = outcome.detail.get("addresses") or []
+    return _pinned_socket(
+        outcome.detail.get("addresses") or [], config, timeout)
+
+
+def _resolved_addresses(config):
+    try:
+        infos = socket.getaddrinfo(
+            config.host, config.effective_port,
+            type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise HomeAssistantError(
+            "transport",
+            "hub host could not be resolved: %s" % exc) from exc
+    addresses = []
+    for info in infos:
+        text = str(info[4][0])
+        if text not in addresses:
+            addresses.append(text)
+    return addresses
+
+
+def _pinned_socket(addresses, config, timeout):
     last_error = None
     for address in addresses:
         try:
@@ -230,6 +251,9 @@ class HomeAssistantConfig:
             if self.port is None:
                 self.port = endpoint_port
         else:
+            if any(ch in endpoint for ch in "/@\\?# \t\r\n"):
+                raise HomeAssistantError(
+                    "config", "use a hub host and optional port, without a path")
             self.host = endpoint
         if self.port is not None and (
                 isinstance(self.port, bool)
@@ -304,8 +328,18 @@ class HomeAssistantClient:
         if cfg.scheme == "https":
             import ssl
             ctx = ssl.create_default_context()
-            return http.client.HTTPSConnection(cfg.host, cfg.effective_port,
-                                               timeout=cfg.timeout, context=ctx)
+            conn = http.client.HTTPSConnection(
+                cfg.host, cfg.effective_port,
+                timeout=cfg.timeout, context=ctx)
+            raw = _pinned_socket(
+                _resolved_addresses(cfg), cfg, cfg.timeout)
+            try:
+                conn.sock = ctx.wrap_socket(
+                    raw, server_hostname=cfg.host)
+            except Exception:
+                raw.close()
+                raise
+            return conn
         conn = http.client.HTTPConnection(
             cfg.host, cfg.effective_port, timeout=cfg.timeout)
         conn.sock = _pinned_lan_socket(cfg, cfg.timeout)
@@ -319,8 +353,9 @@ class HomeAssistantClient:
         if data is not None:
             body = json.dumps(data).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        conn = self._connection()
+        conn = None
         try:
+            conn = self._connection()
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
             raw = self._read_bounded(resp)
@@ -351,7 +386,8 @@ class HomeAssistantClient:
                 raise
             raise HomeAssistantError("transport", f"{method} {path}: {type(exc).__name__}: {exc}") from exc
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
     @staticmethod
     def _read_bounded(resp: http.client.HTTPResponse) -> bytes:
@@ -555,8 +591,8 @@ class HomeAssistantWebSocket:
             if cfg.scheme == "http":
                 raw = _pinned_lan_socket(cfg, deadline)
             else:
-                raw = socket.create_connection(
-                    (cfg.host, cfg.effective_port), timeout=deadline)
+                raw = _pinned_socket(
+                    _resolved_addresses(cfg), cfg, deadline)
         except HomeAssistantError:
             raise
         except socket.timeout as exc:

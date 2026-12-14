@@ -363,6 +363,15 @@ def next_events(within_hours: int = 24, limit: int = 20) -> list[dict]:
         # whatever pages did land.
         items, _report = _fetch_events_paged(
             svc, now, end, max_per_calendar=limit)
+        try:
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "google-calendar", "calendar-request",
+                purpose="for your schedule and heads-ups",
+                dedupe_seconds=3600)
+        except Exception:
+            pass
         raw_items = items
     except Exception:  # noqa: BLE001 — heads-ups degrade to silence
         return []

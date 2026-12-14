@@ -191,7 +191,8 @@ def deliver_to_running_instance(paths) -> dict:
         existing = []
         if os.path.isfile(inbox):
             try:
-                existing = json.loads(open(inbox, encoding="utf-8").read())
+                with open(inbox, encoding="utf-8") as fh:
+                    existing = json.loads(fh.read())
             except Exception:  # noqa: BLE001 — a corrupt inbox is reset
                 existing = []
         if not isinstance(existing, list):
@@ -215,7 +216,8 @@ def collect_send_to_inbox() -> list[str]:
     if not os.path.isfile(inbox):
         return []
     try:
-        paths = json.loads(open(inbox, encoding="utf-8").read())
+        with open(inbox, encoding="utf-8") as fh:
+            paths = json.loads(fh.read())
     except Exception:  # noqa: BLE001 — a corrupt inbox is dropped
         paths = []
     try:
@@ -375,12 +377,6 @@ def _default_summarise(text: str) -> dict:
     from .summary import summarise_text
 
     return summarise_text(text, max_sentences=_MAX_SUMMARY_SENTENCES)
-
-
-def _held_reason() -> str:
-    from .document_memory import OCR_HELD_REASON
-
-    return OCR_HELD_REASON
 
 
 def _held_reason() -> str:

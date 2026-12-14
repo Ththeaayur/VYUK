@@ -21,7 +21,8 @@ _ALWAYS_REFUSE_PATTERNS = [
     re.compile(r"\bwipefs\b", re.IGNORECASE),
     re.compile(r"\bdiskpart\b", re.IGNORECASE),
     re.compile(r"\bdd\b[^\n]*\bof=/dev/", re.IGNORECASE),
-    re.compile(r"\bcipher\s+/w", re.IGNORECASE),
+    re.compile(r"\bcipher(?:\.exe)?\s+/w", re.IGNORECASE),
+    re.compile(r"\binitialize-disk\b", re.IGNORECASE),
 ]
 
 
@@ -45,9 +46,10 @@ _CONFIRM_REQUIRED_PATTERNS = [
     re.compile(r"\bdel\b", re.IGNORECASE),                 # del in ANY form (v4.4: a plain `del file` deletes too)
     re.compile(r"\berase\b", re.IGNORECASE),               # erase in ANY form
     re.compile(r"\bremove-item\b", re.IGNORECASE),         # Remove-Item in ANY form (was: only with -Recurse)
-    re.compile(r"\brd\s+/s", re.IGNORECASE),               # rd /s/q c:\
-    re.compile(r"\brmdir\s+/s", re.IGNORECASE),
-    re.compile(r"\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r", re.IGNORECASE),  # rm -rf / rm -fr
+    re.compile(r"\brd\b", re.IGNORECASE),
+    re.compile(r"\brmdir\b", re.IGNORECASE),
+    re.compile(r"\bri\b", re.IGNORECASE),
+    re.compile(r"\brm\b", re.IGNORECASE),
     re.compile(r"\bshutdown\b", re.IGNORECASE),
     re.compile(r"\bstop-computer\b", re.IGNORECASE),       # PowerShell shutdown
     re.compile(r"\brestart-computer\b", re.IGNORECASE),    # PowerShell restart
@@ -59,16 +61,16 @@ _CONFIRM_REQUIRED_PATTERNS = [
     re.compile(r"\bkill\b", re.IGNORECASE),
     # Tier 5 M2: privilege escalation / destructive verbs that sailed
     # through with confirm=false.
-    re.compile(r"\bnet\s+localgroup\b[^\n]*\s/add\b", re.IGNORECASE),  # add a user to a group (e.g. administrators)
+    re.compile(r"\bnet(?:\.exe)?\s+localgroup\b[^\n]*\s/add\b", re.IGNORECASE),  # add a user to a group (e.g. administrators)
     re.compile(r"\bvssadmin\b[^\n]*\bdelete\s+shadows\b", re.IGNORECASE),  # deletes restore points / backups
     re.compile(r"\bclear-recyclebin\b", re.IGNORECASE),  # permanent delete (cf. empty_recycle_bin, which requires confirm)
-    re.compile(r"\bnet\s+user\b[^\n]*\s/add\b", re.IGNORECASE),  # create a user account (v4.4)
-    re.compile(r"\bsc\s+(delete|stop)\b", re.IGNORECASE),  # delete/stop a service (v4.4)
+    re.compile(r"\bnet(?:\.exe)?\s+user\b[^\n]*\s/add\b", re.IGNORECASE),  # create a user account (v4.4)
+    re.compile(r"\bsc(?:\.exe)?\s+(delete|stop)\b", re.IGNORECASE),  # delete/stop a service (v4.4)
     re.compile(r"\bremove-partition\b", re.IGNORECASE),    # disk partition removal (v4.4)
-    re.compile(r"\breg\s+delete\b", re.IGNORECASE),
+    re.compile(r"\breg(?:\.exe)?\s+delete\b", re.IGNORECASE),
     # v5.45 (H21d): system-mutation verbs that used to sail through.
     re.compile(r"\brobocopy\b[^\n]*?/(?:mir|purge)\b", re.IGNORECASE),  # mirror/purge copies delete at the destination
-    re.compile(r"\breg\s+add\b", re.IGNORECASE),           # writes the registry (reg delete was already gated)
+    re.compile(r"\breg(?:\.exe)?\s+add\b", re.IGNORECASE),           # writes the registry (reg delete was already gated)
     re.compile(r"\bschtasks\b[^\n]*?/create\b", re.IGNORECASE),  # persistence: a new scheduled task
     re.compile(r"\bicacls\b", re.IGNORECASE),              # rewrites ACLs
     re.compile(r"\btakeown\b", re.IGNORECASE),             # seizes file ownership
@@ -236,7 +238,8 @@ def _split_flag_destructive(code: str) -> bool:
             t.lstrip("-").lower() for t in flags
             if len(t.lstrip("-")) <= 3 and not t.startswith("--"))
         names = {t.lstrip("-").lower() for t in flags}
-        recurse = "r" in letters or "recurse" in names
+        recurse = "r" in letters or bool(
+            names & {"recurse", "recursive"})
         force = "f" in letters or "force" in names
         if recurse and force:
             return True
@@ -263,7 +266,38 @@ def _download_then_start(normalized: str) -> bool:
                 and _START_PROCESS.search(normalized))
 
 
-def _confirm_required(normalized: str, code: str) -> bool:
+_SHELL_HOST = re.compile(
+    r"\b(?:powershell|pwsh|cmd|bash|sh|zsh|wsl|iex|"
+    r"invoke-expression|start-process)(?:\.exe)?\b",
+    re.IGNORECASE)
+
+
+def _quoted_spans(text: str) -> list[tuple[int, str]]:
+    spans: list[tuple[int, str]] = []
+    quote = None
+    start = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote is None:
+            if ch in ("'", '"'):
+                quote = ch
+                start = i
+            i += 1
+        elif ch == quote:
+            if i + 1 < len(text) and text[i + 1] == quote:
+                i += 2
+            else:
+                spans.append((start, text[start + 1:i]))
+                quote = None
+                i += 1
+        else:
+            i += 1
+    return spans
+
+
+def _confirm_required(normalized: str, code: str,
+                      _depth: int = 0) -> bool:
     """Any confirm-required class hits (the caller has already
     handled refuse classes and the confirm flag itself)."""
     for pattern in _CONFIRM_REQUIRED_PATTERNS:
@@ -272,8 +306,25 @@ def _confirm_required(normalized: str, code: str) -> bool:
     for pattern in _CONFIRM_REQUIRED_RAW_PATTERNS:
         if pattern.search(normalized):
             return True
-    return (_split_flag_destructive(code)
-            or _download_then_start(normalized))
+    if _split_flag_destructive(code) \
+            or _download_then_start(normalized):
+        return True
+    if _depth >= 2:
+        return False
+    nested_host = bool(_SHELL_HOST.search(code))
+    for start, span in _quoted_spans(normalized):
+        prefix = normalized[:start].rstrip()
+        command_position = (
+            not prefix or prefix[-1] in "&|;\n("
+            or prefix.lower().endswith(("&&", "||")))
+        if not nested_host and not command_position:
+            continue
+        span_normalized = _normalize_command(span)
+        if _confirm_required(
+                span_normalized, _code_view(span_normalized),
+                _depth + 1):
+            return True
+    return False
 
 
 _REFUSE_FORMAT_MSG = (

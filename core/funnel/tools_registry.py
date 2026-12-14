@@ -80,6 +80,7 @@ from .tools_registry_helpers import ToolRegistryHelpersMixin  # INTENTIONAL (bat
 from .tools_registry_validators import (  # INTENTIONAL (batch 1): validators moved to tools_registry_validators
     _VALIDATOR_ANNOTATIONS,
     _VALIDATOR_KEYWORDS,
+    _args_structure_problem,
     _check_value,
     _failsafe_state,
     _json_equal,
@@ -189,6 +190,13 @@ class ToolRegistry(ToolHandlersMixin, ToolRegistryCoreMixin, ToolRegistryHelpers
         budget caps how many calls may reach dispatch per minute
         (kind "budget"); see the executor-limits section above
         _TOOL_DEADLINE_CLASS."""
+        if not isinstance(name, str) or len(name) > 256 or \
+                any(0xD800 <= ord(char) <= 0xDFFF for char in name):
+            return {"status": "refused", "kind": "validation",
+                    "message": ("Invalid tool call: the tool name "
+                                "must be a short text name -- "
+                                "nothing was run."),
+                    "validation_error": True}
         ctx = _ExecuteContext()
         ctx.name = name
         ctx.args = args

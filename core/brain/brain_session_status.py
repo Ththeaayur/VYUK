@@ -277,7 +277,12 @@ class BrainSessionStatusMixin:
         stop_reply = getattr(inner, "stop_reply", None)
         if callable(stop_reply):
             try:
-                stop_reply()
+                stop_reply(force=True)
+            except TypeError:
+                try:
+                    stop_reply()
+                except Exception:
+                    pass
             except Exception:
                 pass
         self.interrupt_in_flight()

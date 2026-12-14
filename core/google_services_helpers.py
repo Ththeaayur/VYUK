@@ -81,6 +81,12 @@ def _short(exc: Exception) -> str:
     """A compact parenthetical for failure strings — enough for the
     GUI tooltip / log layer, short enough to speak around."""
     text = str(exc).strip() or type(exc).__name__
+    try:
+        from .distribution_hardening import _scrub_text
+
+        text = _scrub_text(text)
+    except Exception:
+        pass
     return text[:120]
 
 
@@ -109,6 +115,12 @@ def _auth_detail(exc: Exception) -> str:
     error — so the user knows it is the verification wait,
     not their account. Other errors pass through unchanged."""
     text = str(exc).strip() or type(exc).__name__
+    try:
+        from .distribution_hardening import _scrub_text
+
+        text = _scrub_text(text)
+    except Exception:
+        pass
     lowered = text.lower()
     if ("access_denied" in lowered
             or "completed the google verification" in lowered

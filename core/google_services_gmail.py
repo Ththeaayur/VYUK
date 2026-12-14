@@ -260,6 +260,15 @@ def unread_count(limit: int = 50) -> int:
         return 0
     try:
         listing = _list_messages(svc, "is:unread", max(1, int(limit)))
+        try:
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "google-gmail", "mail-request",
+                purpose="for your unread count",
+                dedupe_seconds=3600)
+        except Exception:
+            pass
     except Exception:  # noqa: BLE001
         return 0
     stubs = listing.get("messages") or []

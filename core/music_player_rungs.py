@@ -254,6 +254,14 @@ def _ytdlp_extract(query: str):
     if ver != _YTDLP_PINNED:
         return None
     try:
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "youtube", "search-query",
+            purpose="to find the song you asked for")
+    except Exception:
+        pass
+    try:
         ydl = yt_dlp.YoutubeDL(dict(_YTDLP_OPTIONS))
         with ydl:
             info = ydl.extract_info("ytsearch1:" + query.strip(),

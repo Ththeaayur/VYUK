@@ -434,7 +434,7 @@ def observe(scope="", *, backend=None, previous=None):
     timings.update(section_timings)
     timings["total_ms"] = round(
         (time.monotonic() - total_started) * 1000.0, 1)
-    return {
+    snapshot = {
         "stamp": _mint_stamp(fg, bounds),
         "stamped_at": datetime.now(timezone.utc).isoformat(),
         "scope": scope,

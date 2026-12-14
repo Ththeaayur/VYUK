@@ -332,6 +332,12 @@ class ToolHandlersCommandUrlMixin:
 
     def _tool_open_url(self, url: str, browser: str = "") -> str:
         raw_url = url.strip()
+        for raw_ch, encoded in ((" ", "%20"), ('"', "%22"),
+                                ("<", "%3C"), (">", "%3E"),
+                                ("`", "%60")):
+            raw_url = raw_url.replace(raw_ch, encoded)
+        raw_url = "".join(
+            ch for ch in raw_url if ord(ch) >= 32 and ord(ch) != 127)
         clean_url = raw_url
         if not clean_url.startswith(("http://", "https://")):
             clean_url = "https://" + clean_url

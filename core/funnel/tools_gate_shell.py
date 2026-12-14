@@ -66,7 +66,7 @@ _EXECUTABLE_PATH_EXTS = frozenset({
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf",
     ".wsh", ".hta", ".lnk", ".msi", ".com", ".scr",
     ".py", ".pyw", ".jar", ".reg", ".msc", ".cpl", ".msix",
-    ".vbe", ".url", ".psm1",
+    ".vbe", ".url", ".psm1", ".appref-ms", ".scf",
 })
 
 
@@ -163,7 +163,11 @@ def _is_executable_path(path: Any) -> bool:
     """True when an open_path target carries an executable/script
     extension (folders and documents return False)."""
     text = str(path or "").strip().strip('"').lower()
-    return any(text.endswith(ext) for ext in _EXECUTABLE_PATH_EXTS)
+    if len(text) > 2 and text[1] == ":" and text[0].isalpha():
+        text = text[2:]
+    base = text.replace("\\", "/").rsplit("/", 1)[-1]
+    base = base.split(":", 1)[0].rstrip(". ")
+    return any(base.endswith(ext) for ext in _EXECUTABLE_PATH_EXTS)
 
 
 def _foreground_process_name() -> str | None:

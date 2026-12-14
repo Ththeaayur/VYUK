@@ -824,8 +824,21 @@ class ToolHandlersCaptureLaunchMixin:
             "telegram": "Telegram.exe",
             "notepad++": "notepad++.exe"
         }
-        target = common_aliases.get(name_lower, raw)
-        if target.startswith("ms-") or target.endswith(":"):
+        alias_target = common_aliases.get(name_lower)
+        target = alias_target if alias_target is not None else raw
+        scheme = raw.split(":", 1)[0] if ":" in raw else ""
+        if alias_target is None and scheme and scheme[0].isalpha() \
+                and all(ch.isalnum() or ch in "+.-" for ch in scheme) \
+                and not (len(scheme) == 1
+                         and raw[2:3] in ("\\", "/")):
+            return (
+                f"Refused: '{app_name}' is a Windows app link, not an "
+                "application name, so nothing was launched. Ask for "
+                "the app by its plain name (e.g. 'settings' or "
+                "'whatsapp')."
+            )
+        if alias_target is not None and (
+                target.startswith("ms-") or target.endswith(":")):
             # URI-protocol targets (ms-settings:, whatsapp:) have no exe
             # to resolve. Hand them to the OS via os.startfile — the
             # shell's "open this" verb WITHOUT a command line to inject

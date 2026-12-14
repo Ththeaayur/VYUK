@@ -164,6 +164,7 @@ def verify_expectation(expect_text, before, after, result_text="",
         observed = bool(a["fg"] or a["focus"] or a["windows"] or a["texts"]
                         or a["tree_hash"] is not None)
     in_after = _corpus_contains(after_all, target)
+    in_before = _corpus_contains(b["all"], target)
     hash_delta = (b["tree_hash"] is not None
                   and a["tree_hash"] is not None
                   and b["tree_hash"] != a["tree_hash"])

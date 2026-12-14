@@ -205,23 +205,25 @@ def render(record):
             record.timestamp, "%Y-%m-%d %H:%M:%S").strftime("%d %b %Y")
     except ValueError:
         day = record.timestamp
-    what = " ".join(record.what.split())
+    what = " ".join(str(record.what).split())
+    source = " ".join(str(record.source).split())
+    day = " ".join(str(day).split())
     if record.kind == "opinion":
         return (
             f"On {day}, I noted an opinion — not a settled fact: "
-            f"{what} (from {record.source})."
+            f"{what} (from {source})."
         )
     if record.kind == "inferred":
         tail = " (this inference has expired)" if record.expired else \
             " (an inference, not a confirmed fact)"
         return (
-            f"On {day}, I inferred: {what} (from {record.source}){tail}."
+            f"On {day}, I inferred: {what} (from {source}){tail}."
         )
     if record.kind == "person":
-        return f"On {day}, I learned about a person: {what} (from {record.source})."
+        return f"On {day}, I learned about a person: {what} (from {source})."
     if record.kind == "promise":
-        return f"On {day}, I recorded a promise: {what} (from {record.source})."
-    return f"On {day}, I learned: {what} (from {record.source})."
+        return f"On {day}, I recorded a promise: {what} (from {source})."
+    return f"On {day}, I learned: {what} (from {source})."
 
 
 class LearningFeed:

@@ -147,6 +147,16 @@ _SESSION_TTL_S = 8 * 3600
 _PIN_LOCKOUT_AFTER = 5
 _PIN_LOCKOUT_S = 60
 _PIN_WINDOW_S = 600
+_PIN_ROTATE_AFTER = 25
+_RFC1918_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+_BIND_NETWORKS = _RFC1918_NETWORKS + (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("198.18.0.0/15"),
+)
 _SCREEN_MIN_INTERVAL_S = 0.5
 _MAX_BODY_BYTES = 64 * 1024
 _TYPE_MAX_CHARS = 2000
@@ -417,6 +427,7 @@ class _CompanionSession:
         self.files_root: Path | None = None
         self.tokens: dict[str, dict] = {}
         self.pin_failures: dict[str, list[float]] = {}
+        self.pin_failure_total = 0
         self.locked_until: dict[str, float] = {}
         self.last_frame: bytes | None = None
         self.last_frame_at = 0.0
@@ -438,11 +449,30 @@ class _CompanionSession:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.connect(("8.8.8.8", 80))
-            return str(sock.getsockname()[0])
+            address = str(sock.getsockname()[0])
         except OSError:
-            return None
+            address = None
         finally:
             sock.close()
+        try:
+            if address and any(
+                    ipaddress.ip_address(address) in net
+                    for net in _RFC1918_NETWORKS):
+                return address
+        except ValueError:
+            pass
+        try:
+            candidates = socket.gethostbyname_ex(socket.gethostname())[2]
+        except OSError:
+            candidates = []
+        for candidate in candidates:
+            try:
+                if any(ipaddress.ip_address(candidate) in net
+                       for net in _RFC1918_NETWORKS):
+                    return str(candidate)
+            except ValueError:
+                continue
+        return address
 
     @staticmethod
     def _pick_port(start: int) -> int | None:
@@ -465,17 +495,32 @@ class _CompanionSession:
     def _pin_locked(self, ip: str) -> bool:
         return self.locked_until.get(ip, 0.0) > time.time()
 
-    def _record_pin_failure(self, ip: str) -> None:
-        now = time.time()
-        failures = [t for t in self.pin_failures.get(ip, []) if now - t < _PIN_WINDOW_S]
-        failures.append(now)
-        self.pin_failures[ip] = failures
-        if len(failures) >= _PIN_LOCKOUT_AFTER:
-            self.locked_until[ip] = now + _PIN_LOCKOUT_S
-            self.pin_failures[ip] = []
+    def _record_pin_failure(self, ip: str) -> bool:
+        with self._lock:
+            now = time.time()
+            failures = [t for t in self.pin_failures.get(ip, [])
+                        if now - t < _PIN_WINDOW_S]
+            failures.append(now)
+            self.pin_failures[ip] = failures
+            if len(failures) >= _PIN_LOCKOUT_AFTER:
+                self.locked_until[ip] = now + _PIN_LOCKOUT_S
+                self.pin_failures[ip] = []
+            self.pin_failure_total += 1
+            if self.pin_failure_total < _PIN_ROTATE_AFTER:
+                return False
+            self.pin_failure_total = 0
+            self.pin_failures = {}
+            self.locked_until = {}
+            if self.pin is not None:
+                self.pin = self._new_pin()
+            return True
 
     def issue_token(self, ip: str) -> str:
         with self._lock:
+            self.pin_failure_total = 0
+            for old in [tok for tok, entry in self.tokens.items()
+                        if entry.get("ip") == ip]:
+                del self.tokens[old]
             if len(self.tokens) >= _MAX_DEVICES:
                 # Evict the oldest token; a phone that was paired
                 # earlier simply pairs again.
@@ -575,7 +620,8 @@ class _CompanionSession:
                     "network, so a phone cannot reach it. Connect to Wi-Fi "
                     "first, then start the companion again.")
             try:
-                if not ipaddress.ip_address(address).is_private:
+                if not any(ipaddress.ip_address(address) in net
+                           for net in _BIND_NETWORKS):
                     return False, (
                         f"The network address ({address}) is not a private "
                         "LAN address, so the companion refuses to listen on "
@@ -610,20 +656,7 @@ class _CompanionSession:
                     f"the capture guard could not run ({e})")
             pin = self._new_pin()
             qr_path: str | None = None
-            try:
-                from . import qr_encode as _qr
-
-                data_dir = Path(_DATA_DIR)
-                data_dir.mkdir(parents=True, exist_ok=True)
-                qr_file = data_dir / _QR_FILENAME
-                _qr.render_png(f"http://{address}:{chosen}/", qr_file)
-                qr_path = str(qr_file)
-            except Exception as e:  # noqa: BLE001 — QR is a
-                # convenience; the URL + PIN still pair the phone.
-                qr_path = None
-                qr_note = f" (the QR image could not be rendered: {e})"
-            else:
-                qr_note = ""
+            qr_note = ""
             session = self
 
             class _Server(ThreadingHTTPServer):
@@ -643,17 +676,24 @@ class _CompanionSession:
                     server = None
                     continue
             if server is None:
-                # A failed start leaves nothing behind: the QR file
-                # rendered above points at a URL that never listened.
-                try:
-                    if qr_path:
-                        Path(qr_path).unlink(missing_ok=True)
-                except Exception:  # noqa: BLE001
-                    pass
                 return False, (
                     f"Could not listen on {address} (ports {chosen}-"
                     f"{_PORT_SCAN_END} are all taken). Free one and try again.")
             chosen = bound_port
+            qr_path: str | None = None
+            try:
+                from . import qr_encode as _qr
+
+                data_dir = Path(_DATA_DIR)
+                data_dir.mkdir(parents=True, exist_ok=True)
+                qr_file = data_dir / _QR_FILENAME
+                _qr.render_png(f"http://{address}:{chosen}/", qr_file)
+                qr_path = str(qr_file)
+            except Exception as e:
+                qr_path = None
+                qr_note = f" (the QR image could not be rendered: {e})"
+            else:
+                qr_note = ""
             server.session = session  # type: ignore[attr-defined]
             thread = threading.Thread(
                 target=server.serve_forever, kwargs={"poll_interval": 0.2},
@@ -671,6 +711,7 @@ class _CompanionSession:
             self.tokens = {}
             self.pin_failures = {}
             self.locked_until = {}
+            self.pin_failure_total = 0
             self.last_frame = None
             self.last_frame_at = 0.0
             self.frame_size = None
@@ -858,9 +899,9 @@ class _CompanionSession:
             from . import capture_guard as _cg
 
             block = _cg.foreground_capture_block(full_screen=True)
-        except Exception:  # noqa: BLE001 — a broken denylist check
-            block = None  # fails open on the CHECK, never on the
-            # capture itself: the frame below still has to succeed.
+        except Exception:
+            return None, ("Screen sharing is paused: the "
+                          "sensitive-window check could not run.")
         if block:
             return None, str(block)
         try:
@@ -977,6 +1018,58 @@ def _audit(name: str, status: str) -> None:
 
 class _CompanionHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    server_version = "VYUK"
+    sys_version = ""
+    timeout = 30
+
+    def send_error(self, code, message=None, explain=None):
+        self.close_connection = True
+        try:
+            self._send_json({"error": "Request refused."}, int(code))
+        except Exception:
+            pass
+
+    def _method_refused(self):
+        self.close_connection = True
+        self._send_json({"error": "Method not allowed."}, 405)
+
+    do_HEAD = _method_refused
+    do_PUT = _method_refused
+    do_DELETE = _method_refused
+    do_PATCH = _method_refused
+    do_OPTIONS = _method_refused
+
+    def _request_refusal(self):
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) > 1 or self.headers.get("Transfer-Encoding"):
+            return "Malformed request headers."
+        if lengths:
+            try:
+                if int(lengths[0]) < 0:
+                    return "Malformed request headers."
+            except ValueError:
+                return "Malformed request headers."
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host:
+            name = host.rsplit(":", 1)[0].strip("[]").rstrip(".")
+            try:
+                ipaddress.ip_address(name)
+                literal = True
+            except ValueError:
+                literal = False
+            if (not literal and "." in name and name != "localhost"
+                    and not name.endswith(".local")):
+                return "Unknown host."
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            from urllib.parse import urlsplit
+            origin_host = (urlsplit(origin).netloc or "").lower()
+            if not host or origin_host != host:
+                return "Cross-origin request refused."
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site in ("cross-site", "same-site"):
+            return "Cross-origin request refused."
+        return None
 
     def log_message(self, *args) -> None:  # noqa: N802 - silence
         return
@@ -991,6 +1084,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         body = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         for key, value in (headers or {}).items():
             self.send_header(key, value)
@@ -1010,8 +1104,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            self.close_connection = True
             return None
-        if length <= 0 or length > _MAX_BODY_BYTES:
+        if length < 0 or length > _MAX_BODY_BYTES:
+            self.close_connection = True
+            return None
+        if length == 0:
             return None
         try:
             raw = self.rfile.read(length)
@@ -1039,6 +1137,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     # -- routing ------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
         try:
+            refusal = self._request_refusal()
+            if refusal:
+                self.close_connection = True
+                self._send_json({"error": refusal}, 403)
+                return
+            if int(self.headers.get("Content-Length") or 0) > 0:
+                self.close_connection = True
             if self.path == "/":
                 self._send_text(_PHONE_HTML, 200, "text/html")
             elif self.path.startswith("/screen.jpg"):
@@ -1063,6 +1168,11 @@ class _CompanionHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         try:
+            refusal = self._request_refusal()
+            if refusal:
+                self.close_connection = True
+                self._send_json({"error": refusal}, 403)
+                return
             if self.path.startswith("/api/pair"):
                 self._post_pair()
             elif self.path.startswith("/api/unpair"):
@@ -1098,6 +1208,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         session = self.session
         ip = self._client_ip()
         if session._pin_locked(ip):
+            self.close_connection = True
             self._send_json(
                 {"error": "Too many wrong PINs — try again in a minute."}, 429)
             return
@@ -1106,8 +1217,16 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         if not session.is_running() or session.pin is None:
             self._send_json({"error": "The companion is not running."}, 503)
             return
-        if pin != session.pin:
-            session._record_pin_failure(ip)
+        if not secrets.compare_digest(pin, session.pin):
+            rotated = session._record_pin_failure(ip)
+            if rotated:
+                _show_pairing_on_laptop(
+                    session.url, session.pin, session.qr_path)
+                self._send_json(
+                    {"error": "Wrong PIN. Too many wrong tries, so "
+                              "the PIN has changed - read the new "
+                              "PIN on the laptop screen."}, 401)
+                return
             self._send_json({"error": "Wrong PIN."}, 401)
             return
         token = session.issue_token(ip)
@@ -1341,10 +1460,10 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         rel = str(rel or "").strip().lstrip("/").lstrip("\\")
         if not rel:
             return root, None
-        candidate = (root / rel).resolve()
         try:
+            candidate = (root / rel).resolve()
             candidate.relative_to(root.resolve())
-        except ValueError:
+        except (ValueError, OSError):
             return None, "That path escapes the shared folder — refused."
         return candidate, None
 
@@ -1368,13 +1487,16 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         try:
             for child in sorted(path.iterdir(), key=lambda p: p.name.lower()):
                 try:
+                    if child.is_symlink():
+                        continue
+                    child.resolve().relative_to(root.resolve())
                     entries.append({
                         "name": child.name,
                         "kind": "dir" if child.is_dir() else "file",
                         "size": child.stat().st_size if child.is_file() else 0,
                         "path": str(child.relative_to(root.resolve())),
                     })
-                except OSError:
+                except (OSError, ValueError):
                     continue
         except OSError as e:
             self._send_json({"error": f"Could not list the folder: {e}"}, 500)
@@ -1423,9 +1545,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
+        safe_name = "".join(
+            ch if ch.isprintable() and ch not in '"\\' else "_"
+            for ch in path.name)
         self.send_header(
             "Content-Disposition",
-            f'attachment; filename="{path.name}"')
+            f'attachment; filename="{safe_name}"')
         self.end_headers()
         self.wfile.write(data)
 
@@ -1460,6 +1585,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         # Refuse an over-cap body before storing it: read at most
         # cap+1 bytes, then stop — the extra byte proves the excess.
         if length <= 0 or length > _FILE_UPLOAD_MAX_BYTES + 1024 * 1024:
+            self.close_connection = True
             self._send_json(
                 {"error": f"That upload is too large — the cap is "
                           f"{_FILE_UPLOAD_MAX_BYTES} bytes."}, 403)
@@ -1480,8 +1606,15 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         # Basename only: no traversal, ever — a filename carrying a
         # path is reduced to its last component, then resolved under
         # the root by _resolve_file like every other file path.
-        filename = Path(filename).name.strip()
-        if not filename or filename in (".", ".."):
+        filename = Path(filename.replace("\\", "/")).name.strip()
+        stem = filename.split(".", 1)[0].upper()
+        if (not filename or filename in (".", "..")
+                or filename != filename.rstrip(". ")
+                or any(ch in filename for ch in ':*?"<>|')
+                or any(ord(ch) < 32 for ch in filename)
+                or stem in ("CON", "PRN", "AUX", "NUL")
+                or (len(stem) == 4 and stem[:3] in ("COM", "LPT")
+                    and stem[3].isdigit())):
             self._send_json({"error": "That filename is not usable."},
                             400)
             return
@@ -1491,7 +1624,14 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                             403)
             return
         try:
-            path.write_bytes(data)
+            with open(path, "xb") as handle:
+                handle.write(data)
+        except FileExistsError:
+            self._send_json(
+                {"error": "A file with that name is already in "
+                          "the shared folder - rename it on the "
+                          "phone and upload again."}, 409)
+            return
         except OSError as exc:
             self._send_json(
                 {"error": f"Could not save the file: {exc}"}, 500)

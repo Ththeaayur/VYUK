@@ -34,6 +34,7 @@ _SENSITIVE_KEYS = frozenset({
     # the confirm summary and the audit log — the normalised
     # compound forms belong here too.
     "ownerpin", "pinconfirm", "confirmpin", "newpin", "guestpin",
+    "passphrase", "cookie", "authorization", "clientsecret",
 })
 
 # Decision-critical keys (v5.45, H22a): for file/app operations the
@@ -192,7 +193,11 @@ def _is_sensitive(key: str) -> bool:
     sensitive name — substrings no longer mask ("spinning" carries
     "pin" and "author" carries "auth"; both are innocent)."""
     normalised = re.sub(r"[^a-z0-9]", "", str(key).lower())
-    return normalised in _SENSITIVE_KEYS
+    if normalised in _SENSITIVE_KEYS:
+        return True
+    return normalised.endswith((
+        "token", "secret", "password", "passphrase", "apikey",
+        "credential", "credentials"))
 
 
 def summarize_args(args: dict | None, limit: int = 300,

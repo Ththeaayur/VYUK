@@ -390,22 +390,18 @@ def social_entry_delete(kind, entry_id):
     (snooze/pause instead); the memory DB is never touched."""
     if kind not in _LEDGER_KINDS:
         raise ValueError(f"kind must be one of {_LEDGER_KINDS}, got {kind!r}")
+    from . import social_occasions_ledger as _ledger
+
     path = _ledger_store_path()
     if not os.path.exists(path):
         raise ValueError(f"no ledger entry {entry_id!r} in {kind}")
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
+    data = _ledger._load(path)
     entries = data.get(kind, [])
     kept = [e for e in entries if e.get("id") != entry_id]
     if len(kept) == len(entries):
         raise ValueError(f"no ledger entry {entry_id!r} in {kind}")
     data[kind] = kept
-    parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
-    tmp = str(path) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=1, sort_keys=True)
-    os.replace(tmp, path)
+    _ledger._save(path, data)
     return {"deleted_kind": kind, "deleted_id": entry_id}
 
 

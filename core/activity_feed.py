@@ -36,6 +36,7 @@ from __future__ import annotations
 import datetime
 import json
 import sqlite3
+from pathlib import Path
 
 from .config import DATA_DIR
 from . import store_base
@@ -82,25 +83,41 @@ def _normalise_ts(value, ts_kind: str) -> str:
     return _iso_from_text(value)
 
 
+def _scrubbed(text: str) -> str:
+    try:
+        from .distribution_hardening import _scrub_text
+
+        return _scrub_text(text)[:_MAX_TEXT_CHARS]
+    except Exception:
+        return text[:_MAX_TEXT_CHARS]
+
+
 def _summarise_payload(payload) -> str:
     """One short line from a JSON payload value."""
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
         except ValueError:
-            return payload[:_MAX_TEXT_CHARS]
+            return _scrubbed(payload)
     if isinstance(payload, dict):
         for key in _TEXT_KEYS:
             value = payload.get(key)
             if isinstance(value, str) and value.strip():
-                return value.strip()[:_MAX_TEXT_CHARS]
+                return _scrubbed(value.strip())
         for value in payload.values():
             if isinstance(value, str) and value.strip():
-                return value.strip()[:_MAX_TEXT_CHARS]
-        return json.dumps(payload, ensure_ascii=False)[:_MAX_TEXT_CHARS]
+                return _scrubbed(value.strip())
+        try:
+            from .distribution_hardening import _sanitize_value
+
+            payload = _sanitize_value(payload)
+        except Exception:
+            pass
+        return _scrubbed(
+            json.dumps(payload, ensure_ascii=False))
     if payload is None:
         return ""
-    return str(payload)[:_MAX_TEXT_CHARS]
+    return _scrubbed(str(payload))
 
 
 def _unavailable_marker(source: str, title: str,
@@ -201,7 +218,7 @@ def _read_chain(limit: int) -> list[dict]:
     return entries
 
 
-def _read_observability() -> list[dict]:
+def _read_observability(data_dir=None) -> list[dict]:
     """One marker entry per degraded sticky state (field-check
     fix #2, T7 #19/#20). A receipt store or cost ledger that
     silently lost rows reports only `observability: degraded`
@@ -367,9 +384,13 @@ def _read_observability() -> list[dict]:
         # entries after the break are not shown. The gap itself
         # is a marker, so a shorter feed never reads as a quiet
         # day: it names where the record breaks and why.
+        from . import audit_chain as _chain_gate
         from . import record_family as _rf_mod
 
-        _break = _rf_mod.chain_break()
+        _break = (_rf_mod.chain_break()
+                  if data_dir is None
+                  or Path(data_dir) == _chain_gate.store_dir()
+                  else None)
         if _break is not None:
             _seg = str(_break.get("segment") or "")
             _idx = _break.get("index")
@@ -406,6 +427,8 @@ def _read_observability() -> list[dict]:
         # only know about this session.
         from . import audit_chain as _chain_mod
 
+        if data_dir is not None and Path(data_dir) != _chain_mod.store_dir():
+            return markers
         for _entry in _chain_mod.read(kind="checkpoint", limit=0):
             _cdata = _entry.get("data") or {}
             _arch_file = str(_cdata.get("archived_file") or "")
@@ -663,7 +686,8 @@ def read_unified(limit=50, data_dir=None, include=("activity",
     entries: list[dict] = []
     if "activity" in wanted:
         entries.extend(_read_chain(count))
-        entries.extend(_read_observability())
+        entries.extend(_read_observability(
+            data_dir if data_dir is not None else None))
     if "ledger" in wanted:
         for store, spec in store_base.STORE_EVENTS.items():
             entries.extend(_read_store(store, spec, base, count))

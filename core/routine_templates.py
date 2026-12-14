@@ -433,7 +433,16 @@ def load_bundled_templates():
     root — the v1 gallery source; no public page, D-RET-2 owed).
     Returns (valid, skipped): valid template dicts, and
     (name, reason) pairs for entries that fail validation."""
-    path = Path(__file__).resolve().parent.parent / "routine_templates.json"
+    import sys
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass)
+        if sys.platform == "darwin":
+            base = base / "_internal"
+        path = base / "routine_templates.json"
+    else:
+        path = Path(__file__).resolve().parent.parent / "routine_templates.json"
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:

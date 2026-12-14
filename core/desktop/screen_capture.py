@@ -1437,7 +1437,8 @@ def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
                           f"{type(e).__name__}: {e}"}
     _LOOP.update({"backend": be, "monitor": monitor,
                   "region": region, "target_fps": target_fps,
-                  "started_at": now.monotonic()})
+                  "started_at": now.monotonic(),
+                  "guard_checked_at": 0})
     return {"ok": True, "monitor": monitor, "region": region,
             "target_fps": target_fps, "reason": ""}
 
@@ -1457,6 +1458,30 @@ def latest_frame(backend=None, clock=None) -> dict:
         if _LOOP["backend"] is not be:
             return _fail("no capture loop is running on that backend — "
                          "start one first")
+    monitor = _LOOP["monitor"]
+    region = _LOOP["region"]
+    guard_due = (
+        time.monotonic() - float(_LOOP.get("guard_checked_at") or 0)
+        >= 0.5)
+    if guard_due and monitor is not None and region is not None:
+        _LOOP["guard_checked_at"] = time.monotonic()
+        try:
+            outputs = be.outputs()
+            out = next(
+                o for o in outputs if o["index"] == int(monitor))
+            vbox = (int(out["x"]) + region[0],
+                    int(out["y"]) + region[1],
+                    int(out["x"]) + region[2],
+                    int(out["y"]) + region[3])
+        except Exception:
+            vbox = None
+        blocked = _capture_block_reason(vbox)
+        if blocked is not None:
+            stop_capture()
+            return _fail(blocked,
+                         backend=getattr(be, "backend_name",
+                                         "injected"),
+                         monitor=monitor, region=region)
     try:
         got = be.latest_loop_frame()
     except CaptureFailed as e:
@@ -1499,11 +1524,13 @@ def stop_capture(backend=None) -> dict:
         # stopped from the wrapper's side regardless.
         _LOOP.update({"backend": None, "monitor": None,
                       "region": None, "target_fps": None,
-                      "started_at": None})
+                      "started_at": None,
+                      "guard_checked_at": 0})
         return {"ok": False,
                 "reason": f"Could not stop the capture loop cleanly: {e}"}
     _LOOP.update({"backend": None, "monitor": None, "region": None,
-                  "target_fps": None, "started_at": None})
+                  "target_fps": None, "started_at": None,
+                  "guard_checked_at": 0})
     return {"ok": True, "reason": ""}
 
 

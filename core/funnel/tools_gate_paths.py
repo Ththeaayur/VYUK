@@ -423,6 +423,23 @@ def _expand_env_vars(text: str) -> str:
         lambda m: os.environ.get(m.group(1), m.group(0)), expanded)
 
 
+def _judge_parts(resolved: str) -> list[str]:
+    parts: list[str] = []
+    for part in resolved.replace("\\", "/").split("/"):
+        lowered = part.lower()
+        if len(lowered) > 2 and lowered[1] == ":" \
+                and lowered[0].isalpha():
+            parts.append(lowered[:2])
+            lowered = lowered[2:]
+        elif ":" in lowered and not (
+                len(lowered) == 2 and lowered[1] == ":"):
+            lowered = lowered.split(":", 1)[0]
+        lowered = lowered.rstrip(". ")
+        if lowered:
+            parts.append(lowered)
+    return parts
+
+
 def _is_protected_path(raw: Any) -> bool:
     """True when `raw` — a path argument as the model supplied it —
     targets a protected location. The path is expanduser'd and
@@ -448,9 +465,7 @@ def _is_protected_path(raw: Any) -> bool:
             os.path.expanduser(_expand_env_vars(text)))
     except Exception:  # noqa: BLE001 — judge the raw text instead
         resolved = text
-    parts = [p for p in resolved.replace("\\", "/").split("/")
-             if p not in ("", ".")]
-    lower = [p.lower() for p in parts]
+    lower = _judge_parts(resolved)
     if not lower:
         return False
     base = lower[-1]
@@ -630,9 +645,7 @@ def _package_root_parts() -> list[str]:
     import pathlib
 
     root = str(pathlib.Path(__file__).resolve().parent.parent.parent)  # Phase 3 F1: file now in core/funnel/ — one more level up to the package root
-    return [p.strip("/\\").lower()
-            for p in root.replace("\\", "/").split("/")
-            if p.strip("/\\") not in ("", ".")]
+    return _judge_parts(root)
 
 
 def _install_tree_folder(raw: Any) -> str | None:
@@ -667,8 +680,7 @@ def _install_tree_folder(raw: Any) -> str | None:
             os.path.expanduser(_expand_env_vars(text))))
     except Exception:  # noqa: BLE001 — judge the raw text instead
         resolved = text
-    parts = [p.lower() for p in resolved.replace("\\", "/").split("/")
-             if p not in ("", ".")]
+    parts = _judge_parts(resolved)
     root_parts = _package_root_parts()
     # Both sides' components come from the same slash-split
     # normalisation (see _package_root_parts), so the prefix

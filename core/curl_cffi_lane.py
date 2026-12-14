@@ -137,6 +137,11 @@ def fetch_read(url: str, cookies: list[dict[str, Any]],
     if not isinstance(url, str) or not url.startswith("https://"):
         return {"status": "error", "kind": "validation",
                 "message": "The read lane fetches HTTPS URLs only."}
+    from .reach import metadata_url_refusal
+    refusal = metadata_url_refusal(url)
+    if refusal:
+        return {"status": "error", "kind": "refused",
+                "message": "The read lane refused that address: " + refusal + "."}
     if cookie_source != CURL_CFFI_COOKIE_SOURCE:
         return {"status": "error", "kind": "refused",
                 "message": ("Cookies for the read lane must come "

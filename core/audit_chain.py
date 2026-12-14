@@ -293,7 +293,7 @@ def _read_lines_detailed(path: Path) -> list[tuple[int, dict | None]]:
     lines: list[tuple[int, dict | None]] = []
     if not path.exists():
         return lines
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
         for line_no, line in enumerate(f):
             line = line.strip()
             if not line:

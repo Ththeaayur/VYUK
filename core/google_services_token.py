@@ -331,6 +331,13 @@ def _save_token_text(text: str, token_name="google_token.json") -> None:
     """
     if _keyring_token_write(token_name, text):
         _remove_stale_token_file(token_name)
+        try:
+            from . import secrets_store
+
+            secrets_store.delete_protected(
+                key_id=f"token:{token_name}")
+        except Exception:
+            pass
         return
     from . import secrets_store
 
@@ -413,6 +420,13 @@ def _read_token_text(token_name="google_token.json") -> str | None:
         return None
     if _keyring_token_write(token_name, text):
         _overwrite_then_unlink(_token_path(token_name))
+        try:
+            from . import secrets_store
+
+            secrets_store.delete_protected(
+                key_id=f"token:{token_name}")
+        except Exception:
+            pass
     return text
 
 
@@ -424,7 +438,8 @@ def _snapshot_token_store(token_name="google_token.json") -> dict:
     path = _token_path(token_name)
     file_raw = None
     if path.exists():
-        file_raw = path.read_text(encoding="utf-8")
+        file_raw = path.read_text(encoding="utf-8",
+                                  errors="surrogateescape")
     return {"keyring": _keyring_token_read(token_name),
             "file": file_raw}
 
@@ -444,7 +459,8 @@ def _restore_token_store(token_name, snapshot: dict) -> bool:
             ok = ok and _overwrite_then_unlink(path)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(file_old, encoding="utf-8")
+            path.write_text(file_old, encoding="utf-8",
+                            errors="surrogateescape")
             try:
                 os.chmod(path, 0o600)
             except Exception:
@@ -456,7 +472,8 @@ def _restore_token_store(token_name, snapshot: dict) -> bool:
         ok = False
     try:
         path = _token_path(token_name)
-        file_now = (path.read_text(encoding="utf-8")
+        file_now = (path.read_text(encoding="utf-8",
+                                   errors="surrogateescape")
                     if path.exists() else None)
     except Exception:
         file_now = object()
@@ -936,6 +953,22 @@ def disconnect(token_name="google_token.json") -> str:
             pass
     # (2) keyring delete (verified by the store's own read-back).
     keyring_gone, keyring_detail = _keyring_token_delete(token_name)
+    try:
+        from . import secrets_store
+
+        raw_envelope = None
+        try:
+            raw_envelope = _token_path(token_name).read_text(
+                encoding="utf-8")
+        except Exception:
+            raw_envelope = None
+        if not secrets_store.delete_protected(
+                key_id=f"token:{token_name}", envelope=raw_envelope):
+            keyring_gone = False
+            keyring_detail = "the protected token copy remains"
+    except Exception:
+        keyring_gone = False
+        keyring_detail = "the protected token copy remains"
     # (3) overwrite the file's bytes, then unlink it.
     file_gone = _delete_token_file(token_name)
     _clear_token_memory_caches(token_name)
@@ -1179,6 +1212,13 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
             # is_connected() keeps reporting "Connected" from
             # the surviving copy.
             _keyring_token_delete(token_name)
+            try:
+                from . import secrets_store
+
+                secrets_store.delete_protected(
+                    key_id=f"token:{token_name}")
+            except Exception:
+                pass
             _delete_token_file(token_name)
             _clear_token_memory_caches(token_name)
             detail = (

@@ -738,7 +738,7 @@ _READ_ONLY_TOOLS = frozenset({
     "story_dice", "timezone_convert", "wayback_lookup",
     "windows_update_status",
     # v5.20 NOSE pure reads (sniffs + radar + quality + brightness)
-    "network_quality", "room_brightness", "scan_wifi_networks",
+    "room_brightness", "scan_wifi_networks",
     "sniff_file", "sniff_link", "sniff_text",
     # v5.4 "More hands" pure reads
     "compare_files", "list_printers", "quick_math",

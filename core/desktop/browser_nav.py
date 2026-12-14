@@ -400,6 +400,23 @@ def _impl_screenshot(path: str) -> str:
     if page is None:
         # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
         return _NO_ACTIVE_PAGE
+    try:
+        from .. import capture_guard as _cg
+
+        _title = ""
+        try:
+            _title = str(page.title() or "")
+        except Exception:
+            _title = ""
+        _blocked = _cg.window_capture_block(title=_title) or \
+            _cg.foreground_capture_block()
+        if _blocked is not None:
+            return _blocked
+        _allowed, _why = _cg.ensure_capture_allowed("screenshot_save")
+        if not _allowed:
+            return _why
+    except Exception as e:
+        return f"Screenshot refused: the capture guard could not run ({e})."
     # Tier 5 C-L36: a model-supplied path used to be used as-is
     # (parents created) — it could clobber any file the user can
     # write. Screenshots go to the default Pictures location

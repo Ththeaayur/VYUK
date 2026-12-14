@@ -664,11 +664,24 @@ def download_file(url: str, destination: str = "",
         return (f"Refused: {dest} already exists — the download "
                 "would overwrite it. Pick a different destination, "
                 "or say yes to confirm replacing it in VYUK's window.")
+    from ..reach import metadata_url_refusal
+    from ..senses_wifi import (_build_sniff_opener,
+                              _GuardedRedirectHandler,
+                              _proxy_for_scheme)
+    refusal = metadata_url_refusal(
+        url, proxied=bool(_proxy_for_scheme(parsed.scheme)))
+    if refusal:
+        return f"Refused: {refusal}."
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})
         written = 0
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        opener = _build_sniff_opener((_GuardedRedirectHandler(
+            lambda target: metadata_url_refusal(
+                target,
+                proxied=bool(_proxy_for_scheme(
+                    urllib.parse.urlsplit(target).scheme.lower())))),))
+        with opener.open(req, timeout=30) as resp:
             length = resp.headers.get("Content-Length")
             if length and int(length) > _MAX_DOWNLOAD_BYTES:
                 return (f"Refused: the file is {int(length)} bytes, over VYUK's 25 MB download cap. "

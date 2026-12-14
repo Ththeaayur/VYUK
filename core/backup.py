@@ -298,13 +298,30 @@ def set_backup_passphrase(data_dir: str, passphrase: str) -> str:
 
     path = os.path.join(data_dir, PASSPHRASE_FILENAME)
     if not passphrase:
+        envelope = None
+        try:
+            with open(path, "rb") as fh:
+                envelope = fh.read()
+        except OSError:
+            envelope = None
         try:
             os.unlink(path)
         except OSError:
             pass
+        try:
+            from .secrets_store import delete_protected
+
+            delete_protected(
+                key_id="backup-passphrase:"
+                       + os.path.abspath(data_dir),
+                envelope=envelope)
+        except Exception:
+            pass
         return path
     os.makedirs(data_dir, exist_ok=True)
-    blob = protect_bytes(passphrase.encode("utf-8"))
+    blob = protect_bytes(
+        passphrase.encode("utf-8"),
+        key_id="backup-passphrase:" + os.path.abspath(data_dir))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.write(fd, blob)

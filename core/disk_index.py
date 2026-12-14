@@ -135,7 +135,19 @@ def fts5_available() -> bool:
 
 
 def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(_index_db_path()))
+    path = _index_db_path()
+    try:
+        if path.is_file() and path.stat().st_size > 0:
+            with open(path, "rb") as handle:
+                header = handle.read(16)
+            if header != b"SQLite format 3\x00":
+                aside = path.with_name(
+                    path.name + f".corrupt-{int(time.time())}")
+                os.replace(path, aside)
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
@@ -744,7 +756,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
             "WHERE files_fts MATCH ? ORDER BY rank LIMIT ?",
             (match, cap + 10),
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.DatabaseError:
         return ("The index query failed — the index may be from an "
                 "older build. Rebuild it with index_files and "
                 "rebuild=true.")

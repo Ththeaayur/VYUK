@@ -876,8 +876,8 @@ def _describe_diff_rule(expr, var, engine):
         return "Use the power rule."
     if getattr(expr, "is_Mul", False):
         if any(getattr(t, "is_number", False) for t in expr.args):
-            return "Take the constant factor out, then differentiate "
-            "the rest."
+            return ("Take the constant factor out, then differentiate "
+                    "the rest.")
         if len(expr.args) == 2:
             return "Use the product rule."
         return "Differentiate directly."

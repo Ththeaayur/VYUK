@@ -12,6 +12,7 @@ from typing import Any
 from .failure_script import apply_failure_script
 from .tools_gate import _FREE_BY_DESIGN, _is_read_class, mcp_tool_class
 from .tools_registry_validators import (  # INTENTIONAL (GAPS-12): the MCP
+    _args_structure_problem,
     _validate_args_against_schema,  # validation branch resolves the
     _validate_schema,  # shared validators through this module's globals
 )
@@ -423,6 +424,18 @@ class ToolRegistryExecSetupMixin:
                     set(ctx._obs_failures))
             return result
         ctx._audited = _audited
+        ctx._receipt_attempt = None
+        ctx._receipt_error = False
+        ctx._receipt_is_read = False
+        ctx._receipt_dispatched = False
+        _structure_problem = _args_structure_problem(ctx.name, ctx.args)
+        if _structure_problem is not None:
+            ctx.args = {}
+            ctx._audit_gate["value"] = "refused:validation"
+            return ctx._audited({
+                "status": "error", "kind": "validation",
+                "message": _structure_problem,
+                "validation_error": True})
 
     def _exec_receipt(self, ctx):
 

@@ -174,6 +174,7 @@ A call dict is {"ok", "call_id", "peer", "kind",
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 
@@ -442,6 +443,18 @@ class _AiortcBackend:
         dependency). A missing mic fails the media check
         honestly — it never pretends audio is flowing."""
         if self._mic_on:
+            return
+        try:
+            from .. import capture_guard as _cg
+
+            _allowed, _why = _cg.ensure_capture_allowed("microphone")
+            if not _allowed:
+                self._mic = None
+                self._mic_on = False
+                return
+        except Exception:
+            self._mic = None
+            self._mic_on = False
             return
         try:
             import sounddevice as sd
@@ -820,6 +833,22 @@ def _validate_invitation(invitation, clock):
 # calls holds two call ids). A failed start never registers;
 # a media-check failure tears the call down first.
 _CALLS: dict = {}
+_CALLS_LOCK = threading.RLock()
+
+
+def end_call(call_id, backend=None) -> dict:
+    with _CALLS_LOCK:
+        return _end_call_locked(call_id, backend=backend)
+
+
+def call_state(call_id, backend=None) -> dict:
+    with _CALLS_LOCK:
+        return _call_state_locked(call_id, backend=backend)
+
+
+def list_calls() -> dict:
+    with _CALLS_LOCK:
+        return _list_calls_locked()
 
 
 def _fail_call(reason: str, call_id=None, peer=None, kind=None) -> dict:
@@ -934,9 +963,10 @@ def start_call(peer, *, kind: str = "audio", signalling,
             "never presented as working",
             call_id=invitation["call_id"], peer=peer.strip(),
             kind=kind)
-    _CALLS[invitation["call_id"]] = {
-        "backend": be, "key": key, "peer": peer.strip(),
-        "kind": kind, "started_at": now.monotonic()}
+    with _CALLS_LOCK:
+        _CALLS[invitation["call_id"]] = {
+            "backend": be, "key": key, "peer": peer.strip(),
+            "kind": kind, "started_at": now.monotonic()}
     return _call_dict(True, invitation["call_id"], peer.strip(),
                       kind, "connected", media, "")
 
@@ -985,14 +1015,15 @@ def answer_call(invitation, *, signalling, backend=None,
             f"within {media_check_s:g} s — the call was ended, "
             "never presented as working",
             call_id=invite["call_id"], peer=invite["peer"])
-    _CALLS[invite["call_id"]] = {
-        "backend": be, "key": key, "peer": invite["peer"],
-        "kind": invite["kind"], "started_at": now.monotonic()}
+    with _CALLS_LOCK:
+        _CALLS[invite["call_id"]] = {
+            "backend": be, "key": key, "peer": invite["peer"],
+            "kind": invite["kind"], "started_at": now.monotonic()}
     return _call_dict(True, invite["call_id"], invite["peer"],
                       invite["kind"], "connected", media, "")
 
 
-def end_call(call_id, backend=None) -> dict:
+def _end_call_locked(call_id, backend=None) -> dict:
     """Hang up. Closes the peer connection and releases the
     media, and VERIFIES the close: a still-live connection
     after hangup is reported, never silent. Returns
@@ -1041,7 +1072,7 @@ def end_call(call_id, backend=None) -> dict:
             "reason": ""}
 
 
-def call_state(call_id, backend=None) -> dict:
+def _call_state_locked(call_id, backend=None) -> dict:
     """The state of one live call: {"ok", "call_id", "peer",
     "kind", "state", "media", "reason"}. A call the backend
     reports dead is removed from the registry and reported
@@ -1078,7 +1109,7 @@ def call_state(call_id, backend=None) -> dict:
                       record["kind"], state, media, "")
 
 
-def list_calls() -> dict:
+def _list_calls_locked() -> dict:
     """Every live call: {"ok", "calls": [{call_id, peer,
     kind, state}], "reason"}."""
     calls = []

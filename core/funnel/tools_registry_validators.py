@@ -1,6 +1,7 @@
 # tools_registry validators (batch 1 split): schema/type/value
 # validation helpers moved verbatim from tools_registry.py.
 import math
+import re
 from typing import Any
 
 from .guard_state import FailsafeState
@@ -22,6 +23,114 @@ _VALIDATOR_KEYWORDS = _VALIDATOR_ANNOTATIONS | frozenset({
     "uniqueItems", "minProperties", "maxProperties",
     "allOf", "anyOf", "oneOf", "not",
 })
+
+
+_MAX_ARG_DEPTH = 32
+_MAX_ARG_NODES = 100000
+_MAX_ARG_STRING = 1000000
+_MAX_ARG_INT_BITS = 256
+_MAX_PATTERN_STRING = 100000
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _short_repr(value: Any, limit: int = 120) -> str:
+    try:
+        text = repr(value)
+    except Exception:
+        text = f"<{type(value).__name__}>"
+    if len(text) > limit:
+        return text[:limit] + "... (truncated)"
+    return text
+
+
+def _args_structure_problem(name: str, args: Any) -> str | None:
+    if not isinstance(args, dict):
+        return (f"Invalid arguments for tool '{name}': arguments must "
+                f"be an object (got {type(args).__name__})")
+    nodes = 0
+    stack: list[tuple[Any, int, str]] = [(args, 0, "")]
+    while stack:
+        value, depth, path = stack.pop()
+        nodes += 1
+        shown = path or "arguments"
+        if nodes > _MAX_ARG_NODES:
+            return (f"Invalid arguments for tool '{name}': arguments "
+                    f"contain more than {_MAX_ARG_NODES} values -- "
+                    "the call was not run")
+        if depth > _MAX_ARG_DEPTH:
+            return (f"Invalid arguments for tool '{name}': '{shown}' "
+                    f"is nested more than {_MAX_ARG_DEPTH} levels "
+                    "deep -- the call was not run")
+        if isinstance(value, (dict, list, tuple)) and \
+                nodes + len(value) > _MAX_ARG_NODES:
+            return (f"Invalid arguments for tool '{name}': arguments "
+                    f"contain more than {_MAX_ARG_NODES} values -- "
+                    "the call was not run")
+        if isinstance(value, dict):
+            for field, item in value.items():
+                if not isinstance(field, str):
+                    return (f"Invalid arguments for tool '{name}': "
+                            f"'{shown}' has a non-text key "
+                            f"({type(field).__name__}) -- argument "
+                            "names must be text")
+                if len(field) > _MAX_ARG_STRING or \
+                        _SURROGATE_RE.search(field):
+                    return (f"Invalid arguments for tool '{name}': "
+                            f"'{shown}' has an argument name that is "
+                            "too long or not valid text")
+                child = f"{path}.{field}" if path else field
+                stack.append((item, depth + 1, child))
+        elif isinstance(value, (list, tuple)):
+            for index in range(len(value) - 1, -1, -1):
+                stack.append((value[index], depth + 1,
+                              f"{path}[{index}]"))
+        elif isinstance(value, str):
+            if len(value) > _MAX_ARG_STRING:
+                return (f"Invalid arguments for tool '{name}': "
+                        f"'{shown}' is {len(value)} characters, over "
+                        f"the {_MAX_ARG_STRING}-character limit for "
+                        "one argument -- the call was not run")
+            if _SURROGATE_RE.search(value):
+                return (f"Invalid arguments for tool '{name}': "
+                        f"'{shown}' contains unpaired surrogate "
+                        "characters, which are not valid text -- "
+                        "the call was not run")
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                return (f"Invalid arguments for tool '{name}': "
+                        f"'{shown}' must be a finite number "
+                        f"(got {value})")
+        elif isinstance(value, int) and not isinstance(value, bool):
+            if value.bit_length() > _MAX_ARG_INT_BITS:
+                return (f"Invalid arguments for tool '{name}': "
+                        f"'{shown}' is an integer with more than "
+                        f"{_MAX_ARG_INT_BITS} bits -- the call was "
+                        "not run")
+    return None
+
+
+def _json_key(value: Any, depth: int = 0) -> Any:
+    if depth > 64:
+        raise ValueError("value nested too deep")
+    if isinstance(value, bool):
+        return ("boolean", value)
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("non-finite number")
+        return ("number", number)
+    if isinstance(value, str):
+        return ("string", value)
+    if value is None:
+        return ("null", None)
+    if isinstance(value, list):
+        return ("array", tuple(_json_key(item, depth + 1)
+                                for item in value))
+    if isinstance(value, dict):
+        return ("object", tuple(sorted(
+            (field, _json_key(item, depth + 1))
+            for field, item in value.items())))
+    return ("other", type(value).__name__, _short_repr(value))
 
 
 def _json_equal(left: Any, right: Any) -> bool:
@@ -115,7 +224,7 @@ def _validate_schema(name: str, path: str, spec: Any,
     unknown = sorted(set(spec) - _VALIDATOR_KEYWORDS)
     if unknown:
         return (f"Invalid arguments for tool '{name}': "
-                f"unsupported schema keyword(s) {unknown} for "
+                f"unsupported schema keyword(s) {_short_repr(unknown)} for "
                 f"'{path}' — call rejected rather than silently "
                 f"accepted")
 
@@ -138,7 +247,7 @@ def _validate_schema(name: str, path: str, spec: Any,
         lowered = [k.lower() for k in kinds]
         if any(k not in ("string", "integer", "number", "boolean",
                          "object", "array", "null") for k in lowered):
-            return fail(f"unsupported schema type(s) {lowered}")
+            return fail(f"unsupported schema type(s) {_short_repr(lowered)}")
     if "enum" in spec:
         enum = spec["enum"]
         if not isinstance(enum, list) or not enum:
@@ -169,7 +278,7 @@ def _validate_schema(name: str, path: str, spec: Any,
         try:
             _re.compile(pattern)
         except _re.error:
-            return fail(f"invalid 'pattern' {pattern!r}")
+            return fail(f"invalid 'pattern' {_short_repr(pattern)}")
     if "uniqueItems" in spec and not isinstance(spec["uniqueItems"],
                                                bool):
         return fail("'uniqueItems' must be a boolean")
@@ -265,7 +374,7 @@ def _check_value(name: str, path: str, value: Any,
     unknown = sorted(set(spec) - _VALIDATOR_KEYWORDS)
     if unknown:
         return fail(f"unsupported schema keyword(s) "
-                    f"{unknown} for '{path}' — call rejected "
+                    f"{_short_repr(unknown)} for '{path}' — call rejected "
                     "rather than silently accepted")
     # Composition first: a value must satisfy every allOf
     # branch, at least one anyOf branch, exactly one oneOf
@@ -317,7 +426,7 @@ def _check_value(name: str, path: str, value: Any,
         if any(k not in ("string", "integer", "number", "boolean",
                          "object", "array", "null")
                for k in kinds):
-            return fail(f"unsupported schema type(s) {kinds} "
+            return fail(f"unsupported schema type(s) {_short_repr(kinds)} "
                         f"for '{path}' — call rejected rather than "
                         "silently accepted")
         if not any(_type_matches(k, value) for k in kinds):
@@ -325,20 +434,24 @@ def _check_value(name: str, path: str, value: Any,
                 kind = kinds[0]
                 return fail(f"'{path}' must be {article_for(kind)} "
                             f"{kind} (got {type(value).__name__})")
-            return fail(f"'{path}' must be one of types {kinds} "
+            return fail(f"'{path}' must be one of types {_short_repr(kinds)} "
                         f"(got {type(value).__name__})")
     if "const" in spec and not _json_equal(value, spec["const"]):
-        return fail(f"'{path}' must be {spec['const']!r} "
-                    f"(got {value!r})")
+        return fail(f"'{path}' must be {_short_repr(spec['const'])} "
+                    f"(got {_short_repr(value)})")
     if "enum" in spec:
         enum = spec.get("enum")
         if not isinstance(enum, list) or not enum:
             return fail(f"invalid schema for '{path}': "
                         "'enum' must be a non-empty list")
         if not any(_json_equal(value, choice) for choice in enum):
-            return fail(f"'{path}' must be one of {enum!r} "
-                        f"(got {value!r})")
+            return fail(f"'{path}' must be one of "
+                        f"{_short_repr(enum)} "
+                        f"(got {_short_repr(value)})")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            return fail(f"'{path}' must be a finite number "
+                        f"(got {value})")
         minimum = spec.get("minimum")
         maximum = spec.get("maximum")
         excl_min = spec.get("exclusiveMinimum")
@@ -389,8 +502,14 @@ def _check_value(name: str, path: str, value: Any,
         multiple = spec.get("multipleOf")
         if isinstance(multiple, (int, float)) \
                 and not isinstance(multiple, bool) and multiple != 0:
-            quotient = value / multiple
-            if abs(quotient - round(quotient)) > 1e-9:
+            try:
+                quotient = value / multiple
+            except (OverflowError, ZeroDivisionError):
+                return fail(f"'{path}' must be a multiple of "
+                            f"{multiple} (got a number too large "
+                            "to check)")
+            if not math.isfinite(quotient) or \
+                    abs(quotient - round(quotient)) > 1e-9:
                 return fail(f"'{path}' must be a multiple of "
                             f"{multiple} (got {value})")
     if isinstance(value, str):
@@ -406,16 +525,22 @@ def _check_value(name: str, path: str, value: Any,
                         f"character(s) long (got {len(value)})")
         pattern = spec.get("pattern")
         if isinstance(pattern, str):
+            if len(value) > _MAX_PATTERN_STRING:
+                return fail(f"'{path}' is {len(value)} characters, "
+                            "too long to check against its pattern "
+                            f"(limit {_MAX_PATTERN_STRING}) -- the "
+                            "call was not run")
             import re as _re
 
             try:
                 compiled = _re.compile(pattern)
             except _re.error:
                 return fail(f"unsupported schema for '{path}': "
-                            f"invalid 'pattern' {pattern!r}")
+                            f"invalid 'pattern' {_short_repr(pattern)}")
             if not compiled.search(value):
                 return fail(f"'{path}' does not match pattern "
-                            f"{pattern!r} (got {value!r})")
+                            f"{_short_repr(pattern)} "
+                            f"(got {_short_repr(value)})")
     if isinstance(value, list):
         min_items = spec.get("minItems")
         max_items = spec.get("maxItems")
@@ -430,11 +555,19 @@ def _check_value(name: str, path: str, value: Any,
             return fail(f"'{path}' must contain at most {max_items} "
                         f"item(s) (got {len(value)})")
         if spec.get("uniqueItems") is True:
-            for i in range(len(value)):
-                for j in range(i + 1, len(value)):
-                    if _json_equal(value[i], value[j]):
-                        return fail(f"'{path}' must not contain "
-                                    "duplicate items")
+            seen = set()
+            for item in value:
+                try:
+                    key = _json_key(item)
+                except (ValueError, OverflowError, TypeError,
+                        RecursionError):
+                    return fail(f"'{path}' contains an item that "
+                                "cannot be checked for uniqueness "
+                                "-- the call was not run")
+                if key in seen:
+                    return fail(f"'{path}' must not contain "
+                                "duplicate items")
+                seen.add(key)
         items = spec.get("items")
         if isinstance(items, (dict, bool)):
             for i, item in enumerate(value):
@@ -555,9 +688,9 @@ def _validate_args_against_schema(name: str, args: Any,
     FIRST (see _validate_schema) — a malformed keyword value
     rejects the call as an invalid schema instead of being
     silently ignored into a less restrictive schema."""
-    if not isinstance(args, dict):
-        return (f"Invalid arguments for tool '{name}': arguments must "
-                f"be an object (got {type(args).__name__})")
+    structure_problem = _args_structure_problem(name, args)
+    if structure_problem is not None:
+        return structure_problem
     if not isinstance(schema, dict):
         return (f"Invalid arguments for tool '{name}': schema is "
                 "not an object")

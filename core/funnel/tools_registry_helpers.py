@@ -129,9 +129,11 @@ class ToolRegistryHelpersMixin:
         unless its schema allows null (type "null", a type list
         containing it, const null, or an enum containing null).
         """
+        if not isinstance(name, str):
+            return "Unknown tool: (invalid name)"
         tool = self._tools.get(name)
         if tool is None:
-            return f"Unknown tool: {name}"
+            return f"Unknown tool: {name[:200]}"
         return _validate_args_against_schema(
             name, args, tool.get("parameters") or {})
 

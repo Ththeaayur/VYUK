@@ -86,6 +86,7 @@ from pathlib import Path
 
 OWNER_SLUG = "owner"
 GUEST_SLUG = "guest"
+RECOVERED_SLUG = "recovered"
 MAX_PROFILES = 2
 LOCK_AFTER_WRONG = 3
 LOCK_MINUTES = 10
@@ -185,11 +186,15 @@ def effective_data_dir(base=None) -> Path:
             except OSError:
                 others = []
             if others:
-                recovered = pdir / "recovered"
+                recovered = pdir / RECOVERED_SLUG
                 recovered.mkdir(parents=True, exist_ok=True)
                 return recovered
             return root
         slug = active_profile(root)
+        if slug == RECOVERED_SLUG:
+            recovered = profiles_dir(root) / RECOVERED_SLUG
+            recovered.mkdir(parents=True, exist_ok=True)
+            return recovered
         if slug == OWNER_SLUG:
             owner_root = profile_data_dir(root, slug)
             return owner_root if owner_root.is_dir() else root
@@ -248,7 +253,26 @@ def _load_registry(base) -> dict:
     profiles = data.get("profiles")
     if not isinstance(profiles, dict):
         profiles = {}
-    data["profiles"] = profiles
+    clean = {}
+    for slug, entry in profiles.items():
+        slug = str(slug)
+        if not slug or slug in (".", "..") or "/" in slug \
+                or "\\" in slug or "\x00" in slug:
+            continue
+        if not isinstance(entry, dict):
+            entry = {}
+        manifest = entry.get("manifest")
+        if not isinstance(manifest, dict):
+            manifest = {}
+        if not isinstance(manifest.get("folders"), list):
+            manifest = dict(manifest, folders=[])
+        shares = entry.get("shares")
+        if not isinstance(shares, list):
+            shares = []
+        entry = dict(entry, manifest=manifest,
+                     shares=[s for s in shares if isinstance(s, dict)])
+        clean[slug] = entry
+    data["profiles"] = clean
     return data
 
 
@@ -291,7 +315,8 @@ def list_audit_events(base, *, profile=None):
     """Audit events, newest first; filtered to one profile when
     asked — a second person reads only their own events (D4)."""
     try:
-        lines = _audit_path(base).read_text(encoding="utf-8").splitlines()
+        lines = _audit_path(base).read_text(
+            encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return []
     events = []
@@ -313,22 +338,50 @@ def list_audit_events(base, *, profile=None):
 # Active profile
 # ---------------------------------------------------------------------------
 
-def active_profile(base) -> str:
-    """The active profile slug ("owner" when nothing is recorded)."""
+def _non_owner_exists(base, registry) -> bool:
+    if any(slug != OWNER_SLUG
+           for slug in registry.get("profiles", {})):
+        return True
+    pdir = profiles_dir(base)
     try:
-        data = json.loads(_active_path(base).read_text(encoding="utf-8"))
+        return pdir.is_dir() and any(
+            d.is_dir() and d.name not in (OWNER_SLUG, RECOVERED_SLUG)
+            for d in pdir.iterdir())
+    except OSError:
+        return False
+
+
+def active_profile(base) -> str:
+    """The active profile slug ("owner" when nothing is recorded).
+
+    A present but unreadable or wrong-shape active record fails
+    closed to the recovered slug whenever a non-owner profile
+    exists: the last active person may have been the guest, so
+    answering "owner" would hand the guest session the owner's
+    data and permissions. With no non-owner profile there is
+    nobody to leak to and the owner default stands."""
+    path = _active_path(base)
+    if not path.exists():
+        return OWNER_SLUG
+    registry = _load_registry(base)
+    fallback = (RECOVERED_SLUG if _non_owner_exists(base, registry)
+                else OWNER_SLUG)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return OWNER_SLUG
+        return fallback
     if not isinstance(data, dict):
-        return OWNER_SLUG
-    slug = str(data.get("active") or OWNER_SLUG)
+        return fallback
+    raw = data.get("active")
+    if not isinstance(raw, str) or not raw.strip():
+        return fallback
+    slug = raw.strip()
     if slug == OWNER_SLUG:
         return slug
-    registry = _load_registry(base)
     if slug not in registry.get("profiles", {}):
         if not registry.get("profiles"):
             return slug
-        return OWNER_SLUG
+        return fallback
     return slug
 
 

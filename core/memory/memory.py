@@ -1262,7 +1262,10 @@ class MemoryStore:
         else:
             ordered = (pinned + [f for f, _s in relevant] + rest)
         fact_lines = [
-            f"- [{f['category'].title()}] {f['key']}: {f['value']}"
+            "- [{}] {}: {}".format(
+                " ".join(str(f["category"]).title().split()),
+                " ".join(str(f["key"]).split()),
+                " ".join(str(f["value"]).split()))
             for f in ordered
         ]
         if omitted_unrelated:

@@ -191,6 +191,8 @@ _PATH_KEYS = frozenset({
     "directory", "dir",
 })
 
+_TARGET_KEYS = frozenset({"to", "recipient", "subject"})
+
 
 # ---------------------------------------------------------------------------
 # Configuration seams
@@ -317,7 +319,29 @@ def _redact_value(key, value):
     if _is_sensitive_key(key):
         return _MASK
     if isinstance(value, dict):
-        return {str(k): _redact_value(k, v) for k, v in value.items()}
+        try:
+            from .distribution_hardening import (
+                _dict_names_credential, _scrub_text)
+
+            names_credential = _dict_names_credential(value)
+        except Exception:
+            names_credential = False
+            _scrub_text = None
+        out = {}
+        for k, v in value.items():
+            lowered = str(k).lower()
+            if names_credential and isinstance(v, str) \
+                    and lowered not in _PATH_KEYS \
+                    and lowered not in _TARGET_KEYS \
+                    and lowered != "key":
+                out[str(k)] = _MASK
+            elif names_credential and isinstance(v, str) \
+                    and lowered in _TARGET_KEYS \
+                    and _scrub_text is not None:
+                out[str(k)] = _redact_value(k, _scrub_text(v))
+            else:
+                out[str(k)] = _redact_value(k, v)
+        return out
     if isinstance(value, (list, tuple)):
         return [_redact_value(key, item) for item in value]
     if isinstance(value, str):
@@ -342,7 +366,7 @@ def redact_args(args) -> dict:
         return {}
     if not isinstance(args, dict):
         return {"value": _redact_value("value", args)}
-    return {str(k): _redact_value(k, v) for k, v in args.items()}
+    return _redact_value(None, args)
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +557,8 @@ def _read_legacy() -> list[dict]:
     path = audit_path()
     for candidate in (path.with_name(path.name + ".1"), path):
         try:
-            text = candidate.read_text(encoding="utf-8")
+            text = candidate.read_text(encoding="utf-8",
+                                       errors="replace")
         except OSError:
             continue
         for line in text.splitlines():
