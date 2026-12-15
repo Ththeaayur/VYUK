@@ -56,6 +56,7 @@ class BrainCloudMixin:
             btn_keep.setFocus()
             btn_keep.clicked.connect(dlg.reject)
             btn_switch.clicked.connect(dlg.accept)
+            dlg.finished.connect(dlg.deleteLater)
             return dlg.exec() == QDialog.DialogCode.Accepted
         except Exception:  # noqa: BLE001 — a broken popup must not switch silently
             return False
@@ -171,6 +172,7 @@ class BrainCloudMixin:
             btn_keep.setFocus()
             btn_keep.clicked.connect(dlg.reject)
             btn_switch.clicked.connect(dlg.accept)
+            dlg.finished.connect(dlg.deleteLater)
             return dlg.exec() == QDialog.DialogCode.Accepted
         except Exception:  # noqa: BLE001 — a broken popup must not switch silently
             return False

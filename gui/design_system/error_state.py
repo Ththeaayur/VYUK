@@ -44,6 +44,7 @@ from ..style import (
     TEXT,
     TEXT_MUTED,
 )
+from .palette import luminance
 from ..style_tokens import (
     SPACING_MD,
     SPACING_SM,
@@ -51,6 +52,7 @@ from ..style_tokens import (
     TYPE_CAPTION,
     TYPE_SECTION,
     TYPE_TITLE,
+    WHITE,
 )
 
 
@@ -68,24 +70,7 @@ class ErrorState(QWidget):
         color = AMBER if self._severity == "warning" else DANGER
         icon_name = "cloud-lightning" if self._severity == "warning" else "x"
         icon_px = 32 if inline else 48
-        # P4 (ledger): ONE stylesheet for the whole state, with
-        # descendant selectors — the inline variant is a property
-        # on this widget (ErrorState[inline='true'] ...), so the
-        # fix button's two shapes share the one call site.
-        self.setProperty("inline", bool(inline))
-        self.setStyleSheet(
-            "QLabel#errorHeadline { color: %s; }"
-            "QLabel#errorSentence { color: %s; }"
-            "QLabel#errorDetails { color: %s; }"
-            "QPushButton#errorFix { background-color: %s; color: %s;"
-            " border-radius: 8px; padding: 8px 16px; font-weight: 600; }"
-            "QPushButton#errorDetailsToggle { background: transparent;"
-            " border: none; color: %s; padding: 4px 0px; }"
-            "ErrorState[inline='true'] QPushButton#errorFix {"
-            " background: transparent; border: none; color: %s;"
-            " padding: 4px 0px; font-weight: 600; text-align: left; }"
-            % (TEXT, TEXT_MUTED, TEXT_MUTED, ACCENT, BG, TEXT_MUTED,
-               ACCENT))
+        self._apply_error_style()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACING_SM)
@@ -159,6 +144,32 @@ class ErrorState(QWidget):
                            else Qt.AlignmentFlag.AlignCenter))
             layout.addWidget(self._details_label)
         layout.addSpacing(SPACING_MD if not inline else 0)
+
+    def _apply_error_style(self, resolved=None) -> None:
+        resolved = resolved or {}
+        text = resolved.get("text", TEXT)
+        muted = resolved.get("text_muted", TEXT_MUTED)
+        accent = resolved.get("accent", ACCENT)
+        bg = resolved.get("bg", BG)
+        ink = WHITE if luminance(bg) > 0.5 else BG
+        self.setStyleSheet(
+            "QLabel#errorHeadline { color: %s; }"
+            "QLabel#errorSentence { color: %s; }"
+            "QLabel#errorDetails { color: %s; }"
+            "QPushButton#errorFix { background-color: %s; color: %s;"
+            " border-radius: 8px; padding: 8px 16px; font-weight: 600; }"
+            "QPushButton#errorDetailsToggle { background: transparent;"
+            " border: none; color: %s; padding: 4px 0px; }"
+            "ErrorState[inline='true'] QPushButton#errorFix {"
+            " background: transparent; border: none; color: %s;"
+            " padding: 4px 0px; font-weight: 600; text-align: left; }"
+            % (text, muted, muted, accent, ink, muted, accent))
+
+    def set_theme(self, resolved: dict) -> None:
+        try:
+            self._apply_error_style(resolved)
+        except Exception:
+            pass
 
     def set_headline(self, text: str) -> None:
         """Replace the headline."""

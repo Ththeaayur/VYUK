@@ -1681,6 +1681,7 @@ class DoctorPage(QWidget):
             dialog = _RepairTypedConfirmDialog(
                 self, title=title, body=body, word="Repair",
                 button_text="Back up + recreate")
+            dialog.finished.connect(dialog.deleteLater)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 result_label.setText("Repair cancelled.")
                 result_label.show()
@@ -2121,6 +2122,7 @@ class DoctorPage(QWidget):
             ("save", "Save report", "accept", False, False),
             ("cancel", "Cancel", "reject", True, False),
         ])
+        dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return
         written = _fr.write_diagnostics_report(report)

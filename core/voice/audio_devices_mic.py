@@ -826,6 +826,8 @@ class AudioDevicesMicMixin:
         plain words — a changed effective microphone is never
         silent news."""
         old_name = self._opened_device_name
+        was_active = bool(getattr(
+            self, "_mic_consumer_active", True))
         try:
             self.stop()
         except Exception:  # noqa: BLE001
@@ -834,6 +836,8 @@ class AudioDevicesMicMixin:
             self.start()
         except Exception:  # noqa: BLE001
             pass
+        if was_active:
+            self.set_mic_consumer_active(True)
         if self._in_stream is not None and self.is_recording:
             new_name = self._opened_device_name
             if new_name and new_name != old_name:
@@ -948,11 +952,15 @@ class AudioDevicesMicMixin:
         print(f"[Audio] {self._silence_fallback_note}")
         # Reopen once on the default: stop() + start() with the
         # force-default flag consumed by resolve_saved_input.
+        was_active = bool(getattr(
+            self, "_mic_consumer_active", True))
         try:
             self.stop()
         except Exception:  # noqa: BLE001
             pass
         self.start()
+        if was_active:
+            self.set_mic_consumer_active(True)
 
     def _diagnose_silent_default(self, opened_index,
                                  default_index) -> None:
@@ -1078,6 +1086,8 @@ class AudioDevicesMicMixin:
             self._open_retries = 0
             self._output_error = None
             self._output_error_at = None
+            self._mic_consumer_active = False
+            self.clear_mic_queue()
 
     def clear_mic_queue(self) -> int:
         """Drain any stale buffered chunks from `mic_queue`. Returns count drained."""
@@ -1098,10 +1108,28 @@ class AudioDevicesMicMixin:
         overflowing `mic_queue` or registering phantom speech drops.
         """
         active_flag = bool(active)
+        was_active = bool(getattr(self, "_mic_consumer_active", True))
         self._mic_consumer_active = active_flag
+        if was_active == active_flag:
+            return
         self.clear_mic_queue()
         if active_flag:
             self.mic_drop_count = 0
+
+    def prepend_mic_chunks(self, chunks) -> int:
+        items = [bytes(chunk) for chunk in (chunks or []) if chunk]
+        if not items:
+            return 0
+        mic_queue = self.mic_queue
+        with mic_queue.mutex:
+            room = mic_queue.maxsize - len(mic_queue.queue)
+            if room <= 0:
+                return 0
+            kept = items[-room:]
+            for chunk in reversed(kept):
+                mic_queue.queue.appendleft(chunk)
+            mic_queue.not_empty.notify_all()
+            return len(kept)
 
     @staticmethod
     def _spectrum_bands_from_mono(raw_float_mono: np.ndarray) -> list[float]:

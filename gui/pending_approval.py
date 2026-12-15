@@ -279,12 +279,28 @@ def _missed_read(data_dir=None):
     try:
         if not path.exists():
             return []
-        entries = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — a broken store reads empty
+        with open(path, "rb") as handle:
+            blob = handle.read(1024 * 1024 + 1)
+        if len(blob) > 1024 * 1024:
+            return []
+        entries = json.loads(blob.decode("utf-8"))
+    except Exception:
         return []
     if not isinstance(entries, list):
         return []
-    return [e for e in entries if isinstance(e, dict)]
+    out = []
+    for entry in entries[:200]:
+        if not isinstance(entry, dict):
+            continue
+        clean = {}
+        for key, value in entry.items():
+            if isinstance(key, str) and len(key) <= 64:
+                if isinstance(value, str):
+                    clean[key] = value[:1000]
+                elif isinstance(value, (int, float, bool)) or value is None:
+                    clean[key] = value
+        out.append(clean)
+    return out
 
 
 def _missed_write(entries, data_dir=None):
@@ -296,7 +312,26 @@ def _missed_write(entries, data_dir=None):
         return False
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(entries, indent=2),
+        if path.exists():
+            try:
+                with open(path, "rb") as handle:
+                    blob = handle.read(1024 * 1024 + 1)
+                usable = len(blob) <= 1024 * 1024 and isinstance(
+                    json.loads(blob.decode("utf-8")), list)
+            except Exception:
+                usable = False
+            if not usable:
+                import datetime as _dt
+                import os as _os
+                stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                target = path.with_name(f"{path.name}.corrupt-{stamp}")
+                n = 2
+                while target.exists():
+                    target = path.with_name(
+                        f"{path.name}.corrupt-{stamp}-{n}")
+                    n += 1
+                _os.replace(path, target)
+        path.write_text(json.dumps(entries[-200:], indent=2),
                         encoding="utf-8")
         return True
     except Exception:  # noqa: BLE001 — a failed write keeps the

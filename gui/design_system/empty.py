@@ -35,11 +35,13 @@ from PySide6.QtWidgets import (
 
 from ..icons import make_icon
 from ..style import ACCENT, BG, TEXT, TEXT_FAINT, TEXT_MUTED
+from .palette import luminance
 from ..style_tokens import (
     SPACING_SM,
     SPACING_XL,
     TYPE_BODY,
     TYPE_SECTION,
+    WHITE,
 )
 
 _ICON_NAMES = ("spark", "search", "calendar", "note", "database",
@@ -63,18 +65,8 @@ class EmptyState(QWidget):
             headline, sentence = sentence, suggested_task
         self._headline_text = headline or ""
         self._sentence_text = sentence or ""
-        # P4 (ledger): ONE stylesheet for the whole state, with
-        # descendant selectors — headline, sentence, tag and both
-        # buttons ride this sheet instead of one call per label.
-        self.setStyleSheet(
-            "QLabel#emptyHeadline { color: %s; }"
-            "QLabel#emptySentence { color: %s; }"
-            "QLabel#emptyTag { color: %s; }"
-            "QPushButton#emptyAction { background-color: %s; color: %s;"
-            " border-radius: 8px; padding: 8px 16px; font-weight: 600; }"
-            "QPushButton#emptySecondary { background: transparent;"
-            " border: none; color: %s; padding: 8px 16px; }"
-            % (TEXT, TEXT_MUTED, TEXT_FAINT, ACCENT, BG, ACCENT))
+        self._icon_name = icon
+        self._apply_empty_style()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, SPACING_XL, 0, SPACING_XL)
         layout.setSpacing(0)
@@ -153,8 +145,37 @@ class EmptyState(QWidget):
                              alignment=Qt.AlignmentFlag.AlignCenter)
         self.setMaximumWidth(360)
 
+    def _apply_empty_style(self, resolved=None) -> None:
+        resolved = resolved or {}
+        text = resolved.get("text", TEXT)
+        muted = resolved.get("text_muted", TEXT_MUTED)
+        faint = resolved.get("text_faint", TEXT_FAINT)
+        accent = resolved.get("accent", ACCENT)
+        bg = resolved.get("bg", BG)
+        ink = WHITE if luminance(bg) > 0.5 else BG
+        self.setStyleSheet(
+            "QLabel#emptyHeadline { color: %s; }"
+            "QLabel#emptySentence { color: %s; }"
+            "QLabel#emptyTag { color: %s; }"
+            "QPushButton#emptyAction { background-color: %s; color: %s;"
+            " border-radius: 8px; padding: 8px 16px; font-weight: 600; }"
+            "QPushButton#emptySecondary { background: transparent;"
+            " border: none; color: %s; padding: 8px 16px; }"
+            % (text, muted, faint, accent, ink, accent))
+
+    def set_theme(self, resolved: dict) -> None:
+        try:
+            self._apply_empty_style(resolved)
+            faint = (resolved or {}).get("text_faint", TEXT_FAINT)
+            stem = self._icon_name if self._icon_name in _ICON_NAMES else "spark"
+            pixmap = make_icon(stem, color=faint, size=24).pixmap(64, 64)
+            self._art.setPixmap(pixmap)
+        except Exception:
+            pass
+
     def set_icon(self, name: str) -> None:
         """Swap the art icon (a bundled Phosphor stem, §3.5)."""
+        self._icon_name = name
         stem = name if name in _ICON_NAMES else "spark"
         try:
             pixmap = make_icon(stem, color=TEXT_FAINT,

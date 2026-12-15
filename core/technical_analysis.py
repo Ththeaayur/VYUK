@@ -884,7 +884,7 @@ class _TaStore(store_base.StoreBase):
                 conn.close()
         if row is None:
             return None
-        stored = json.loads(row[2])
+        stored = store_base.try_load_row_json(row[2])
         if stored != candles:
             return None
         return {"id": row[0], "name": row[1], "rows": len(stored)}
@@ -900,7 +900,11 @@ class _TaStore(store_base.StoreBase):
                     " ORDER BY id").fetchall()
             finally:
                 conn.close()
-        return [{"id": r[0], "name": r[1], "rows": len(json.loads(r[2]))}
+        return [{"id": r[0], "name": r[1],
+                 "rows": len(store_base.try_load_row_json(
+                     r[2], [], expect=list)),
+                 "corrupt": store_base.try_load_row_json(
+                     r[2], None, expect=list) is None}
                 for r in rows]
 
     def dataset_get(self, dataset_id):
@@ -916,8 +920,14 @@ class _TaStore(store_base.StoreBase):
                 conn.close()
         if row is None:
             return None
-        return {"id": row[0], "name": row[1],
-                "candles": json.loads(row[2])}
+        candles = store_base.try_load_row_json(
+            row[2], None, expect=list)
+        if candles is None:
+            return {"id": row[0], "name": row[1], "candles": [],
+                    "corrupt": True,
+                    "error": "corrupt technical_analysis dataset "
+                             "row: the stored JSON is unreadable"}
+        return {"id": row[0], "name": row[1], "candles": candles}
 
     def dataset_remove(self, dataset_id):
         if self._missing():
@@ -978,7 +988,8 @@ class _TaStore(store_base.StoreBase):
             finally:
                 conn.close()
         return [{"id": r[0], "ts": r[1], "kind": r[2],
-                 "payload": json.loads(r[3])} for r in rows]
+                 "payload": store_base.load_event_payload(r[3])}
+                for r in rows]
 
     def verify_chain(self):
         if self._missing():
@@ -991,10 +1002,14 @@ class _TaStore(store_base.StoreBase):
                     " events ORDER BY id").fetchall()
             finally:
                 conn.close()
-        entries = [{"ts": ts, "kind": kind,
-                    "payload": json.loads(payload),
-                    "prev_hash": prev_hash, "hash": digest}
-                   for ts, kind, payload, prev_hash, digest in rows]
+        try:
+            entries = [{"ts": ts, "kind": kind,
+                        "payload": store_base.load_row_json(
+                            payload, "technical_analysis event payload"),
+                        "prev_hash": prev_hash, "hash": digest}
+                       for ts, kind, payload, prev_hash, digest in rows]
+        except store_base.CorruptRowError:
+            return False
         return store_base.verify_entries(
             entries, "json_body_ts", store_base.GENESIS)["ok"]
 
@@ -1029,6 +1044,8 @@ def _resolve_candles(dataset_id, candles_raw, store):
         row = store.dataset_get(dataset_id)
         if row is None:
             return None, "", "no dataset %s" % dataset_id
+        if row.get("corrupt"):
+            return None, "", row["error"]
         return row["candles"], "dataset %d (%s)" % (row["id"], row["name"]), None
     if candles_raw is None or candles_raw == "":
         return None, "", ("supply 'candles' (OHLCV rows as JSON) or "
@@ -1132,13 +1149,20 @@ def technical_analysis(action: str = "", mode: str = "",
             datasets = store.dataset_list()
             if not datasets:
                 return "no datasets stored yet."
-            return "\n".join("  #%d %s (%d candles)"
-                             % (d["id"], d["name"], d["rows"])
-                             for d in datasets)
+            return "\n".join(
+                "  #%d %s (%s)"
+                % (d["id"], d["name"],
+                   "corrupt row: the stored JSON is unreadable"
+                   if d.get("corrupt")
+                   else "%d candles" % d["rows"])
+                for d in datasets)
         if mode == "get":
             row = store.dataset_get(_coerce_int(dataset_id, 0))
             if row is None:
                 return "no dataset %s." % dataset_id
+            if row.get("corrupt"):
+                return "dataset #%d %r: %s." % (
+                    row["id"], row["name"], row["error"])
             rows = row["candles"]
             first = rows[0]["date"] or "row 0"
             last = rows[-1]["date"] or "row %d" % (len(rows) - 1)

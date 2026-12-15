@@ -451,10 +451,11 @@ def vlm_download_status(kind: str = "qwen3") -> dict:
     Settings / the vision_status tool: {status, error}. Never
     raises. ``kind`` is "qwen3" or "granite"."""
     try:
-        state = _vlm_download_state.get(str(kind or "qwen3"))
-        if state is None:
-            return {"status": "idle", "error": ""}
-        return dict(state)
+        with _vlm_download_lock:
+            state = _vlm_download_state.get(str(kind or "qwen3"))
+            if state is None:
+                return {"status": "idle", "error": ""}
+            return dict(state)
     except Exception:  # noqa: BLE001 — status is advisory
         return {"status": "idle", "error": ""}
 

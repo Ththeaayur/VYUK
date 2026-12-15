@@ -57,6 +57,15 @@ from __future__ import annotations
 _MAX_ROWS = 50
 
 
+def _clear_list_item_widgets(list_widget):
+    for i in range(list_widget.count()):
+        widget = list_widget.itemWidget(list_widget.item(i))
+        if widget is not None:
+            widget.setParent(None)
+            widget.deleteLater()
+    list_widget.clear()
+
+
 def journal_attention(store_path=None):
     """Attention-ordered journal rows from a FRESH store read.
 
@@ -337,6 +346,7 @@ def ask_reconcile_input(window, row):
     from PySide6.QtWidgets import QDialog
 
     dlg = _build_reconcile_input_dialog(window, row)
+    dlg.finished.connect(dlg.deleteLater)
     if dlg.exec() != QDialog.DialogCode.Accepted:
         return None
     return _read_reconcile_input_dialog(dlg)
@@ -484,7 +494,7 @@ def refresh_journal_list(list_widget, *, label_widget=None,
     try:
         result = journal_attention(store_path=store_path)
     except Exception as exc:  # noqa: BLE001 — the Activity
-        list_widget.clear()  # refresh must never break on
+        _clear_list_item_widgets(list_widget)
         # Field-check fix #8 (U5 #32): the unexpected-failure
         # row is a §2f error-line widget like the corrupt row,
         # not plain text — and its cause never carries the
@@ -507,7 +517,7 @@ def refresh_journal_list(list_widget, *, label_widget=None,
                 pass
         return {"ok": False, "error": str(exc), "repair_steps": [],
                 "unexpected": True}
-    list_widget.clear()
+    _clear_list_item_widgets(list_widget)
     if not result.get("ok"):
         # The row is a corrupt-store marker. The item carries NO
         # text: QListWidget paints an item's text behind its

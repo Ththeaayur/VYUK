@@ -76,20 +76,34 @@ def _load_routine_entries() -> list:
     non-empty action); damaged entries are skipped, never raised on.
     """
     try:
-        raw = _ANTICIPATION_ROUTINES_PATH.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except Exception:  # noqa: BLE001 — corrupt state must never crash a load
+        with open(_ANTICIPATION_ROUTINES_PATH, "rb") as handle:
+            raw = handle.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return []
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
         return []
     if not isinstance(data, list):
         return []
     entries = []
-    for item in data:
+    for item in data[:1000]:
         if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        trigger = item.get("trigger")
+        actions = item.get("actions")
+        if not isinstance(name, str) or len(name) > 200:
+            continue
+        if not isinstance(trigger, str) or len(trigger) > 1000:
+            continue
+        if not isinstance(actions, list) or len(actions) > 100:
+            continue
+        if not all(isinstance(a, str) and len(a) <= 1000
+                   for a in actions):
             continue
         try:
             routine = anticipation.Routine(
-                name=item.get("name"), trigger=item.get("trigger"),
-                actions=item.get("actions"))
+                name=name, trigger=trigger, actions=actions)
         except (ValueError, TypeError, AttributeError):
             continue
         entries.append(routine)
@@ -104,6 +118,25 @@ def _save_routines(store: anticipation.RoutineStore) -> bool:
     try:
         path = _ANTICIPATION_ROUTINES_PATH
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try:
+                with open(path, "rb") as handle:
+                    raw = handle.read(1024 * 1024 + 1)
+                usable = len(raw) <= 1024 * 1024 and isinstance(
+                    json.loads(raw.decode("utf-8")), list)
+            except Exception:
+                usable = False
+            if not usable:
+                import datetime as _dt
+                stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                target = path.with_name(
+                    f"{path.name}.corrupt-{stamp}")
+                n = 2
+                while target.exists():
+                    target = path.with_name(
+                        f"{path.name}.corrupt-{stamp}-{n}")
+                    n += 1
+                os.replace(path, target)
         data = [{"name": r.name, "trigger": r.trigger,
                  "actions": list(r.actions)}
                 for r in store.list_routines()]

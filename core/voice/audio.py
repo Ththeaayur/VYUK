@@ -45,7 +45,26 @@ from .audio_streams_playback import AudioStreamsPlaybackMixin
 
 
 class AudioManager(AudioDevicesMicMixin, AudioStreamsPlaybackMixin):
+    def _transport_lock(self):
+        lock = getattr(self, "_stream_lock", None)
+        if lock is None:
+            lock = self._stream_lock = threading.RLock()
+        return lock
+
+    def start(self):
+        with self._transport_lock():
+            return super().start()
+
+    def stop(self):
+        with self._transport_lock():
+            return super().stop()
+
+    def _stop_streams(self):
+        with self._transport_lock():
+            return super()._stop_streams()
+
     def __init__(self):
+        self._stream_lock = threading.RLock()
         self.sample_rate_in = config.sample_rate_in
         self.sample_rate_out = config.sample_rate_out
         self.channels = config.channels

@@ -818,7 +818,14 @@ def _fixture_action(store, mode, fixture, type, channels):
             return "No fixture definitions yet."
         lines = []
         for r in rows:
-            cmap = json.loads(r["channels_json"])
+            cmap = store_base.try_load_row_json(
+                r["channels_json"], None, expect=dict)
+            if cmap is None:
+                lines.append(
+                    f"{r['name']!r} ({r['type']}, {r['footprint']} "
+                    "channels): corrupt stored channel map "
+                    "(unreadable JSON)")
+                continue
             spec = "; ".join(f"{k}:{cmap[k]}" for k in sorted(cmap, key=cmap.get))
             lines.append(f"{r['name']!r} ({r['type']}, {r['footprint']} channels): {spec}")
         return "\n".join(lines)
@@ -986,7 +993,20 @@ def _scene_action(store, mode, scene, universe, levels):
             return "No scenes saved yet."
         lines = []
         for r in rows:
-            lv = {int(k): v for k, v in json.loads(r["levels_json"]).items()}
+            stored = store_base.try_load_row_json(
+                r["levels_json"], None, expect=dict)
+            if stored is None:
+                lines.append(
+                    f"{r['name']!r} (universe {r['universe']}): "
+                    "corrupt stored levels (unreadable JSON)")
+                continue
+            try:
+                lv = {int(k): v for k, v in stored.items()}
+            except (TypeError, ValueError):
+                lines.append(
+                    f"{r['name']!r} (universe {r['universe']}): "
+                    "corrupt stored levels (unreadable JSON)")
+                continue
             lines.append(f"{r['name']!r} (universe {r['universe']}): "
                          f"{_levels_text(lv)}")
         return "\n".join(lines)
@@ -1006,7 +1026,18 @@ def _scene_action(store, mode, scene, universe, levels):
         row = store._scene_by_name(name)
         if row is None:
             return f"scene {name!r} does not exist — save it first."
-        levels_map = {int(k): v for k, v in json.loads(row["levels_json"]).items()}
+        stored = store_base.try_load_row_json(
+            row["levels_json"], None, expect=dict)
+        if stored is None:
+            return (f"scene {name!r} cannot run: its stored "
+                    "levels are corrupt (unreadable JSON) - "
+                    "nothing was sent.")
+        try:
+            levels_map = {int(k): v for k, v in stored.items()}
+        except (TypeError, ValueError):
+            return (f"scene {name!r} cannot run: its stored "
+                    "levels are corrupt (unreadable JSON) - "
+                    "nothing was sent.")
         node_row = store._node_for_universe(row["universe"])
         if node_row is None:
             return (f"no node is registered for universe {row['universe']} — "
@@ -1078,7 +1109,15 @@ def _chase_action(store, mode, chase, steps):
             return "No chases saved yet."
         lines = []
         for r in rows:
-            steps_list = json.loads(r["steps_json"])
+            steps_list = store_base.try_load_row_json(
+                r["steps_json"], None, expect=list)
+            if steps_list is None or not all(
+                    isinstance(s, dict) and "scene" in s
+                    and "hold_ms" in s for s in steps_list):
+                lines.append(
+                    f"{r['name']!r}: corrupt stored steps "
+                    "(unreadable JSON)")
+                continue
             spec = "; ".join(f"{s['scene']}:{s['hold_ms']}ms"
                              for s in steps_list)
             lines.append(f"{r['name']!r} ({len(steps_list)} step(s), next is "
@@ -1100,14 +1139,32 @@ def _chase_action(store, mode, chase, steps):
         row = store._chase_by_name(name)
         if row is None:
             return f"chase {name!r} does not exist — save it first."
-        steps_list = json.loads(row["steps_json"])
+        steps_list = store_base.try_load_row_json(
+            row["steps_json"], None, expect=list)
+        if not steps_list or not all(
+                isinstance(s, dict) and "scene" in s
+                and "hold_ms" in s for s in steps_list):
+            return (f"chase {name!r} cannot step: its stored "
+                    "steps are corrupt (unreadable JSON) - "
+                    "nothing was sent.")
         pos = row["position"] % len(steps_list)
         step = steps_list[pos]
         srow = store._scene_by_name(step["scene"])
         if srow is None:
             return (f"chase {name!r} step {pos + 1} names scene "
                     f"{step['scene']!r}, which no longer exists.")
-        levels_map = {int(k): v for k, v in json.loads(srow["levels_json"]).items()}
+        stored = store_base.try_load_row_json(
+            srow["levels_json"], None, expect=dict)
+        if stored is None:
+            return (f"chase {name!r} cannot step: scene "
+                    f"{step['scene']!r} has corrupt stored levels "
+                    "(unreadable JSON) - nothing was sent.")
+        try:
+            levels_map = {int(k): v for k, v in stored.items()}
+        except (TypeError, ValueError):
+            return (f"chase {name!r} cannot step: scene "
+                    f"{step['scene']!r} has corrupt stored levels "
+                    "(unreadable JSON) - nothing was sent.")
         node_row = store._node_for_universe(srow["universe"])
         if node_row is None:
             return (f"no node is registered for universe {srow['universe']} — "

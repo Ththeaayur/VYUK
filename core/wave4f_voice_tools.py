@@ -665,6 +665,11 @@ def grant_site(site: str = "") -> str:
     host = str(site or "").strip()
     if not host:
         return "Grant which site? Give me the site to allow."
+    if len(host) > 253:
+        return ("I can't grant that - the site name is %d "
+                "characters long, and a real site name is at "
+                "most 253 characters. Nothing was stored."
+                % len(host))
     try:
         from .browser import extension_route as _route
 
@@ -672,7 +677,9 @@ def grant_site(site: str = "") -> str:
     except ValueError as exc:
         return "I can't grant %s: %s." % (host, exc)
     except Exception as exc:  # noqa: BLE001
-        return "I couldn't ask the browser for %s just now (%s)." % (host, exc)
+        return ("I couldn't ask the browser for %s just now "
+                "(%s)." % (host, str(exc).strip() or
+                           type(exc).__name__))
     if not isinstance(grants, dict) or not grants:
         return ("I asked the browser for %s, but it didn't confirm "
                 "the grant — check the VYUK extension is connected "
@@ -821,16 +828,19 @@ def rollback_update() -> str:
 #: (background services). Any check can still be run by name.
 _DOCTOR_DEFAULT_CHECKS = (
     "check_python", "check_layout", "check_process_load",
-    "check_compile", "check_deps", "check_module_imports",
+    "check_deps",
     "check_tool_registry", "check_pack_registrations",
     "check_config", "check_data", "check_state_files",
     "check_presence", "check_tool_payload", "check_tool_router",
-    "check_ocr_engine", "check_integrity", "check_secrets_storage",
+    "check_ocr_engine", "check_secrets_storage",
     "check_data_egress", "check_write_proof", "check_receipt_store",
     "check_assets", "check_learning", "check_platform_backend",
     "check_macos_permissions", "check_price_table_freshness",
     "check_gemini_key_tier", "check_oauth_codes",
     "check_failure_clusters", "check_memory_profile",
+)
+_DOCTOR_DEEP_CHECKS = (
+    "check_compile", "check_module_imports", "check_integrity",
 )
 
 
@@ -863,15 +873,20 @@ def run_doctor(checks: str = "") -> str:
                 % ", ".join(missing))
     wanted = [name.strip() for name in str(checks or "").split(",")
               if name.strip()]
+    suffix = ""
     if wanted:
         unknown = [name for name in wanted if name not in available]
         if unknown:
-            return ("I don't know these doctor checks: %s — the "
-                    "doctor's own list is what I can run."
-                    % ", ".join(unknown))
+            shown = ", ".join(name[:60] for name in unknown[:5])
+            return ("I don't know these doctor checks: %s - the "
+                    "doctor's own list is what I can run." % shown)
         names = wanted
     else:
         names = list(_DOCTOR_DEFAULT_CHECKS)
+        suffix = (" This was the fast local subset - the deep "
+                  "checks (%s) only run when named, because "
+                  "they walk the whole install."
+                  % ", ".join(_DOCTOR_DEEP_CHECKS))
     import contextlib
     import io
 
@@ -911,12 +926,13 @@ def run_doctor(checks: str = "") -> str:
         if len(failures) > 5:
             lines.append("... and %d more — open the Doctor page for "
                          "the full list." % (len(failures) - 5))
-        return "\n".join(lines)
+        return "\n".join(lines) + suffix
     if warned:
         return ("The doctor ran %d checks: %d passed, %d warnings, "
-                "no failures." % (len(names), passed, warned))
+                "no failures." % (len(names), passed, warned)
+                + suffix)
     return ("The doctor ran %d checks: all passed."
-            % len(names))
+            % len(names) + suffix)
 
 
 # ---------------------------------------------------------------------------
@@ -1031,7 +1047,8 @@ def my_itinerary(days: int = 7, text: str = "") -> str:
         try:
             from .google_services_gmail import search_email
 
-            body = search_email(query, limit=6, include_body=True) or ""
+            body = str(search_email(query, limit=6,
+                                    include_body=True) or "")
         except Exception as exc:  # noqa: BLE001
             return ("I couldn't search your email for itineraries "
                     "just now (%s) — paste the email text and I'll "
@@ -1041,7 +1058,13 @@ def my_itinerary(days: int = 7, text: str = "") -> str:
                     "day(s)." % days)
     try:
         parsed = parse_itinerary_email(body)
-        return render_itinerary_summary(parsed)
+        summary = render_itinerary_summary(parsed)
+        if summary and summary.strip():
+            return summary
+        return ("I could not find any itinerary details in that "
+                "text - no flight, dates, airports, or passenger "
+                "name stood out. Paste the full booking or "
+                "confirmation email and I will read it again.")
     except Exception as exc:  # noqa: BLE001
         return ("I couldn't read that itinerary (%s) — paste the "
                 "email text and I'll try again." % exc)

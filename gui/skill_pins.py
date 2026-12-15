@@ -45,9 +45,13 @@ def _normalise(raw):
     if not isinstance(raw, (list, tuple)):
         return []
     out = []
-    for item in raw:
-        name = str(item or "").strip()
-        if name and name not in out:
+    seen = set()
+    for item in raw[:1000]:
+        if not isinstance(item, (str, int)):
+            continue
+        name = str(item).strip()[:100]
+        if name and name not in seen:
+            seen.add(name)
             out.append(name)
     return out
 

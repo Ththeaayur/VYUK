@@ -296,7 +296,14 @@ class _WardrobeDB:
         conn = self._connect()
         used = conn.execute("SELECT id, name, garment_ids FROM outfits").fetchall()
         for row in used:
-            if garment_id in json.loads(row["garment_ids"]):
+            ids = store_base.try_load_row_json(
+                row["garment_ids"], None, expect=list)
+            if ids is None:
+                return None, (f"outfit {row['id']} ({row['name']}) "
+                              "has a corrupt stored garment list "
+                              "(unreadable JSON) - garment "
+                              f"{garment_id} was not removed")
+            if garment_id in ids:
                 return None, f"garment {garment_id} is in outfit {row['id']} ({row['name']}) — remove it from the outfit first"
         cur = conn.execute("DELETE FROM garments WHERE id = ?", (garment_id,))
         conn.commit()
@@ -417,8 +424,15 @@ class _WardrobeDB:
             conn.rollback()
             return None, f"outfit {outfit_id} is already marked worn on {day.isoformat()}"
         row = conn.execute("SELECT garment_ids FROM outfits WHERE id = ?", (outfit_id,)).fetchone()
+        ids = store_base.try_load_row_json(
+            row["garment_ids"], None, expect=list) if row else []
+        if ids is None:
+            conn.rollback()
+            return None, (f"outfit {outfit_id} has a corrupt "
+                          "stored garment list (unreadable JSON) - "
+                          "it was not marked worn")
         if row:
-            for gid in json.loads(row["garment_ids"]):
+            for gid in ids:
                 conn.execute(
                     "UPDATE garments SET last_worn = ? WHERE id = ? AND (last_worn IS NULL OR last_worn < ?)",
                     (day.isoformat(), gid, day.isoformat()),
@@ -456,11 +470,16 @@ def _fmt_garment(g, detail=False):
 
 def _fmt_outfit(db, o, detail=False):
     conn = db._connect()
+    ids = store_base.try_load_row_json(
+        o["garment_ids"], None, expect=list)
+    if ids is None:
+        return (f"#{o['id']} {o['name']}: corrupt stored garment "
+                "list (unreadable JSON)")
     names = []
-    for gid in json.loads(o["garment_ids"]):
+    for gid in ids:
         row = conn.execute("SELECT name, category FROM garments WHERE id = ?", (gid,)).fetchone()
         names.append(f"{row['name']} ({row['category']})" if row else f"#{gid} (gone)")
-    _, missing = db._outfit_slots(json.loads(o["garment_ids"]))
+    _, missing = db._outfit_slots(ids)
     state = "complete" if not missing else "missing: " + ", ".join(missing)
     line = f"#{o['id']} {o['name']}: " + "; ".join(names) + f" — {state}"
     if detail and o["note"]:
@@ -619,7 +638,10 @@ def _wardrobe_inner(action="", mode="", name="", category="", colour="", seasons
         for o in db.list_outfits():
             if o["id"] in recent_outfits:
                 continue
-            ids = json.loads(o["garment_ids"])
+            ids = store_base.try_load_row_json(
+                o["garment_ids"], None, expect=list)
+            if ids is None:
+                continue
             gs = [db.get_garment(i) for i in ids]
             if any(g is None for g in gs):
                 continue
@@ -757,11 +779,12 @@ def _wardrobe_inner(action="", mode="", name="", category="", colour="", seasons
         lines = [f"Event ledger: {checked} events, chain "
                  + ("OK" if ok else f"BROKEN at #{first_bad}")]
         for r in rows:
-            try:
-                payload = json.loads(r["payload"])
-                lines.append(f"#{r['id']} {payload.get('kind', '?')} — {r['created']}")
-            except (ValueError, TypeError):
+            payload = store_base.try_load_row_json(
+                r["payload"], None, expect=dict)
+            if payload is None:
                 lines.append(f"#{r['id']} (unreadable) — {r['created']}")
+            else:
+                lines.append(f"#{r['id']} {payload.get('kind', '?')} — {r['created']}")
         return "\n".join(lines)
 
     return "wardrobe: unknown action"

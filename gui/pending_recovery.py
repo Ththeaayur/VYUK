@@ -592,6 +592,7 @@ def present_recovery_dialog(window, offer, *, timeout_s=None,
         "interrupted — nothing runs.",
         _on_timeout)
     try:
+        dlg.finished.connect(dlg.deleteLater)
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup
         accepted = False  # decides nothing.

@@ -128,8 +128,12 @@ class KenneyAudition:
             except Exception:  # noqa: BLE001
                 return
         try:
-            log = json.loads((self._base / "licence_log.json").read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 - missing/unreadable log: refuse all
+            with open(self._base / "licence_log.json", "rb") as handle:
+                blob = handle.read(1048577)
+            if len(blob) > 1048576:
+                return
+            log = json.loads(blob.decode("utf-8"))
+        except Exception:
             return
         # NOTE: the log's own "earcon_veto_pending" flag is not
         # trusted here and never changes behaviour — the veto lives
@@ -143,14 +147,14 @@ class KenneyAudition:
         entries = log.get("entries", [])
         if not isinstance(entries, list):
             return
-        for entry in entries:
+        for entry in entries[:1000]:
             if not isinstance(entry, dict):
                 continue
             record = entry.get("record", {})
             if not isinstance(record, dict):
                 continue
             asset = record.get("asset", "")
-            if not asset:
+            if not isinstance(asset, str) or not asset or len(asset) > 256:
                 continue
             try:
                 verdict, _reason = _pools.validate_record(

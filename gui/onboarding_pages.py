@@ -4,6 +4,7 @@ Page builders, card/row helpers, and page-content updaters for the
 first-run dialog. Composed into OnboardingDialog by gui/onboarding.py.
 """
 
+import contextlib
 import datetime
 import os
 import threading
@@ -584,6 +585,56 @@ class PagesMixin:
         if skip is not None:
             skip.setVisible(not signed_in)
 
+    def _signin_guard_state(self):
+        lock = getattr(self, "_ob_signin_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._ob_signin_lock = lock
+            self._ob_signin_gen = 0
+            self._ob_signin_cancelled_gen = -1
+            self._ob_signin_committed_gen = -1
+            self._ob_signin_active_gen = -1
+        return lock
+
+    def _begin_signin_attempt(self):
+        lock = self._signin_guard_state()
+        with lock:
+            self._ob_signin_gen += 1
+            self._ob_signin_active_gen = self._ob_signin_gen
+            return self._ob_signin_gen
+
+    def _cancel_pending_signin(self):
+        lock = self._signin_guard_state()
+        with lock:
+            active = self._ob_signin_active_gen
+            if active < 0 or not getattr(
+                    self, "_ob_signin_running", False):
+                return False
+            self._ob_signin_cancelled_gen = active
+            self._ob_signin_gen += 1
+            return self._ob_signin_committed_gen == active
+
+    def _signin_commit_guard(self, gen):
+        lock = self._signin_guard_state()
+
+        @contextlib.contextmanager
+        def guard():
+            verdict = {"allowed": False, "committed": False}
+            with lock:
+                verdict["allowed"] = (
+                    gen == self._ob_signin_active_gen
+                    and gen != self._ob_signin_cancelled_gen)
+                yield verdict
+                if verdict.get("committed"):
+                    self._ob_signin_committed_gen = gen
+
+        return guard
+
+    def _signin_attempt_cancelled(self, gen):
+        lock = self._signin_guard_state()
+        with lock:
+            return gen == self._ob_signin_cancelled_gen
+
     def _skip_signin(self):
         """P5: "Continue without signing in" — the canonical
         flow-side path (FlowMixin._advance_without_signin):
@@ -641,6 +692,7 @@ class PagesMixin:
         # not, so a re-sign-in here looked silent.
         if not self._confirm_account_replacement():
             return
+        gen = self._begin_signin_attempt()
         self._ob_signin_running = True
         btn = getattr(self, "ob_btn_signin", None)
         if btn is not None:
@@ -658,7 +710,11 @@ class PagesMixin:
                 from voice_assistant.core.gui_facade import (
                     google_signin as _signin)
 
-                message = _signin.connect_all()
+                message = _signin.connect_all(
+                    commit_guard=self._signin_commit_guard(gen))
+                if self._signin_attempt_cancelled(gen):
+                    self.signin_completed.emit("cancelled", message)
+                    return
                 from voice_assistant.core.gui_facade import (
                     gemini_oauth as _oauth)
 
@@ -670,7 +726,10 @@ class PagesMixin:
                     "ok" if ok else kind,
                     message if ok else detail)
             except Exception as exc:  # noqa: BLE001
-                self.signin_completed.emit("unknown", str(exc))
+                try:
+                    self.signin_completed.emit("unknown", str(exc))
+                except Exception:  # noqa: BLE001
+                    pass
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -681,6 +740,12 @@ class PagesMixin:
             btn.setEnabled(True)
             btn.setText("Continue with Google")
         self._refresh_signin_page()
+        if kind == "cancelled":
+            label = getattr(self, "ob_signin_status", None)
+            if label is not None:
+                label.setText(message)
+                label.setStyleSheet(f"color: {TEXT_MUTED};")
+            return
         if kind != "ok":
             # The refresh above shows the signed-in line when a
             # token exists; a failed validation still says so,
@@ -733,6 +798,7 @@ class PagesMixin:
         """Signs out of Google (revokes + deletes the local token)
         and refreshes the page. Sync — disconnect() is local work
         plus one best-effort revoke with a 3 s timeout."""
+        self._cancel_pending_signin()
         try:
             from voice_assistant.core.gui_facade import (
                 gemini_oauth as _oauth)

@@ -297,6 +297,7 @@ def present_plan_approval_dialog_ex(window, task_title, preview,
         "instead.",
         _on_timeout)
     try:
+        dlg.finished.connect(dlg.deleteLater)
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup asks per step
         accepted = False

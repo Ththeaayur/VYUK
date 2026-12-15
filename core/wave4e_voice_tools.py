@@ -88,7 +88,11 @@ def ask_my_notes(question: str) -> str:
     is'. No ingested notes is an honest line, never a guess."""
     from .study_wiring import answer_study_turn
 
-    return answer_study_turn(f"ask my notes: {question or ''}")
+    question = str(question or "").strip()
+    if not question:
+        return ("Ask me a question about your notes - for example, "
+                "'what do my notes say about photosynthesis?'")
+    return answer_study_turn(f"ask my notes: {question}")
 
 
 def quiz_me_on_notes(topic: str = "") -> str:
@@ -168,9 +172,9 @@ def enter_hands_free() -> str:
         return HANDS_FREE_ALREADY_ON_LINE
     enter_mode(state, "voice-confirmed")
     if not save_mode(state):
-        return ("Hands-free mode is on for now, but I couldn't "
-                "save the setting — it will switch off if VYUK "
-                "restarts.")
+        return ("I could not save the hands-free setting, so "
+                "hands-free mode is not on. Try again, or tap "
+                "the Hands-free switch on Home.")
     # A9-measure: the arm is claimed only when a fresh read-back
     # shows the mode active — a save that never landed is an
     # honest failure, never an announcement.

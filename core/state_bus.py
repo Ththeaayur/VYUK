@@ -291,6 +291,9 @@ EVENT_TYPES: Tuple[Type, ...] = (
 )
 
 
+_MAX_QUEUED_EVENTS = 512
+
+
 class StateBus(QObject if QT_AVAILABLE else object):
     """Thread-safe core-to-UI event channel (see module docstring)."""
 
@@ -302,6 +305,8 @@ class StateBus(QObject if QT_AVAILABLE else object):
         self._subs: Dict[Type, List[Tuple[int, Callable]]] = {}
         self._latest: Dict[Type, object] = {}
         self._next_token = 0
+        self._dropped = 0
+        self._drain_posted = False
 
     # ------------------------------------------------------------ subscribing
     def subscribe(self, event_type: Type, callback: Callable) -> int:
@@ -338,14 +343,32 @@ class StateBus(QObject if QT_AVAILABLE else object):
     def emit(self, event: object) -> None:
         """Queue an event for async delivery. Never blocks, never raises
         for a subscriber's failure (subscribers run only in _drain)."""
+        post = False
         with self._lock:
             self._queue.append(event)
             if type(event) in (AppState, SensorState, MissionState):
                 self._latest[type(event)] = event
-        if QT_AVAILABLE:
-            # Queued even for same-thread emitters: delivery happens on
-            # the event loop, never inline inside emit().
-            QMetaObject.invokeMethod(self, "_drain", Qt.QueuedConnection)
+            while len(self._queue) > _MAX_QUEUED_EVENTS:
+                drop_at = 0
+                for i, queued in enumerate(self._queue):
+                    if type(queued) in (AppState, SensorState,
+                                        MissionState):
+                        drop_at = i
+                        break
+                del self._queue[drop_at]
+                self._dropped += 1
+            if QT_AVAILABLE and not self._drain_posted:
+                self._drain_posted = True
+                post = True
+        if post:
+            try:
+                posted = QMetaObject.invokeMethod(
+                    self, "_drain", Qt.QueuedConnection)
+            except Exception:
+                posted = False
+            if not posted:
+                with self._lock:
+                    self._drain_posted = False
 
     # ------------------------------------------------------------ draining
     @Slot()
@@ -354,6 +377,7 @@ class StateBus(QObject if QT_AVAILABLE else object):
         while True:
             with self._lock:
                 if not self._queue:
+                    self._drain_posted = False
                     return
                 event = self._queue.popleft()
                 entries = list(self._subs.get(type(event), ()))
@@ -372,6 +396,10 @@ class StateBus(QObject if QT_AVAILABLE else object):
         """Manual drain (no-Qt path and tests). On the Qt path this is
         identical to what the event loop runs via _drain."""
         self._drain()
+
+    def dropped_count(self) -> int:
+        with self._lock:
+            return self._dropped
 
     def queued_count(self) -> int:
         """Events still waiting for delivery (diagnostics / tests)."""

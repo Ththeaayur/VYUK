@@ -587,18 +587,28 @@ def wormhole_receive(phrase: str = "", sender: str = "",
     if not phrase:
         return "Give the code phrase the sender read out."
     if not sender:
-        return "Give the sender's address (like 192.168.1.5:8766)."
+        return ("Give the sender's address as host and port, for "
+                "example 192.168.1.5:8766 (that address is only "
+                "an example).")
     if not destination:
         return "Give the folder (or full file path) to save into."
+    bad_sender = ("That sender address is not in host:port form. "
+                  "Give the address the sender read out, for "
+                  "example 192.168.1.5:8766 (that address is only "
+                  "an example, not your sender).")
     if ":" not in sender:
-        return "The sender's address looks like 192.168.1.5:8766 — host and port."
+        return bad_sender
     host, _, port_text = sender.rpartition(":")
+    host = host.strip()
+    if (not host or any(ch.isspace() for ch in host)
+            or "/" in host or "@" in host or "://" in sender):
+        return bad_sender
     try:
         port = int(port_text)
     except ValueError:
-        return "The sender's address looks like 192.168.1.5:8766 — host and port."
+        return bad_sender
     if not (1 <= port <= 65535):
-        return "The sender's address looks like 192.168.1.5:8766 — host and port."
+        return bad_sender
     dest = Path(destination).expanduser()
     if dest.is_dir():
         dest_dir = dest

@@ -21,10 +21,11 @@ def parse_version(text: object) -> tuple[int, ...] | None:
     tuple of ints, or None when the text isn't one. Each component
     must be a non-negative integer; anything else ("5.x", "v5.2",
     "", None) is unparseable rather than silently coerced."""
-    if not isinstance(text, str):
+    if not isinstance(text, str) or len(text) > 64:
         return None
     parts = text.strip().split(".")
-    if not parts or any(not p.isdigit() for p in parts):
+    if not parts or len(parts) > 8 or any(
+            not p.isdigit() or len(p) > 9 for p in parts):
         return None
     return tuple(int(p) for p in parts)
 

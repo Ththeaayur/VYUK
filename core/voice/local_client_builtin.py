@@ -841,9 +841,18 @@ class LocalLiveSessionBuiltinMixin:
         except Exception as e:  # noqa: BLE001 — a dead turn must not kill the session
             print(f"[LocalBrain] Built-in chat error: {e}")
             if self._history and self._history[-1] is user_msg:
-                self._history.pop()  # don't leave a dangling unanswered turn
-            self._notify_status(f"ERROR: {str(e)[:300]}")
+                self._history.pop()
+            reply = ("Something went wrong with that turn - "
+                     "please try again.")
+            self._history.append(
+                {"role": "assistant", "content": reply})
+            self._history = self._history[-HISTORY_CAP:]
+            note_session_turn(self, "assistant", reply)
+            if self.on_transcript:
+                self.on_transcript("assistant", reply)
+            memory_store.log_message("assistant", reply)
             self._notify_status("LISTENING")
+            await self._speak(reply)
             return
 
         # Empty-reply honesty (v5.19): a model that answers with

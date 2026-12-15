@@ -660,7 +660,7 @@ class _RPStore(store_base.StoreBase):
             return False
         if row[0] != digest:
             return False
-        if json.loads(row[1]) != payload:
+        if store_base.try_load_row_json(row[1]) != payload:
             return False
         return True
 
@@ -688,10 +688,14 @@ class _RPStore(store_base.StoreBase):
                     " events ORDER BY id").fetchall()
             finally:
                 conn.close()
-        entries = [{"ts": ts, "kind": kind,
-                    "payload": json.loads(payload),
-                    "prev_hash": prev_hash, "hash": digest}
-                   for ts, kind, payload, prev_hash, digest in rows]
+        try:
+            entries = [{"ts": ts, "kind": kind,
+                        "payload": store_base.load_row_json(
+                            payload, "vehicle_routes event payload"),
+                        "prev_hash": prev_hash, "hash": digest}
+                       for ts, kind, payload, prev_hash, digest in rows]
+        except store_base.CorruptRowError:
+            return False
         return store_base.verify_entries(
             entries, "json_body_ts", store_base.GENESIS)["ok"]
 
@@ -766,7 +770,7 @@ def _do_events(store, mode, limit):
         lim = min(int(limit), _MAX_EVENTS)
     rows = store.list_events(lim)
     events = [{"id": r[0], "ts": r[1], "kind": r[2],
-               "payload": json.loads(r[3])} for r in rows]
+               "payload": store_base.load_event_payload(r[3])} for r in rows]
     return ("ok", "vehicle_routes: %d event(s)." % len(events),
             {"events": events})
 

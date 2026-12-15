@@ -418,7 +418,7 @@ def password_strength(password: str) -> str:
     penalties = _password_penalties(pw)
     lost = sum(bits for _reason, bits in penalties)
     effective = max(0.0, entropy - lost)
-    guesses = 2 ** max(effective - 1, 0)  # average case: half the space
+    guesses = 2 ** min(max(effective - 1, 0), 200)
     offline = _humanize_seconds(guesses / _GUESSES_OFFLINE)
     online = _humanize_seconds(guesses / _GUESSES_ONLINE)
     if effective < 28:

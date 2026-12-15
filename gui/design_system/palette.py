@@ -102,6 +102,12 @@ def lighten(token_value: str, frac: float) -> str:
     return "#%02x%02x%02x" % mixed
 
 
+def darken(token_value: str, frac: float) -> str:
+    r, g, b, _a = parse_color(token_value)
+    mixed = tuple(int(round(c * (1.0 - frac))) for c in (r, g, b))
+    return "#%02x%02x%02x" % mixed
+
+
 def luminance(token_value: str) -> float:
     """Relative luminance (0..1) of a token colour.
 

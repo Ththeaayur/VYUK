@@ -43,9 +43,10 @@ from ..style_tokens import (
     TYPE_BODY,
     TYPE_DISPLAY,
     TYPE_SECTION,
+    WHITE,
 )
 from .flowlayout import FlowLayout
-from .palette import with_alpha
+from .palette import darken, luminance, with_alpha
 from .panels import HudPanel
 
 _STATE_COLOURS = {
@@ -199,28 +200,7 @@ class Card(HudPanel):
         self._title_label = None
         self._state_label = None
         self._action_row = None
-        # P4 (ledger): ONE stylesheet for the whole card, with
-        # descendant selectors — the title, state word, primary
-        # action, hero value/sub/number and detail body all ride
-        # this sheet instead of one sheet call per label.
-        # The state word's colour follows its severity property
-        # (set_state re-polishes after changing it).
-        self.setStyleSheet(
-            "QLabel#cardTitle { color: %s; }"
-            "QLabel#cardState[severity='neutral'] { color: %s; }"
-            "QLabel#cardState[severity='info'] { color: %s; }"
-            "QLabel#cardState[severity='success'] { color: %s; }"
-            "QLabel#cardState[severity='warning'] { color: %s; }"
-            "QLabel#cardState[severity='danger'] { color: %s; }"
-            "QPushButton#cardPrimaryBtn { background-color: %s;"
-            " color: %s; border-radius: 8px; padding: 8px 16px;"
-            " font-weight: 600; }"
-            "QLabel#heroValue { color: %s; }"
-            "QLabel#heroSub { color: %s; }"
-            "QLabel#heroNumber { color: %s; }"
-            "QLabel#cardBody { color: %s; }"
-            % (TEXT, TEXT_MUTED, ACCENT, OK, AMBER, DANGER,
-               ACCENT, BG, TEXT, TEXT_MUTED, TEXT, TEXT))
+        self._apply_card_style()
         if title is not None or state_word is not None:
             header = QHBoxLayout()
             header.setContentsMargins(0, 0, 0, 0)
@@ -243,6 +223,41 @@ class Card(HudPanel):
             header.addStretch(1)
             self._header_row = header
             self.content_layout().addLayout(header)
+
+    def _apply_card_style(self, resolved=None) -> None:
+        resolved = resolved or {}
+        text = resolved.get("text", TEXT)
+        muted = resolved.get("text_muted", TEXT_MUTED)
+        accent = resolved.get("accent", ACCENT)
+        bg = resolved.get("bg", BG)
+        light = luminance(bg) > 0.5
+        ok = darken(OK, 0.55) if light else OK
+        amber = darken(AMBER, 0.55) if light else AMBER
+        danger = darken(DANGER, 0.45) if light else DANGER
+        ink = WHITE if light else BG
+        self.setStyleSheet(
+            "QLabel#cardTitle { color: %s; }"
+            "QLabel#cardState[severity='neutral'] { color: %s; }"
+            "QLabel#cardState[severity='info'] { color: %s; }"
+            "QLabel#cardState[severity='success'] { color: %s; }"
+            "QLabel#cardState[severity='warning'] { color: %s; }"
+            "QLabel#cardState[severity='danger'] { color: %s; }"
+            "QPushButton#cardPrimaryBtn { background-color: %s;"
+            " color: %s; border-radius: 8px; padding: 8px 16px;"
+            " font-weight: 600; }"
+            "QLabel#heroValue { color: %s; }"
+            "QLabel#heroSub { color: %s; }"
+            "QLabel#heroNumber { color: %s; }"
+            "QLabel#cardBody { color: %s; }"
+            % (text, muted, accent, ok, amber, danger,
+               accent, ink, text, muted, text, text))
+
+    def set_theme(self, resolved: dict) -> None:
+        super().set_theme(resolved)
+        try:
+            self._apply_card_style(resolved)
+        except Exception:
+            pass
 
     def set_title(self, title: str) -> None:
         """Replace the card title (creates the header if needed)."""

@@ -1062,6 +1062,7 @@ class ChatThreadMixin:
             self, days,
             on_open=lambda rows: self._chat_open_history_day(rows))
         try:
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass

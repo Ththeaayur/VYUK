@@ -740,8 +740,8 @@ def _register_all_into(registry) -> None:
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "One of: 'agent' (add/list/get/remove a voice agent), 'flow' (add/list/get/remove a call script), 'run' (run a flow in a local text session), 'call' (place a call through the operator's SIP trunk and run the agent's flow - asks first), 'serve' (register to the trunk and answer inbound calls - asks first), 'stop' (stop the listener), 'status' (counts + listener state + TTS/STT availability) or 'events' (the ledger)"},
-                "mode": {"type": "string", "description": "With 'agent'/'flow', one of 'add', 'list', 'get' or 'remove'"},
+                "action": {"type": "string", "enum": ["agent", "flow", "run", "call", "serve", "stop", "status", "events"], "description": "One of: 'agent' (add/list/get/remove a voice agent), 'flow' (add/list/get/remove a call script), 'run' (run a flow in a local text session), 'call' (place a call through the operator's SIP trunk and run the agent's flow - asks first), 'serve' (register to the trunk and answer inbound calls - asks first), 'stop' (stop the listener), 'status' (counts + listener state + TTS/STT availability) or 'events' (the ledger)"},
+                "mode": {"type": "string", "enum": ["add", "list", "get", "remove"], "description": "With 'agent'/'flow', one of 'add', 'list', 'get' or 'remove'"},
                 "agent_id": {"type": "integer", "description": "With 'agent' get/remove, 'call' or 'serve', the agent number"},
                 "name": {"type": "string", "description": "With 'agent'/'flow' add, the name (at most 80 chars)"},
                 "greeting": {"type": "string", "description": "With 'agent' add, what the agent says first (at most 4000 chars)"},

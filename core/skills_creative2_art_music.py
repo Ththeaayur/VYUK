@@ -489,19 +489,60 @@ def _render_song(seed: int, mood: str, seconds: float) -> tuple:
     plan = _song_plan(seed, mood, seconds)
     total = max(start + dur for start, dur, _m, _l in plan)
     n_samples = int(round(total * _SAMPLE_RATE))
-    buf = array("d", bytes(8 * n_samples))
+    try:
+        import numpy as _np
+    except ImportError:
+        _np = None
+    if _np is None:
+        buf = array("d", bytes(8 * n_samples))
+        for start, dur, midi, layer in plan:
+            _add_tone(buf, int(round(start * _SAMPLE_RATE)),
+                      _midi_freq(midi), dur, _LAYER_GAINS[layer],
+                      layer)
+        peak = 0.0
+        for v in buf:
+            if abs(v) > peak:
+                peak = abs(v)
+        if peak > 0.85:
+            scale = 0.85 / peak
+            for i in range(len(buf)):
+                buf[i] *= scale
+        return _to_int16(buf), total
+    buf = _np.zeros(n_samples, dtype=_np.float64)
     for start, dur, midi, layer in plan:
-        _add_tone(buf, int(round(start * _SAMPLE_RATE)),
-                  _midi_freq(midi), dur, _LAYER_GAINS[layer], layer)
-    peak = 0.0
-    for v in buf:
-        if abs(v) > peak:
-            peak = abs(v)
+        s0 = int(round(start * _SAMPLE_RATE))
+        n = min(int(round(dur * _SAMPLE_RATE)), n_samples - s0)
+        if n <= 0:
+            continue
+        t = _np.arange(n, dtype=_np.float64) / _SAMPLE_RATE
+        freq = _midi_freq(midi)
+        if layer == "pad":
+            ramp = max(0.05, 0.3 * dur)
+            env = _np.minimum(
+                1.0, _np.minimum(t / ramp, (dur - t) / ramp))
+            env = _np.maximum(env, 0.0)
+            val = (_np.sin(2 * _np.pi * freq * t)
+                   + 0.25 * _np.sin(4 * _np.pi * freq * t))
+        elif layer == "bass":
+            env = (_np.minimum(1.0, t / 0.008)
+                   * _np.exp(-2.0 * t / dur))
+            val = (_np.sin(2 * _np.pi * freq * t)
+                   + 0.15 * _np.sin(4 * _np.pi * freq * t))
+        else:
+            env = (_np.minimum(1.0, t / 0.005)
+                   * _np.exp(-3.0 * t / dur))
+            val = (_np.sin(2 * _np.pi * freq * t)
+                   + 0.3 * _np.sin(4 * _np.pi * freq * t))
+        buf[s0:s0 + n] += _LAYER_GAINS[layer] * env * val
+    peak = float(_np.max(_np.abs(buf))) if n_samples else 0.0
     if peak > 0.85:
-        scale = 0.85 / peak
-        for i in range(len(buf)):
-            buf[i] *= scale
-    return _to_int16(buf), total
+        buf *= 0.85 / peak
+    samples = array(
+        "h", (_np.clip(buf, -1.0, 1.0) * 32767).astype("<i2")
+        .tobytes())
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples, total
 
 
 def compose_song(mood: str = "calm", seed: int = 0,

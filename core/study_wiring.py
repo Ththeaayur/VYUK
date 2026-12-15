@@ -249,7 +249,14 @@ def ingest_notes_folder(folder, registry=None, lecture_prefix=None):
             f"No study files in {root} — nothing readable "
             "(.txt/.md, PDF, or Office) was found inside it.")
         return result
+    from .funnel.tools_gate_paths import _is_protected_path
+
     for path in paths:
+        if _is_protected_path(str(path)):
+            result["skipped"].append(
+                {"file": "(protected file)",
+                 "reason": "protected file - never ingested"})
+            continue
         try:
             rel = path.relative_to(root)
         except ValueError:
@@ -883,11 +890,11 @@ def matches_study_question(text: str):
     anything else falls through to the normal turn path
     unchanged, so normal chat can never be hijacked by this hook.
     """
-    norm = " ".join((text or "").split()).strip().lower()
+    norm = " ".join((text or "").split()).strip()
     if not norm:
         return None
     for pattern, kind in _STUDY_PATTERNS:
-        match = pattern.match(norm)
+        match = re.match(pattern.pattern, norm, re.IGNORECASE)
         if match:
             groups = [g for g in match.groups() if g]
             payload = (groups[-1] if groups else "").strip()

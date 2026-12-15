@@ -261,6 +261,7 @@ def present_question_dialog(window, pending, *, timeout_s=None,
         "for you.",
         _on_timeout)
     try:
+        dlg.finished.connect(dlg.deleteLater)
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup
         accepted = False  # answers nothing.

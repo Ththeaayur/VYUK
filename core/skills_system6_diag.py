@@ -297,6 +297,16 @@ def _pending_updates() -> tuple[int, list[str]] | None:
         "$r.Updates | ForEach-Object { $_.Title }"
     )
     rc, rows, _err = _ps_events(command, timeout=180)
+    try:
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "windows-update", "update-check",
+            purpose="to check for pending Windows updates"
+            + ("" if rc == 0
+               else "; the attempt did not succeed"))
+    except Exception:
+        pass
     if rc != 0:
         return None
     titles = [row[0].strip() for row in rows if row and row[0].strip()]
@@ -359,6 +369,18 @@ def _calendar_busy() -> list[tuple[datetime, datetime]] | None:
             return None
         now = datetime.now().astimezone()
         events = gs._fetch_events(svc, now, now + timedelta(hours=48))
+        try:
+            from . import record_family as _rf
+
+            if not _rf.tool_egress_covers(
+                    "google-calendar", "calendar-request"):
+                _rf.record_egress_quiet(
+                    "google-calendar", "calendar-request",
+                    purpose="to check your calendar for a "
+                            "restart window",
+                    dedupe_seconds=3600)
+        except Exception:
+            pass
         busy: list[tuple[datetime, datetime]] = []
         for event in events or []:
             parsed = gs._event_start(event)

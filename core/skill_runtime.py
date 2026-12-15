@@ -94,6 +94,7 @@ _DEFAULT_FUEL = 10_000_000
 _MAX_FUEL = 100_000_000
 
 _REFUSALS: list[dict] = []
+_MAX_REFUSALS = 200
 
 
 def refusal_log() -> list[dict]:
@@ -118,6 +119,7 @@ def runtime_available() -> bool:
 def _refuse(skill_name: str, code: str, reason: str) -> dict:
     record = {"skill": str(skill_name), "code": code, "reason": reason}
     _REFUSALS.append(record)
+    del _REFUSALS[:-_MAX_REFUSALS]
     return {"status": "refused", "code": code, "reason": reason}
 
 

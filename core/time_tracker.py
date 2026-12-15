@@ -174,7 +174,7 @@ class _TimeStore(store_base.StoreBase):
                 conn.close()
         if row is None:
             return None
-        stored = json.loads(row[2])
+        stored = store_base.try_load_row_json(row[2])
         if stored != config:
             return None
         return {"restored": False, "row": row}
@@ -471,7 +471,8 @@ class _TimeStore(store_base.StoreBase):
             finally:
                 conn.close()
         return [{"id": r[0], "ts": r[1], "kind": r[2],
-                 "payload": json.loads(r[3])} for r in rows]
+                 "payload": store_base.load_event_payload(r[3])}
+                for r in rows]
 
     def verify_chain(self):
         if self._missing():
@@ -484,10 +485,14 @@ class _TimeStore(store_base.StoreBase):
                     " events ORDER BY id").fetchall()
             finally:
                 conn.close()
-        entries = [{"ts": ts, "kind": kind,
-                    "payload": json.loads(payload),
-                    "prev_hash": prev_hash, "hash": digest}
-                   for ts, kind, payload, prev_hash, digest in rows]
+        try:
+            entries = [{"ts": ts, "kind": kind,
+                        "payload": store_base.load_row_json(
+                            payload, "time_tracker event payload"),
+                        "prev_hash": prev_hash, "hash": digest}
+                       for ts, kind, payload, prev_hash, digest in rows]
+        except store_base.CorruptRowError:
+            return False
         return store_base.verify_entries(
             entries, "json_body_ts", store_base.GENESIS)["ok"]
 
@@ -879,7 +884,9 @@ def time_tracker(action=None, project=None, name=None, mode=None,
                          % (running[6], _fmt_time(running[2]),
                             _fmt_hours(time.time() - running[2]),
                             running[0],
-                            ", ".join(json.loads(running[4])) or "none"))
+                            ", ".join(store_base.try_load_row_json(
+                                running[4], ["unreadable tags"],
+                                expect=list)) or "none"))
         now = time.time()
         day_start = datetime.fromtimestamp(now).replace(
             hour=0, minute=0, second=0, microsecond=0).timestamp()

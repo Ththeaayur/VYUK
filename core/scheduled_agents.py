@@ -421,7 +421,7 @@ def ensure_folder_watch_job(timezone=FOLDER_WATCH_TIMEZONE):
     if isinstance(listed, dict) and not listed.get("ok"):
         return {"ok": False,
                 "reason": "could not check existing jobs: %s"
-                          % listed.get("reason", "unknown")}
+                          % _plain_job_reason(listed)}
     if existing is not None:
         return {"ok": False,
                 "reason": ("folder-watch poll is already set up (next "
@@ -442,9 +442,7 @@ def ensure_folder_watch_job(timezone=FOLDER_WATCH_TIMEZONE):
         delete_manifest(FOLDER_WATCH_JOB_ID)  # roll back: no orphan manifest
         return {"ok": False,
                 "reason": "could not schedule the folder-watch poll: %s"
-                          % (scheduled.get("reason")
-                             if isinstance(scheduled, dict)
-                             else "unexpected result")}
+                          % _plain_job_reason(scheduled)}
     started = ensure_engine_running()
     result = {"ok": True, "job_id": FOLDER_WATCH_JOB_ID,
               "timezone": timezone, "next_fire": scheduled.get("next_fire"),
@@ -452,7 +450,7 @@ def ensure_folder_watch_job(timezone=FOLDER_WATCH_TIMEZONE):
     if not started.get("ok"):
         result["note"] = ("folder-watch poll is persisted, but the engine "
                           "could not start (%s) — it will fire when the "
-                          "engine starts" % started.get("reason"))
+                          "engine starts" % _plain_job_reason(started))
     return result
 
 
@@ -464,9 +462,7 @@ def cancel_folder_watch_job():
     if not isinstance(cancelled, dict) or not cancelled.get("ok"):
         return {"ok": False,
                 "reason": "could not cancel job %r: %s"
-                          % (FOLDER_WATCH_JOB_ID, cancelled.get("reason")
-                             if isinstance(cancelled, dict)
-                             else "unexpected result")}
+                          % (FOLDER_WATCH_JOB_ID, _plain_job_reason(cancelled))}
     ok, reason = delete_manifest(FOLDER_WATCH_JOB_ID)
     result = {"ok": True, "job_id": FOLDER_WATCH_JOB_ID,
               "was_next": cancelled.get("next_run_time")}
@@ -2577,6 +2573,18 @@ def _run_routine_action(name, registry=None):
     return _routine_report(clean, steps, result, elapsed_ms, manifest_note)
 
 
+def _plain_job_reason(result) -> str:
+    if not isinstance(result, dict):
+        return "the scheduler returned an unexpected result"
+    reason = str(result.get("reason") or "").strip()
+    if reason == "engine_unavailable":
+        return ("the scheduling engine is not available in this "
+                "install, so timed jobs cannot be read or changed "
+                "here; restart VYUK, and if it still says this, "
+                "the install needs repair")
+    return reason or "the scheduler gave no reason"
+
+
 def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
                      name="", steps=None, schedule=None):
     """The user-facing tool. Actions: list / status / setup_digest /
@@ -2603,8 +2611,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         if not isinstance(listed, dict) or not listed.get("ok"):
             return {"ok": False,
                     "reason": "could not list jobs: %s"
-                              % (listed.get("reason") if isinstance(listed, dict)
-                                 else "unexpected result")}
+                              % _plain_job_reason(listed)}
         manifests, err = load_manifests()
         jobs = []
         for job in listed.get("jobs", []):
@@ -2679,7 +2686,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         if isinstance(listed, dict) and not listed.get("ok"):
             return {"ok": False,
                     "reason": "could not check existing jobs: %s"
-                              % listed.get("reason", "unknown")}
+                              % _plain_job_reason(listed)}
         if existing is not None:
             return {"ok": False,
                     "reason": "morning digest is already set up "
@@ -2699,8 +2706,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
             delete_manifest(DIGEST_JOB_ID)  # roll back: no orphan manifest
             return {"ok": False,
                     "reason": "could not schedule the digest: %s"
-                              % (scheduled.get("reason")
-                                 if isinstance(scheduled, dict) else "unexpected result")}
+                              % _plain_job_reason(scheduled)}
         started = ensure_engine_running()
         result = {"ok": True, "job_id": DIGEST_JOB_ID,
                   "timezone": timezone, "hour": DIGEST_HOUR,
@@ -2710,7 +2716,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         if not started.get("ok"):
             result["note"] = ("digest is persisted, but the engine could "
                               "not start (%s) — it will fire when the engine "
-                              "starts" % started.get("reason"))
+                              "starts" % _plain_job_reason(started))
         return result
     if action == "nudge":
         # Wave 4f (W-14): the voice enrolment for the daily nudge
@@ -2734,7 +2740,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
             if isinstance(listed, dict) and not listed.get("ok"):
                 return {"ok": False,
                         "reason": "could not check existing jobs: %s"
-                                  % listed.get("reason", "unknown")}
+                                  % _plain_job_reason(listed)}
             return {"ok": True, "enrolled": True,
                     "time": state.get("nudge_time")
                             or _dc.DEFAULT_NUDGE_TIME,
@@ -2747,7 +2753,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         ensured = _dc.ensure_nudge_job(store=store, timezone=timezone)
         if not isinstance(ensured, dict) or not ensured.get("ok"):
             return {"ok": False,
-                    "reason": ensured.get("reason")
+                    "reason": _plain_job_reason(ensured)
                               if isinstance(ensured, dict)
                               else "could not schedule the nudge"}
         enrolled_state = store.read()
@@ -2764,8 +2770,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         if not isinstance(cancelled, dict) or not cancelled.get("ok"):
             return {"ok": False,
                     "reason": "could not cancel job %r: %s"
-                              % (job_id, cancelled.get("reason")
-                                 if isinstance(cancelled, dict) else "unexpected result")}
+                              % (job_id, _plain_job_reason(cancelled))}
         ok, reason = delete_manifest(job_id)
         result = {"ok": True, "job_id": job_id,
                   "was_next": cancelled.get("next_run_time")}
@@ -2780,7 +2785,7 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         if isinstance(listed, dict) and not listed.get("ok"):
             return {"ok": False,
                     "reason": "could not check scheduled jobs: %s"
-                              % listed.get("reason", "unknown")}
+                              % _plain_job_reason(listed)}
         if existing is None:
             return {"ok": False,
                     "reason": "no scheduled job %r — set it up first" % job_id}

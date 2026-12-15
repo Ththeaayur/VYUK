@@ -46,6 +46,18 @@ class FlowMixin:
         _next() path with the one-shot handoff armed, so the
         Continue gate below lets this one press through."""
         self._signin_skip_armed = False
+        _cancel = getattr(self, "_cancel_pending_signin", None)
+        if callable(_cancel) and _cancel():
+            status = getattr(self, "ob_signin_status", None)
+            if status is not None:
+                status.setText(
+                    "Google sign-in finished just before you "
+                    "skipped, so you are signed in. You can "
+                    "disconnect any time in Settings.")
+                status.setStyleSheet(f"color: {AMBER};")
+            self._signin_skip_armed = True
+            self._next()
+            return
         self._record_google_decline()
         # Phase 2 coordinator integration fix (slice B seam):
         # the Google-services screen is merged into this one, so
@@ -84,6 +96,9 @@ class FlowMixin:
             return True
         if getattr(self, "_signin_skip_armed", False):
             self._signin_skip_armed = False
+            _cancel = getattr(self, "_cancel_pending_signin", None)
+            if callable(_cancel) and _cancel():
+                return True
             self._record_google_decline()
             return True
         status = getattr(self, "ob_signin_status", None)
@@ -657,6 +672,9 @@ class FlowMixin:
         window-X close, which leaves onboarded unset so the
         wizard re-opens. In choice_only mode Skip is "Not now"
         and saves nothing, exactly as the hint promises."""
+        _cancel = getattr(self, "_cancel_pending_signin", None)
+        if callable(_cancel):
+            _cancel()
         if getattr(self, "choice_only", False):
             self.reject()
             return
@@ -669,6 +687,9 @@ class FlowMixin:
         self.reject()
 
     def closeEvent(self, event):
+        _cancel = getattr(self, "_cancel_pending_signin", None)
+        if callable(_cancel):
+            _cancel()
         self._mic_timer.stop()
         self._setup_timer.stop()
         self._feature_timer.stop()

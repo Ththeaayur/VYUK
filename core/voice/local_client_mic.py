@@ -123,8 +123,26 @@ class LocalLiveSessionMicMixin:
         _process_utterance, which hands it to the turn detector's
         consultation."""
         self._last_utterance_at = time.monotonic()
-        task = asyncio.create_task(
-            self._process_utterance(pcm, trailing_silence_s))
+
+        async def _guarded():
+            try:
+                await self._process_utterance(
+                    pcm, trailing_silence_s)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[LocalBrain] Turn failed: {exc!r}")
+                message = ("Something went wrong with that turn - "
+                           "please try again.")
+                try:
+                    if self.on_transcript:
+                        self.on_transcript("assistant", message)
+                except Exception:
+                    pass
+                if getattr(self, "_running", False):
+                    self._notify_status("LISTENING")
+
+        task = asyncio.create_task(_guarded())
         self._turn_tasks.add(task)
         task.add_done_callback(self._turn_tasks.discard)
 

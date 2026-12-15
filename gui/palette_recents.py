@@ -38,14 +38,23 @@ def _normalise(raw):
     if not isinstance(raw, (list, tuple)):
         return []
     out = []
-    for item in raw:
+    seen = set()
+    for item in raw[:64]:
         if not isinstance(item, dict):
             continue
-        action_id = str(item.get("action_id") or "").strip()
-        label = str(item.get("label") or "").strip()
-        if action_id and label and action_id not in [r["action_id"] for r in out]:
+        raw_id = item.get("action_id")
+        raw_label = item.get("label")
+        if not isinstance(raw_id, (str, int)) or not isinstance(
+                raw_label, (str, int)):
+            continue
+        action_id = str(raw_id).strip()[:100]
+        label = str(raw_label).strip()[:200]
+        if action_id and label and action_id not in seen:
+            seen.add(action_id)
             out.append({"action_id": action_id, "label": label})
-    return out[:MAX_RECENTS]
+            if len(out) >= MAX_RECENTS:
+                break
+    return out
 
 
 def load_recents(settings=None):

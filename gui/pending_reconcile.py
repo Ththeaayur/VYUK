@@ -248,6 +248,7 @@ def present_reconcile_dialog(window, pending, *, timeout_s=None,
         "paused — nothing is re-run or skipped.",
         _on_timeout)
     try:
+        dlg.finished.connect(dlg.deleteLater)
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup
         accepted = False  # decides nothing.

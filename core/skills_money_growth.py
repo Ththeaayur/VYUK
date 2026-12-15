@@ -147,25 +147,39 @@ def loan_payment(principal=0, annual_rate_pct=0, months=0,
     """The fixed monthly payment on a loan, the total paid over
     the term, and how much of that total is interest."""
     amount = _coerce_float(principal)
-    if amount is None or amount <= 0:
-        return ("A loan needs an amount more than zero — how "
+    if amount is None or amount != amount or amount <= 0:
+        return ("A loan needs an amount more than zero - how "
                 "much is being borrowed.")
+    if amount > 1_000_000_000_000_000:
+        return ("That loan amount is too large for me to work "
+                "out reliably - I can handle up to a quadrillion.")
     rate = _coerce_float(annual_rate_pct)
-    if rate is None or rate < 0:
-        return ("The yearly interest rate can't be negative — "
+    if rate is None or rate != rate or rate < 0:
+        return ("The yearly interest rate can't be negative - "
                 "give 0 for an interest-free loan.")
+    if rate > 1000:
+        return ("That yearly interest rate is over 1000 percent, "
+                "which is outside what I can work out as a loan - "
+                "check the rate and try again.")
     term_raw = _coerce_float(months)
-    if term_raw is None or term_raw < 1 or term_raw != int(term_raw):
+    if term_raw is None or term_raw != term_raw or term_raw < 1 \
+            or term_raw > 1200 or term_raw != int(term_raw):
         return ("The term needs to be a whole number of months, "
-                "at least 1 — e.g. 12, 36 or 60.")
+                "between 1 and 1200 (100 years) - e.g. 12, 36 "
+                "or 60.")
     term = int(term_raw)
-    cur = str(currency or "")
+    cur = str(currency or "")[:10]
     monthly_rate = rate / 100.0 / 12.0
     if monthly_rate == 0:
         payment = amount / term
     else:
-        factor = (1 + monthly_rate) ** term
-        payment = amount * monthly_rate * factor / (factor - 1)
+        try:
+            discount = (1 + monthly_rate) ** -term
+            payment = amount * monthly_rate / (1 - discount)
+        except (OverflowError, ZeroDivisionError):
+            return ("Those loan numbers are too large for me to "
+                    "work out reliably - check the amount, rate "
+                    "and term and try again.")
     payment = round(payment, 2)
     total = round(payment * term, 2)
     interest = round(total - amount, 2)

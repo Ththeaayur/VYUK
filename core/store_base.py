@@ -359,6 +359,52 @@ STORE_EVENTS = {
 }
 
 
+class CorruptRowError(ValueError):
+    """A stored row payload that is not readable JSON of the
+    expected shape. Callers turn this into their own honest
+    per-tool error; it must never escape a read path as a raw
+    json error."""
+
+
+def load_row_json(raw, what="stored row", expect=None):
+    """Parse one stored JSON payload, raising CorruptRowError
+    naming `what` when the bytes are unreadable or, when
+    `expect` is a type, not that shape."""
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise CorruptRowError(
+            "corrupt %s: the stored JSON is unreadable" % what
+        ) from exc
+    if expect is not None and not isinstance(value, expect):
+        raise CorruptRowError(
+            "corrupt %s: the stored JSON is not a %s"
+            % (what, expect.__name__))
+    return value
+
+
+def try_load_row_json(raw, default=None, expect=None):
+    """load_row_json for read paths that answer with a marker
+    or a mismatch instead of an error: `default` on corruption."""
+    try:
+        return load_row_json(raw, expect=expect)
+    except CorruptRowError:
+        return default
+
+
+def unreadable_payload(what="event payload"):
+    """The marker a ledger listing shows for one corrupt row,
+    so the rest of the listing still reads and the bad row is
+    named unreadable instead of crashing the read."""
+    return {"unreadable": True,
+            "error": "corrupt %s: the stored JSON is unreadable"
+                     % what}
+
+
+def load_event_payload(raw, what="event payload"):
+    return try_load_row_json(raw, unreadable_payload(what))
+
+
 def verify_entries(entries, adapter, genesis) -> dict:
     """The single verify loop. ``entries`` is an iterable of
     dicts in chain order, each with ``prev_hash`` and ``hash``

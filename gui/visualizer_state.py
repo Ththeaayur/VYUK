@@ -558,6 +558,8 @@ class OrbStateMixin:
 
     def showEvent(self, event):  # noqa: N802 (Qt naming)
         super().showEvent(event)
+        if getattr(self, "_static", False):
+            return
         if self._hidden_paused:
             self._hidden_paused = False
             self._last_timer_tick = None

@@ -160,9 +160,27 @@ class ConversationsDialog(QDialog):
             return {}
         try:
             if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                return data if isinstance(data, dict) else {}
-        except Exception:  # noqa: BLE001 — no meta is a fresh start
+                with open(path, "rb") as handle:
+                    blob = handle.read(1024 * 1024 + 1)
+                if len(blob) > 1024 * 1024:
+                    return {}
+                data = json.loads(blob.decode("utf-8"))
+                if not isinstance(data, dict):
+                    return {}
+                out = {}
+                for key, value in list(data.items())[:5000]:
+                    if not isinstance(key, str) or len(key) > 64:
+                        continue
+                    if not isinstance(value, dict):
+                        continue
+                    title = value.get("title")
+                    out[key] = {
+                        "pinned": value.get("pinned") is True,
+                        "title": title[:200]
+                        if isinstance(title, str) else "",
+                    }
+                return out
+        except Exception:
             pass
         return {}
 
@@ -171,6 +189,26 @@ class ConversationsDialog(QDialog):
         if path is None:
             return
         try:
+            if path.exists():
+                try:
+                    with open(path, "rb") as handle:
+                        blob = handle.read(1024 * 1024 + 1)
+                    usable = len(blob) <= 1024 * 1024 and isinstance(
+                        json.loads(blob.decode("utf-8")), dict)
+                except Exception:
+                    usable = False
+                if not usable:
+                    import os as _os
+                    stamp = datetime.datetime.now().strftime(
+                        "%Y%m%d-%H%M%S")
+                    target = path.with_name(
+                        f"{path.name}.corrupt-{stamp}")
+                    n = 2
+                    while target.exists():
+                        target = path.with_name(
+                            f"{path.name}.corrupt-{stamp}-{n}")
+                        n += 1
+                    _os.replace(path, target)
             path.write_text(
                 json.dumps(self._meta, indent=2, sort_keys=True),
                 encoding="utf-8")

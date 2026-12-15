@@ -112,7 +112,24 @@ def _ok(payload):
 
 
 def _err(message):
-    return json.dumps({"status": "error", "message": str(message)})
+    if isinstance(message, KeyError):
+        text = ("the input is missing the %s field"
+                % (message.args[0] if message.args else "required"))
+    elif isinstance(message, OSError) and message.errno == 36:
+        text = "that file name or path is too long for this PC"
+    elif isinstance(message, OSError) and message.errno == 2:
+        text = "that file or folder does not exist"
+    elif isinstance(message, json.JSONDecodeError):
+        text = "the input was not valid JSON"
+    elif isinstance(message, TypeError):
+        text = "the input fields are the wrong shape for this tool"
+    elif isinstance(message, ValueError) and (
+            "invalid literal" in str(message)
+            or "dictionary update sequence" in str(message)):
+        text = "the input fields are the wrong shape for this tool"
+    else:
+        text = str(message).strip() or type(message).__name__
+    return json.dumps({"status": "error", "message": text})
 
 
 # ---------------------------------------------------------------------------

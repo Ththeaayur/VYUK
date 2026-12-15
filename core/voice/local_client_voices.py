@@ -240,16 +240,68 @@ class LocalLiveSessionVoicesMixin:
         if not _isolate.probe_engine()["available"]:
             return False
 
+        from .local_client_chunking import _split_sentences
+
+        sentences = _split_sentences(text)
         loop = asyncio.get_running_loop()
-        pcm = await loop.run_in_executor(None, self._kokoro_synthesize, text)
-        if not pcm:
-            return False
-        # v5.51 M-2: the whole-text utterance is already assembled
-        # (one synthesis), so the RMS loudness standard applies
-        # here, once — the choke point for non-chunked Kokoro.
-        pcm = _utterance_loudness_pcm([pcm])[0]
-        await self._play_pcm(pcm)
-        return True
+        if len(sentences) <= 1:
+            pcm = await loop.run_in_executor(
+                None, self._kokoro_synthesize, text)
+            if not pcm:
+                return False
+            pcm = _utterance_loudness_pcm([pcm])[0]
+            await self._play_pcm(pcm)
+            return True
+        queue: asyncio.Queue = asyncio.Queue(maxsize=2)
+        done = object()
+
+        async def _produce():
+            try:
+                for sentence in sentences:
+                    if not getattr(self, "_speaking", True):
+                        break
+                    if not getattr(self, "_running", True):
+                        break
+                    pcm = await loop.run_in_executor(
+                        None, self._kokoro_synthesize, sentence)
+                    await queue.put(pcm)
+                    if not pcm:
+                        break
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await queue.put(None)
+                return
+            await queue.put(done)
+
+        producer = asyncio.create_task(_produce())
+        played = False
+        failed = False
+        try:
+            while True:
+                pcm = await queue.get()
+                if pcm is done:
+                    break
+                if not pcm:
+                    failed = True
+                    break
+                if not getattr(self, "_speaking", True):
+                    break
+                if not getattr(self, "_running", True):
+                    break
+                pcm = _utterance_loudness_pcm([pcm])[0]
+                await self._play_pcm(pcm)
+                played = True
+        finally:
+            producer.cancel()
+            try:
+                await producer
+            except asyncio.CancelledError:
+                pass
+        if played and failed:
+            print("[LocalBrain] Kokoro sentence stream stopped "
+                  "partway; the rest was not spoken.")
+        return played
 
     # -- the isolated Kokoro child (B-R1-3s) -------------------------
     def _kokoro_child_for_session(self, _isolate):

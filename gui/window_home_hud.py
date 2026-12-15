@@ -4515,6 +4515,12 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001
             pass
         try:
+            retheme = getattr(self, "_retheme_lazy_surfaces", None)
+            if retheme is not None:
+                retheme()
+        except Exception:
+            pass
+        try:
             # UI Phase 1 (ruling 2026-11-24): Home's ambient
             # background — the teal-black fill + vignette live on
             # the shell only while Home is the active page; every

@@ -17,21 +17,35 @@ from xml.sax.saxutils import escape as _xml_escape
 from .skills_network_helpers import _NOT_WINDOWS, _is_windows, _run
 
 
+def _usable_local_ip(value) -> str:
+    text = str(value or "").strip()
+    if not text or text == "0.0.0.0" or text.startswith("127."):
+        return ""
+    return text
+
+
 def wifi_info() -> str:
     """Describe the current Wi-Fi connection and this PC's local IP."""
+    local_ip = ""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             s.connect(("8.8.8.8", 80))
-            local_ip = s.getsockname()[0]
+            local_ip = _usable_local_ip(s.getsockname()[0])
         except OSError:
-            local_ip = socket.gethostbyname(socket.gethostname())
+            try:
+                local_ip = _usable_local_ip(
+                    socket.gethostbyname(socket.gethostname()))
+            except OSError:
+                local_ip = ""
         finally:
             s.close()
     except Exception:  # noqa: BLE001
-        local_ip = "unknown"
+        local_ip = ""
+    ip_sentence = (f"This PC's local IP is {local_ip}." if local_ip
+                   else "I could not determine this PC's local IP.")
     if not _is_windows():
-        return (f"This PC's local IP is {local_ip}. "
+        return (f"{ip_sentence} "
                 f"(Detailed Wi-Fi connection info uses netsh — {_NOT_WINDOWS})")
     try:
         rc, out = _run(["netsh", "wlan", "show", "interfaces"], timeout=15)
@@ -46,7 +60,7 @@ def wifi_info() -> str:
             fields.setdefault(m.group(1).strip().lower(), m.group(2).strip())
     if not fields.get("ssid") and "state" not in fields:
         return (f"No Wi-Fi connection info was reported (the adapter may be off). "
-                f"This PC's local IP is {local_ip}.")
+                f"{ip_sentence}")
     lines = ["Wi-Fi connection:"]
     if fields.get("ssid"):
         lines.append(f"• Network: {fields['ssid']}")
@@ -65,7 +79,8 @@ def wifi_info() -> str:
     if fields.get("receive rate (mbps)") or fields.get("transmit rate (mbps)"):
         lines.append(f"• Link speed: {fields.get('receive rate (mbps)', '?')} Mbps down / "
                      f"{fields.get('transmit rate (mbps)', '?')} Mbps up")
-    lines.append(f"• Local IP: {local_ip}")
+    lines.append(f"• Local IP: {local_ip}" if local_ip
+                 else "• Local IP: could not be determined")
     return "\n".join(lines)
 
 

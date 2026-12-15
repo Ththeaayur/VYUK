@@ -370,6 +370,7 @@ class WakeWordDetector:
         self.cadence_prior_max = 0.08 * self.sensitivity
         self._running = False
         self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.RLock()
         # Voice-control batch (2026-11-16, W1-wake): the
         # generation retires a stopped detector thread even if
         # a fast start() sets _running True again before it
@@ -387,6 +388,8 @@ class WakeWordDetector:
         # loads one; wake stays OFF regardless of arming.
         self._custom_scorer = None
         self._custom_model_slug: str | None = None
+        self._post_wake_marker = None
+        self._post_wake_at = 0.0
 
     def set_sensitivity(self, sensitivity: float):
         """Re-aims the legacy-chain thresholds live (v5.17, Ears
@@ -455,46 +458,96 @@ class WakeWordDetector:
         else:
             print(f"[WakeWord] {detail}")
 
+    def _note_wake_fire(self, marker=None):
+        if marker is None:
+            try:
+                chunks = self._audio_manager.get_recent_mic_audio(
+                    seconds=2.5)
+                marker = chunks[-1] if chunks else None
+            except Exception:
+                marker = None
+        self._post_wake_marker = marker
+        self._post_wake_at = time.monotonic()
+
+    def discard_post_wake(self):
+        self._post_wake_marker = None
+        self._post_wake_at = 0.0
+
+    def take_post_wake_pcm(self, max_chunks: int = 40,
+                           max_age_s: float = 3.0) -> list[bytes]:
+        marker = getattr(self, "_post_wake_marker", None)
+        fired_at = float(getattr(self, "_post_wake_at", 0.0) or 0.0)
+        self.discard_post_wake()
+        if marker is None or max_chunks <= 0:
+            return []
+        if time.monotonic() - fired_at > max_age_s:
+            return []
+        try:
+            chunks = self._audio_manager.get_recent_mic_audio(
+                seconds=2.5)
+        except Exception:
+            return []
+        idx = next(
+            (i for i, chunk in enumerate(chunks) if chunk is marker),
+            None,
+        )
+        if idx is None:
+            return []
+        return [
+            np.asarray(chunk, dtype=np.int16).tobytes()
+            for chunk in chunks[idx + 1:idx + 1 + int(max_chunks)]
+        ]
+
+    _lock_creation_lock = threading.Lock()
+
+    def _get_lifecycle_lock(self):
+        lock = getattr(self, "_lifecycle_lock", None)
+        if lock is None:
+            with WakeWordDetector._lock_creation_lock:
+                lock = getattr(self, "_lifecycle_lock", None)
+                if lock is None:
+                    lock = threading.RLock()
+                    self._lifecycle_lock = lock
+        return lock
+
     def start(self, audio_manager):
         """Starts background wake word listener using audio_manager's mic stream."""
-        # Voice-control batch (2026-11-16, W1-wake): a stopped
-        # thread that has not yet exited must never be joined by
-        # a second detector — wait for it (bounded), and retire
-        # it by generation even if the wait times out.
-        _old = getattr(self, "_thread", None)
-        if _old is not None and _old.is_alive():
+        with self._get_lifecycle_lock():
+            _old = getattr(self, "_thread", None)
+            if _old is not None and _old.is_alive():
+                if self._running:
+                    return
+                if _old is not threading.current_thread():
+                    _old.join(timeout=1.0)
             if self._running:
                 return
-            _old.join(timeout=1.0)
-        if self._running:
-            return
-        self._running = True
-        self._audio_manager = audio_manager
-        self._arm_custom_model()
-        self._wake_gen = int(getattr(self, "_wake_gen", 0)) + 1
-        _gen = self._wake_gen
-        self._thread = threading.Thread(
-            target=self._detection_loop, daemon=True,
-            name="WakeWordDetector", args=(_gen,),
-        )
-        self._thread.start()
-        print(f"[WakeWord] Detector started. Wake words: {self.wake_words}")
+            self._running = True
+            self._audio_manager = audio_manager
+            self._arm_custom_model()
+            self._wake_gen = int(getattr(self, "_wake_gen", 0)) + 1
+            _gen = self._wake_gen
+            self._thread = threading.Thread(
+                target=self._detection_loop, daemon=True,
+                name="WakeWordDetector", args=(_gen,),
+            )
+            self._thread.start()
+            print(f"[WakeWord] Detector started. Wake words: {self.wake_words}")
 
     def stop(self):
-        self._running = False
-        # Voice-control batch (2026-11-16, W1-wake): bump the
-        # generation so a stopped thread can never be
-        # resurrected by a fast start() setting _running True
-        # again before it observes the stop.
-        self._wake_gen = int(getattr(self, "_wake_gen", 0)) + 1
-        _old = getattr(self, "_thread", None)
-        if _old is not None and _old.is_alive() \
-                and _old is not threading.current_thread():
-            _old.join(timeout=1.0)
-        self._thread = None
+        self.discard_post_wake()
+        with self._get_lifecycle_lock():
+            self._running = False
+            self._wake_gen = int(getattr(self, "_wake_gen", 0)) + 1
+            _old = getattr(self, "_thread", None)
+            if _old is not None and _old.is_alive() \
+                    and _old is not threading.current_thread():
+                _old.join(timeout=1.0)
+            if getattr(self, "_thread", None) is _old:
+                self._thread = None
 
     def trigger_now(self):
         """Manually trigger wake-word activation."""
+        self._note_wake_fire()
         if self.on_wake:
             self.on_wake()
 
@@ -590,6 +643,7 @@ class WakeWordDetector:
                 if _match_wake_phrase(text, self.wake_words):
                     print(f"[WakeWord] Keyword detected: '{text}'")
                     self._cooldown_until = time.time() + 3.5
+                    self._note_wake_fire()
                     if self.on_wake:
                         self.on_wake()
             finally:
@@ -685,6 +739,7 @@ class WakeWordDetector:
                             pass
                 if phrase:
                     print(f"[WakeWord] Keyword detected (vosk): '{phrase}'")
+                    self._note_wake_fire(chunk)
                     self._cooldown_until = time.time() + _WAKE_REFRACTORY_S
                     try:
                         spotter.reset()
@@ -708,6 +763,7 @@ class WakeWordDetector:
                 elif model_fired:
                     print("[WakeWord] Keyword detected (custom model): "
                           f"'{self._custom_model_slug}'")
+                    self._note_wake_fire(chunk)
                     self._cooldown_until = time.time() + _WAKE_REFRACTORY_S
                     try:
                         spotter.reset()
@@ -755,6 +811,7 @@ class WakeWordDetector:
                             # Distinct vocal onset detected
                             print(f"[WakeWord] Vocal cadence trigger detected (prior: {prior_avg:.2f}, burst: {recent_avg:.2f})")
                             self._cooldown_until = time.time() + 4.0
+                            self._note_wake_fire()
                             if self.on_wake:
                                 try:
                                     self.on_wake()

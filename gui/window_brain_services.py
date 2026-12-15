@@ -1283,6 +1283,7 @@ class BrainServicesMixin:
                 ("uninstall", "Uninstall", "accept", False, True),
                 ("cancel", "Cancel", "reject", True, False),
             ])
+            dialog.finished.connect(dialog.deleteLater)
             if dialog.exec() != QDialog.Accepted:
                 return
             res = uninstaller_mac.request_uninstall(

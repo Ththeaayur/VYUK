@@ -158,7 +158,7 @@ def build_cost_dialog(parent=None, db_path=None):
 
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
-    scroll.setFrameShape(0)
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
     view = QWidget()
     content = QVBoxLayout(view)
     content.setContentsMargins(0, 0, 0, 0)

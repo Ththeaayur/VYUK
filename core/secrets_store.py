@@ -164,6 +164,7 @@ def envelope_backend(text: str) -> str | None:
 _IS_WINDOWS = sys.platform.startswith("win")
 
 _KEY_FILENAME = ".vyuk_secret_key"
+_MAX_ENVELOPE_BYTES = 1024 * 1024
 _KEY_BYTES = 32
 _NONCE_BYTES = 16
 _TAG_BYTES = 32  # full HMAC-SHA256 output
@@ -266,10 +267,14 @@ def _keyring_unprotect(payload: bytes) -> bytes:
     if kr is None:
         raise ValueError("blob was protected with keyring, "
                          "which is not available now")
+    if len(payload) > 256:
+        raise ValueError("keyring reference in blob is too large")
     ref = payload.decode("ascii")
     stored = kr.get_password(_KEYRING_SERVICE, ref)
     if stored is None:
         raise ValueError("keyring entry for this blob is missing")
+    if not isinstance(stored, str) or len(stored) > _MAX_ENVELOPE_BYTES:
+        raise ValueError("keyring entry for this blob is too large")
     return base64.b64decode(stored.encode("ascii"), validate=True)
 
 
@@ -355,7 +360,8 @@ def _load_or_create_key() -> bytes:
     if cache_key in _key_cache:
         return _key_cache[cache_key]
     try:
-        raw = path.read_bytes()
+        with open(path, "rb") as handle:
+            raw = handle.read(4097)
     except FileNotFoundError:
         raw = None
     if raw is None:
@@ -365,7 +371,8 @@ def _load_or_create_key() -> bytes:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                          0o600)
         except FileExistsError:
-            raw = path.read_bytes()  # lost the race — use theirs
+            with open(path, "rb") as handle:
+                raw = handle.read(4097)
         else:
             try:
                 os.write(fd, candidate)
@@ -589,7 +596,14 @@ def unprotect_bytes(blob: bytes) -> bytes:
     unavailable, or authentication fails — callers must treat a
     raise as "no usable secret", never as partial plaintext."""
     if isinstance(blob, str):
-        blob = blob.encode("utf-8")
+        try:
+            blob = blob.encode("ascii")
+        except UnicodeEncodeError:
+            raise ValueError("malformed VYUK protected blob (not ascii)")
+    if not isinstance(blob, (bytes, bytearray)):
+        raise ValueError("malformed VYUK protected blob (not bytes)")
+    if len(blob) > _MAX_ENVELOPE_BYTES:
+        raise ValueError("protected blob is too large")
     prefix = ENVELOPE_PREFIX.encode("ascii")
     if not blob.startswith(prefix):
         raise ValueError("not a VYUK protected blob (no envelope)")
@@ -634,7 +648,7 @@ def unprotect_text(text: str) -> str:
     must unprotect cleanly or raise ValueError."""
     if not looks_protected(text):
         return text
-    return unprotect_bytes(text.strip().encode("ascii")).decode("utf-8")
+    return unprotect_bytes(text.strip()).decode("utf-8")
 
 
 __all__ = [
@@ -667,6 +681,8 @@ def delete_protected(key_id: str | None = None, envelope=None) -> bool:
         text = envelope.decode("utf-8", "replace") \
             if isinstance(envelope, bytes) else str(envelope)
         envelope_backend_name = envelope_backend(text.strip())
+        if len(text) > _MAX_ENVELOPE_BYTES:
+            return False
         if envelope_backend_name == BACKEND_KEYRING:
             payload_b64 = text.strip().partition(":")[2].partition(":")[2]
             try:
