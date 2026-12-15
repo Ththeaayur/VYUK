@@ -188,7 +188,8 @@ class PhoneLinkPollTests(unittest.TestCase):
             return False, "0 match"
 
         driver._uia_click = fake_click
-        ok, detail = driver._click_any(("Call", "Voice call"))
+        with mock.patch("core.phone_link.sys.platform", "win32"):
+            ok, detail = driver._click_any(("Call", "Voice call"))
         self.assertTrue(ok)
         self.assertGreaterEqual(seen.count("Voice call"), 2)
 

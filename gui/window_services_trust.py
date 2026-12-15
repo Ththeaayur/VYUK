@@ -113,11 +113,18 @@ class ServicesTrustMixin:
         # break boot.
         try:
             from voice_assistant.core.gui_facade import state_bus as _bus_mod
-            _bus_mod.get_state_bus().subscribe(
-                _bus_mod.SettingsChanged, self._on_settings_changed)
-            _bus_mod.get_state_bus().subscribe(
-                _bus_mod.CompanionPairingShown,
-                self._on_companion_pairing_shown)
+            _bus = _bus_mod.get_state_bus()
+            _tokens = [
+                _bus.subscribe(
+                    _bus_mod.SettingsChanged,
+                    self._on_settings_changed),
+                _bus.subscribe(
+                    _bus_mod.CompanionPairingShown,
+                    self._on_companion_pairing_shown),
+            ]
+            self._state_bus_tokens = _tokens
+            self.destroyed.connect(
+                lambda: [_bus.unsubscribe(t) for t in list(_tokens)])
         except Exception as exc:  # noqa: BLE001 — appearance never breaks boot
             print(f"[BackgroundServices] state-bus subscribe skipped: {exc}")
         # Callbacks first: every handler points at this window
@@ -269,6 +276,10 @@ class ServicesTrustMixin:
             close_button.clicked.connect(dialog.close)
             layout.addWidget(close_button)
             self._companion_pairing_dialog = dialog
+            dialog.finished.connect(dialog.deleteLater)
+            dialog.finished.connect(
+                lambda _r=0: setattr(
+                    self, "_companion_pairing_dialog", None))
             dialog.show()
             dialog.raise_()
             dialog.activateWindow()

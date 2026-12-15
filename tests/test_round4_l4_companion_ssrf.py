@@ -221,6 +221,7 @@ class CompanionHttpTests(unittest.TestCase):
             pass
         self.session = comp._CompanionSession()
         self.session.pin = "123456"
+        self.session.pin_minted_at = comp.time.time()
         self.session.files_root = self.root
         self.session.screen_on = False
         self.server = ThreadingHTTPServer(

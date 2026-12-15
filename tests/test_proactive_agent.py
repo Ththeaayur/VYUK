@@ -302,8 +302,8 @@ class TestMeasurementModeOnly(unittest.TestCase):
                     # the dagflow pattern) are allowed.
                     self.assertIn(
                         node.module,
-                        ("anticipation_gates", "config"),
-                        f"only .anticipation_gates/.config may be imported relatively: {node.module}")
+                        ("anticipation_gates", "config", "store_base"),
+                        f"only .anticipation_gates/.config/.store_base may be imported relatively: {node.module}")
                 elif node.module and node.module.startswith("core"):
                     self.assertEqual(
                         node.module, "core.anticipation_gates",

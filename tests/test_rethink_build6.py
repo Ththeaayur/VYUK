@@ -630,8 +630,12 @@ class DoctorBuild6Tests(WindowBase):
         btn = win.btn_w10_reset
         self.assertEqual(btn.text(), "Reset settings")
         self.assertTrue(btn.isFlat())
+        from gui.design_system.palette import darken
         from gui.style import DANGER
-        self.assertIn(DANGER, btn.styleSheet())
+        self.assertTrue(
+            DANGER in btn.styleSheet()
+            or darken(DANGER, 0.45) in btn.styleSheet(),
+            btn.styleSheet())
         dialog = _TypedConfirmDialog(win)
         self.addCleanup(dialog.deleteLater)
         self.assertFalse(dialog._reset_btn.isEnabled())

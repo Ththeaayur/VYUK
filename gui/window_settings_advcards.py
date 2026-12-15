@@ -78,6 +78,7 @@ def _hud_text_input(parent, title, prompt, password=False):
     dialog.content_layout().addWidget(edit)
     dialog.add_buttons([("ok", "OK", "accept", True, False),
                         ("cancel", "Cancel", "reject", False, False)])
+    dialog.finished.connect(dialog.deleteLater)
     if dialog.exec() == QDialog.DialogCode.Accepted:
         return edit.text(), True
     return "", False
@@ -263,6 +264,7 @@ class SettingsAdvCardsMixin:
                 "live; its full tokens are stored, not reduced.")
             self._w9_pack_combo = searchable_combo(
                 _w9.saved_theme_pack_names(self.settings))
+            self._w9_pack_combo.setAccessibleName("Saved theme pack")
             _pack_card.addWidget(self._w9_pack_combo)
             # Run #29 (theme packs): on a fresh install there are
             # no saved packs, so the combo is legitimately empty —
@@ -326,6 +328,43 @@ class SettingsAdvCardsMixin:
                     _self._apply_appearance()
                 except Exception:  # noqa: BLE001
                     pass
+
+            def _w9_select_saved_pack(_index=None, _self=self):
+                _name = _self._w9_pack_combo.currentText().strip()
+                if not _name:
+                    return
+                try:
+                    import json as _json
+                    _tokens = _json.loads(str(
+                        _self.settings.value(
+                            "theme_pack/tokens", "") or ""))
+                    _accent = str(_tokens.get("accent") or "")
+                    _saved = str(_self.settings.value(
+                        "theme_pack/name", "") or "")
+                    if _name != _saved or not _accent:
+                        raise ValueError("saved pack not found")
+                    _self.settings.setValue("theme", "Custom")
+                    _self.settings.setValue(
+                        "appearance/custom_hex", _accent)
+                    _self.settings.sync()
+                except Exception as _exc:
+                    _self._w9_pack_status.setText(
+                        f"Saved pack could not apply — nothing "
+                        f"changed: {_exc}")
+                    return
+                _self._w9_pack_status.setText(
+                    f"Applied saved pack “{_name}” — accent "
+                    f"{_accent} is live as Custom.")
+                try:
+                    _self._apply_theme_to_orb()
+                    _self._apply_appearance()
+                except Exception:
+                    pass
+
+            _pack_signal = getattr(
+                self._w9_pack_combo, "activated", None)
+            if _pack_signal is not None:
+                _pack_signal.connect(_w9_select_saved_pack)
 
             self._w9_pack_apply_btn = QPushButton("Apply theme pack")
             # NB: clicked passes a bool; the lambda keeps it from
@@ -1540,6 +1579,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_activity import (
                 build_activity_dialog)
             dlg, _widgets = build_activity_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass
@@ -1550,6 +1590,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_activity import (
                 build_ledger_dialog)
             dlg, _widgets = build_ledger_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass
@@ -1562,6 +1603,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_activity import (
                 build_unified_dialog)
             dlg, _widgets = build_unified_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass
@@ -1572,6 +1614,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_cost import (
                 build_cost_dialog)
             dlg, _widgets = build_cost_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass
@@ -1583,6 +1626,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_today import (
                 build_today_dialog)
             dlg, _widgets = build_today_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass
@@ -1597,6 +1641,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_templates import (
                 build_templates_dialog)
             dlg, _widgets = build_templates_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass
@@ -1609,6 +1654,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_memory_panel import (
                 build_memory_dialog)
             dlg, _widgets = build_memory_dialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001
             pass

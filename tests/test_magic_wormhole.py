@@ -353,7 +353,7 @@ class EndToEndTests(WormholeTestBase):
         self.assertTrue(conn.closed)
 
     def test_bad_sender_address(self):
-        self.assertIn("host and port",
+        self.assertIn("host:port",
                       wh.wormhole_receive("7-apple-river", "no-port-here",
                                           str(self._inbox())))
 

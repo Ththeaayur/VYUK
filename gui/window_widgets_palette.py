@@ -427,6 +427,11 @@ class CommandPalette(QDialog):
         # so a logic-module problem can never break the palette.
         # Visible rows cap at 12, with an honest line for the rest
         # — the full list is never silently hidden.
+        for _i in range(self.list.count()):
+            _w = self.list.itemWidget(self.list.item(_i))
+            if _w is not None:
+                _w.setParent(None)
+                _w.deleteLater()
         self.list.clear()
         self._visible_actions = []
         self._visible_labels = []

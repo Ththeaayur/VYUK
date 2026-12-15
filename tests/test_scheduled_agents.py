@@ -635,7 +635,8 @@ class TestToolRealEngine(_RealEngineCase):
     def test_setup_digest_engine_unavailable(self):
         out = sa.scheduled_agents("setup_digest")
         self.assertFalse(out["ok"])
-        self.assertIn("engine_unavailable", out["reason"])
+        self.assertIn("scheduling engine is not available",
+                      out["reason"])
         # The failed setup rolls the manifest back — no orphan.
         manifest, err = sa.get_manifest("morning_digest")
         self.assertIsNone(err)
@@ -645,7 +646,8 @@ class TestToolRealEngine(_RealEngineCase):
     def test_list_engine_unavailable(self):
         out = sa.scheduled_agents("list")
         self.assertFalse(out["ok"])
-        self.assertIn("engine_unavailable", out["reason"])
+        self.assertIn("scheduling engine is not available",
+                      out["reason"])
 
 
 class TestCensus(unittest.TestCase):

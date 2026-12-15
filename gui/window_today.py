@@ -219,13 +219,17 @@ def read_confirmations_today(activity_path=None, day=None,
     path = (Path(activity_path) if activity_path is not None
             else _default_activity_path())
     try:
-        lines = path.read_text(
-            encoding="utf-8", errors="replace").splitlines()
+        with open(path, "rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - 4194304))
+            lines = handle.read().decode(
+                "utf-8", errors="replace").splitlines()
     except (FileNotFoundError, OSError):
         return {"available": False, "entries": [],
                 "reason": "activity log not found"}
     entries = []
-    for line in lines:
+    for line in lines[-20000:]:
         match = _CONFIRM_RE.match(line.strip())
         if not match:
             continue
@@ -585,7 +589,7 @@ def build_today_dialog(parent=None, db_path=None):
 
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
-    scroll.setFrameShape(0)
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
     view = QWidget()
     content = QVBoxLayout(view)
     content.setContentsMargins(0, 0, 0, 0)

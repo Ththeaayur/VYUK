@@ -772,6 +772,10 @@ class _FakeDialog:
         self._skip_recorded = skip_recorded
         self._progress = _FakeProgress(stages, states)
         self.open_permissions_requested = _FakeSignal()
+        self.finished = _FakeSignal()
+
+    def deleteLater(self):
+        pass
 
     def exec(self):
         return self._result

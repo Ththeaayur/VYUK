@@ -49,14 +49,15 @@ class DirectGoogleReadLedgerTests(LedgerCase):
     def test_unread_count_records_deduped_mail_request(self):
         import core.google_services_gmail as gmail
 
+        svc = mock.MagicMock()
+        svc.users.return_value.messages.return_value.list \
+            .return_value.execute.return_value = {
+                "messages": [{"id": "m1"}], "resultSizeEstimate": 1}
         with mock.patch.object(
                 gmail, "_mail_read_service_or_failure",
-                return_value=(object(), None)), \
+                return_value=(svc, None)), \
                 mock.patch.object(
                     gmail, "_read_scope_failure", return_value=None), \
-                mock.patch.object(
-                    gmail, "_list_messages",
-                    return_value={"messages": [{"id": "m1"}]}), \
                 mock.patch.object(
                     gmail, "_active_snooze_ids", return_value=set()):
             self.assertEqual(gmail.unread_count(), 1)

@@ -640,6 +640,7 @@ class PagesSystemMixin:
         (keys) is NOT touched."""
         try:
             dialog = _TypedConfirmDialog(self)
+            dialog.finished.connect(dialog.deleteLater)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             self.settings.clear()

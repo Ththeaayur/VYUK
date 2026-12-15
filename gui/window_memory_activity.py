@@ -397,6 +397,7 @@ class MemoryActivityMixin:
             for _i in range(_lst.count()):
                 _w = _lst.itemWidget(_lst.item(_i))
                 if _w is not None:
+                    _w.setParent(None)
                     _w.deleteLater()
         in_progress.clear()
         history.clear()
@@ -427,6 +428,11 @@ class MemoryActivityMixin:
                 _lst.setItemWidget(_item, _widget)
             _ml_unavail = getattr(self, "_mission_log_list", None)
             if _ml_unavail is not None:
+                for _i in range(_ml_unavail.count()):
+                    _w = _ml_unavail.itemWidget(_ml_unavail.item(_i))
+                    if _w is not None:
+                        _w.setParent(None)
+                        _w.deleteLater()
                 _ml_unavail.clear()
                 _item = QListWidgetItem()
                 _ml_unavail.addItem(_item)
@@ -713,6 +719,12 @@ class MemoryActivityMixin:
                         self, "_activity_journal_label", None))
             except Exception as exc:  # noqa: BLE001 — the page still
                 try:  # builds; the journal shows unavailable.
+                    for _i in range(_journal_list.count()):
+                        _w = _journal_list.itemWidget(
+                            _journal_list.item(_i))
+                        if _w is not None:
+                            _w.setParent(None)
+                            _w.deleteLater()
                     _journal_list.clear()
                     _journal_list.addItem("● " + error_line(
                         "Journal is unavailable right now.",
@@ -845,6 +857,7 @@ class MemoryActivityMixin:
             for _i in range(mission_log.count()):
                 _w = mission_log.itemWidget(mission_log.item(_i))
                 if _w is not None:
+                    _w.setParent(None)
                     _w.deleteLater()
             mission_log.clear()
             state_filter = getattr(self, "_mission_log_state", "All")

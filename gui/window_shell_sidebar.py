@@ -423,6 +423,7 @@ class ShellSidebarMixin:
             # The label is the accessible name by derivation;
             # the description states the action for screen
             # readers (UI a11y foundations).
+            btn.setAccessibleName(label)
             btn.setAccessibleDescription(f"Show the {label} page")
             btn.setIcon(make_icon(icon, TEXT_MUTED))
             btn.setIconSize(QSize(18, 18))
@@ -476,6 +477,7 @@ class ShellSidebarMixin:
         self._sidebar_wake_label = wake_label
         footer_layout.addWidget(wake_label)
         self.btn_wake = QPushButton("Off — click to enable")
+        self.btn_wake.setAccessibleName("Wake word")
         self.btn_wake.setAccessibleDescription(
             "Turn the wake word on or off")
         self.btn_wake.setObjectName("chipBtn")

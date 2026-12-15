@@ -752,6 +752,7 @@ class ServicesConfirmMixin:
         except Exception:  # noqa: BLE001 — a broken popup denies
             return "not_now"
         try:
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
         except Exception:  # noqa: BLE001 — a broken popup denies
             return "not_now"
@@ -893,6 +894,7 @@ class ServicesConfirmMixin:
             dlg.show()
             dlg.raise_()
             dlg.activateWindow()
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
             self._jit_ask_result = (
                 choice[0] if choice and choice[0] in (
@@ -900,6 +902,7 @@ class ServicesConfirmMixin:
         except Exception:  # noqa: BLE001 — a broken popup denies
             self._jit_ask_result = None
         finally:
+            self._jit_ask_dialog = None
             if self._jit_ask_event is not None:
                 self._jit_ask_event.set()
 
@@ -937,10 +940,16 @@ class ServicesConfirmMixin:
             dlg.show()
             dlg.raise_()
             dlg.activateWindow()
+            dlg.finished.connect(dlg.deleteLater)
             self._confirm_result = dlg.exec() == QDialog.DialogCode.Accepted
         except Exception:  # noqa: BLE001 — a broken popup must deny
             self._confirm_result = False
         finally:
+            self._confirm_dialog = None
+            self._confirm_headline_label = None
+            self._confirm_about_label = None
+            self._confirm_details_label = None
+            self._confirm_details_toggle = None
             if self._confirm_event is not None:
                 self._confirm_event.set()
 

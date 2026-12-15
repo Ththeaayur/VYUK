@@ -101,11 +101,26 @@ class ServicesSpeechMixin:
             import json as _json
             path = self._activity_days_path()
             if path.exists():
-                data = _json.loads(path.read_text(encoding="utf-8"))
+                with open(path, "rb") as handle:
+                    blob = handle.read(1024 * 1024 + 1)
+                if len(blob) > 1024 * 1024:
+                    return {}
+                data = _json.loads(blob.decode("utf-8"))
                 if isinstance(data, dict):
-                    return {str(k): [int(v[0]), int(v[1])]
-                            for k, v in data.items()
-                            if isinstance(v, (list, tuple)) and len(v) == 2}
+                    out = {}
+                    for key, value in list(data.items())[:3660]:
+                        if not isinstance(key, str) or len(key) > 32:
+                            continue
+                        if not isinstance(value, (list, tuple)) \
+                                or len(value) != 2:
+                            continue
+                        try:
+                            pair = [int(value[0]), int(value[1])]
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if all(0 <= n <= 10 ** 9 for n in pair):
+                            out[key] = pair
+                    return out
         except Exception:  # noqa: BLE001
             pass
         return {}

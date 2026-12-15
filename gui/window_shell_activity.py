@@ -56,9 +56,13 @@ class ShellActivityMixin:
         def _fill():
             log = Path(DATA_DIR) / "activity.log"
             try:
-                lines = log.read_text(
-                    encoding="utf-8", errors="replace").splitlines()
-            except Exception:  # noqa: BLE001
+                with open(log, "rb") as handle:
+                    handle.seek(0, 2)
+                    size = handle.tell()
+                    handle.seek(max(0, size - 1048576))
+                    lines = handle.read().decode(
+                        "utf-8", errors="replace").splitlines()
+            except Exception:
                 lines = []
             view.setPlainText(
                 "\n".join(lines[-200:]) if lines else
@@ -68,6 +72,7 @@ class ShellActivityMixin:
 
         btn_refresh.clicked.connect(_fill)
         _fill()
+        dlg.finished.connect(dlg.deleteLater)
         dlg.exec()
 
 

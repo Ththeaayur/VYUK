@@ -15,7 +15,11 @@ from .style import (
     # Command Deck Phase E: Settings carries no colour literals of
     # its own — every value below is a style token.
     ACCENT,
+    AMBER,
+    DANGER,
+    OK,
     TEXT,
+    TEXT_FAINT,
     TEXT_MUTED,
     INPUT_BG,
     INPUT_BG_FOCUS,
@@ -487,6 +491,10 @@ class SettingsAppearanceMixin:
                 self._refresh_plain_text_inputs(resolved)
             except Exception:  # noqa: BLE001 — components are a nicety
                 pass
+            try:
+                self._retheme_lazy_surfaces(resolved)
+            except Exception:
+                pass
             refresh_activity = getattr(self, "_refresh_activity_theme",
                                        None)
             if refresh_activity is not None:
@@ -502,6 +510,72 @@ class SettingsAppearanceMixin:
                 apply_home(resolved)
         except Exception:  # noqa: BLE001 — appearance never breaks boot
             pass
+
+    def _retheme_lazy_surfaces(self, resolved=None) -> None:
+        if resolved is None:
+            resolved = getattr(self, "_resolved_theme", None)
+        if not isinstance(resolved, dict):
+            return
+        try:
+            from .design_system.empty import EmptyState
+            for widget in self.findChildren(EmptyState):
+                widget.set_theme(resolved)
+        except Exception:
+            pass
+        try:
+            from .design_system.error_state import ErrorState
+            for widget in self.findChildren(ErrorState):
+                widget.set_theme(resolved)
+        except Exception:
+            pass
+        try:
+            from .design_system.cards import Card
+            for widget in self.findChildren(Card):
+                widget.set_theme(resolved)
+        except Exception:
+            pass
+        self._refresh_inline_house_text(resolved)
+
+    def _refresh_inline_house_text(self, resolved: dict) -> None:
+        import re as _re
+        from .design_system.palette import darken, luminance
+        bg = resolved.get("bg", "")
+        light = bool(bg) and luminance(bg) > 0.5
+        mapping = {
+            TEXT.lower(): resolved.get("text", TEXT),
+            TEXT_MUTED.lower(): resolved.get("text_muted", TEXT_MUTED),
+            TEXT_FAINT.lower(): resolved.get("text_faint", TEXT_FAINT),
+            ACCENT.lower(): resolved.get("accent", ACCENT),
+            AMBER.lower(): darken(AMBER, 0.55) if light else AMBER,
+            OK.lower(): darken(OK, 0.55) if light else OK,
+            DANGER.lower(): darken(DANGER, 0.45) if light else DANGER,
+        }
+        pattern = _re.compile(
+            "|".join(_re.escape(k) for k in mapping), _re.IGNORECASE)
+        bg_pattern = _re.compile(
+            r"background(?:-color)?\s*:\s*(#[0-9a-fA-F]{6})")
+        for cls in (QLabel, QPushButton):
+            for widget in self.findChildren(cls):
+                try:
+                    original = widget.property("_vyuk_house_sheet")
+                    if not isinstance(original, str):
+                        original = widget.styleSheet() or ""
+                        if not pattern.search(original):
+                            continue
+                        widget.setProperty("_vyuk_house_sheet", original)
+                    dark_fill = False
+                    for match in bg_pattern.finditer(original):
+                        if luminance(match.group(1)) < 0.2:
+                            dark_fill = True
+                            break
+                    if dark_fill:
+                        continue
+                    new_sheet = pattern.sub(
+                        lambda m: mapping[m.group(0).lower()], original)
+                    if new_sheet != widget.styleSheet():
+                        widget.setStyleSheet(new_sheet)
+                except Exception:
+                    continue
 
     def _refresh_plain_text_inputs(self, resolved: dict) -> None:
         """Re-apply the hand-built QPlainTextEdit wells (look-fix 2).

@@ -143,6 +143,7 @@ def build_templates_dialog(parent=None):
         row.addWidget(btn_ok)
         row.addWidget(btn_cancel)
         form_lay.addLayout(row)
+        form.finished.connect(form.deleteLater)
         if form.exec() != QDialog.Accepted:
             return
         name = name_edit.text().strip()
@@ -204,6 +205,7 @@ def build_templates_dialog(parent=None):
             ("export", "Export", "accept", True, False),
             ("cancel", "Cancel", "reject", False, False),
         ])
+        confirm.finished.connect(confirm.deleteLater)
         if confirm.exec() != QDialog.Accepted:
             return
         ok2, out, reason2 = rt.export_template(template, confirmed=True)

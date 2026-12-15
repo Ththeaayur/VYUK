@@ -221,31 +221,69 @@ class BridgeSignals(QObject):
     plan_progress_line = Signal(str)
 
 class BackendWorker(threading.Thread):
+    _owner_lock = threading.RLock()
+    _owner = None
+
     def __init__(self, signals: BridgeSignals):
         super().__init__(daemon=True)
         self.signals = signals
         self.loop = None
+        self._state_lock = threading.Lock()
+        self._stop_requested = False
+        self._callbacks = None
+
+    def _is_owner(self):
+        with BackendWorker._owner_lock:
+            return BackendWorker._owner is self
 
     def run(self):
+        with self._state_lock:
+            if self._stop_requested:
+                return
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
 
         def on_status(status: str):
-            self.signals.status_changed.emit(status)
+            if self._is_owner():
+                self.signals.status_changed.emit(status)
 
         def on_transcript(role: str, text: str):
-            self.signals.transcript_received.emit(role, text)
+            if self._is_owner():
+                self.signals.transcript_received.emit(role, text)
 
         def on_transcript_chunk(role: str, text: str):
-            self.signals.transcript_chunk_received.emit(role, text)
+            if self._is_owner():
+                self.signals.transcript_chunk_received.emit(role, text)
 
         def on_tool(name: str, args: dict, result: dict):
-            self.signals.tool_executed.emit(name, str(result.get("result", "")))
+            if self._is_owner():
+                self.signals.tool_executed.emit(
+                    name, str(result.get("result", "")))
 
-        live_session.on_status_change = on_status
-        live_session.on_transcript = on_transcript
-        live_session.on_transcript_chunk = on_transcript_chunk
-        live_session.on_tool_call = on_tool
+        with BackendWorker._owner_lock:
+            owner = BackendWorker._owner
+            if owner is not None and owner is not self \
+                    and owner.is_alive():
+                claimed = False
+            else:
+                with self._state_lock:
+                    claimed = not self._stop_requested
+                if claimed:
+                    BackendWorker._owner = self
+                    self._callbacks = (
+                        on_status, on_transcript,
+                        on_transcript_chunk, on_tool)
+                    live_session.on_status_change = on_status
+                    live_session.on_transcript = on_transcript
+                    live_session.on_transcript_chunk = \
+                        on_transcript_chunk
+                    live_session.on_tool_call = on_tool
+        if not claimed:
+            try:
+                self.loop.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return
 
         try:
             self.loop.run_until_complete(live_session.start(audio_manager))
@@ -255,8 +293,24 @@ class BackendWorker(threading.Thread):
             # the generic label and the real cause was invisible
             # anywhere in the UI. Session-level errors use [:300];
             # worker escapes now match.
-            self.signals.status_changed.emit(f"ERROR: {str(e)[:300]}")
+            on_status(f"ERROR: {str(e)[:300]}")
         finally:
+            with BackendWorker._owner_lock:
+                if BackendWorker._owner is self:
+                    BackendWorker._owner = None
+                if self._callbacks is not None:
+                    if live_session.on_status_change is \
+                            self._callbacks[0]:
+                        live_session.on_status_change = None
+                    if live_session.on_transcript is \
+                            self._callbacks[1]:
+                        live_session.on_transcript = None
+                    if live_session.on_transcript_chunk is \
+                            self._callbacks[2]:
+                        live_session.on_transcript_chunk = None
+                    if live_session.on_tool_call is \
+                            self._callbacks[3]:
+                        live_session.on_tool_call = None
             # v5.32: the loop is closed HERE, on the worker thread,
             # once the session future has fully unwound — never
             # stopped out from under a running session (see stop()).
@@ -287,7 +341,14 @@ class BackendWorker(threading.Thread):
         # 2026-10-22, twice in one activity log. A session that
         # ignores its stop is still force-stopped, after a grace
         # period, by _force_stop below.
-        live_session.stop()
+        with self._state_lock:
+            self._stop_requested = True
+        with BackendWorker._owner_lock:
+            owner = BackendWorker._owner
+            if owner is not None and owner is not self \
+                    and owner.is_alive():
+                return
+            live_session.stop()
         if self.loop and self.loop.is_running():
             timer = threading.Timer(5.0, self._force_stop)
             timer.daemon = True

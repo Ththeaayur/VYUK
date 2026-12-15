@@ -495,9 +495,29 @@ class SessionConnectionMixin:
         # connected and deaf with nothing on screen explaining why
         # (only a console print). Say so right away: it is a fixed
         # fact, not something to wait 20 s to infer.
+        if not getattr(audio_manager, "_mic_consumer_active", True) \
+                and not self._mic_permission_blocked():
+            try:
+                _set_active = getattr(
+                    audio_manager, "set_mic_consumer_active", None)
+                if callable(_set_active):
+                    _set_active(True)
+            except Exception:
+                pass
         if status.get("state") == "no_stream" \
                 and self._mic_permission_blocked():
             self._show_deaf_hint(None, text=_MIC_OFF_HINT)
+            return
+        if status.get("state") == "no_stream" \
+                and not status.get("open_error"):
+            try:
+                _set_active = getattr(
+                    audio_manager, "set_mic_consumer_active", None)
+                if callable(_set_active):
+                    _set_active(True)
+                audio_manager.start()
+            except Exception:
+                pass
             return
         # Voice-control batch (2026-11-16, §10 P1): the mic
         # FAILED TO OPEN (open_error is set) and VYUK's own

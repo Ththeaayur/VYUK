@@ -208,6 +208,7 @@ class ShellOnboardingMixin:
                         lambda: (_accepted.append(True),
                                   _tdlg.accept()))
                     _twidget.declined.connect(_tdlg.reject)
+                    _tdlg.finished.connect(_tdlg.deleteLater)
                     if _tdlg.exec() != QDialog.DialogCode.Accepted \
                             or not _accepted:
                         return
@@ -279,7 +280,10 @@ class ShellOnboardingMixin:
                     self.start_voice_setup(dlg)
             except Exception:  # noqa: BLE001 — silent wizard stands
                 pass
+        dlg.finished.connect(dlg.deleteLater)
         result = dlg.exec()
+        _skip_recorded = bool(getattr(dlg, "_skip_recorded", False))
+        self._voice_setup_driver = None
         finished = False
         if result == QDialog.DialogCode.Accepted:
             try:
@@ -344,7 +348,7 @@ class ShellOnboardingMixin:
                 self._run_g_coach_marks()
             except Exception:  # noqa: BLE001 — never break startup
                 pass
-        elif getattr(dlg, "_skip_recorded", False):
+        elif _skip_recorded:
             # Phase 2 slice A (§2.5.5): an explicit "Skip setup"
             # that recorded which steps were completed counts as
             # onboarded — the wizard does not re-open, and the
@@ -461,6 +465,7 @@ class ShellOnboardingMixin:
             from .firstopen_prompt import FirstOpenPromptDialog
 
             dlg = FirstOpenPromptDialog(self)
+            dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
             allowed = bool(getattr(dlg, "choice_yes", False))
         except Exception:  # noqa: BLE001 — a failed prompt is default-No

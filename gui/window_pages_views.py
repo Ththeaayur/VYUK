@@ -3119,6 +3119,7 @@ class PagesViewsMixin:
         if not message_id:
             return
         dialog = _ViewsSnoozeDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         from voice_assistant.core.gui_facade import google_services

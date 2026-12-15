@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 
 
@@ -124,17 +124,21 @@ def _make_deferred_voice_check(shell, holder, original_check):
     probe lands, its verdict crosses back to the GUI thread on
     the emitter's ``done`` signal (created here, on the GUI
     thread, and kept alive in ``holder``) for
-    _apply_deferred_voice_result; if the emit itself fails the
-    apply runs inline (the record is plain dicts, no Qt object
-    is touched). Never raises."""
+    _apply_deferred_voice_result, connected queued so the
+    apply can only ever run on the emitter's thread. If the
+    emitter cannot be created or the emit fails, the verdict
+    is dropped and the stage stays honestly "unchecked" —
+    applying inline would run it on the probe thread, where
+    the shell repaint touches Qt widgets. Never raises."""
     state = {"scheduled": False}
     try:
         emitter = _VoiceProbeDone()
         emitter.done.connect(
             lambda result: _apply_deferred_voice_result(
-                shell, holder, result))
+                shell, holder, result),
+            Qt.ConnectionType.QueuedConnection)
         holder["emitter"] = emitter
-    except Exception:  # noqa: BLE001 — inline apply is the fallback
+    except Exception:  # noqa: BLE001 — no emitter, verdict is dropped
         emitter = None
 
     def _run_probe():
@@ -146,13 +150,8 @@ def _make_deferred_voice_check(shell, holder, original_check):
         if emitter is not None:
             try:
                 emitter.done.emit(outcome)
-                return
-            except Exception:  # noqa: BLE001 — fall through to inline
+            except Exception:  # noqa: BLE001 — dropped, never inline
                 pass
-        try:
-            _apply_deferred_voice_result(shell, holder, outcome)
-        except Exception:  # noqa: BLE001 — the probe result is a nicety
-            pass
 
     def _check():
         if not state["scheduled"]:

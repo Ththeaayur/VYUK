@@ -598,6 +598,7 @@ class SessionStatusMixin:
                 ("download", "Download", "accept", False, False),
                 ("skip", "Skip — cloud only", "reject", True, False),
             ])
+            dialog.finished.connect(dialog.deleteLater)
             if dialog.exec() == QDialog.Accepted:
                 self._setup_local_brain()
                 return

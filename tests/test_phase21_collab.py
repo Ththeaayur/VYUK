@@ -24,7 +24,7 @@ class _CollabInjected(unittest.TestCase):
         p21._PHASE21_INJECT["sleep"] = lambda s: None
         p21._PHASE21_INJECT["click_text"] = self._click
         p21._PHASE21_INJECT["hotkey"] = lambda k: (
-            self.clicked.append(k) or "ok")
+            self.clicked.append(k) or f"Pressed hotkey: {k}")
 
     def tearDown(self):
         p21._PHASE21_INJECT.clear()
@@ -130,7 +130,8 @@ class TestPresentAndDoc(_CollabInjected):
 
     def test_next_slide(self):
         data = self._ok(p21.next_slide_handler())
-        self.assertIn("Next slide", data["message"])
+        self.assertIn("sent the next-slide key", data["message"])
+        self.assertIn("cannot confirm", data["message"])
         self.assertIn("Right", self.clicked)
 
     def test_open_shared_doc_with_collaborators(self):

@@ -369,7 +369,7 @@ class TestFallbackKeptForNonPageUrls(_Base):
         fake_goto.assert_not_called()
         opened.assert_called_once_with("https://example.com")
 
-    def test_empty_url_keeps_todays_fallback(self):
+    def test_empty_url_refuses_and_opens_nothing(self):
         fake_goto = mock.Mock()
         with _attach_on(), \
                 mock.patch("core.browser_dispatch.browser_control",
@@ -377,9 +377,10 @@ class TestFallbackKeptForNonPageUrls(_Base):
                 mock.patch("webbrowser.open",
                            return_value=True) as opened:
             out = self.call("open_url", {"url": "   "})
-        self.assert_success(out)
+        self.assertEqual(out.get("status"), "refused", str(out))
+        self.assertIn("no web address was given", _body(out))
         fake_goto.assert_not_called()
-        opened.assert_called_once_with("https://")
+        opened.assert_not_called()
 
 
 if __name__ == "__main__":

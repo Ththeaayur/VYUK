@@ -274,7 +274,7 @@ class TestPreconditions(_GuardIsolatedTestCase):
         self.assertIn("Bluetooth", result["message"])
         result, _driver, _store = _place(
             "Priya", driver=_FakeDriver(permission=False))
-        self.assertIn("calls permission", result["message"])
+        self.assertIn("Calls permission on", result["message"])
 
     def test_unknown_check_does_not_block(self):
         # A driver that cannot read pairing (like the real one

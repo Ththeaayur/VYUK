@@ -877,7 +877,7 @@ class HomeCardsTests(unittest.TestCase):
         except Exception:  # noqa: BLE001 — overlay best-effort
             pass
         _pump_app(self.app, 0.4)
-        self.window.resize(1280, 750)
+        self.window.resize(1280, 1050)
         self.window.show()
         try:
             self.window._show_page(0)
@@ -898,6 +898,10 @@ class HomeCardsTests(unittest.TestCase):
             pass
 
     def _refresh(self):
+        self.window._briefing_expanded = False
+        _s = _QSettings("NovaAI", "Nova")
+        _s.setValue("first_run/guided_task_done", True)
+        _s.sync()
         self.window._refresh_setup_cards()
         _pump_app(self.app, 0.2)
 

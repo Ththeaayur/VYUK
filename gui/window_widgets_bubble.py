@@ -707,6 +707,7 @@ class ChatBubble(QFrame):
         if self._stream_lbl is not None:
             if self._caret_timer is not None:
                 self._caret_timer.stop()
+                self._caret_timer.deleteLater()
                 self._caret_timer = None
             self._content_layout.removeWidget(self._stream_lbl)
             self._stream_lbl.deleteLater()
@@ -724,6 +725,7 @@ class ChatBubble(QFrame):
         if self._stream_lbl is not None:
             if self._caret_timer is not None:
                 self._caret_timer.stop()
+                self._caret_timer.deleteLater()
                 self._caret_timer = None
             self._content_layout.removeWidget(self._stream_lbl)
             self._stream_lbl.deleteLater()

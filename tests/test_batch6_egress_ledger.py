@@ -37,6 +37,9 @@ DIRECT_CLASSES = [
     ("companion-phone", "companion-session"),
     ("diagnostics", "diagnostics"),
     ("web-page", "page-fetch"),
+    ("windows-update", "update-check"),
+    ("spotify", "search-query"),
+    ("spotify", "app-request"),
 ]
 
 
@@ -103,7 +106,9 @@ class ToolEgressTests(LedgerCase):
         for name in ("send_email", "create_calendar_event",
                      "check_for_updates", "download_update",
                      "test_provider_key", "start_companion",
-                     "home_control", "agent_call"):
+                     "home_control", "agent_call",
+                     "save_email_draft",
+                     "download_email_attachment"):
             with self.subTest(tool=name):
                 self.assertNotIn(name, rf.TOOL_EGRESS)
 
@@ -196,7 +201,7 @@ NETWORK_SUBSTRINGS = (
     "run_local_server", "build_opener", "opener.open",
     "gethostbyname", "getaddrinfo", ".requests.", ".httpx.",
     "_opener().open", "YoutubeDL", "extract_info", ".goto",
-    "page.screenshot",
+    "page.screenshot", "startfile",
 )
 
 
@@ -208,6 +213,16 @@ def network_sites(source):
             if text.startswith(("requests.", "httpx.")) or any(
                     part in text for part in NETWORK_SUBSTRINGS):
                 hits.append(text)
+            elif text.endswith(".users"):
+                hits.append("gmail-users")
+            elif text.endswith("browser_control") and node.args \
+                    and isinstance(node.args[0], ast.Constant) \
+                    and node.args[0].value == "goto":
+                hits.append("browser_control-goto")
+        elif isinstance(node, ast.Constant) \
+                and isinstance(node.value, str) \
+                and "Microsoft.Update.Session" in node.value:
+            hits.append("windows-update-com")
         elif isinstance(node, ast.Attribute) and node.attr == "urlopen":
             hits.append("urlopen-ref")
         elif isinstance(node, ast.List) and node.elts:
@@ -215,6 +230,8 @@ def network_sites(source):
                       if isinstance(elt, ast.Constant)]
             if values and values[0] == "winget":
                 hits.append("winget-argv")
+            elif values and values[0] == "softwareupdate":
+                hits.append("softwareupdate-argv")
             elif "pip" in values and "install" in values:
                 hits.append("pip-argv")
     return hits
@@ -223,7 +240,7 @@ def network_sites(source):
 COVERED_SITES = {
     "core/agent_call.py": (2, "direct record in fetch and jsonrpc"),
     "core/billing.py": (1, "direct record on Stripe success"),
-    "core/click_anywhere_tool.py": (1, "existing vision record"),
+    "core/click_anywhere_tool.py": (2, "existing vision record; goto under funnel browser tools"),
     "core/companion_client.py": (3, "direct deduped session record"),
     "core/creative_openverse_lane.py": (2, "direct record on search"),
     "core/curl_cffi_lane.py": (1, "funnel curl_cffi_read"),
@@ -249,7 +266,7 @@ COVERED_SITES = {
     "core/skills_network_wake_shares.py": (1, "funnel wake_on_lan"),
     "core/skills_network_web_diag.py": (2, "funnel page and probe tools"),
     "core/skills_network_wifi_net.py": (9, "funnel wifi, public_ip, speed_test"),
-    "core/skills_productivity3_life_admin.py": (4, "funnel weather and mail tools"),
+    "core/skills_productivity3_life_admin.py": (5, "funnel weather and mail tools"),
     "core/skills_system_apps_startup.py": (3, "funnel winget tools"),
     "core/skills_web6_watch.py": (1, "funnel page_watch and price_watch"),
     "core/social_send.py": (2, "funnel social_send"),
@@ -262,10 +279,10 @@ COVERED_SITES = {
     "core/wormhole.py": (4, "funnel wormhole tools"),
     "core/youtube_captions.py": (4, "funnel summarise_youtube_video"),
     "core/skills_web_research.py": (3, "funnel rss, link, wayback, headers, geolocate and page-watch tools"),
-    "core/music_player_rungs.py": (2, "direct record in yt-dlp extract"),
+    "core/music_player_rungs.py": (3, "direct record in yt-dlp extract; stream goto rides it"),
     "core/desktop/browser_nav.py": (2, "funnel browser tools; screenshot save is local and consent-gated"),
     "core/desktop/browser_automation.py": (1, "funnel browser tools"),
-    "core/desktop/browser_agent_pilots.py": (1, "browser pilot navigation under funnel browser tools"),
+    "core/desktop/browser_agent_pilots.py": (2, "browser pilot navigation under funnel browser tools"),
     "core/gemini_oauth.py": (2, "direct sign-in record on userinfo fetch"),
     "gui/doctor_page.py": (1, "direct download record on pip repair"),
     "gui/browser_connect_widget.py": (1, "direct store-page record"),
@@ -273,6 +290,9 @@ COVERED_SITES = {
     "gui/window_home_hud.py": (1, "direct update-page record"),
     "gui/window_settings_advcards.py": (2, "direct diagnostics and support-page records"),
     "gui/window_trust.py": (1, "direct diagnostics record"),
+    "core/google_services_gmail.py": (10, "direct mail records at list, message, attachment and draft seams; funnel-covered tools suppressed to one entry"),
+    "core/music_player_spotify.py": (4, "direct Spotify and YouTube Music records; local-file startfile is not egress"),
+    "core/skills_system6_diag.py": (1, "direct Windows Update record"),
 }
 
 DELIBERATELY_NOT_EGRESS = {
@@ -292,9 +312,17 @@ DELIBERATELY_NOT_EGRESS = {
     "gui/pf_permissions.py": (2, "OS settings pages"),
     "gui/window_brain_voice.py": (2, "localhost Ollama check"),
     "gui/window_shell_memoryio.py": (1, "local folder open"),
+    "core/desktop/control_system.py": (1, "open_path local file or app launch; no payload leaves through VYUK"),
+    "core/funnel/tools_handlers_capture_launch.py": (3, "launch_application local app launch; no payload leaves through VYUK"),
+    "core/phase21_tools.py": (2, "local app and file launch; no payload leaves through VYUK"),
+    "core/phone_link.py": (1, "fixed ms-phone URI, no payload; call egress records at the funnel"),
+    "core/skills_desktop_prefs.py": (1, "fixed ms-settings URI, no payload"),
+    "core/skills_plus_apps_files.py": (1, "print verb on a local file"),
 }
 
-FLAGGED_SITES = {}
+FLAGGED_SITES = {
+    "core/skills_mac.py": (1, "softwareupdate check unrecorded; Mac held by owner order"),
+}
 
 
 class NetworkGuardTests(unittest.TestCase):

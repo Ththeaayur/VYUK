@@ -341,7 +341,7 @@ class TestActivityGuards(unittest.TestCase):
         self.assertNotIn("activityHeadlineLabel", src)
         self.assertNotIn("activityHeadlineCompare", src)
 
-    def test_setstylesheet_count_still_319(self):
+    def test_setstylesheet_count_still_322(self):
         # UI rethink Build 3 (2026-11-16): 144 -> 150. The docked
         # status strip adds 4 call sites (row sheet, dot, word,
         # popover + its line labels) and the Settings search
@@ -558,7 +558,7 @@ class TestActivityGuards(unittest.TestCase):
         count = 0
         for path in (ROOT / "gui").glob("*.py"):
             count += path.read_text().count("setStyleSheet")
-        self.assertEqual(count, 319)
+        self.assertEqual(count, 322)
 
     def test_error_paths_never_touch_the_orb(self):
         for path in ("gui/window_memory_activity.py",

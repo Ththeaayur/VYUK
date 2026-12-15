@@ -453,6 +453,7 @@ class SettingsVoiceMixin:
             btn.setCheckable(True)
             btn.setFixedSize(46, 30)
             btn.setToolTip(theme_name)
+            btn.setAccessibleName(f"{theme_name} theme")
             btn.setStyleSheet(
                 f"background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {tdict['accent']}, stop:1 {tdict['accent_2']});"
                 f" border-radius: {RADIUS_BTN}px;")

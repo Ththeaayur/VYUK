@@ -445,6 +445,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                     break
                 btn = QPushButton(title)
                 btn.setObjectName("navBtn")
+                btn.setAccessibleName(title)
                 btn.setAccessibleDescription(
                     f"Open the {title} setting in "
                     f"{sections.get(title, '')}")
@@ -776,6 +777,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         for _name, _desc in _SETTINGS_SECTIONS:
             _btn = QPushButton(_name)
             _btn.setObjectName("navBtn")
+            _btn.setAccessibleName(_name)
             _btn.setCheckable(True)
             _btn.setIcon(make_icon(
                 _SETTINGS_SECTION_ICONS.get(_name, "sliders"),

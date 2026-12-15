@@ -109,7 +109,8 @@ class _FF204Base(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory(prefix="r3ff204_")
+        cls._tmp = tempfile.TemporaryDirectory(
+            prefix="r3ff204_", dir=TREE)
         tmp = pathlib.Path(cls._tmp.name)
         cls.out = tmp / "out"
         cls.out.mkdir()

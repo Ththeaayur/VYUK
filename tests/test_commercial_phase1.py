@@ -565,7 +565,8 @@ class AuthDetailFinishTests(unittest.TestCase):
 class UiSingleEntryTests(unittest.TestCase):
     def test_onboarding_pages_call_the_merged_consent(self):
         src = _tree_text("gui/onboarding_pages.py")
-        self.assertIn("_signin.connect_all()", src)
+        self.assertIn("_signin.connect_all(", src)
+        self.assertIn("commit_guard=self._signin_commit_guard(gen)", src)
         self.assertNotIn("_oauth.connect()", src)
         self.assertNotIn(
             'PushButton(\n            "Connect Gmail and Calendar")',

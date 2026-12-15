@@ -684,7 +684,8 @@ class HomeCardTests(unittest.TestCase):
             priors = {}
             for key in ("onboarded", "setup/brain_choice",
                         "firstrun/pieces_declined",
-                        "firstrun/setup_card_snoozed_until"):
+                        "firstrun/setup_card_snoozed_until",
+                        "first_run/guided_task_done"):
                 try:
                     priors[key] = qsettings_get(key)
                 except Exception:  # noqa: BLE001
@@ -693,14 +694,16 @@ class HomeCardTests(unittest.TestCase):
             qsettings_set("setup/brain_choice", "")
             qsettings_set("firstrun/pieces_declined", "")
             qsettings_set("firstrun/setup_card_snoozed_until", "")
+            qsettings_set("first_run/guided_task_done", True)
             try:
                 # UI upgrade Phase 1: the setup card is a
                 # stage-level banner above the columns, hidden
                 # at narrow widths (<=770) — size to 1280 first
                 # so it can show.
-                case.window.resize(1280, 800)
+                case.window.resize(1280, 1050)
                 case.window.show()
                 case.app.processEvents()
+                case.window._briefing_expanded = False
                 case.window._refresh_setup_cards()
                 case.app.processEvents()
                 card = getattr(case.window, "setup_card", None)

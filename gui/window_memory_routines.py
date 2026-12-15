@@ -385,10 +385,15 @@ class MemoryRoutinesMixin:
         if self._heads_up_seen is None:
             keys = set()
             try:
-                data = json.loads(self._heads_up_seen_path().read_text(encoding="utf-8"))
+                with open(self._heads_up_seen_path(), "rb") as handle:
+                    blob = handle.read(262145)
+                if len(blob) > 262144:
+                    raise ValueError("heads-up seen file too large")
+                data = json.loads(blob.decode("utf-8"))
                 if isinstance(data, list):
-                    keys = {str(k) for k in data}
-            except Exception:  # noqa: BLE001
+                    keys = {k for k in data[:5000]
+                            if isinstance(k, str) and len(k) <= 256}
+            except Exception:
                 keys = set()
             self._heads_up_seen = self._prune_heads_up_seen(keys)
         return self._heads_up_seen
@@ -413,9 +418,11 @@ class MemoryRoutinesMixin:
         the set stays tiny and current."""
         cutoff = datetime.datetime.now().astimezone() - datetime.timedelta(days=2)
         kept = set()
-        for key in keys or ():
+        for key in list(keys or ())[:5000]:
+            if not isinstance(key, str) or len(key) > 256:
+                continue
             try:
-                start = datetime.datetime.fromisoformat(str(key).rsplit("|", 1)[-1])
+                start = datetime.datetime.fromisoformat(key.rsplit("|", 1)[-1])
             except ValueError:
                 continue
             if start.tzinfo is None:

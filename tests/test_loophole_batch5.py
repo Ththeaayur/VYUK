@@ -99,7 +99,8 @@ if str(ROOT) not in sys.path:
 # restore data/ to the state it found).
 import shutil as _shutil
 
-_DATA_SNAPSHOT = tempfile.TemporaryDirectory(prefix="b5_test_data_")
+_DATA_SNAPSHOT = tempfile.TemporaryDirectory(
+    prefix="b5_test_data_", dir=ROOT)
 if (ROOT / "data").is_dir():
     _shutil.copytree(ROOT / "data", _DATA_SNAPSHOT.name, dirs_exist_ok=True)
 

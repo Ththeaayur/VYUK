@@ -414,6 +414,7 @@ def build_degraded_mode_dialog(parent=None):
 def show_degraded_mode_dialog(parent=None):
     """Build + exec the PF-7 dialog. Returns the dialog result."""
     dlg, _widgets = build_degraded_mode_dialog(parent)
+    dlg.finished.connect(dlg.deleteLater)
     return dlg.exec()
 
 
@@ -626,4 +627,5 @@ def show_report_problem_dialog(parent=None, *, turn_text=None):
     """Build + exec the PF-10 dialog. Returns the dialog result."""
     dlg, _widgets = build_report_problem_dialog(
         parent, turn_text=turn_text)
+    dlg.finished.connect(dlg.deleteLater)
     return dlg.exec()

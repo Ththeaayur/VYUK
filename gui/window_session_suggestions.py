@@ -253,6 +253,26 @@ class SessionSuggestionsMixin:
         self._resolve_suggestion_card(
             sid, "Dismissed — I won't offer this one again today.")
 
+    def _discard_post_wake_audio(self):
+        try:
+            _discard = getattr(
+                wake_word_detector, "discard_post_wake", None)
+            if callable(_discard):
+                _discard()
+        except Exception:
+            pass
+
+    def _seed_post_wake_audio(self):
+        try:
+            _take = getattr(
+                wake_word_detector, "take_post_wake_pcm", None)
+            _prepend = getattr(
+                audio_manager, "prepend_mic_chunks", None)
+            if callable(_take) and callable(_prepend):
+                _prepend(_take())
+        except Exception:
+            pass
+
     def _on_wake_word_activated(self):
         # v5.17 (Ears A18): "stay quiet while media plays" — a wake
         # word heard over a film stays a no-op when the user opted
@@ -269,6 +289,7 @@ class SessionSuggestionsMixin:
                             "Wake word heard, but media is playing — staying "
                             "quiet. (Settings → Microphone "
                             "turns this off.)")
+                    (getattr(self, "_discard_post_wake_audio", None) or (lambda: None))()
                     return
             except Exception:  # noqa: BLE001 — the gate must never eat a wake
                 pass
@@ -303,13 +324,21 @@ class SessionSuggestionsMixin:
                 self.btn_mic.setProperty("active", "true")
                 self.btn_mic.setStyle(self.btn_mic.style())
                 self._arm_wake_timeout()
+            (getattr(self, "_discard_post_wake_audio", None) or (lambda: None))()
             return
         if _muted_by_button:
+            (getattr(self, "_discard_post_wake_audio", None) or (lambda: None))()
             self._add_system(
                 "Wake word heard, but the microphone is muted — "
                 "unmute to talk.")
             return
         self.earcons.wake()
+        try:
+            _clear = getattr(audio_manager, "clear_mic_queue", None)
+            if callable(_clear):
+                _clear()
+        except Exception:
+            pass
         _started = False
         try:
             _connect = getattr(self, "_start_connection", None)
@@ -317,6 +346,7 @@ class SessionSuggestionsMixin:
         except Exception:
             _started = False
         if not _started:
+            (getattr(self, "_discard_post_wake_audio", None) or (lambda: None))()
             self._add_system(
                 "Wake word heard, but I could not start a "
                 "connection. Press Connect, then try again.")
@@ -325,6 +355,7 @@ class SessionSuggestionsMixin:
             "Wake word heard - connecting. Give me a moment, "
             "then say your command.")
         self.visualizer.set_state("LISTENING")
+        (getattr(self, "_seed_post_wake_audio", None) or (lambda: None))()
         audio_manager.is_muted = False
         self.btn_mic.setProperty("active", "true")
         self.btn_mic.setStyle(self.btn_mic.style())
@@ -483,6 +514,8 @@ class SessionSuggestionsMixin:
                 self._apply_idle_listening_text()
                 return
         wake_word_detector.enabled = enabled
+        if not enabled:
+            (getattr(self, "_discard_post_wake_audio", None) or (lambda: None))()
         if enabled:
             self.btn_wake.setText("On — say “Hey VYUK”")
             self._wake_full_text = "On — say “Hey VYUK”"

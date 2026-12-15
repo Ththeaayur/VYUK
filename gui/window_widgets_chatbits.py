@@ -178,16 +178,17 @@ def _orb_avatar_widget(size: int = 32) -> QWidget:
         from .mini_orb import _AuraMiniCanvas
         canvas = _AuraMiniCanvas()
         canvas.setFixedSize(size, size)
-        timer = getattr(canvas, "_timer", None)
+        canvas._static = True
+        try:
+            canvas.set_state("IDLE")
+        except Exception:  # noqa: BLE001 — the default state still paints
+            pass
+        timer = getattr(canvas, "timer", None)
         if timer is not None:
             try:
                 timer.stop()
             except Exception:  # noqa: BLE001 — a stopped timer is a bonus
                 pass
-        try:
-            canvas.set_state("IDLE")
-        except Exception:  # noqa: BLE001 — the default state still paints
-            pass
         return canvas
     except Exception:  # noqa: BLE001 — painted disc, never a crash
         return _PaintedOrbDisc(size)

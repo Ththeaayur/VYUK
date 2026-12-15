@@ -584,7 +584,8 @@ class ShellFrameMixin(ShellBootMixin):
 
         try:
             geo = qsettings_get("geometry", settings=self.settings)
-            if isinstance(geo, (QByteArray, bytes, bytearray)):
+            if isinstance(geo, (QByteArray, bytes, bytearray)) \
+                    and 0 < len(geo) <= 65536:
                 self.restoreGeometry(geo)
                 self._clamp_to_visible_screen()
         except Exception:

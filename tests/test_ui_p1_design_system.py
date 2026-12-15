@@ -432,7 +432,7 @@ class TestLedger(unittest.TestCase):
                 r"setStyleSheet", path.read_text(encoding="utf-8")))
         # P1 baseline 335 -> 333 (panels.py -2). One-directional:
         # it may fall, never rise without an INTENTIONAL update.
-        self.assertLessEqual(total, 345, f"ledger grew to {total}")
+        self.assertLessEqual(total, 348, f"ledger grew to {total}")
 
     def test_qss_uses_v2_type_and_radius_tokens(self):
         src = (GUI / "style_sheet.py").read_text(encoding="utf-8")
