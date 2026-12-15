@@ -1444,8 +1444,17 @@ class TestInboxWorkspace(P3WindowBase):
         _pump()
 
         class _FakeDialog:
+            class _FakeSignal:
+                def connect(self, _slot):
+                    pass
+
+            finished = _FakeSignal()
+
             def __init__(self, parent=None):
                 self.until = "tomorrow"
+
+            def deleteLater(self):
+                pass
 
             def exec(self):
                 from PySide6.QtWidgets import QDialog
