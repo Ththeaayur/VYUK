@@ -142,7 +142,14 @@ class EffectLedger:
                 (key,)).fetchone()
         finally:
             con.close()
-        return {"recorded": False, "outcome": json.loads(row[0])}
+        outcome = store_base.try_load_row_json(
+            row[0], None, expect=dict)
+        if outcome is None:
+            return {"recorded": False, "outcome": None,
+                    "corrupt": True,
+                    "error": "corrupt effect outcome row: the "
+                             "stored JSON is unreadable"}
+        return {"recorded": False, "outcome": outcome}
 
     def get_effect(self, key: str) -> dict | None:
         con = self._connect()
@@ -152,7 +159,15 @@ class EffectLedger:
                 (key,)).fetchone()
         finally:
             con.close()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        outcome = store_base.try_load_row_json(
+            row[0], None, expect=dict)
+        if outcome is None:
+            return {"corrupt": True,
+                    "error": "corrupt effect outcome row: the "
+                             "stored JSON is unreadable"}
+        return outcome
 
     def list_keys(self) -> list:
         con = self._connect()
@@ -242,8 +257,11 @@ class CompensationRegistry:
             con.close()
         if row is None:
             return None
+        requires = store_base.try_load_row_json(
+            row[1], None, expect=dict)
         return {"tool_class": tool_class, "undo_action": row[0],
-                "requires": json.loads(row[1])}
+                "requires": requires if requires is not None else {},
+                "corrupt": requires is None}
 
     def list_specs(self) -> list:
         con = self._connect()
@@ -253,8 +271,15 @@ class CompensationRegistry:
                 "saga_specs ORDER BY tool_class").fetchall()
         finally:
             con.close()
-        return [{"tool_class": r[0], "undo_action": r[1],
-                 "requires": json.loads(r[2])} for r in rows]
+        out = []
+        for r in rows:
+            requires = store_base.try_load_row_json(
+                r[2], None, expect=dict)
+            out.append({"tool_class": r[0], "undo_action": r[1],
+                        "requires": requires
+                        if requires is not None else {},
+                        "corrupt": requires is None})
+        return out
 
 
 def _default_key(entry) -> str | None:

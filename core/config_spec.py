@@ -76,6 +76,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import logging
+import math
 import os
 import time
 import typing
@@ -1092,26 +1093,47 @@ def _qsettings_coerce(raw, typ, default):
     if typ is bool:
         if isinstance(raw, bool):
             return raw
-        return _env_bool_value(str(raw), default)
+        if not isinstance(raw, (int, float, str)):
+            return default
+        return _env_bool_value(str(raw)[:64], default)
     if typ is int:
         if isinstance(raw, bool):
             return int(raw)
         if isinstance(raw, str):
+            if len(raw) > 32:
+                return default
             try:
                 return int(raw.strip())
             except ValueError:
                 return default
         try:
-            return int(raw)
-        except (TypeError, ValueError):
+            value = int(raw)
+        except (TypeError, ValueError, OverflowError):
             return default
+        return value if abs(value) <= 2 ** 53 else default
     if typ is float:
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
+        if isinstance(raw, str) and len(raw) > 64:
             return default
+        try:
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        return value if math.isfinite(value) else default
     if typ is str:
-        return str(raw)
+        if isinstance(raw, str):
+            return raw
+        if isinstance(raw, (bool, int, float)):
+            return str(raw)
+        return default
+    if typ is list:
+        if isinstance(raw, (list, tuple)):
+            return list(raw[:10000])
+        return raw
+    try:
+        if len(raw) > 65536:
+            return default
+    except TypeError:
+        pass
     return raw
 
 
@@ -1140,15 +1162,19 @@ def _qsettings_coerce_for_write(value, typ, key):
             return int(value)
         try:
             return int(value.strip()) if isinstance(value, str) else int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(
                 f"cannot store {value!r} for QSettings key {key!r}: not an int")
     if typ is float:
         try:
-            return float(value)
-        except (TypeError, ValueError):
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(
                 f"cannot store {value!r} for QSettings key {key!r}: not a float")
+        if not math.isfinite(number):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: not a float")
+        return number
     if typ is str:
         return str(value)
     return value
@@ -1189,11 +1215,13 @@ def _qsettings_file_problem(path: str) -> str | None:
         return None
     except OSError as exc:
         return f"unreadable ({exc})"
+    if stat.st_size > 8 * 1024 * 1024:
+        return f"larger than {8 * 1024 * 1024} bytes"
     if _QSETTINGS_HEALTHY.get(path) == (stat.st_mtime_ns, stat.st_size):
         return None
     try:
         with open(path, "rb") as handle:
-            raw = handle.read()
+            raw = handle.read(8 * 1024 * 1024 + 1)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -1385,7 +1413,9 @@ def _qsettings_persisted(store, key: str, expected) -> bool:
         return True
     try:
         with open(path, "rb") as handle:
-            raw = handle.read()
+            raw = handle.read(8 * 1024 * 1024 + 1)
+        if len(raw) > 8 * 1024 * 1024:
+            return False
     except FileNotFoundError:
         # No file: a set persisted nothing; a remove left
         # nothing behind.

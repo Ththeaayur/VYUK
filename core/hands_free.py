@@ -240,15 +240,17 @@ UNPROVEN_VOICE_REFUSAL = (
 #: D-04): the audible announcement, never silent. The funnel
 #: tool returns this line and the live loop speaks it.
 HANDS_FREE_ARMED_LINE = (
-    "Hands-free mode is on. Just talk — I'll listen for your "
-    "commands, and say \"exit hands-free mode\" any time to "
-    "switch it off."
+    "Hands-free mode is on and saved. This switch does not by "
+    "itself start the microphone, so use the Speak button or "
+    "the wake word if listening is already on. Say \"exit "
+    "hands-free mode\" any time to switch it off."
 )
 
 #: Spoken when an arming phrase arrives while the mode is
 #: already on.
 HANDS_FREE_ALREADY_ON_LINE = (
-    "Hands-free mode is already on — just talk."
+    "Hands-free mode is already on. Use the Speak button or "
+    "the wake word if listening is already on."
 )
 
 #: Spoken when the wake model is missing inside the mode.

@@ -32,7 +32,7 @@ import json
 import os
 from pathlib import Path
 
-from .updater_paths import _data_dir, _log, _now_iso
+from .updater_paths import _data_dir, _log, _now_iso, _read_state_text
 
 _BAD_NAME = "update_bad_versions.json"
 _NOTICE_NAME = "update_startup_notice.json"
@@ -47,8 +47,7 @@ ROLLBACK_REASONS = ("revoked", "would_not_start", "user_requested",
 
 def _read_json(name: str) -> dict | None:
     try:
-        data = json.loads((_data_dir() / name).read_text(
-            encoding="utf-8"))
+        data = json.loads(_read_state_text(_data_dir() / name))
     except Exception:  # noqa: BLE001 — absent/corrupt = no record
         return None
     return data if isinstance(data, dict) else None
@@ -79,7 +78,7 @@ def bad_versions() -> list[dict]:
     entries = record.get("versions") if record else None
     if not isinstance(entries, list):
         return []
-    return [e for e in entries if isinstance(e, dict)]
+    return [e for e in entries[:200] if isinstance(e, dict)]
 
 
 def is_version_bad(version: str | None,

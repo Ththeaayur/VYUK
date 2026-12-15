@@ -148,6 +148,8 @@ _PIN_LOCKOUT_AFTER = 5
 _PIN_LOCKOUT_S = 60
 _PIN_WINDOW_S = 600
 _PIN_ROTATE_AFTER = 25
+_PIN_TTL_S = 15 * 60
+_TOKEN_REBIND_SILENCE_S = 30
 _RFC1918_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -418,6 +420,7 @@ class _CompanionSession:
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
         self.pin: str | None = None
+        self.pin_minted_at: float | None = None
         self.url: str | None = None
         self.port: int | None = None
         self.qr_path: str | None = None
@@ -492,6 +495,16 @@ class _CompanionSession:
     def _new_pin(self) -> str:
         return "".join(secrets.choice("0123456789") for _ in range(_PIN_LENGTH))
 
+    def _mint_pin(self) -> str:
+        self.pin = self._new_pin()
+        self.pin_minted_at = time.time()
+        return self.pin
+
+    def pin_expired(self) -> bool:
+        if self.pin is None or self.pin_minted_at is None:
+            return True
+        return time.time() - self.pin_minted_at > _PIN_TTL_S
+
     def _pin_locked(self, ip: str) -> bool:
         return self.locked_until.get(ip, 0.0) > time.time()
 
@@ -512,7 +525,7 @@ class _CompanionSession:
             self.pin_failures = {}
             self.locked_until = {}
             if self.pin is not None:
-                self.pin = self._new_pin()
+                self._mint_pin()
             return True
 
     def issue_token(self, ip: str) -> str:
@@ -536,19 +549,28 @@ class _CompanionSession:
                                   "last_seen": time.time()}
             return token
 
-    def valid_token(self, token: str | None) -> bool:
+    def valid_token(self, token: str | None,
+                    ip: str | None = None) -> bool:
         if not token:
             return False
         with self._lock:
             entry = self.tokens.get(token)
             if entry is None:
                 return False
-            if time.time() - entry["created"] > _SESSION_TTL_S:
+            now = time.time()
+            if now - entry["created"] > _SESSION_TTL_S:
                 del self.tokens[token]
                 return False
+            if ip and entry.get("ip") and entry["ip"] != ip:
+                if now - float(entry.get("last_seen") or 0) \
+                        < _TOKEN_REBIND_SILENCE_S:
+                    return False
+                entry["ip"] = ip
+                entry["ip_changes"] = \
+                    int(entry.get("ip_changes") or 0) + 1
             # Every authenticated request (the phone page polls
             # /api/status every 2 s) refreshes the sighting.
-            entry["last_seen"] = time.time()
+            entry["last_seen"] = now
             return True
 
     def last_seen(self) -> float | None:
@@ -701,6 +723,7 @@ class _CompanionSession:
             self.server = server
             self.thread = thread
             self.pin = pin
+            self.pin_minted_at = time.time()
             self.url = f"http://{address}:{chosen}/"
             self.port = chosen
             self.qr_path = qr_path
@@ -737,7 +760,8 @@ class _CompanionSession:
                 ("The pairing PIN and QR code are shown in the "
                  "pairing dialog on this laptop screen - read the "
                  "PIN there and enter it on the phone. The PIN "
-                 "changes every start and is never shown here."
+                 "changes every start, expires after 15 minutes, "
+                 "and is never shown here."
                  if shown else
                  "The pairing PIN is only shown in the pairing "
                  "dialog on this laptop screen, and no VYUK "
@@ -783,6 +807,7 @@ class _CompanionSession:
             self.server = None
             self.thread = None
             self.pin = None
+            self.pin_minted_at = None
             self.url = None
             self.port = None
             self.qr_path = None
@@ -866,6 +891,8 @@ class _CompanionSession:
         with self._lock:
             if not self.is_running():
                 return False, "The companion is not running - start it first."
+            if self.pin_expired():
+                self._mint_pin()
             shown = _show_pairing_on_laptop(
                 self.url, self.pin, self.qr_path)
             return True, {
@@ -876,7 +903,8 @@ class _CompanionSession:
                          "the QR code in the pairing dialog on this "
                          "laptop screen), then enter the PIN shown "
                          "in that dialog. The PIN changes every "
-                         "start and is never shown here."
+                         "start, expires after 15 minutes, and is "
+                         "never shown here."
                          if shown else
                          "No VYUK window is listening to show the "
                          "pairing dialog, so the PIN cannot be "
@@ -1129,7 +1157,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     def _require_session(self) -> str | None:
         """The valid session token, or None (with a 401 sent)."""
         token = self._session_token()
-        if self.session.valid_token(token):
+        if self.session.valid_token(token, self._client_ip()):
             return token
         self._send_json({"error": "Not paired — enter the PIN first."}, 401)
         return None
@@ -1216,6 +1244,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         pin = str((body or {}).get("pin") or "").strip()
         if not session.is_running() or session.pin is None:
             self._send_json({"error": "The companion is not running."}, 503)
+            return
+        if session.pin_expired():
+            self._send_json(
+                {"error": "That PIN has expired - ask VYUK for "
+                          "the pairing details again and read "
+                          "the new PIN on the laptop screen."},
+                401)
             return
         if not secrets.compare_digest(pin, session.pin):
             rotated = session._record_pin_failure(ip)

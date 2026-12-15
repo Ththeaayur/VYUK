@@ -425,7 +425,7 @@ class _InvoiceStore(store_base.StoreBase):
                 conn.close()
         if row is None or row[0] != digest:
             return False
-        return json.loads(row[1]) == payload
+        return store_base.try_load_row_json(row[1]) == payload
 
     def list_events(self, limit=20):
         if self._missing():
@@ -452,10 +452,14 @@ class _InvoiceStore(store_base.StoreBase):
                     " FROM events ORDER BY id").fetchall()
             finally:
                 conn.close()
-        entries = [{"ts": ts, "kind": kind,
-                    "payload": json.loads(payload),
-                    "prev_hash": prev_hash, "hash": digest}
-                   for ts, kind, payload, prev_hash, digest in rows]
+        try:
+            entries = [{"ts": ts, "kind": kind,
+                        "payload": store_base.load_row_json(
+                            payload, "invoice event payload"),
+                        "prev_hash": prev_hash, "hash": digest}
+                       for ts, kind, payload, prev_hash, digest in rows]
+        except store_base.CorruptRowError:
+            return False, len(rows)
         result = store_base.verify_entries(
             entries, "json_body_ts", store_base.GENESIS)
         return result["ok"], len(rows)
@@ -500,7 +504,7 @@ _LOCK = __import__("threading").Lock()
 def _last_event_payload(conn):
     row = conn.execute(
         "SELECT payload FROM events ORDER BY id DESC LIMIT 1").fetchone()
-    return json.loads(row[0]) if row else None
+    return store_base.try_load_row_json(row[0]) if row else None
 
 
 # ---------------------------------------------------------------------------

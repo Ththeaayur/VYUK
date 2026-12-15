@@ -983,6 +983,9 @@ class WindowsPhoneLinkDriver(PhoneLinkDriver):
             return ""
 
     def _click_any(self, names, timeout=None):
+        if sys.platform != "win32":
+            return False, ("Phone Link is a Windows app - this "
+                           "system is not Windows")
         last = (False, "no control tried")
         def probe():
             nonlocal last
@@ -1090,6 +1093,10 @@ class WindowsPhoneLinkDriver(PhoneLinkDriver):
         return True, "End call tapped"
 
     def open_notifications(self):
+        if sys.platform != "win32":
+            return False, ("Phone Link is a Windows app - this "
+                           "system is not Windows, so phone "
+                           "notifications cannot be read here")
         ok, detail = self._click_any(_NOTIFICATIONS_NAV_NAMES)
         if not ok:
             return False, detail
@@ -1291,8 +1298,9 @@ def place_phone_link_call(target, driver=None, confirm=None,
     if failed:
         check = failed[0]
         return {"ok": False, "verified": False,
-                "message": ("I can't place that call — %s. To fix "
-                            "it: %s" % (check["label"].lower(), check["fix"])),
+                "message": ("I can't place that call - the check "
+                            "'%s' did not pass. To fix it: %s"
+                            % (check["label"], check["fix"])),
                 "name": name, "number": number, "call_record": None,
                 "unknown_checks": []}
     # Phase 14 (14c, D-A51): one call at a time — a second "call
@@ -1714,11 +1722,17 @@ def _load_seen_ids(data_dir=None) -> set:
     import json
 
     try:
-        raw = json.loads(_notifications_seen_path(
-            data_dir).read_text(encoding="utf-8"))
+        with open(_notifications_seen_path(data_dir), "rb") as handle:
+            blob = handle.read(65537)
+        if len(blob) > 65536:
+            return set()
+        raw = json.loads(blob.decode("utf-8"))
         if isinstance(raw, list):
-            return {str(x) for x in raw}
-    except Exception:  # noqa: BLE001 — no seen file: nothing seen
+            kept = [x for x in raw[:5000] if isinstance(x, str)
+                    and len(x) == 16
+                    and all(c in "0123456789abcdef" for c in x)]
+            return set(kept[-_NOTIFICATIONS_SEEN_CAP:])
+    except Exception:
         pass
     return set()
 
@@ -1729,6 +1743,25 @@ def _save_seen_ids(seen: set, data_dir=None) -> None:
     try:
         path = _notifications_seen_path(data_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try:
+                with open(path, "rb") as handle:
+                    blob = handle.read(65537)
+                usable = len(blob) <= 65536 and isinstance(
+                    json.loads(blob.decode("utf-8")), list)
+            except Exception:
+                usable = False
+            if not usable:
+                import datetime as _dt
+                import os as _os
+                stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                target = path.with_name(f"{path.name}.corrupt-{stamp}")
+                n = 2
+                while target.exists():
+                    target = path.with_name(
+                        f"{path.name}.corrupt-{stamp}-{n}")
+                    n += 1
+                _os.replace(path, target)
         kept = sorted(seen)[-_NOTIFICATIONS_SEEN_CAP:]
         path.write_text(json.dumps(kept, indent=2), encoding="utf-8")
     except Exception:  # noqa: BLE001 — seen state is best-effort
@@ -1745,21 +1778,34 @@ def read_phone_notifications(driver=None, *, data_dir=None):
     ledger, not the seen file. Never raises: a closed or
     unpaired Phone Link refuses with the fix named, never an
     empty list pretending there is nothing new."""
-    driver = driver if driver is not None else WindowsPhoneLinkDriver()
-    ok, detail = driver.open_notifications()
-    if not ok:
-        return {"ok": False, "items": [], "new": [], "detail": detail}
-    result = driver.read_notifications()
-    if str(result.get("state") or "") != "ok":
-        return {"ok": False, "items": [], "new": [],
+    try:
+        driver = driver if driver is not None else WindowsPhoneLinkDriver()
+        ok, detail = driver.open_notifications()
+        if not ok:
+            return {"ok": False, "items": [], "new": [],
+                    "detail": str(detail or "").strip() or
+                    "Phone Link notifications could not be opened"}
+        result = driver.read_notifications()
+        if not isinstance(result, dict) or \
+                str(result.get("state") or "") != "ok":
+            detail = ""
+            if isinstance(result, dict):
+                detail = str(result.get("detail") or "").strip()
+            return {"ok": False, "items": [], "new": [],
+                    "detail": detail or
+                    "Phone Link notifications could not be read"}
+        items = list(result.get("items") or [])
+        seen = _load_seen_ids(data_dir)
+        new = [it for it in items if _notification_id(it) not in seen]
+        _save_seen_ids(seen | {_notification_id(it) for it in items},
+                       data_dir)
+        return {"ok": True, "items": items, "new": new,
                 "detail": str(result.get("detail") or "")}
-    items = list(result.get("items") or [])
-    seen = _load_seen_ids(data_dir)
-    new = [it for it in items if _notification_id(it) not in seen]
-    _save_seen_ids(seen | {_notification_id(it) for it in items},
-                   data_dir)
-    return {"ok": True, "items": items, "new": new,
-            "detail": str(result.get("detail") or "")}
+    except Exception as exc:
+        return {"ok": False, "items": [], "new": [],
+                "detail": "Phone Link notifications could not be "
+                          "read (%s)" % (str(exc).strip() or
+                                         type(exc).__name__)}
 
 
 def _ago_text(seconds: float) -> str:

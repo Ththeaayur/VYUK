@@ -223,6 +223,7 @@ class RenderReferenceAEC:
         self._processed_samples = 0
         self._last_feed_at: float | None = None
         self._reference_until = 0.0
+        self._ref_cursor = 0
 
     def _reference_fresh(self) -> bool:
         if self._ref_ring.size == 0 or self._last_feed_at is None:
@@ -235,6 +236,15 @@ class RenderReferenceAEC:
         self._delay = 0
         self._last_feed_at = None
         self._reference_until = 0.0
+        self._ref_cursor = 0
+        self._ref_base = 0
+        self._ref_started_at = None
+        reset = getattr(self.engine, "reset", None)
+        if callable(reset):
+            try:
+                reset()
+            except Exception:
+                pass
 
     def has_reference(self) -> bool:
         if self._ref_ring.size == 0:
@@ -260,11 +270,19 @@ class RenderReferenceAEC:
             pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
             ref = resample_24k_to_16k(pcm)
             cap = int(REFERENCE_RING_SECONDS * MIC_RATE)
+            now = float(self._clock())
             if not self._reference_fresh():
                 self.expire_reference()
-            self._ref_ring = np.concatenate([self._ref_ring, ref])[-cap:]
+            if self._ref_ring.size == 0 \
+                    or self._reference_until <= now:
+                self._ref_cursor = max(
+                    self._ref_cursor, int(self._ref_ring.size))
+            combined = np.concatenate([self._ref_ring, ref])
+            dropped = max(0, int(combined.size) - cap)
+            self._ref_ring = combined[-cap:]
+            if dropped:
+                self._ref_cursor = max(0, self._ref_cursor - dropped)
             self._fed_samples += int(ref.size)
-            now = float(self._clock())
             self._last_feed_at = now
             self._reference_until = (
                 max(now, self._reference_until)
@@ -303,26 +321,23 @@ class RenderReferenceAEC:
                 report["reference_fresh"] = False
                 return mic, report
             report["reference_fresh"] = True
-            if self._ref_ring.size >= mic.size:
-                ref_seg = self._ref_ring[-mic.size:]
-                delay = estimate_delay_samples(mic, ref_seg)
-                if delay:
-                    self._delay = delay
-                ref_aligned = np.concatenate([
-                    np.zeros(self._delay, dtype=np.float32),
-                    ref_seg])[:mic.size] if self._delay else ref_seg
-            else:
-                ref_aligned = np.zeros_like(mic)
-            frames_mic, _ = reframe(mic)
-            frames_ref, _ = reframe(ref_aligned)
-            # Any remainder shorter than a frame passes through
-            # uncancelled rather than padded into invented audio.
-            tail_start = len(frames_mic) * APM_FRAME_SAMPLES_16K
+            start = min(self._ref_cursor, int(self._ref_ring.size))
+            ref_aligned = np.zeros_like(mic)
+            segment = self._ref_ring[start:start + mic.size]
+            if segment.size:
+                ref_aligned[:segment.size] = segment
+            self._ref_cursor = min(int(self._ref_ring.size),
+                                   start + int(mic.size))
+            self._delay = 0
+            report["delay_samples"] = 0
+            report["reference_cursor_samples"] = int(self._ref_cursor)
             out_parts = []
-            for fm, fr in zip(frames_mic, frames_ref):
-                out_parts.append(self.engine.process(fm, fr))
-            if tail_start < mic.size:
-                out_parts.append(mic[tail_start:])
+            for offset in range(0, int(mic.size),
+                                APM_FRAME_SAMPLES_16K):
+                out_parts.append(self.engine.process(
+                    mic[offset:offset + APM_FRAME_SAMPLES_16K],
+                    ref_aligned[offset:
+                                offset + APM_FRAME_SAMPLES_16K]))
             clean = (np.concatenate(out_parts) if out_parts
                      else np.zeros(0, dtype=np.float32))
             self._processed_samples += int(mic.size)

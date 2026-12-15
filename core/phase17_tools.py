@@ -196,7 +196,7 @@ def _explore_reads():
         return _PHASE17_INJECT["explore"]
 
     def _foreground():
-        from ..desktop import perception_adapter as _pa
+        from .desktop import perception_adapter as _pa
 
         try:
             snapshot = _pa.observe()
@@ -205,7 +205,7 @@ def _explore_reads():
         foreground = (snapshot or {}).get("foreground_identity") or {}
         return dict(foreground) if isinstance(foreground, dict) else {}
 
-    from ..desktop import app_adapters as _aa
+    from .desktop import app_adapters as _aa
 
     return {"foreground_fn": _foreground, "explore_fn": _aa.explore_app}
 
@@ -226,7 +226,11 @@ def explore_app_handler(task: str = "", app: str = "") -> str:
     if not task:
         return _error("Say what to do in the app — the task is what "
                       "the exploration maps for.")
-    reads = _explore_reads()
+    try:
+        reads = _explore_reads()
+    except Exception as exc:
+        return _error("app exploration is unavailable on this "
+                      f"install ({exc}) - nothing was clicked.")
     try:
         foreground = reads["foreground_fn"]() or {}
     except Exception as exc:  # noqa: BLE001 — no foreground: no explore

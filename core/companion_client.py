@@ -80,9 +80,13 @@ def _urllib_transport(method, url, body, headers):
             raw_headers = {}
             for key, value in resp.headers.items():
                 raw_headers.setdefault(key, value)
-            return resp.status, raw_headers, resp.read()
+            raw = resp.read(16 * 1024 * 1024 + 1)
+            if len(raw) > 16 * 1024 * 1024:
+                raise CompanionError(
+                    "The other PC sent more data than I can read.")
+            return resp.status, raw_headers, raw
     except urllib.error.HTTPError as exc:
-        return exc.code, dict(exc.headers.items()), exc.read()
+        return exc.code, dict(exc.headers.items()), exc.read(65536)
     except Exception as exc:  # noqa: BLE001 — any network failure
         raise CompanionError("Could not reach %s (%s)" % (url, exc))
 
@@ -169,6 +173,8 @@ class CompanionClient:
 
     @staticmethod
     def _json(raw):
+        if not isinstance(raw, (bytes, bytearray)) or len(raw) > 1048576:
+            return None
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except Exception:  # noqa: BLE001

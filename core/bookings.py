@@ -445,10 +445,13 @@ class _BookingsDB:
             " WHERE id = ?", (booking_id,)).fetchone()
         if not row:
             return None
+        rules = store_base.try_load_row_json(
+            row[8], None, expect=dict)
         return {"id": row[0], "resource": row[1], "start_utc": row[2],
                 "end_utc": row[3], "customer": row[4], "price": row[5],
                 "status": row[6], "idempotency_key": row[7],
-                "rules": json.loads(row[8])}
+                "rules": rules if rules is not None else {},
+                "rules_corrupt": rules is None}
 
     def get_booking_by_key(self, conn, key: str):
         row = conn.execute(
@@ -935,6 +938,11 @@ def bookings(action: str = "", resource: str = "", start: str = "",
             got = db.get_booking(conn, bid)
             if not got:
                 return f"No booking {bid!r}."
+            if got.get("rules_corrupt"):
+                return (f"Booking {bid} cannot be changed: its "
+                        "stored rules are corrupt (unreadable "
+                        "JSON), so the frozen terms cannot be "
+                        "honoured. Nothing was changed.")
             frozen = got["rules"]
             if action == "cancel":
                 if got["status"] != "confirmed":

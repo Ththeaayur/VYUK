@@ -8,6 +8,7 @@ from .updater_paths import (  # INTENTIONAL: shared helpers
     _frozen_windows,
     _manual_install_message,
     _marker_path,
+    _read_state_text,
     _staging_dir,
 )
 
@@ -19,8 +20,7 @@ from .updater_paths import (  # INTENTIONAL: shared helpers
 
 def _read_marker() -> dict | None:
     try:
-        marker = json.loads(
-            _marker_path().read_text(encoding="utf-8"))
+        marker = json.loads(_read_state_text(_marker_path()))
     except Exception:  # noqa: BLE001 — absent/corrupt marker = nothing staged
         return None
     if not isinstance(marker, dict) or \

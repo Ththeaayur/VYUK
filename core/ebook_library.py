@@ -1027,9 +1027,13 @@ def _scan_folder(folder):
     skipped = {}
     errors = []
     seen = 0
+    from .funnel.tools_gate_paths import _is_protected_path
+
     for dirpath, dirnames, filenames in os.walk(folder):
-        dirnames[:] = sorted(d for d in dirnames
-                             if not d.startswith("."))
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".")
+            and not _is_protected_path(os.path.join(dirpath, d)))
         for name in sorted(filenames):
             if seen >= _MAX_SCAN_FILES:
                 skipped["scan cap (5000 files)"] = (
@@ -1047,6 +1051,10 @@ def _scan_folder(folder):
                     skipped.get("PDF (page count not read in this build)", 0) + 1)
                 continue
             if suffix not in (".epub", ".cbz"):
+                continue
+            if _is_protected_path(path):
+                skipped["protected file (never read)"] = (
+                    skipped.get("protected file (never read)", 0) + 1)
                 continue
             try:
                 size = os.path.getsize(path)

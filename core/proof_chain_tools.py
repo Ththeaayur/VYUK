@@ -98,8 +98,15 @@ def write_spreadsheet_handler(path: str = "", months=None,
     compute, verified against a real calc engine when one is
     installed."""
     if not (path or "").strip():
-        return _error("I need somewhere to write the spreadsheet — "
+        return _error("I need somewhere to write the spreadsheet - "
                       "name the .xlsx file.")
+    suffix = Path(str(path).strip()).suffix.lower()
+    if suffix not in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+        return _error(
+            "I can only write a spreadsheet as .xlsx, .xlsm, "
+            ".xltx or .xltm - %s is not a spreadsheet file "
+            "name I can write, so nothing was written."
+            % (suffix or "a name with no extension"))
     try:
         months = list(months or [])
         income = [float(v) for v in (income or [])]
@@ -113,8 +120,15 @@ def write_spreadsheet_handler(path: str = "", months=None,
         model = pc.build_budget_model(months, income, outgoings)
     except ValueError as exc:
         return _error(str(exc))
-    written = pc.write_workbook(path, model)
-    formulas = pc.workbook_formula_strings(written)
+    try:
+        written = pc.write_workbook(path, model)
+        formulas = pc.workbook_formula_strings(written)
+    except (OSError, ValueError) as exc:
+        return _error(
+            "I could not write the spreadsheet to %s (%s) - "
+            "nothing was written." % (
+                str(path)[:120],
+                str(exc).strip() or type(exc).__name__))
     expected = pc.expected_values(model)
     n = len(months)
     total_row = n + 2

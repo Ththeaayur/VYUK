@@ -146,7 +146,22 @@ def validate_grantable(host_or_url: str) -> str:
     fails before anything is stored."""
     host = _normalise_domain(host_or_url)
     if not host:
-        raise ValueError(f"Not a usable site: {host_or_url!r}")
+        raise ValueError("Not a usable site - give a site like "
+                         "example.com")
+    if len(host) > 253:
+        raise ValueError(
+            "That site name is %d characters long - a real site "
+            "name is at most 253 characters, so nothing was "
+            "granted" % len(host))
+    labels = host.split(".")
+    if any(not label or len(label) > 63 or
+           label.startswith("-") or label.endswith("-") or
+           not all(ch.isalnum() or ch == "-" for ch in label)
+           for label in labels):
+        raise ValueError(
+            "Not a usable site name - give a site like "
+            "example.com, with letters, numbers and hyphens "
+            "between the dots")
     try:
         from . import denylist as _deny
         if _deny.is_denied_url(host_or_url):

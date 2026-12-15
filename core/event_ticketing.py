@@ -423,7 +423,8 @@ class _Ledger:
             "SELECT seq, ts, kind, payload_json FROM events "
             "ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
         return [{"seq": r[0], "ts": r[1], "kind": r[2],
-                 "payload": json.loads(r[3])} for r in rows]
+                 "payload": store_base.load_event_payload(r[3])}
+                for r in rows]
 
     @_locked
     def verify_chain(self):

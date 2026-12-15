@@ -87,7 +87,7 @@ from pathlib import Path
 
 from ..version import VERSION
 from .updater_apply import _clear_staging, _restore_from_backup
-from .updater_paths import (_APPLIED_NAME, _VERSION_REL, _data_dir,
+from .updater_paths import (_APPLIED_NAME, _VERSION_REL, _confined_child, _data_dir,
                             _frozen_windows, _log,
                             _manual_install_message, _package_root,
                             _read_version_file)
@@ -175,9 +175,8 @@ def _restore_after_failed_boot(root: Path, applied: dict,
     Returns {"ok": True, "restored_to": ...} or {"ok": False,
     "detail": ...}. Never raises; the backup is kept on any
     failure so the restore can be retried or done by hand."""
-    backup_rel = applied.get("backup_dir")
-    backup_dir = _data_dir() / backup_rel \
-        if isinstance(backup_rel, str) and backup_rel else None
+    backup_dir = _confined_child(
+        _data_dir(), applied.get("backup_dir"))
     if backup_dir is None or not backup_dir.is_dir():
         return {"ok": False,
                 "detail": "the new version failed its first-boot "
@@ -187,7 +186,7 @@ def _restore_after_failed_boot(root: Path, applied: dict,
     if not isinstance(inventory, list):
         inventory = []
     failures = _restore_from_backup(
-        root, backup_dir, [str(r) for r in inventory])
+        root, backup_dir, [r for r in inventory if isinstance(r, str)])
     if failures:
         _log(f"first-boot rollback of {new_version} was "
              f"incomplete: {failures}")
@@ -254,10 +253,11 @@ def run_first_boot_gate(applied: dict | None, *,
     # fall back to the applied record's "from".
     old_version = None
     if isinstance(record, dict):
-        backup_rel = record.get("backup_dir")
-        if isinstance(backup_rel, str) and backup_rel:
+        backup_dir = _confined_child(
+            _data_dir(), record.get("backup_dir"))
+        if backup_dir is not None:
             old_version = _read_version_file(
-                _data_dir() / backup_rel / _VERSION_REL)
+                backup_dir / _VERSION_REL)
     if old_version is None:
         old_version = applied.get("from") or VERSION
     fail_detail = None

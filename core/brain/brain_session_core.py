@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import random
+import threading
 import time
 from typing import Any, Callable
 from ..config import config  # Phase 3 B2h: brain hub moved to core/brain/brain.py
@@ -342,6 +343,7 @@ def _write_quota_blocked_day(
 
 
 class BrainSessionCoreMixin:
+    _flag_lock = threading.RLock()
 
     def __init__(self):
         # Same settable callback surface as GeminiLiveSession. The proxy
@@ -632,16 +634,26 @@ class BrainSessionCoreMixin:
         for every other drop — a cloud session that connected
         and later drops on a network error is the GUI's
         auto-reconnect problem, never a fallback case."""
-        self._last_status = status
-        inner = self._inner
-        if inner is not None and bool(getattr(inner, "is_connected", False)):
-            self._saw_connected = True
-        if self._engine in (Engine.GEMINI, *TEXT_PROVIDERS) \
-                and _is_quota_status(status) \
-                and not self._quota_exhausted:
-            self._quota_exhausted = True
-            self._quota_exhausted_day = _pacific_today()
-            self._quota_exhausted_provider = self._engine.value
+        quota_latched = False
+        with BrainSessionCoreMixin._flag_lock:
+            self._last_status = status
+            inner = self._inner
+            if inner is not None and bool(
+                    getattr(inner, "is_connected", False)):
+                self._saw_connected = True
+            if self._engine in (Engine.GEMINI, *TEXT_PROVIDERS) \
+                    and _is_quota_status(status) \
+                    and not self._quota_exhausted:
+                self._quota_exhausted = True
+                self._quota_exhausted_day = _pacific_today()
+                self._quota_exhausted_provider = self._engine.value
+                quota_latched = True
+            if self._engine in (Engine.GEMINI, Engine.GROQ) \
+                    and not _is_quota_status(status) \
+                    and _is_auth_status(status) \
+                    and not self._auth_failed:
+                self._auth_failed = True
+        if quota_latched:
             if self._engine in (Engine.GEMINI, Engine.GROQ):
                 # Only the free-tier day boundary is persisted:
                 # a BYOK 429 is transient (minutes), never a day.
@@ -658,11 +670,6 @@ class BrainSessionCoreMixin:
                 self.record_cloud_backoff(provider=self._engine.value)
             except Exception:  # noqa: BLE001 — backoff is best-effort
                 pass
-        if self._engine in (Engine.GEMINI, Engine.GROQ) \
-                and not _is_quota_status(status) \
-                and _is_auth_status(status) \
-                and not self._auth_failed:
-            self._auth_failed = True
         if self.on_status_change is not None:
             self.on_status_change(status)
 
@@ -677,7 +684,8 @@ class BrainSessionCoreMixin:
         a call site.
         """
         check_session_conforms(inner)
-        self._inner = inner
+        with BrainSessionCoreMixin._flag_lock:
+            self._inner = inner
         inner.on_status_change = self._forward_status
         inner.on_transcript = self.on_transcript
         # Chat UI (2026-11-16): the inner only carries the chunk
@@ -864,7 +872,8 @@ class BrainSessionCoreMixin:
         delay = min(max(delay, CLOUD_BACKOFF_MIN_SECONDS),
                     CLOUD_BACKOFF_MAX_SECONDS)
         moment = now if now is not None else self._backoff_clock()
-        self._cloud_backoff_until[pid] = float(moment) + delay
+        with BrainSessionCoreMixin._flag_lock:
+            self._cloud_backoff_until[pid] = float(moment) + delay
         return delay
 
     def cloud_backoff_remaining(self, provider=None, now=None) -> float:
@@ -875,7 +884,8 @@ class BrainSessionCoreMixin:
             if pid is None:
                 engine = self._engine
                 pid = engine.value if engine is not None else "gemini"
-            until = self._cloud_backoff_until.get(str(pid))
+            with BrainSessionCoreMixin._flag_lock:
+                until = self._cloud_backoff_until.get(str(pid))
             if until is None:
                 return 0.0
             moment = now if now is not None else self._backoff_clock()
@@ -1087,14 +1097,19 @@ class BrainSessionCoreMixin:
         started as-is (model already resident, so the switch is
         instant); without one, the session is built fresh, the
         pre-B2 behaviour."""
-        quota = self._quota_fallback_warranted()
-        auth = self._auth_fallback_warranted()
-        if not quota and not auth and not self._fallback_warranted():
-            return
+        with BrainSessionCoreMixin._flag_lock:
+            quota = self._quota_fallback_warranted()
+            auth = self._auth_fallback_warranted()
+            if not quota and not auth \
+                    and not self._fallback_warranted():
+                return
+            if quota:
+                self._quota_fallback_done = True
+            elif auth:
+                self._auth_fallback_done = True
         if quota:
             reason = quota_fallback_message(
                 self._engine.value if self._engine else None)
-            self._quota_fallback_done = True
             # The blocked day is normally recorded already by
             # _forward_status when the quota status arrived;
             # make sure it is persisted even when the flag was
@@ -1113,7 +1128,6 @@ class BrainSessionCoreMixin:
                         provider=self._engine.value)
         elif auth:
             reason = AUTH_FALLBACK_MESSAGE
-            self._auth_fallback_done = True
         else:
             last = self._last_status or ""
             # Brain track Phase 3 (3b): a start-time failure is
@@ -1192,28 +1206,29 @@ class BrainSessionCoreMixin:
     async def start(self, audio_manager):
         """Picks the engine FRESH from config.brain_engine and runs it."""
         _bump_epoch("brain start — session swap")  # v5.48 (item 20)
-        self._stop_requested = False
-        self._saw_connected = False
-        self._last_status = None
-        # Commercial Phase 4: per-start quota state resets here;
-        # _quota_exhausted_day deliberately does NOT (it is the
-        # cross-start memory behind the blocked-day gate below).
-        self._quota_exhausted = False
-        self._quota_fallback_done = False
-        self._quota_blocked_start = False
-        # Brain track Phase 2 (2a): the cap-hit-start flag resets
-        # per start (it marks THIS start).
-        self._cap_hit_start = False
-        # Brain track Phase 3 (3a): the backoff-start flag resets
-        # per start (it marks THIS start); _cloud_backoff_until
-        # deliberately does NOT — it is the cross-start memory
-        # behind the backoff gate below.
-        self._cloud_backoff_start = False
-        # Phase 18 §5b: per-start auth state resets here too
-        # (same rule as the quota flags — one dead sign-in falls
-        # back exactly once per start).
-        self._auth_failed = False
-        self._auth_fallback_done = False
+        with BrainSessionCoreMixin._flag_lock:
+            self._stop_requested = False
+            self._saw_connected = False
+            self._last_status = None
+            # Commercial Phase 4: per-start quota state resets here;
+            # _quota_exhausted_day deliberately does NOT (it is the
+            # cross-start memory behind the blocked-day gate below).
+            self._quota_exhausted = False
+            self._quota_fallback_done = False
+            self._quota_blocked_start = False
+            # Brain track Phase 2 (2a): the cap-hit-start flag resets
+            # per start (it marks THIS start).
+            self._cap_hit_start = False
+            # Brain track Phase 3 (3a): the backoff-start flag resets
+            # per start (it marks THIS start); _cloud_backoff_until
+            # deliberately does NOT — it is the cross-start memory
+            # behind the backoff gate below.
+            self._cloud_backoff_start = False
+            # Phase 18 §5b: per-start auth state resets here too
+            # (same rule as the quota flags — one dead sign-in falls
+            # back exactly once per start).
+            self._auth_failed = False
+            self._auth_fallback_done = False
         # Phase 1 (C03/C09): provider identity comes from the one
         # explicit resolver now, and the request is recorded BEFORE
         # any override below can change it — so provider_status()

@@ -7,7 +7,7 @@ import secrets
 from pathlib import Path
 
 from .. import power_policy  # Phase 3 H1: target stays flat in core/
-from .updater_paths import _data_dir
+from .updater_paths import _data_dir, _quarantine_state_file, _read_state_text
 
 
 # ---------------------------------------------------------------------------
@@ -49,17 +49,24 @@ def install_id(data_dir: Path | None = None) -> str:
     the rollout_pct path only for that check)."""
     root = Path(data_dir) if data_dir is not None else _data_dir()
     path = root / _INSTALL_ID_NAME
+    corrupt = False
     try:
-        existing = path.read_text(encoding="utf-8").strip()
-        if existing and all(c in "0123456789abcdef" for c in existing):
+        existing = _read_state_text(path, 4096).strip()
+        if existing and len(existing) <= 128 and all(
+                c in "0123456789abcdef" for c in existing):
             return existing
-    except Exception:  # noqa: BLE001 — unreadable id: create one
+        corrupt = True
+    except FileNotFoundError:
         pass
+    except Exception:
+        corrupt = path.exists()
     fresh = secrets.token_hex(16)
     try:
         root.mkdir(parents=True, exist_ok=True)
+        if corrupt and not _quarantine_state_file(path):
+            return fresh
         path.write_text(fresh, encoding="utf-8")
-    except Exception:  # noqa: BLE001 — unwritable data dir: ephemeral
+    except Exception:
         pass
     return fresh
 
@@ -77,8 +84,7 @@ def opted_in_cohorts(data_dir: Path | None = None) -> list[str]:
     mistake in one cannot silently grant the other."""
     root = Path(data_dir) if data_dir is not None else _data_dir()
     try:
-        data = json.loads((root / _COHORTS_NAME).read_text(
-            encoding="utf-8"))
+        data = json.loads(_read_state_text(root / _COHORTS_NAME))
         if isinstance(data, dict) and isinstance(data.get("cohorts"),
                                                  list):
             return [c for c in data["cohorts"]
@@ -104,8 +110,7 @@ def is_internal_install(data_dir: Path | None = None) -> bool:
     check() passes only this local read."""
     root = Path(data_dir) if data_dir is not None else _data_dir()
     try:
-        data = json.loads((root / _INTERNAL_NAME).read_text(
-            encoding="utf-8"))
+        data = json.loads(_read_state_text(root / _INTERNAL_NAME))
     except Exception:  # noqa: BLE001 — no marker: not internal
         return False
     return isinstance(data, dict) and data.get("internal") is True
@@ -123,6 +128,16 @@ def set_internal_install(on: bool,
     path = root / _INTERNAL_NAME
     try:
         root.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try:
+                parsed = json.loads(_read_state_text(path))
+                usable = isinstance(parsed, dict)
+            except Exception:
+                usable = False
+            if not usable and not _quarantine_state_file(path):
+                return {"ok": False,
+                        "reason": "the existing marker looks damaged "
+                                  "and could not be set aside"}
         if on:
             from datetime import datetime, timezone
             path.write_text(json.dumps(
@@ -152,6 +167,18 @@ def set_cohort_opt_in(cohort: str, on: bool,
                 "reason": "the internal cohort is the owner's only — "
                           "opt into 'early' instead"}
     root = Path(data_dir) if data_dir is not None else _data_dir()
+    cohorts_path = root / _COHORTS_NAME
+    if cohorts_path.exists():
+        try:
+            parsed = json.loads(_read_state_text(cohorts_path))
+            usable = isinstance(parsed, dict) and isinstance(
+                parsed.get("cohorts"), list)
+        except Exception:
+            usable = False
+        if not usable and not _quarantine_state_file(cohorts_path):
+            return {"ok": False,
+                    "reason": "the existing opt-in file looks damaged "
+                              "and could not be set aside"}
     current = set(opted_in_cohorts(root))
     if on:
         current.add(cohort)

@@ -228,7 +228,11 @@ class Outbox:
             con.close()
         if row is None:
             return None
-        return {"id": row[0], "payload": json.loads(row[1]), "status": row[2],
+        payload = store_base.try_load_row_json(row[1], None)
+        return {"id": row[0],
+                "payload": payload if payload is not None
+                else store_base.unreadable_payload("outbox payload"),
+                "corrupt": payload is None, "status": row[2],
                 "attempts": row[3], "max_attempts": row[4],
                 "available_at": row[5], "created_at": row[6],
                 "expire_after_s": row[7]}
@@ -286,14 +290,23 @@ class Outbox:
                     "available_at, created_at, expire_after_s FROM outbox "
                     "WHERE claim_token = ? ORDER BY id",
                     (claim_token,)).fetchall()
-            entries = [
-                {"id": row[0], "payload": json.loads(row[1]),
-                 "status": row[2], "attempts": row[3],
-                 "max_attempts": row[4], "available_at": row[5],
-                 "created_at": row[6], "expire_after_s": row[7],
-                 "_claim_token": claim_token}
-                for row in rows
-            ]
+            entries = []
+            for row in rows:
+                payload = store_base.try_load_row_json(row[1], None)
+                if payload is None:
+                    con.execute(
+                        "UPDATE outbox SET status = 'dead', "
+                        "claim_token = NULL, claim_until = NULL "
+                        "WHERE id = ?", (row[0],))
+                    continue
+                entries.append(
+                    {"id": row[0], "payload": payload,
+                     "status": row[2], "attempts": row[3],
+                     "max_attempts": row[4],
+                     "available_at": row[5],
+                     "created_at": row[6],
+                     "expire_after_s": row[7],
+                     "_claim_token": claim_token})
             con.commit()
         finally:
             con.close()
@@ -400,10 +413,19 @@ class Outbox:
                 "WHERE status = ? ORDER BY id", (status,)).fetchall()
         finally:
             con.close()
-        return [{"id": r[0], "payload": json.loads(r[1]), "status": r[2],
+        out = []
+        for r in rows:
+            payload = store_base.try_load_row_json(r[1], None)
+            out.append(
+                {"id": r[0],
+                 "payload": payload if payload is not None
+                 else store_base.unreadable_payload(
+                     "outbox payload"),
+                 "corrupt": payload is None, "status": r[2],
                  "attempts": r[3], "max_attempts": r[4],
                  "available_at": r[5], "created_at": r[6],
-                 "expire_after_s": r[7]} for r in rows]
+                 "expire_after_s": r[7]})
+        return out
 
 
 def deliver_due(outbox: Outbox, funnel, is_failsafe_tripped,

@@ -772,6 +772,26 @@ class ToolRegistryExecSetupMixin:
                                  "description": _tool["description"],
                                  "parameters": _tool["parameters"],
                              }})
+        if ctx.name == "voice_agent" and isinstance(ctx.args, dict):
+            _action = str(ctx.args.get("action") or "").strip().lower()
+            if _action not in ("agent", "flow", "run", "call",
+                               "serve", "stop", "status", "events"):
+                _problem = (
+                    "voice_agent refused: action must be 'agent', "
+                    "'flow', 'run', 'call', 'serve', 'stop', "
+                    "'status' or 'events'")
+                self._log_activity(ctx.name, f"error: {_problem}")
+                ctx._audit_gate["value"] = "refused:validation"
+                _tool = self._tools[ctx.name]
+                return ctx._audited({
+                    "status": "error", "kind": "validation",
+                    "message": _problem,
+                    "validation_error": True,
+                    "schema": {
+                        "name": ctx.name,
+                        "description": _tool["description"],
+                        "parameters": _tool["parameters"],
+                    }})
         # 10b ruling #25b: the TOOL-02 undeclared-key refusal
         # (Batch 2) used to live only in _exec_dispatch — AFTER
         # the confirm popup. A call whose handler drops an

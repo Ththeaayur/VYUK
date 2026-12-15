@@ -33,22 +33,44 @@ def _spotify_installed() -> bool:
     return any(p.is_file() for p in candidates if str(p.parent) != ".")
 
 
+def _record_music_egress(destination: str, what: str,
+                         purpose: str, ok: bool) -> None:
+    try:
+        from . import record_family as _rf
+
+        if _rf.tool_egress_covers(destination, what):
+            return
+        _rf.record_egress_quiet(
+            destination, what,
+            purpose=purpose + ("" if ok else
+                               "; the attempt did not succeed"))
+    except Exception:
+        pass
+
+
 def _launch_spotify(uri: str) -> bool:
     """App-protocol launch semantics (v5.46 discipline: a
     launch, not a navigation). macOS `open` handles spotify:
     URIs the same way os.startfile does on Windows."""
+    search = str(uri or "").startswith("spotify:search:")
     if sys.platform == "darwin":
         try:
             proc = subprocess.run(["open", uri],
                                   capture_output=True, timeout=30)
-            return proc.returncode == 0
+            ok = proc.returncode == 0
         except Exception:  # noqa: BLE001
-            return False
-    try:
-        os.startfile(uri)  # type: ignore[attr-defined]  # Windows
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+            ok = False
+    else:
+        try:
+            os.startfile(uri)  # type: ignore[attr-defined]  # Windows
+            ok = True
+        except Exception:  # noqa: BLE001
+            ok = False
+    _record_music_egress(
+        "spotify",
+        "search-query" if search else "app-request",
+        "to play music in the Spotify app", ok)
+    return ok
 
 
 def _media_play() -> None:
@@ -132,6 +154,11 @@ def _ytm_play(query: str) -> str | None:
                + quote_plus(query)) if query else \
             "https://music.youtube.com/"
         opened = browser.browser_control("goto", url=url)
+        _record_music_egress(
+            "youtube", "search-query",
+            "to play music on YouTube Music in your browser",
+            isinstance(opened, str) and not opened.startswith(
+                ("Error", "Couldn't", "needs-user-login")))
         if not isinstance(opened, str) or \
                 opened.startswith(("Error", "needs-user-login")):
             return None
@@ -178,6 +205,11 @@ def _spotify_web_play(query: str) -> str | None:
         url = ("https://open.spotify.com/search/" + quote(query)) \
             if query else "https://open.spotify.com/"
         opened = browser.browser_control("goto", url=url)
+        _record_music_egress(
+            "spotify", "search-query",
+            "to play music on Spotify in your browser",
+            isinstance(opened, str) and not opened.startswith(
+                ("Error", "Couldn't", "needs-user-login")))
         if not isinstance(opened, str) or \
                 opened.startswith(("Error", "Couldn't")):
             return None

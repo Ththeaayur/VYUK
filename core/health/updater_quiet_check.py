@@ -71,7 +71,8 @@ from ..voice_origin import (
     voice_turn_active,
     voice_turn_active_anywhere,
 )
-from .updater_paths import _data_dir
+from ..version import parse_version
+from .updater_paths import _data_dir, _read_state_text
 from .updater_policy import _policy_refusal
 
 __all__ = [
@@ -117,8 +118,8 @@ def read_last_check(data_dir: Path | None = None) -> dict | None:
     Never raises; a missing or malformed file reads as "never
     checked", which is due."""
     try:
-        data = json.loads((_root(data_dir) / _LAST_CHECK_NAME).read_text(
-            encoding="utf-8"))
+        data = json.loads(_read_state_text(
+            _root(data_dir) / _LAST_CHECK_NAME))
     except Exception:  # noqa: BLE001 — no record: never checked
         return None
     return data if isinstance(data, dict) else None
@@ -170,13 +171,28 @@ def read_offer(data_dir: Path | None = None) -> dict | None:
     """The currently offered update (``"available"`` only), or
     None. Never raises; a missing or malformed file is no offer."""
     try:
-        data = json.loads((_root(data_dir) / _OFFER_NAME).read_text(
-            encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — no offer recorded
+        data = json.loads(_read_state_text(_root(data_dir) / _OFFER_NAME))
+    except Exception:
         return None
-    if not isinstance(data, dict) or not data.get("version"):
+    if not isinstance(data, dict) or parse_version(
+            data.get("version")) is None:
         return None
-    return data
+    url = data.get("download_url")
+    return {
+        "version": data["version"],
+        "notes": data["notes"][:4000]
+        if isinstance(data.get("notes"), str) else "",
+        "min_version": data.get("min_version")
+        if parse_version(data.get("min_version")) is not None else None,
+        "applies": data.get("applies") is not False,
+        "manual_install": data.get("manual_install") is True,
+        "download_url": url[:2048] if isinstance(url, str)
+        and url.startswith("https://") else None,
+        "message": data["message"][:1000]
+        if isinstance(data.get("message"), str) else "",
+        "updated_at": data.get("updated_at")
+        if isinstance(data.get("updated_at"), str) else None,
+    }
 
 
 def _write_offer(result: dict, when: datetime,
@@ -235,7 +251,7 @@ def quiet_check_due(now: datetime | None = None,
     if not last:
         return True, "never checked"
     checked_at = _parse_when(last.get("checked_at"))
-    if checked_at is None:
+    if checked_at is None or checked_at > moment + timedelta(days=1):
         return True, "last check timestamp unreadable"
     age = moment - checked_at
     if str(last.get("state") or "") == "error":

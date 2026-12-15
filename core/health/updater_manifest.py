@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from .updater_paths import _MANIFEST_NAME  # INTENTIONAL: shared constant
+from .updater_paths import _MANIFEST_NAME, _read_state_text
 
 
 def _read_manifest_map(root: Path) -> dict | None:
@@ -16,13 +16,19 @@ def _read_manifest_map(root: Path) -> dict | None:
     manifest that fails verification is already reported loudly
     by integrity.check_and_log at startup."""
     try:
-        manifest = json.loads(
-            (root / _MANIFEST_NAME).read_text(encoding="utf-8"))
+        manifest = json.loads(_read_state_text(
+            root / _MANIFEST_NAME, 4 * 1024 * 1024))
     except Exception:  # noqa: BLE001 — missing/unreadable = no map
         return None
     files = manifest.get("files") if isinstance(manifest, dict) \
         else None
-    return files if isinstance(files, dict) else None
+    if not isinstance(files, dict) or len(files) > 20000:
+        return None
+    if not all(isinstance(k, str) and len(k) <= 512
+               and isinstance(v, str) and len(v) <= 128
+               for k, v in files.items()):
+        return None
+    return files
 
 
 def _verify_staged_manifest(tree: Path) -> str | None:

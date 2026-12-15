@@ -205,6 +205,46 @@ def _sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+_STATE_MAX_BYTES = 1024 * 1024
+
+
+def _read_state_text(path: Path, cap: int = _STATE_MAX_BYTES) -> str:
+    with open(path, "rb") as fh:
+        raw = fh.read(cap + 1)
+    if len(raw) > cap:
+        raise ValueError(f"{path.name} is larger than {cap} bytes")
+    return raw.decode("utf-8")
+
+
+def _quarantine_state_file(path: Path) -> bool:
+    if not path.exists():
+        return True
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    n = 2
+    while target.exists():
+        target = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+        n += 1
+    try:
+        os.replace(path, target)
+    except OSError:
+        return False
+    return True
+
+
+def _confined_child(base: Path, rel) -> Path | None:
+    if not isinstance(rel, str) or not rel or len(rel) > 512:
+        return None
+    try:
+        root = Path(base).resolve()
+        child = (root / rel).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if child == root or not child.is_relative_to(root):
+        return None
+    return child
+
+
 def _read_version_file(path: Path) -> str | None:
     """The VERSION string from a version.py file, or None when
     the file is missing or unparseable. Rollback reads the
@@ -212,10 +252,10 @@ def _read_version_file(path: Path) -> str | None:
     name is never trusted as the version; a backup whose version
     file is missing or garbled is not a rollback target."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = _read_state_text(path, 64 * 1024)
+    except (OSError, ValueError):
         return None
-    match = re.search(r"""^VERSION\s*=\s*["']([^"']+)["']""",
+    match = re.search(r"""^VERSION\s*=\s*["']([^"']{1,64})["']""",
                       text, re.M)
     if match is None:
         return None

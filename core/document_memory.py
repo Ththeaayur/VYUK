@@ -75,6 +75,12 @@ def _store(db_path=None):
     return KnowledgeStore(db_path=db_path)
 
 
+def _is_protected(path) -> bool:
+    from .funnel.tools_gate_paths import _is_protected_path
+
+    return _is_protected_path(str(path))
+
+
 def doc_id_for(source, index):
     """Stable id for one chunk: the file's path hash + chunk
     number. The same file re-indexed after an edit gets the same
@@ -126,6 +132,8 @@ def extract_file_text(path):
     same binary probe); Office uses document_convert; PDFs use
     pypdf; images are OCR-held; anything else is unsupported."""
     path = Path(str(path))
+    if _is_protected(path):
+        return None, "protected file - never indexed"
     suffix = path.suffix.lower()
     if suffix in TEXT_EXTS:
         text = _readable_text(path)
@@ -182,6 +190,12 @@ def sync_file(path, stat=None, text=None, db_path=None):
     and the passage count re-read from the store (A4-filestat)."""
     source = str(Path(str(path)))
     store = _store(db_path=db_path)
+    if _is_protected(source):
+        removed = store.delete_documents_by_source(source)
+        return {"ok": True, "status": "skipped",
+                "source": source, "passages": 0,
+                "reason": "protected file - never indexed",
+                "removed": removed["documents"]}
     try:
         stat = stat if stat is not None else Path(source).stat()
     except OSError as exc:
@@ -325,7 +339,9 @@ def list_documents(limit=10, offset=0, db_path=None):
     the embedding status so the page can say honestly whether
     semantic search is available."""
     store = _store(db_path=db_path)
-    files = store.list_document_files(limit=limit, offset=offset)
+    files = [f for f in store.list_document_files(
+        limit=limit, offset=offset)
+        if not _is_protected(f.get("source", ""))]
     total_files = store.count_document_files()
     states = store.list_file_states()
     total_passages = sum(int(s["passages"]) for s in states)
@@ -346,6 +362,9 @@ def search_documents(query, limit=10, db_path=None, embedder=None):
     store = _store(db_path=db_path)
     result = store.search_documents(query, limit=limit,
                                     embedder=embedder)
+    result["results"] = [
+        r for r in result.get("results", [])
+        if not _is_protected(r.get("source", ""))]
     status = store.vector_index_status()
     result["model_ready"] = bool(status.get("model_ready"))
     if not status.get("model_ready"):
@@ -359,6 +378,8 @@ def search_documents(query, limit=10, db_path=None, embedder=None):
 def get_document_passages(source, db_path=None):
     """Every stored passage for one file, in order — the
     per-document view."""
+    if _is_protected(source):
+        return {"source": str(source), "passages": [], "count": 0}
     store = _store(db_path=db_path)
     passages = store.get_document_passages(str(Path(str(source))))
     return {"source": str(source), "passages": passages,

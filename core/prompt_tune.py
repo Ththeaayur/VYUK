@@ -444,8 +444,12 @@ class _PromptTuneDB:
             "WHERE id = ?", (cur.lastrowid,)).fetchone()
         if not row or row[2] != blob:
             return None
+        examples = store_base.try_load_row_json(
+            row[2], None, expect=list)
+        if examples is None:
+            return None
         return {"id": row[0], "name": row[1],
-                "examples": json.loads(row[2])}
+                "examples": examples}
 
     def get_dataset(self, dataset_id):
         row = self.conn.execute(
@@ -453,15 +457,25 @@ class _PromptTuneDB:
             "WHERE id = ?", (dataset_id,)).fetchone()
         if not row:
             return None
+        examples = store_base.try_load_row_json(
+            row[2], None, expect=list)
         return {"id": row[0], "name": row[1],
-                "examples": json.loads(row[2])}
+                "examples": examples if examples is not None else [],
+                "corrupt": examples is None}
 
     def list_datasets(self, limit=20):
         rows = self.conn.execute(
             "SELECT id, name, examples_json FROM prompt_tune_datasets "
             "ORDER BY id LIMIT ?", (max(1, int(limit)),)).fetchall()
-        return [{"id": r[0], "name": r[1],
-                 "examples": len(json.loads(r[2]))} for r in rows]
+        out = []
+        for r in rows:
+            examples = store_base.try_load_row_json(
+                r[2], None, expect=list)
+            out.append({"id": r[0], "name": r[1],
+                        "examples": len(examples)
+                        if examples is not None else 0,
+                        "corrupt": examples is None})
+        return out
 
     def remove_dataset(self, dataset_id):
         self.conn.execute(
@@ -495,7 +509,8 @@ class _PromptTuneDB:
             return None
         return {"id": row[0], "kind": row[1], "prompt_id": row[2],
                 "dataset_id": row[3], "metric": row[4], "model": row[5],
-                "candidates": json.loads(row[6]), "winner_id": row[7],
+                "candidates": store_base.try_load_row_json(
+                    row[6], []), "winner_id": row[7],
                 "calls": row[8]}
 
     def count_runs(self):
@@ -817,8 +832,13 @@ def _do_dataset(db, mode, dataset_id, name, examples, limit):
             return "No datasets stored yet. Add one with action 'dataset', mode 'add', a name and the examples JSON."
         lines = ["Datasets (%d):" % len(rows)]
         for r in rows:
-            lines.append("  #%d %s — %d examples" % (
-                r["id"], r["name"], r["examples"]))
+            if r.get("corrupt"):
+                lines.append(
+                    "  #%d %s - corrupt stored examples "
+                    "(unreadable JSON)" % (r["id"], r["name"]))
+            else:
+                lines.append("  #%d %s — %d examples" % (
+                    r["id"], r["name"], r["examples"]))
         return "\n".join(lines)
     if mode == "add":
         if not isinstance(name, str) or not name.strip():
@@ -842,6 +862,9 @@ def _do_dataset(db, mode, dataset_id, name, examples, limit):
         row = db.get_dataset(did)
         if not row:
             return "refused: no dataset %d is stored." % did
+        if row.get("corrupt"):
+            return ("refused: dataset %d has corrupt stored "
+                    "examples (unreadable JSON)." % did)
         lines = ["Dataset #%d '%s' (%d examples):" % (
             row["id"], row["name"], len(row["examples"]))]
         for i, ex in enumerate(row["examples"], 1):
@@ -879,6 +902,9 @@ def _do_evaluate(db, prompt_id, text, dataset_id, metric, limit, model,
     ds = db.get_dataset(did)
     if not ds:
         return "refused: no dataset %d is stored." % did
+    if ds.get("corrupt"):
+        return ("refused: dataset %d has corrupt stored "
+                "examples (unreadable JSON)." % did)
     n = _as_count(limit, _DEFAULT_EVAL_LIMIT, _MAX_EVAL_EXAMPLES)
     examples = ds["examples"][:n]
     scores, calls, errs = _run_candidate(
@@ -953,6 +979,9 @@ def _do_tune(db, prompt_id, text, dataset_id, candidates, variants,
     ds = db.get_dataset(did)
     if not ds:
         return "refused: no dataset %d is stored." % did
+    if ds.get("corrupt"):
+        return ("refused: dataset %d has corrupt stored "
+                "examples (unreadable JSON)." % did)
     supplied, err = _parse_candidates(candidates)
     if err:
         return err

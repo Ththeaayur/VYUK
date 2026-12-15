@@ -170,6 +170,18 @@ def _sync_calendar(svc, state: SyncState, full: bool) -> str:
     items, report = _fetch_events_paged(
         svc, now, end, updated_min=last_sync or None,
         show_deleted=True)
+    try:
+        from . import record_family as _rf
+
+        if not _rf.tool_egress_covers(
+                "google-calendar", "calendar-request"):
+            _rf.record_egress_quiet(
+                "google-calendar", "calendar-request",
+                purpose="to sync your calendar"
+                + ("" if report.get("complete", True)
+                   else "; only part of it loaded"))
+    except Exception:
+        pass
     today = now.date()
     new = []
     cancelled = []

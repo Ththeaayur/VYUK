@@ -208,6 +208,35 @@ def stop_interruption_check():
     return None
 
 
+def _running_goal_texts():
+    try:
+        from .task_ledger import TaskLedger
+
+        rows = TaskLedger().list_interrupted_goals()
+    except Exception:
+        return None
+    texts = []
+    for row in rows or []:
+        if isinstance(row, dict) and str(
+                row.get("state") or "") in (
+                "running", "paused", "verifying"):
+            text = str(row.get("goal_text") or "").strip()
+            if text:
+                texts.append(text)
+    return texts
+
+
+def _goal_matches(goal_text: str, running_texts) -> bool:
+    wanted = " ".join(goal_text.lower().split())
+    if not wanted:
+        return bool(running_texts)
+    for text in running_texts or []:
+        known = " ".join(str(text).lower().split())
+        if wanted == known or wanted in known or known in wanted:
+            return True
+    return False
+
+
 def stop_goal_handler(goal: str = "") -> str:
     """Voice "Stop" for a running goal (W-58 / B25, Wave 2).
 
@@ -223,11 +252,14 @@ def stop_goal_handler(goal: str = "") -> str:
     Confirm: NONE — a stop must not ask permission (the tool
     is free-by-design, "app-state", in
     core/funnel/tool_classification.py). The `goal` arg is the
-    goal being stopped, which the brain knows; naming it in
-    the answer is how VYUK says what stopped. Without it the
-    run still stops, unnamed.
+    goal being stopped, which the brain knows; it is named as
+    stopped only when a running or paused goal record matches
+    it. Without a match the stop signal still trips, and the
+    answer says no matching running goal was found.
     """
     goal_text = str(goal or "").strip()
+    running_texts = _running_goal_texts()
+    matched = _goal_matches(goal_text, running_texts)
     try:
         from .. import failsafe as _failsafe
 
@@ -258,11 +290,29 @@ def stop_goal_handler(goal: str = "") -> str:
             "message": ("Already stopped — the run was halted "
                         "before this stop arrived."),
             "already_stopped": True})
-    if goal_text:
-        message = ("Stopped %r — the run halts at the next step."
+    if matched and goal_text:
+        message = ("Stopped %r - the run halts at the next step."
                    % goal_text)
-    else:
-        message = ("Stop signal sent — the running goal halts at "
+    elif matched:
+        message = ("Stop signal sent - the running goal halts at "
                    "the next step.")
+    elif running_texts is None:
+        message = ("Stop signal sent, but I could not check "
+                   "whether a goal matching %r was running, so I "
+                   "cannot say that goal was stopped. Anything "
+                   "running halts at its next step." % goal_text
+                   if goal_text else
+                   "Stop signal sent, but I could not check "
+                   "whether a goal was running. Anything running "
+                   "halts at its next step.")
+    elif goal_text:
+        message = ("Stop signal sent, but no running goal "
+                   "matching %r was found, so I cannot say that "
+                   "goal was stopped. Anything running halts at "
+                   "its next step." % goal_text)
+    else:
+        message = ("Stop signal sent, but no running goal was "
+                   "found. Anything running halts at its next "
+                   "step.")
     return json.dumps({"ok": True, "message": message,
-                       "goal": goal_text})
+                       "goal": goal_text, "matched": matched})

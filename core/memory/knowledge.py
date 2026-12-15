@@ -61,6 +61,14 @@ E5_SMALL_DIMS = 384
 E5_SMALL_NOTE = "multilingual-e5-small, ~113 MB INT8 (weights absent)"
 
 
+def _protected_disk_source(item) -> bool:
+    if not str(item.get("doc_id", "")).startswith("disk:"):
+        return False
+    from ..funnel.tools_gate_paths import _is_protected_path
+
+    return _is_protected_path(str(item.get("source", "")))
+
+
 def knowledge_db_path(base=None):
     """Runtime path of the NEW KN-4 file. Tests override with
     VYUK_KNOWLEDGE_DIR; production uses DATA_DIR."""
@@ -637,6 +645,9 @@ class KnowledgeStore:
                 (limit, offset)).fetchall()
             files = []
             for row in rows:
+                if _protected_disk_source(
+                        {"doc_id": "disk:", "source": row["source"]}):
+                    continue
                 first = conn.execute(
                     "SELECT passage FROM documents "
                     "WHERE source = ? ORDER BY id LIMIT 1",
@@ -674,7 +685,8 @@ class KnowledgeStore:
                 "SELECT id, doc_id, title, passage, source, "
                 "licence FROM documents WHERE source = ? "
                 "ORDER BY id", (source,)).fetchall()
-            return [dict(row) for row in rows]
+            return [dict(row) for row in rows
+                    if not _protected_disk_source(dict(row))]
         finally:
             conn.close()
 
@@ -745,6 +757,8 @@ class KnowledgeStore:
                         break
             finally:
                 conn.close()
+        results = [r for r in results
+                   if not _protected_disk_source(r)]
         return {"results": results[:limit], "lanes": lanes,
                 "available": True,
                 "semantic_available": semantic_available}
@@ -809,7 +823,8 @@ class KnowledgeStore:
             else:
                 rows = self._search_like(conn, query, limit)
                 lanes = ["like_fallback"]
-            results = [dict(row) for row in rows]
+            results = [dict(row) for row in rows
+                       if not _protected_disk_source(dict(row))]
         finally:
             conn.close()
         semantic = self.semantic_search(query, limit=limit,
@@ -821,6 +836,8 @@ class KnowledgeStore:
             for result in results:
                 result["semantic_score"] = by_id.get(result["id"])
             for item in semantic["results"]:
+                if _protected_disk_source(item):
+                    continue
                 if item["id"] not in seen and len(results) < limit:
                     item["score"] = item["semantic_score"]
                     results.append(item)

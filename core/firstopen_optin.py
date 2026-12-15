@@ -427,6 +427,11 @@ def delete_continuous_data(data_dir) -> dict:
     directly inside the folder are deleted. This is NOT the
     PF-3 global delete-everywhere rule — that rule is still
     open, and this function never claims it."""
+    if data_dir is None or not str(data_dir).strip():
+        return {"ok": False, "deleted": [],
+                "reason": ("refused - no data folder was named; "
+                           "name the folder holding the kept "
+                           "continuous data and nothing was deleted")}
     try:
         target = Path(data_dir).expanduser()
     except (OSError, ValueError, TypeError) as exc:

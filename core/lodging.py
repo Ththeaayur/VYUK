@@ -913,7 +913,14 @@ class _LodgingDB:
         check_in = datetime.strptime(stay["check_in"], "%Y-%m-%d").date()
         days_before = (check_in - today).days
         pct = _refund_for(days_before, policy)
-        folio = json.loads(stay["folio_json"])
+        folio = store_base.try_load_row_json(
+            stay["folio_json"], None, expect=dict)
+        if folio is None or not isinstance(
+                folio.get("total_cents"), int):
+            return (f"Stay #{stay['id']} cannot be cancelled: its "
+                    "stored folio is corrupt (unreadable JSON), so "
+                    "no refund can be worked out. Nothing was "
+                    "changed.")
         refund = folio["total_cents"] * pct // 100
         conn.execute(
             "UPDATE stays SET status = 'cancelled',"
@@ -1141,8 +1148,16 @@ class _LodgingDB:
                     if row["status"] == "checked_in"]
         take = 0
         for row in stays:
-            folio = json.loads(row["folio_json"])
-            take += folio.get("nights", {}).get(target_s, 0)
+            folio = store_base.try_load_row_json(
+                row["folio_json"], None, expect=dict)
+            if folio is None:
+                return (f"{prop['name']} day view cannot be shown: "
+                        f"stay #{row['id']} has a corrupt stored "
+                        "folio (unreadable JSON), so the expected "
+                        "take would be wrong.")
+            nights = folio.get("nights")
+            take += nights.get(target_s, 0) \
+                if isinstance(nights, dict) else 0
         total_units = len(units)
         occupied = len({row["unit_id"] for row in stays
                         if row["status"] in ("reserved", "checked_in")})
@@ -1213,7 +1228,15 @@ class _LodgingDB:
             return "No stays match."
         lines = []
         for row in rows:
-            folio = json.loads(row["folio_json"])
+            folio = store_base.try_load_row_json(
+                row["folio_json"], None, expect=dict)
+            if folio is None:
+                lines.append(
+                    f"#{row['id']} {row['unit_name']} - "
+                    f"{row['guest_name']}, {row['check_in']} to "
+                    f"{row['check_out']} ({row['status']}), corrupt "
+                    "stored folio (unreadable JSON)")
+                continue
             line = (f"#{row['id']} {row['unit_name']} — "
                     f"{row['guest_name']}, {row['check_in']} to "
                     f"{row['check_out']} ({row['status']}), "
@@ -1243,9 +1266,12 @@ class _LodgingDB:
             return "No lodging events yet."
         lines = []
         for row in reversed(rows):
-            body = json.loads(row["body_json"])
-            summary = ", ".join(f"{key}={value}"
-                                for key, value in body.items())
+            body = store_base.try_load_row_json(
+                row["body_json"], None, expect=dict)
+            summary = ("corrupt stored payload (unreadable JSON)"
+                       if body is None else
+                       ", ".join(f"{key}={value}"
+                                 for key, value in body.items()))
             lines.append(f"#{row['id']} {row['ts']} {row['kind']} "
                          f"[{row['hash'][:8]}] {summary}")
         # The hash chain is verified over the FULL ledger, not the

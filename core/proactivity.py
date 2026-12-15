@@ -107,6 +107,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from .store_base import try_load_row_json
 from .anticipation_gates import MIN_EVIDENCE_SAMPLES
 
 # ---------------------------------------------------------------------------
@@ -827,7 +828,9 @@ def list_scores(
         "score": r[4],
         "threshold": r[5],
         "decision": r[6],
-        "reasons": json.loads(r[7]),
+        "reasons": try_load_row_json(
+            r[7], ["corrupt stored reasons (unreadable JSON)"],
+            expect=list),
     } for r in rows]
 
 
@@ -894,7 +897,10 @@ def get_bench_run(
         "recall": row[9],
         "f1": row[10],
         "accuracy": row[11],
-        "per_case": json.loads(row[12]),
+        "per_case": try_load_row_json(
+            row[12],
+            [{"corrupt": "stored per-case JSON is unreadable"}],
+            expect=list),
     }
 
 

@@ -331,16 +331,34 @@ class ToolHandlersCommandUrlMixin:
         return write_clipboard_core(text=text, append=append)
 
     def _tool_open_url(self, url: str, browser: str = "") -> str:
-        raw_url = url.strip()
+        raw_url = str(url or "").strip()
         for raw_ch, encoded in ((" ", "%20"), ('"', "%22"),
                                 ("<", "%3C"), (">", "%3E"),
                                 ("`", "%60")):
             raw_url = raw_url.replace(raw_ch, encoded)
         raw_url = "".join(
             ch for ch in raw_url if ord(ch) >= 32 and ord(ch) != 127)
+        if not raw_url:
+            return ("I can't open that - no web address was given. "
+                    "Tell me the site to open, for example "
+                    "youtube.com. Nothing was opened.")
         clean_url = raw_url
-        if not clean_url.startswith(("http://", "https://")):
+        if clean_url.lower().startswith(("http://", "https://")):
+            pass
+        elif clean_url.startswith("//"):
+            clean_url = "https:" + clean_url
+        else:
             clean_url = "https://" + clean_url
+        from urllib.parse import urlparse
+
+        try:
+            host = urlparse(clean_url).hostname or ""
+        except ValueError:
+            host = ""
+        if not any(ch.isalnum() for ch in host):
+            return ("I can't open that - the address has no site "
+                    "name in it. Tell me the site to open, for "
+                    "example youtube.com. Nothing was opened.")
         reminder = _OPEN_URL_REMINDER
         wanted = str(browser or "").strip().lower()
         if wanted and wanted != "default":

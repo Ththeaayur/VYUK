@@ -972,7 +972,7 @@ class _OptStore(store_base.StoreBase):
             return False
         if row[0] != digest:
             return False
-        if json.loads(row[1]) != payload:
+        if store_base.try_load_row_json(row[1]) != payload:
             return False
         return True
 
@@ -1000,10 +1000,14 @@ class _OptStore(store_base.StoreBase):
                     " events ORDER BY id").fetchall()
             finally:
                 conn.close()
-        entries = [{"ts": ts, "kind": kind,
-                    "payload": json.loads(payload),
-                    "prev_hash": prev_hash, "hash": digest}
-                   for ts, kind, payload, prev_hash, digest in rows]
+        try:
+            entries = [{"ts": ts, "kind": kind,
+                        "payload": store_base.load_row_json(
+                            payload, "optimise event payload"),
+                        "prev_hash": prev_hash, "hash": digest}
+                       for ts, kind, payload, prev_hash, digest in rows]
+        except store_base.CorruptRowError:
+            return False
         return store_base.verify_entries(
             entries, "json_body_ts", store_base.GENESIS)["ok"]
 
@@ -1074,9 +1078,12 @@ def optimise(action=None, points=None, distance_matrix=None,
         if str(detail or "").strip().lower() == "full":
             rows = store.list_events(limit=5)
             for _rid, ts, kind, payload in rows:
-                p = json.loads(payload)
+                p = store_base.try_load_row_json(
+                    payload, store_base.unreadable_payload(),
+                    expect=dict)
                 lines.append("  #%d %s — %s"
-                             % (_rid, kind, p.get("summary", "")))
+                             % (_rid, kind,
+                                p.get("summary", p.get("error", ""))))
         return "\n".join(lines)
 
     if act == "events":
@@ -1092,9 +1099,11 @@ def optimise(action=None, points=None, distance_matrix=None,
             return "No solves yet — the ledger is empty."
         lines = ["Optimise ledger (%d most recent):" % len(rows)]
         for _rid, ts, kind, payload in rows:
-            p = json.loads(payload)
+            p = store_base.try_load_row_json(
+                payload, store_base.unreadable_payload(), expect=dict)
             lines.append("  #%d %s — %s"
-                         % (_rid, kind, p.get("summary", "")))
+                         % (_rid, kind,
+                            p.get("summary", p.get("error", ""))))
         return "\n".join(lines)
 
     if act == "tsp":

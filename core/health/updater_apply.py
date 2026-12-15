@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from ..version import VERSION, parse_version, version_newer
 from .updater_manifest import _read_manifest_map, _verify_staged_manifest  # INTENTIONAL: shared helpers
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _data_dir, _frozen_windows, _confined_child, _log, _manual_install_result, _now_iso, _package_root, _read_state_text, _read_version_file, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_pending import _read_marker  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel, _protected_in_inventory  # INTENTIONAL: shared helpers
 from .updater_records import (is_version_bad, record_rollback,
@@ -32,8 +32,7 @@ def _write_journal(record: dict) -> None:
 
 def _read_journal() -> dict | None:
     try:
-        record = json.loads(
-            _journal_path().read_text(encoding="utf-8"))
+        record = json.loads(_read_state_text(_journal_path()))
     except Exception:  # noqa: BLE001 — missing/unreadable = no journal
         return None
     return record if isinstance(record, dict) else None
@@ -70,14 +69,18 @@ def _restore_from_backup(root: Path, backup_dir: Path,
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{rel}: {exc}")
     for rel in inventory:
-        if rel in backed:
+        if not isinstance(rel, str) or rel in backed:
             continue
         if _is_protected_rel(rel) or rel == "data" or \
                 rel.startswith("data/"):
             continue
+        target = _confined_child(root, rel)
+        if target is None:
+            failures.append(f"{rel!r}: outside the install tree")
+            continue
         try:
-            (root / rel).unlink(missing_ok=True)
-        except Exception as exc:  # noqa: BLE001
+            target.unlink(missing_ok=True)
+        except Exception as exc:
             failures.append(f"{rel}: {exc}")
     return failures
 
@@ -120,9 +123,8 @@ def _perform_rollback(journal: dict) -> dict:
         return {"state": "error",
                 "message": "the rollback request is malformed — "
                            "nothing was changed"}
-    backup_rel = journal.get("backup_dir")
-    backup_dir = _data_dir() / backup_rel \
-        if isinstance(backup_rel, str) and backup_rel else None
+    backup_dir = _confined_child(
+        _data_dir(), journal.get("backup_dir"))
     if backup_dir is None or not backup_dir.is_dir():
         _remove_journal()
         _log(f"rollback to {version} cannot run: its backup is "
@@ -135,7 +137,7 @@ def _perform_rollback(journal: dict) -> dict:
     if not isinstance(inventory, list):
         inventory = []
     failures = _restore_from_backup(root, backup_dir,
-                                    [str(r) for r in inventory])
+                                    [r for r in inventory if isinstance(r, str)])
     if failures:
         _remove_journal()
         _log(f"rollback to {version} was incomplete: {failures}")
@@ -199,9 +201,8 @@ def _recover_interrupted(journal: dict) -> dict:
         return {"state": "applied", "from": from_version, "to": version,
                 "detail": "a previous update had completed before "
                           "startup was interrupted; staging cleaned up"}
-    backup_rel = journal.get("backup_dir")
-    backup_dir = _data_dir() / backup_rel \
-        if isinstance(backup_rel, str) and backup_rel else None
+    backup_dir = _confined_child(
+        _data_dir(), journal.get("backup_dir"))
     if backup_dir is None or not backup_dir.is_dir():
         _log(f"interrupted update to {version} cannot be recovered: "
              f"its backup is missing")

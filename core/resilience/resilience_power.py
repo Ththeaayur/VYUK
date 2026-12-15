@@ -338,7 +338,15 @@ class CheckpointStore:
                 (key,)).fetchone()
         finally:
             con.close()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        state = store_base.try_load_row_json(
+            row[0], None, expect=dict)
+        if state is None:
+            return {"corrupt": True,
+                    "error": "corrupt checkpoint row: the stored "
+                             "JSON is unreadable"}
+        return state
 
     def list_checkpoints(self) -> list:
         con = self._connect()

@@ -34,6 +34,22 @@ def _read_scope_failure(required_scope: str, action: str):
     return None
 
 
+def _record_mail_egress(purpose: str, what: str = "mail-request",
+                        dedupe_seconds: int = 0,
+                        bytes_band: str = "<1KB") -> None:
+    try:
+        from . import record_family as _rf
+
+        if _rf.tool_egress_covers("google-gmail", what):
+            return
+        _rf.record_egress_quiet(
+            "google-gmail", what, purpose=purpose,
+            bytes_band=bytes_band,
+            dedupe_seconds=dedupe_seconds)
+    except Exception:
+        pass
+
+
 def _header(headers: list, name: str) -> str:
     for h in headers or []:
         if (h.get("name") or "").lower() == name.lower():
@@ -130,6 +146,12 @@ def _list_messages(svc, query: str, limit: int):
                 result.get("nextPageToken"))
 
     walked = paginate(fetch_page, page_size=page_size, limit=limit)
+    purpose = "to read your mail"
+    if not walked["complete"]:
+        purpose += ("; only part of it loaded"
+                    if walked["items"]
+                    else "; the attempt did not succeed")
+    _record_mail_egress(purpose, dedupe_seconds=3600)
     return {
         "messages": walked["items"],
         "resultSizeEstimate": estimate["value"],
@@ -260,15 +282,6 @@ def unread_count(limit: int = 50) -> int:
         return 0
     try:
         listing = _list_messages(svc, "is:unread", max(1, int(limit)))
-        try:
-            from . import record_family as _rf
-
-            _rf.record_egress_quiet(
-                "google-gmail", "mail-request",
-                purpose="for your unread count",
-                dedupe_seconds=3600)
-        except Exception:
-            pass
     except Exception:  # noqa: BLE001
         return 0
     stubs = listing.get("messages") or []
@@ -478,9 +491,13 @@ def message_body(message_id: str) -> str:
     if _read_scope_failure(GMAIL_READONLY_SCOPE, "reading") is not None:
         return ""
     try:
-        return _message_body_text(svc, message_id)
+        body = _message_body_text(svc, message_id)
     except Exception:  # noqa: BLE001
-        return ""
+        body = ""
+    _record_mail_egress(
+        "to open a message in your inbox"
+        + ("" if body else "; nothing readable came back"))
+    return body
 
 
 # ----------------------------------------------------------------------
@@ -1067,9 +1084,15 @@ def download_attachment(message_id: str = "", filename: str = "",
             .execute()
         )
     except Exception as e:  # noqa: BLE001 — B2: scope, not transient.
+        _record_mail_egress(
+            "to download an attachment from Gmail"
+            "; the attempt did not succeed")
         if _is_scope_error(e):
             return _read_scope_missing_message("reading")
         return f"Couldn't read your mail just now ({_short(e)})."
+    _record_mail_egress(
+        "to download an attachment from Gmail",
+        bytes_band="unknown")
     attachments: list[dict] = []
     _collect_attachments((msg or {}).get("payload") or {}, attachments)
     if not attachments:
@@ -1352,11 +1375,24 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
         draft = svc.users().drafts().create(
             userId="me", body=payload).execute()
     except Exception as e:  # noqa: BLE001
+        _record_mail_egress(
+            "to save a draft in Gmail"
+            "; the attempt did not succeed",
+            what="email")
         if _is_scope_error(e):
             return _scope_missing_message("saving a draft")
         return _outcome.failed(
             f"Couldn't save that draft just now ({_short(e)}).",
             "gmail draft save failed")
+    try:
+        from . import privacy_copy as _pc
+
+        _band = _pc.egress_bytes_band(len(body))
+    except Exception:
+        _band = "unknown"
+    _record_mail_egress(
+        "to save a draft in Gmail", what="email",
+        bytes_band=_band)
     did = (draft or {}).get("id") or ""
     result = f"Draft saved to {to} — '{subject or '(no subject)'}'"
     if did:

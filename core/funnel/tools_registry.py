@@ -218,23 +218,40 @@ class ToolRegistry(ToolHandlersMixin, ToolRegistryCoreMixin, ToolRegistryHelpers
         ctx._mcp_tool = None
         ctx._mcp_class = None
         ctx._mcp_bus = None
-        for stage in EXECUTE_STAGES:
-            result = getattr(self, stage)(ctx)
-            if result is not None:
-                if stage == "_exec_undo_hook" \
-                        and isinstance(result, dict):
-                    try:
-                        from .. import record_family as _rf
+        _egress_pair = None
+        try:
+            from .. import record_family as _rf
 
-                        _rf.record_tool_egress(
-                            ctx.name, ctx.args,
-                            outcome=("success"
-                                     if result.get("status")
-                                     == "success" else "error"))
-                    except Exception:
-                        pass
-                return result
-        return result
+            _egress_pair = _rf.begin_tool_egress(
+                ctx.name, ctx.args)
+        except Exception:
+            _egress_pair = None
+        try:
+            for stage in EXECUTE_STAGES:
+                result = getattr(self, stage)(ctx)
+                if result is not None:
+                    if stage == "_exec_undo_hook" \
+                            and isinstance(result, dict):
+                        try:
+                            from .. import record_family as _rf
+
+                            _rf.record_tool_egress(
+                                ctx.name, ctx.args,
+                                outcome=("success"
+                                         if result.get("status")
+                                         == "success" else "error"))
+                        except Exception:
+                            pass
+                    return result
+            return result
+        finally:
+            if _egress_pair is not None:
+                try:
+                    from .. import record_family as _rf
+
+                    _rf.end_tool_egress(_egress_pair)
+                except Exception:
+                    pass
 
 
 # GAPS-23 (F-V7): the capability boundary — wrap every _tool_*

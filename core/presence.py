@@ -44,6 +44,7 @@ imported lazily inside the functions that need them.
 
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -275,23 +276,140 @@ class _FailOpenLock:
     """
 
 
-def acquire_single_instance():
+def _lock_holder_verdict(pid):
+    if sys.platform == "win32":
+        return _lock_holder_verdict_windows(pid)
+    if sys.platform.startswith("linux"):
+        return _lock_holder_verdict_linux(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "dead"
+    except PermissionError:
+        return "unknown"
+    except OSError:
+        return "unknown"
+    return "unknown"
+
+
+def _lock_holder_verdict_linux(pid):
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except FileNotFoundError:
+        return "dead"
+    except OSError:
+        return "unknown"
+    argv = [part.decode("utf-8", "replace")
+            for part in raw.split(b"\0") if part]
+    if not argv:
+        return "unknown"
+    exe = Path(argv[0]).name.lower()
+    if exe.startswith("vyuk"):
+        return "vyuk"
+    if exe.startswith("python"):
+        if any(Path(arg).name == "main.py" for arg in argv[1:]):
+            return "vyuk"
+        return "other"
+    return "other"
+
+
+def _lock_holder_verdict_windows(pid):
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            if ctypes.get_last_error() == 87:
+                return "dead"
+            return "unknown"
+        try:
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            ok = kernel32.QueryFullProcessImageNameW(
+                handle, 0, buffer, ctypes.byref(size))
+            if not ok:
+                return "unknown"
+            exe = Path(buffer.value).name.lower()
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    if exe == "vyuk.exe":
+        return "vyuk"
+    if exe in ("python.exe", "pythonw.exe"):
+        return "unknown"
+    return "other"
+
+
+def _recover_stale_lock(lock, lock_path):
+    try:
+        pid, _appname, hostname = lock.getLockInfo()
+    except Exception:  # noqa: BLE001
+        return False
+    if not pid or pid == os.getpid():
+        try:
+            return bool(lock.removeStaleLockFile())
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        local_host = socket.gethostname()
+    except Exception:  # noqa: BLE001
+        return False
+    if hostname and hostname.lower() != local_host.lower():
+        return False
+    if _lock_holder_verdict(int(pid)) not in ("dead", "other"):
+        return False
+    try:
+        before = lock_path.stat()
+        content = lock_path.read_bytes()
+        after = lock_path.stat()
+    except OSError:
+        return False
+    if (before.st_ino, before.st_mtime_ns, before.st_size) != (
+            after.st_ino, after.st_mtime_ns, after.st_size):
+        return False
+    if _lock_holder_verdict(int(pid)) not in ("dead", "other"):
+        return False
+    try:
+        current = lock_path.stat()
+        if (current.st_ino, current.st_mtime_ns,
+                current.st_size) != (
+                after.st_ino, after.st_mtime_ns, after.st_size):
+            return False
+        if lock_path.read_bytes() != content:
+            return False
+        lock_path.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def acquire_single_instance(lock_path=None):
     """Try to claim VYUK's single-instance lock.
 
     Returns the live lock object on success (KEEP IT REFERENCED —
     garbage-collecting it releases the lock), None when another
     instance already holds it. If PySide6 is unavailable, returns a
     truthy dummy (fail-open). The lock is marked never-stale
-    (setStaleLockTime(0)): if a crashed VYUK leaves the lock file
-    behind, see TROUBLESHOOTING — the fix is deleting
-    Nova_instance.lock from the temp dir.
+    (setStaleLockTime(0)) so a long-running VYUK can never have
+    its lock stolen by age; instead, a failed claim is recovered
+    only when the recorded holder is provably not a live VYUK on
+    this machine (dead pid, or a pid reused by an unrelated
+    process). A live VYUK, an unverifiable holder, or a lock
+    recorded on another host is never touched.
     """
     try:
         from PySide6.QtCore import QLockFile
     except Exception:  # noqa: BLE001 — fail-open by design, see docstring
         return _FailOpenLock()
-    lock = QLockFile(str(Path(tempfile.gettempdir()) / _LOCK_NAME))
+    path = Path(lock_path) if lock_path is not None else (
+        Path(tempfile.gettempdir()) / _LOCK_NAME)
+    lock = QLockFile(str(path))
     lock.setStaleLockTime(0)
     if lock.tryLock(3000):
+        return lock
+    if _recover_stale_lock(lock, path) and lock.tryLock(3000):
         return lock
     return None

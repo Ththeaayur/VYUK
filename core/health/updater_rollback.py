@@ -48,7 +48,7 @@ from pathlib import Path
 
 from ..version import VERSION, parse_version, version_newer
 from .updater_apply import _clear_staging, _journal_path, _write_journal
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_version_file
+from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_state_text, _read_version_file
 from .updater_pending import _read_marker
 from .updater_records import (ROLLBACK_REASONS, last_rollback,
                               record_rollback,
@@ -58,8 +58,8 @@ from .updater_records import (ROLLBACK_REASONS, last_rollback,
 def _read_applied() -> dict | None:
     """The applied-update record, or None when absent/corrupt."""
     try:
-        record = json.loads(
-            (_data_dir() / _APPLIED_NAME).read_text(encoding="utf-8"))
+        record = json.loads(_read_state_text(
+            _data_dir() / _APPLIED_NAME))
     except Exception:  # noqa: BLE001 — absent/corrupt = no record
         return None
     return record if isinstance(record, dict) else None
@@ -179,7 +179,7 @@ def rollback_to_previous(reason: str = "user_requested") -> dict:
                    "version": version, "from_version": VERSION,
                    "backup_dir": backup_rel,
                    "reason_code": reason,
-                   "inventory": sorted(str(r) for r in inventory)}
+                   "inventory": sorted(r for r in inventory if isinstance(r, str))}
         try:
             _write_journal(journal)
         except Exception as exc:  # noqa: BLE001 — journal failure

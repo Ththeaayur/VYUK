@@ -528,10 +528,14 @@ class _McStore(store_base.StoreBase):
                 " FROM events ORDER BY id").fetchall()
         finally:
             conn.close()
-        entries = [{"kind": row[3],
-                    "payload": json.loads(row[4]),
-                    "prev_hash": row[1], "hash": row[2]}
-                   for row in rows]
+        try:
+            entries = [{"kind": row[3],
+                        "payload": store_base.load_row_json(
+                            row[4], "media_chat event payload"),
+                        "prev_hash": row[1], "hash": row[2]}
+                       for row in rows]
+        except store_base.CorruptRowError:
+            return False, "corrupt event payload in the ledger", len(rows)
         result = store_base.verify_entries(
             entries, "json_body_no_ts", store_base.GENESIS)
         if not result["ok"]:
@@ -793,10 +797,7 @@ def media_chat(action=None, media=None, project=None, file=None, mode=None,
             return "media_chat: no events yet."
         lines = ["media_chat: %d event(s):" % len(rows)]
         for r in rows:
-            try:
-                payload = json.loads(r[4])
-            except (ValueError, TypeError):
-                payload = {}
+            payload = store_base.load_event_payload(r[4])
             lines.append("  #%d %s %s — %s"
                          % (r[0], r[3],
                             time.strftime("%Y-%m-%d %H:%M",

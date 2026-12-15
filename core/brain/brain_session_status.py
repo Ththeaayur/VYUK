@@ -431,11 +431,18 @@ class BrainSessionStatusMixin:
         # Latch BEFORE delegating (v5.17): a stop requested while a
         # cloud start() is still in flight must not be mistaken for
         # a failed connect when that start() returns.
-        self._stop_requested = True
+        _lock = getattr(self, "_flag_lock", None)
+        if _lock is not None:
+            with _lock:
+                self._stop_requested = True
+                _inner = self._inner
+        else:
+            self._stop_requested = True
+            _inner = self._inner
         _bump_epoch("brain stop")  # v5.48 (programme item 20)
-        if self._inner is not None:
+        if _inner is not None:
             try:
-                self._inner.stop()
+                _inner.stop()
             except Exception:  # noqa: BLE001 — a raising inner stop never blocks the companion release below
                 pass
         # Companion sessions (2026-11-05): release the holder's own

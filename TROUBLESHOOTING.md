@@ -565,7 +565,10 @@ the map of what every file owns is in [ARCHITECTURE.md](ARCHITECTURE.md).
   - For (b): VYUK is probably minimised to the tray — check the
     system tray / mini orb first. If she genuinely isn't running, a
     crashed VYUK may have left the lock file behind (the lock is
-    deliberately never-stale, `setStaleLockTime(0)`): delete
+    deliberately never-stale, `setStaleLockTime(0)`). Launching
+    again recovers it automatically when the recorded holder is
+    provably not a live VYUK on this PC (dead, or its pid reused
+    by an unrelated program); if it still refuses, delete
     `Nova_instance.lock` from the temp folder (`%TEMP%` on Windows)
     and launch again. Never delete it while VYUK *is* running —
     that just re-enables the double-launch the lock exists to

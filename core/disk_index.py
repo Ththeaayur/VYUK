@@ -93,6 +93,12 @@ _INDEX_SIZE_CAP = 2 * 1024 * 1024  # skip files larger than 2 MB
 _INDEX_PROBE_BYTES = 4096
 
 
+def _is_protected(path) -> bool:
+    from .funnel.tools_gate_paths import _is_protected_path
+
+    return _is_protected_path(str(path))
+
+
 def _index_db_path() -> Path:
     # Phase 15 (15.5): a per-profile data dir override. When the
     # app selects the active profile at startup, the index (and
@@ -449,6 +455,7 @@ def index_files(folders: str = "", rebuild: bool = False,
             ):
                 indexed_roots_before += 1
         new = updated = unchanged = removed = skipped = 0
+        skipped_protected = 0
         # Darwin D1: the bridge counters ride alongside the FTS
         # ones; doc_skip_reasons names WHY files were skipped
         # (images held for OCR, oversize, …).
@@ -482,9 +489,15 @@ def index_files(folders: str = "", rebuild: bool = False,
                 depth = len(Path(dirpath).relative_to(base).parts)
                 if depth >= _FIND_EXPLICIT_MAX_DEPTH:
                     dirnames[:] = []
-                dirnames[:] = sorted(
-                    d for d in dirnames if d not in _FIND_SKIP_DIRS
-                )
+                kept_dirs = []
+                for dirname in sorted(dirnames):
+                    if dirname in _FIND_SKIP_DIRS:
+                        continue
+                    if _is_protected(Path(dirpath) / dirname):
+                        skipped_protected += 1
+                        continue
+                    kept_dirs.append(dirname)
+                dirnames[:] = kept_dirs
                 for fname in sorted(filenames):
                     fpath = Path(dirpath) / fname
                     fkey = str(fpath)
@@ -498,6 +511,9 @@ def index_files(folders: str = "", rebuild: bool = False,
                     # named reason).
                     is_doc = suffix in DOCUMENT_EXTS
                     if not is_text and not is_doc:
+                        continue
+                    if _is_protected(fpath):
+                        skipped_protected += 1
                         continue
                     # B-L11(e): symlinked FILES are skipped, never
                     # followed — content from outside the
@@ -681,6 +697,10 @@ def index_files(folders: str = "", rebuild: bool = False,
         parts.append(f"{removed} removed (no longer on disk)")
     if skipped:
         parts.append(f"{skipped} skipped (binary, too large, or unreadable)")
+    if skipped_protected:
+        parts.append(
+            f"{skipped_protected} protected file(s)/folder(s) "
+            "skipped (never indexed)")
     summary = ", ".join(parts)
     doc_parts = []
     if doc_new:
@@ -768,7 +788,11 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                 "with index_files.")
     lines: list[str] = []
     dead = 0
+    protected = 0
     for path, _rank, snip in rows:
+        if _is_protected(path):
+            protected += 1
+            continue
         if not Path(path).exists():
             dead += 1
             continue
@@ -777,6 +801,11 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         if len(lines) >= cap:
             break
     if not lines:
+        if protected and not dead:
+            return (f"No indexed file mentions '{needle}' outside "
+                    "protected files, which are never shown - "
+                    "refresh the index with index_files to drop "
+                    "them from it.")
         return (f"The index mentions '{needle}' but every hit is a file "
                 "that no longer exists — refresh the index with "
                 "index_files and try again.")
@@ -786,6 +815,9 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         head += (f" {dead} indexed hit(s) were files that no longer "
                  "exist and were left out — re-run index_files to "
                  "refresh.")
+    if protected:
+        head += (f" {protected} protected hit(s) were left out "
+                 "and are never shown.")
     return head + "\n" + "\n".join(
         f"{i + 1}. {line}" for i, line in enumerate(lines)
     )
@@ -849,6 +881,8 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
         return []
     out: list[dict] = []
     for path, name, mtime in rows:
+        if _is_protected(path):
+            continue
         try:
             stamp = _dt.fromtimestamp(float(mtime))
         except (TypeError, ValueError, OSError, OverflowError):
@@ -976,6 +1010,8 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                 if not path.is_file():
                     continue
                 if path.suffix.lower() not in _PHOTO_EXTS:
+                    continue
+                if _is_protected(path):
                     continue
                 seen.add(str(path))
                 try:

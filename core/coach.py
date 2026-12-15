@@ -155,7 +155,7 @@ def _available(example: dict, *, signed_in: bool, online: bool,
 def context_for(foreground: str) -> str:
     """Foreground app/window title -> coach context. Never from a
     screenshot — the caller passes the foreground info string."""
-    lowered = (foreground or "").lower()
+    lowered = str(foreground or "")[:512].lower()
     for needles, context in _APP_CONTEXTS:
         if any(n in lowered for n in needles):
             return context
@@ -168,6 +168,10 @@ def suggest(*, foreground: str = "", signed_in: bool = False,
     """The "What can I say?" answer, in context: up to ``limit``
     starter suggestions for the current context, then home tasks —
     all available in the current state (D5)."""
+    try:
+        limit = max(0, min(int(limit), 20))
+    except (TypeError, ValueError, OverflowError):
+        limit = 3
     context = context_for(foreground)
     pool = [e for e in EXAMPLES
             if _available(e, signed_in=signed_in, online=online,
@@ -200,7 +204,7 @@ def answer_how_do_i(query: str, *, signed_in: bool = False,
     use. Token-overlap match over the curated set (local lookup, no
     cloud call); None when nothing matches, so the caller can say so
     instead of inventing an answer."""
-    words = set(re.findall(r"[a-z0-9]+", (query or "").lower()))
+    words = set(re.findall(r"[a-z0-9]+", str(query or "")[:512].lower()))
     words -= {"how", "do", "i", "can", "you", "a", "an", "the", "to",
               "what", "is", "it", "me", "my"}
     if not words:

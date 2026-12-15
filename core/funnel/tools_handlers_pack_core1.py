@@ -102,7 +102,8 @@ class CorePacksMixin:
                 "properties": {
                     "category": {
                         "type": "string",
-                        "description": "Category for the fact (e.g., 'preferences', 'work', 'profile', 'hardware')"
+                        "enum": ["learned", "general", "preferences"],
+                        "description": "Category for the fact: learned, general or preferences (default general)"
                     },
                     "key": {
                         "type": "string",

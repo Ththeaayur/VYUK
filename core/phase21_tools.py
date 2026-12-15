@@ -1377,9 +1377,23 @@ def present_file_handler(path: str = "", app: str = "") -> str:
 
 
 def next_slide_handler() -> str:
-    """Next slide: advance the running presentation."""
-    _press_hotkey("Right")
-    return _ok("Next slide.")
+    """Next slide: send Right to the foreground presentation."""
+    try:
+        result = str(_press_hotkey("Right") or "").strip()
+    except Exception as exc:
+        return _error(
+            "I could not send the next-slide key (%s), so the "
+            "presentation was not advanced by me." % exc)
+    if not result.startswith("Pressed hotkey"):
+        return _error(
+            "I could not send the next-slide key (%s), so the "
+            "presentation was not advanced by me."
+            % (result or "no key event was sent"))
+    return _ok(
+        "I sent the next-slide key to the foreground window. "
+        "I cannot confirm a presentation received it or that "
+        "the slide changed.",
+        verified=False)
 
 
 def _open_url(url: str) -> str:

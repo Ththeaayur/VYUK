@@ -135,6 +135,35 @@ def _effect_fresh(prior):
         return False
 
 
+def _plain_handler_error(exc):
+    detail = str(exc).strip()
+    if isinstance(exc, OSError) and exc.errno is not None:
+        plain = {
+            2: "that file or folder does not exist",
+            13: "permission was denied for that file or folder",
+            17: "that file or folder already exists",
+            20: "that path is not a folder",
+            21: "that path is a folder, not a file",
+            28: "there is no space left on the disk",
+            32: "the connection was closed early",
+            36: "that file name or path is too long for this PC",
+            39: "that folder is not empty",
+            110: "the operation timed out",
+            122: "the disk quota was exceeded",
+        }.get(exc.errno)
+        if plain:
+            name = str(getattr(exc, "filename", "") or "")
+            if len(name) > 120:
+                name = name[:57] + "..." + name[-60:]
+            suffix = (": " + name) if name else ""
+            return plain + suffix
+    if not detail:
+        return type(exc).__name__ + " (the tool gave no reason)"
+    if len(detail) > 600:
+        detail = detail[:597] + "..."
+    return detail
+
+
 class ToolRegistryExecDispatchMixin:
     def _exec_rule_of_two(self, ctx):
         # v5.55 (Wave 1, SE-3.1): RULE OF TWO — the session-level
@@ -859,7 +888,8 @@ class ToolRegistryExecDispatchMixin:
             # only raised exceptions land here.
             return ctx._audited({"status": "error",
                              "kind": _handler_error_kind(e),
-                             "message": f"Execution failed: {e!s}"})
+                             "message": "Execution failed: "
+                             + _plain_handler_error(e)})
         finally:
             # Audit A5: exactly one bracket end — the caller ends
             # unless the worker owns it (timeout path) or already

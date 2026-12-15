@@ -61,6 +61,8 @@ a sign-in that replaced another account never looks silent.
 
 from __future__ import annotations
 
+import contextlib
+
 from . import gemini_oauth as _gemini
 from . import google_services_token as _token
 from .google_services_helpers import (
@@ -251,7 +253,8 @@ def _not_enabled_message(scopes) -> str:
 def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
                          name_account=False, flow_label="Google",
                          missing_advice=None,
-                         partial_message=None) -> str:
+                         partial_message=None,
+                         commit_guard=None) -> str:
     unknown = _token._unknown_scopes(scopes)
     if unknown:
         return _not_enabled_message(scopes)
@@ -267,34 +270,49 @@ def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
         return f"Couldn't connect {flow_label} ({_auth_detail(e)})."
     missing = _missing_capabilities(
         getattr(creds, "granted_scopes", None), list(scopes))
-    try:
-        previous = _snapshot_token_stores()
-    except Exception as e:
-        return (
-            "Google said yes, but VYUK could not read the current "
-            f"sign-in to protect it ({_auth_detail(e)}) - no "
-            "sign-in was kept.")
-    try:
-        _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
-        _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
-        from .google_release import note_signin
 
-        note_signin()
-    except Exception as e:
-        restored = _restore_token_stores(previous)
-        kept = ("no sign-in was kept" if restored else
-                "the previous sign-in could not be fully restored")
-        return (
-            "Google said yes, but VYUK couldn't save the sign-in "
-            f"({_auth_detail(e)}) - {kept}.")
-    if not (_token.is_connected(GEMINI_TOKEN_FILENAME)
-            and _token.is_connected(GOOGLE_TOKEN_FILENAME)):
-        restored = _restore_token_stores(previous)
-        kept = ("no sign-in was kept" if restored else
-                "the previous sign-in could not be fully restored")
-        return (
-            "Google said yes, but the saved sign-in didn't verify "
-            f"- {kept}. Try connecting again.")
+    def _commit():
+        try:
+            previous = _snapshot_token_stores()
+        except Exception as e:
+            return (
+                "Google said yes, but VYUK could not read the current "
+                f"sign-in to protect it ({_auth_detail(e)}) - no "
+                "sign-in was kept.")
+        try:
+            _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
+            _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
+            from .google_release import note_signin
+
+            note_signin()
+        except Exception as e:
+            restored = _restore_token_stores(previous)
+            kept = ("no sign-in was kept" if restored else
+                    "the previous sign-in could not be fully restored")
+            return (
+                "Google said yes, but VYUK couldn't save the sign-in "
+                f"({_auth_detail(e)}) - {kept}.")
+        if not (_token.is_connected(GEMINI_TOKEN_FILENAME)
+                and _token.is_connected(GOOGLE_TOKEN_FILENAME)):
+            restored = _restore_token_stores(previous)
+            kept = ("no sign-in was kept" if restored else
+                    "the previous sign-in could not be fully restored")
+            return (
+                "Google said yes, but the saved sign-in didn't verify "
+                f"- {kept}. Try connecting again.")
+        return None
+
+    guard = commit_guard() if commit_guard is not None else \
+        contextlib.nullcontext({"allowed": True})
+    with guard as verdict:
+        if not verdict.get("allowed"):
+            return (
+                "Google sign-in was cancelled before it finished - "
+                "nothing was connected or changed.")
+        failure = _commit()
+        if failure is not None:
+            return failure
+        verdict["committed"] = True
     base = ok_message
     if missing and partial_message is not None:
         base = partial_message
@@ -324,11 +342,13 @@ def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
     return base
 
 
-def connect_all(reconnect: bool = False) -> str:
+def connect_all(reconnect: bool = False,
+                commit_guard=None) -> str:
     return _connect_with_scopes(
         VYUK_SCOPES,
         _RECONNECTED_OK if reconnect else _CONNECTED_OK,
-        reconnect=reconnect, name_account=True)
+        reconnect=reconnect, name_account=True,
+        commit_guard=commit_guard)
 
 
 def connect_youtube_upload() -> str:

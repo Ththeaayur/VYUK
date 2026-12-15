@@ -184,9 +184,32 @@ class TaughtStep:
     @classmethod
     def from_dict(cls, data):
         if not isinstance(data, dict):
-            raise ValueError("a taught step record must be a dict")
-        return cls(tool=data["tool"], args=dict(data.get("args") or {}),
-                   verify=dict(data.get("verify") or {"kind": "ok"}))
+            raise ValueError(
+                "each taught step must be an object with a 'tool' "
+                "field naming an existing tool, an 'args' object "
+                "with its arguments, and a 'verify' object with "
+                "the check")
+        tool = data.get("tool")
+        if not isinstance(tool, str) or not tool.strip():
+            raise ValueError(
+                "each taught step needs a 'tool' field naming an "
+                "existing tool, plus an 'args' object with its "
+                "arguments and a 'verify' object with the check")
+        args = data.get("args")
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise ValueError(
+                "a taught step's 'args' field must be an object "
+                "with the tool's arguments")
+        verify = data.get("verify")
+        if verify is None:
+            verify = {"kind": "ok"}
+        if not isinstance(verify, dict):
+            raise ValueError(
+                "a taught step's 'verify' field must be an object "
+                "with the check, for example {'kind': 'ok'}")
+        return cls(tool=tool, args=dict(args), verify=dict(verify))
 
 
 @dataclass(frozen=True)

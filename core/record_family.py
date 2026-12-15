@@ -352,6 +352,8 @@ EGRESS_DESTINATION_LABELS_EXTRA = {
     "plugin": "a plugin service",
     "stripe": "Stripe",
     "agent-service": "another agent service",
+    "windows-update": "Windows Update",
+    "spotify": "Spotify",
 }
 
 EGRESS_WHAT_LABELS_EXTRA = {
@@ -441,8 +443,7 @@ TOOL_EGRESS = {
     "inbox_zero_assist": ("google-gmail", "mail-request"),
     "unsubscribe_finder": ("google-gmail", "mail-request"),
     "my_itinerary": ("google-gmail", "mail-request"),
-    "download_email_attachment": ("google-gmail", "mail-request"),
-    "save_email_draft": ("google-gmail", "email"),
+    "snooze_email": ("google-gmail", "mail-request"),
     "get_todays_schedule": ("google-calendar", "calendar-request"),
     "get_upcoming_events": ("google-calendar", "calendar-request"),
     "find_free_slots": ("google-calendar", "calendar-request"),
@@ -545,6 +546,40 @@ def record_tool_egress(name, args=None, outcome=None):
         return record_egress(pair[0], pair[1], purpose=purpose)
     except Exception:
         return ""
+
+
+_tool_egress_active: dict = {}
+_tool_egress_lock = threading.Lock()
+
+
+def begin_tool_egress(name, args=None):
+    try:
+        pair = tool_egress_pair(name, args)
+    except Exception:
+        pair = None
+    if pair is None:
+        return None
+    with _tool_egress_lock:
+        _tool_egress_active[pair] = \
+            _tool_egress_active.get(pair, 0) + 1
+    return pair
+
+
+def end_tool_egress(pair) -> None:
+    if pair is None:
+        return
+    with _tool_egress_lock:
+        left = _tool_egress_active.get(pair, 0) - 1
+        if left > 0:
+            _tool_egress_active[pair] = left
+        else:
+            _tool_egress_active.pop(pair, None)
+
+
+def tool_egress_covers(destination, what) -> bool:
+    with _tool_egress_lock:
+        return _tool_egress_active.get(
+            (str(destination), str(what)), 0) > 0
 
 
 def record_egress(destination: str, what: str, purpose: str = "",

@@ -1389,7 +1389,7 @@ def _do_events(store, args, _db_path=None):
                 " FROM events ORDER BY id DESC LIMIT ?",
                 (limit,)).fetchall()
             events = [{"id": r[0], "ts": r[1], "kind": r[2],
-                       "payload": json.loads(r[3]),
+                       "payload": store_base.load_event_payload(r[3]),
                        "prev_hash": r[4], "hash": r[5]} for r in rows]
             return "ok", "%d event(s)." % len(events), {
                 "events": events, "count": len(events)}

@@ -600,11 +600,14 @@ class _AgentCallDB:
             "FROM agent_call_agents WHERE name = ?", (name,)).fetchone()
         if not row:
             return None
+        skills = store_base.try_load_row_json(
+            row[7], None, expect=list)
         return {"name": row[0], "card_url": row[1],
                 "interface_url": row[2], "protocol_version": row[3],
                 "tenant": row[4], "description": row[5],
                 "agent_version": row[6],
-                "skills": json.loads(row[7])}
+                "skills": skills if skills is not None else [],
+                "skills_corrupt": skills is None}
 
     def list_agents(self):
         rows = self.conn.execute(

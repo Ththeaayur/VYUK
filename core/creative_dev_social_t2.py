@@ -321,17 +321,23 @@ def _scan_codebase(root):
     root_path = Path(str(root))
     if not root_path.is_dir():
         raise ValueError("codebase_root is not a directory: %s" % (root,))
+    from .funnel.tools_gate_paths import _is_protected_path
+
     signatures = []
     source_texts = {}
     for dirpath, dirnames, filenames in os.walk(root_path):
-        dirnames[:] = [d for d in dirnames
-                       if d not in _SKIP_DIRS and not d.startswith(".")]
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in _SKIP_DIRS and not d.startswith(".")
+            and not _is_protected_path(os.path.join(dirpath, d))]
         for filename in sorted(filenames):
             if len(source_texts) >= _MAX_SCAN_FILES:
                 break
             if not filename.lower().endswith(_SCAN_EXTENSIONS):
                 continue
             path = os.path.join(dirpath, filename)
+            if _is_protected_path(path):
+                continue
             try:
                 text = Path(path).read_text(encoding="utf-8",
                                             errors="ignore")
