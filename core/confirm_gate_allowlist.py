@@ -150,9 +150,19 @@ _EXTRA_ALLOWLISTABLE_KINDS = frozenset({
 })
 
 
+def _data_file(name):
+    legacy = (pathlib.Path(__file__).resolve().parent.parent
+              / "data" / name)
+    try:
+        from .config import DATA_DIR, adopt_legacy_file
+
+        return adopt_legacy_file(pathlib.Path(DATA_DIR) / name, legacy)
+    except Exception:
+        return legacy
+
+
 def _allowlist_path():
-    return (pathlib.Path(__file__).resolve().parent.parent
-            / "data" / _ALLOWLIST_FILE)
+    return _data_file(_ALLOWLIST_FILE)
 
 
 def _load_allowlist() -> set:
@@ -204,8 +214,7 @@ def _save_allowlist(kinds: set) -> bool:
 
 
 def _paused_path():
-    return (pathlib.Path(__file__).resolve().parent.parent
-            / "data" / _PAUSED_FILE)
+    return _data_file(_PAUSED_FILE)
 
 
 def _load_paused() -> set:

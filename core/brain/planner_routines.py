@@ -211,6 +211,26 @@ def _schedule_suffix(routine: dict) -> str:
 
 
 
+def _same_frame(value: datetime.datetime,
+                reference: datetime.datetime) -> datetime.datetime:
+    """`value` expressed in `reference`'s awareness frame.
+
+    Schedules are wall-clock ("daily 07:30") and stored last-run
+    stamps are naive local ISO, but a hand-edited state file (or a
+    caller injecting an aware clock) can mix naive and aware
+    datetimes, and comparing those raises TypeError — which used
+    to escape the scheduler tick. The naive side keeps its
+    wall-clock numbers and adopts the aware side's frame; an
+    aware value beside a naive reference keeps its own wall-clock
+    numbers. Same-awareness pairs pass through untouched, so
+    aware/aware comparisons stay exact."""
+    if (value.tzinfo is None) == (reference.tzinfo is None):
+        return value
+    if value.tzinfo is None:
+        return value.replace(tzinfo=reference.tzinfo)
+    return value.replace(tzinfo=None)
+
+
 def next_run(routine: dict, now: datetime.datetime,
              last_run: datetime.datetime | None = None) -> datetime.datetime | None:
     """The next slot at which `routine` should fire, or None.
@@ -238,6 +258,8 @@ def next_run(routine: dict, now: datetime.datetime,
     sched = (routine or {}).get("schedule") if isinstance(routine, dict) else None
     if not isinstance(sched, dict):
         return None
+    if last_run is not None:
+        last_run = _same_frame(last_run, now)
     kind = sched.get("kind")
     if kind == "daily":
         try:
@@ -267,7 +289,9 @@ def next_run(routine: dict, now: datetime.datetime,
             return None
     if kind == "once":
         try:
-            moment = datetime.datetime.strptime(str(sched.get("at", "")), "%Y-%m-%d %H:%M")
+            moment = _same_frame(
+                datetime.datetime.strptime(
+                    str(sched.get("at", "")), "%Y-%m-%d %H:%M"), now)
         except ValueError:
             return None
         if last_run is not None and last_run >= moment:

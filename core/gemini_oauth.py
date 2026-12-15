@@ -325,9 +325,12 @@ def resolve_auth():
     Stage-3 BYOK resolution, which plugs back into
     build_client_for_auth unchanged."""
     if is_signed_in():
-        creds = get_credentials()
+        creds, state, _detail = _token._load_credentials_detailed(
+            GEMINI_TOKEN_FILENAME, GEMINI_SCOPES)
         if creds is not None:
             return ("oauth", creds)
+        if state == "unreachable":
+            return ("oauth_unreachable", None)
         return ("oauth_expired", None)
     return (None, None)
 
@@ -428,6 +431,10 @@ NOT_SIGNED_IN_REFUSAL = (
 SIGN_IN_EXPIRED_REFUSAL = (
     "refused: your Google sign-in has expired or was revoked — "
     "sign in again in Settings. Nothing was sent.")
+SIGN_IN_UNREACHABLE_REFUSAL = (
+    "refused: VYUK could not reach Google to renew your sign-in - "
+    "check this PC's internet connection and try again. Your "
+    "sign-in has not been removed. Nothing was sent.")
 
 
 def sign_in_expired_refusal() -> str:
@@ -470,6 +477,8 @@ def build_oauth_client(client_factory=None):
                 "(%s). Nothing was sent." % type(exc).__name__)
     if kind == "oauth_expired":
         return None, sign_in_expired_refusal()
+    if kind == "oauth_unreachable":
+        return None, SIGN_IN_UNREACHABLE_REFUSAL
     return None, NOT_SIGNED_IN_REFUSAL
 
 
@@ -503,7 +512,14 @@ def validate_token(model=None) -> tuple[bool, str, str]:
         client = build_bearer_client()
         info = client.models.get(model=model)
     except Exception as exc:  # noqa: BLE001
-        if not get_credentials():
+        _creds, _state, _detail = _token._load_credentials_detailed(
+            GEMINI_TOKEN_FILENAME, GEMINI_SCOPES)
+        if _state == "unreachable":
+            return (False, "network",
+                    "Couldn't reach Google to renew the sign-in - "
+                    "check this PC's internet connection and try "
+                    "again. Your sign-in has not been removed.")
+        if not _creds:
             from .google_release import testing_expiry_sentence
 
             sentence = testing_expiry_sentence()

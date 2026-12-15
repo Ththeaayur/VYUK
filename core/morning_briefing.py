@@ -198,8 +198,6 @@ def get_morning_briefing(triage_fn=None, files_fn=None, tabs_fn=None,
     briefing, or None on an on-demand ask.
     """
     data = todays_schedule_data()
-    if not data["ok"]:
-        return data["error"]
     now = datetime.datetime.now().astimezone()
     try:
         from .config import config as _config
@@ -217,6 +215,28 @@ def get_morning_briefing(triage_fn=None, files_fn=None, tabs_fn=None,
         money_lines = money_alert_lines_for_briefing(now)
     except Exception:  # noqa: BLE001 — the briefing must not fail on money
         money_lines = ["Money alerts couldn't be read just now."]
+    if not data["ok"]:
+        greeting = "Good morning" if now.hour < 12 else (
+            "Good afternoon" if now.hour < 18 else "Good evening")
+        if name:
+            greeting = f"{greeting}, {name}"
+        header = (
+            f"{greeting} - {_WEEKDAYS[now.weekday()]} {now.day} "
+            f"{_MONTHS[now.month - 1]} {now.year}, {now:%H:%M}.")
+        money_block = ""
+        if money_lines:
+            money_block = "\nMoney alerts:\n" + "\n".join(
+                f"- {line}" for line in money_lines)
+        return (
+            header + "\nCalendar: " + str(data["error"])
+            + money_block
+            + _render_sections(
+                email=collect_email_section(triage_fn=triage_fn),
+                files_due=collect_files_due_section(
+                    now=now, reminders_fn=files_fn),
+                browser_tabs=collect_browser_tabs_section(
+                    tabs_fn=tabs_fn),
+                catchup=catchup))
     return render_morning_briefing(
         now, data["events"], data["report"], name=name or None,
         money_lines=money_lines,

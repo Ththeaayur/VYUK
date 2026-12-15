@@ -132,3 +132,49 @@ def _auth_detail(exc: Exception) -> str:
             "verification (the app is in Testing), so only test "
             "accounts can sign in right now.")
     return text[:2000]
+
+
+def _google_api_failure(exc: Exception, thing: str) -> str:
+    text = (type(exc).__name__ + ": " + str(exc)).lower()
+    status = None
+    for attr in ("code", "status_code", "status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            status = value
+            break
+        resp = getattr(exc, "resp", None)
+        value = getattr(resp, "status", None) if resp is not None else None
+        if isinstance(value, int):
+            status = value
+            break
+    if status == 429 or any(marker in text for marker in (
+            "ratelimitexceeded", "rate limit", "quota",
+            "resource_exhausted", "too many requests")):
+        return (
+            f"Google refused {thing} with a quota / rate limit "
+            f"just now ({_short(exc)}). Wait a while and try again.")
+    if status == 401 or any(marker in text for marker in (
+            "invalid_grant", "unauthenticated", "unauthorized")):
+        return (
+            "Your Google sign-in has expired or was revoked - "
+            "open Settings and sign in again, then retry.")
+    if status is not None and status >= 500 or any(
+            marker in text for marker in (
+                "service unavailable", "temporarily unavailable",
+                "bad gateway", "gateway timeout", "internal error",
+                "backend error")):
+        return (
+            f"Google is having trouble right now, so {thing} "
+            f"could not be read ({_short(exc)}). This is not your "
+            "connection or your sign-in - try again in a little "
+            "while.")
+    if isinstance(exc, (ConnectionError, TimeoutError)) or any(
+            marker in text for marker in (
+                "getaddrinfo", "name resolution", "name or service",
+                "dns", "unreachable", "timed out", "timeout",
+                "connection", "network")):
+        return (
+            f"VYUK couldn't reach Google to read {thing} just now "
+            f"({_short(exc)}). Check this PC's internet "
+            "connection and try again.")
+    return f"Couldn't read {thing} just now ({_short(exc)})."

@@ -651,12 +651,13 @@ class OAuthResolveTests(_TokenMixin):
     def test_resolve_oauth_expired_when_token_unusable(self):
         oauth = _flat_oauth()
         self._write_token(_fake_token_json())
-        real_load = oauth.get_credentials
-        oauth.get_credentials = lambda: None
+        real_load = oauth._token._load_credentials_detailed
+        oauth._token._load_credentials_detailed = (
+            lambda *a, **k: (None, "auth", "revoked"))
         try:
             kind, value = oauth.resolve_auth()
         finally:
-            oauth.get_credentials = real_load
+            oauth._token._load_credentials_detailed = real_load
         self.assertEqual(kind, "oauth_expired")
         self.assertIsNone(value)
 

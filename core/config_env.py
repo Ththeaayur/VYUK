@@ -243,6 +243,73 @@ def _chmod_0600(path) -> None:
             pass
 
 
+def _decode_env_bytes(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return raw.decode("utf-32", errors="replace")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace")
+    sample = raw[:4096]
+    if len(sample) >= 4:
+        even_nuls = sample[0::2].count(0)
+        odd_nuls = sample[1::2].count(0)
+        pairs = max(1, len(sample) // 2)
+        if odd_nuls > pairs // 2 and even_nuls == 0:
+            return raw.decode("utf-16-le", errors="replace")
+        if even_nuls > pairs // 2 and odd_nuls == 0:
+            return raw.decode("utf-16-be", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def _read_env_text(env_path) -> str:
+    return _decode_env_bytes(env_path.read_bytes())
+
+
+def _salvage_ascii_env_lines(raw: bytes, primary: str) -> list[str]:
+    """KEY=value lines hiding in the ASCII reading of a BOM'd
+    UTF-16/32 file whose tail was appended as plain ASCII (a
+    corrupt/mixed file). The primary decode turns that tail into
+    CJK garbage and the settings in it vanish; before the UTF-16
+    decode existed they were salvaged, and a corrupt file must
+    not lose readable settings. Only keys the primary reading
+    does not already carry are salvaged, so first-wins and the
+    genuine UTF-16 values always win. Value readers only:
+    writers keep the primary reading so a rewrite never
+    resurrects garbage lines."""
+    if not raw.startswith((b"\xff\xfe", b"\xfe\xff",
+                            b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return []
+    seen = set()
+    for line in primary.splitlines():
+        stripped = line.strip()
+        if "=" in stripped and not stripped.startswith("#"):
+            seen.add(stripped.split("=", 1)[0].strip())
+    extra = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) and key not in seen:
+            seen.add(key)
+            extra.append(stripped)
+    return extra
+
+
+def _read_env_value_lines(env_path) -> list[str]:
+    raw = env_path.read_bytes()
+    primary = _decode_env_bytes(raw)
+    return primary.splitlines() + _salvage_ascii_env_lines(raw, primary)
+
+
+def _read_env_lines(env_path) -> list[str]:
+    return _read_env_text(env_path).splitlines(keepends=True)
+
+
 # Simple .env loader to avoid strict dependency issues if python-dotenv is not installed
 def load_env_file():
     env_path = _project_root() / ".env"
@@ -250,56 +317,54 @@ def load_env_file():
     if not env_path.exists():
         return
     try:
-        handle = open(env_path, "r", encoding="utf-8-sig",
-                      errors="replace")
+        lines = _read_env_value_lines(env_path)
     except OSError as exc:
         _ENV_FILE_DIAGNOSTICS.append({
             "kind": "unreadable", "env_key": "",
             "reason": f".env could not be read: {exc}"})
         return
-    with handle as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = _strip_one_quote_pair(val)
+            if not key:
                 continue
-            if "=" in line:
-                key, val = line.split("=", 1)
-                key = key.strip()
-                val = _strip_one_quote_pair(val)
-                if not key:
-                    continue
-                # GAPS-21 (C-V8): an unknown key is recorded,
-                # never silently accepted and never refused — the
-                # record names the key only, never the value.
-                if key not in KNOWN_ENV_KEYS:
-                    _ENV_FILE_DIAGNOSTICS.append({
-                        "kind": "unknown-key", "env_key": key,
-                        "reason": f"{key!r} is not a VYUK setting"})
-                # v5.47 (programme item 14): a secret key's stored
-                # value is an envelope — the app must see the
-                # PLAINTEXT in os.environ, never the envelope. A
-                # secret still stored in plaintext is queued for
-                # migration (the file is rewritten protected by
-                # _flush_secret_migration) while its value loads
-                # exactly as before.
-                # Wave 2 Track A (Phase 11, §5): the moved-to-vault
-                # marker is NOT a key — it is never queued for
-                # migration and it exports as empty (the key lives
-                # in the vault now; the resolver reads it there).
-                if key in SECRET_ENV_KEYS and val:
-                    if is_keyring_migrated_marker(val):
-                        val = ""
-                    else:
-                        store = _secrets_module()
-                        if store is not None and store.looks_protected(val):
-                            unprotected = _unprotect_env_value(key, val)
-                            if unprotected is None:
-                                continue  # undecryptable: treat as unset
-                            val = unprotected
-                        elif store is not None:
-                            _PENDING_SECRET_MIGRATION[key] = val
-                if key not in os.environ:
-                    os.environ[key] = val
+            # GAPS-21 (C-V8): an unknown key is recorded,
+            # never silently accepted and never refused — the
+            # record names the key only, never the value.
+            if key not in KNOWN_ENV_KEYS:
+                _ENV_FILE_DIAGNOSTICS.append({
+                    "kind": "unknown-key", "env_key": key,
+                    "reason": f"{key!r} is not a VYUK setting"})
+            # v5.47 (programme item 14): a secret key's stored
+            # value is an envelope — the app must see the
+            # PLAINTEXT in os.environ, never the envelope. A
+            # secret still stored in plaintext is queued for
+            # migration (the file is rewritten protected by
+            # _flush_secret_migration) while its value loads
+            # exactly as before.
+            # Wave 2 Track A (Phase 11, §5): the moved-to-vault
+            # marker is NOT a key — it is never queued for
+            # migration and it exports as empty (the key lives
+            # in the vault now; the resolver reads it there).
+            if key in SECRET_ENV_KEYS and val:
+                if is_keyring_migrated_marker(val):
+                    val = ""
+                else:
+                    store = _secrets_module()
+                    if store is not None and store.looks_protected(val):
+                        unprotected = _unprotect_env_value(key, val)
+                        if unprotected is None:
+                            continue  # undecryptable: treat as unset
+                        val = unprotected
+                    elif store is not None:
+                        _PENDING_SECRET_MIGRATION.setdefault(key, val)
+            if key not in os.environ:
+                os.environ[key] = val
     # When this module is fully loaded (any post-import call),
     # _flush_secret_migration exists and the migration lands now;
     # during the initial import it is deferred to the hook at the
@@ -367,8 +432,7 @@ def _write_env(updates: dict[str, str]):
     env_path = _project_root() / ".env"
     lines: list[str] = []
     if env_path.exists():
-        with open(env_path, "r", encoding="utf-8-sig", errors="replace") as f:
-            lines = f.readlines()
+        lines = _read_env_lines(env_path)
 
     new_lines: list[str] = []
     seen: set[str] = set()
@@ -444,8 +508,7 @@ def _remove_env_keys(keys) -> list[str]:
     env_path = _project_root() / ".env"
     lines: list[str] = []
     if env_path.exists():
-        with open(env_path, "r", encoding="utf-8-sig", errors="replace") as f:
-            lines = f.readlines()
+        lines = _read_env_lines(env_path)
     removed: list[str] = []
     new_lines: list[str] = []
     for line in lines:
@@ -509,7 +572,7 @@ def _stored_env_file_value(key: str) -> str | None:
     values with real process-environment overrides.)"""
     env_path = _project_root() / ".env"
     try:
-        lines = env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        lines = _read_env_value_lines(env_path)
     except OSError:
         return None
     for line in lines:
@@ -528,7 +591,7 @@ def _read_env_file_dict() -> dict[str, str]:
     absent."""
     env_path = _project_root() / ".env"
     try:
-        lines = env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        lines = _read_env_value_lines(env_path)
     except OSError:
         return {}
     out: dict[str, str] = {}
@@ -538,6 +601,6 @@ def _read_env_file_dict() -> dict[str, str]:
             continue
         k, val = line.split("=", 1)
         k = k.strip()
-        if k:
+        if k and k not in out:
             out[k] = _strip_one_quote_pair(val)
     return out

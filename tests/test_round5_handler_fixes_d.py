@@ -181,7 +181,7 @@ class TestVoiceAgentActionValidation(unittest.TestCase):
                 "name": "sample", "trunk": "sample",
                 "number": "sample"})
         self.assertEqual(out.get("kind"), "validation", out)
-        self.assertIn("action must be", out.get("message", ""))
+        self.assertIn("'action' must be one of", out.get("message", ""))
 
     def test_missing_action_refused_as_validation(self):
         from core.funnel.tools_registry import tools

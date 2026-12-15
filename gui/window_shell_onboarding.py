@@ -227,6 +227,29 @@ class ShellOnboardingMixin:
                 except Exception:
                     pass
                 return
+        if not choice_only:
+            try:
+                from .firstrun_g import (
+                    configured_without_onboarded_flag as _configured)
+                _evidence = {
+                    "setup/brain_choice": qsettings_get(
+                        "setup/brain_choice", settings=self.settings),
+                    "firstrun/stage/hello": qsettings_get(
+                        "firstrun/stage/hello", settings=self.settings),
+                    "firstrun/stage/signin": qsettings_get(
+                        "firstrun/stage/signin", settings=self.settings),
+                    "firstrun/stage/voice": qsettings_get(
+                        "firstrun/stage/voice", settings=self.settings),
+                }
+                if _configured(_evidence):
+                    qsettings_set("onboarded", True,
+                                  settings=self.settings)
+                    qsettings_set_noted(
+                        "changelog/last_seen_version", VERSION,
+                        settings=self.settings)
+                    return
+            except Exception:
+                pass
         initial = None
         if choice_only:
             initial = qsettings_get("setup/brain_choice", settings=self.settings)

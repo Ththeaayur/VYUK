@@ -263,9 +263,15 @@ def is_always_allow_utterance(text: str) -> bool:
     that stays a permission ask. Never raises."""
     try:
         low = str(text or "").strip().lower()
-        while low and low[-1] in ".,!?;:":
+        while low and low[-1] in ".,!?;:।。":
             low = low[:-1].rstrip()
-        if low in ALWAYS_ALLOW_VOICE_PHRASES:
+        try:
+            from .languages import all_always_allow_phrases
+
+            phrases = all_always_allow_phrases()
+        except Exception:  # noqa: BLE001
+            phrases = ALWAYS_ALLOW_VOICE_PHRASES
+        if low in phrases:
             return True
         return "always" in low and any(
             w in low for w in ("allow", "remember", "never ask",
@@ -279,8 +285,15 @@ def _now_iso() -> str:
 
 
 def _events_path() -> pathlib.Path:
-    return (pathlib.Path(__file__).resolve().parent.parent
-            / "data" / _EVENTS_FILE)
+    legacy = (pathlib.Path(__file__).resolve().parent.parent
+              / "data" / _EVENTS_FILE)
+    try:
+        from .config import DATA_DIR, merge_legacy_lines
+
+        return merge_legacy_lines(
+            pathlib.Path(DATA_DIR) / _EVENTS_FILE, legacy)
+    except Exception:
+        return legacy
 
 
 def format_granted_when(iso_at: str, how: str) -> str:

@@ -818,6 +818,12 @@ class GeminiLiveSessionLifecycleMixin:
             self._notify_status(
                 "SIGN_IN_EXPIRED: " + SIGN_IN_EXPIRED_MESSAGE)
             return
+        if auth_kind == "oauth_unreachable":
+            self._notify_status(
+                "ERROR: VYUK could not reach Google to renew "
+                "your sign-in - check this PC's internet "
+                "connection. Your sign-in has not been removed.")
+            return
         if auth_kind is None:
             self._notify_status("MISSING_API_KEY")
             return

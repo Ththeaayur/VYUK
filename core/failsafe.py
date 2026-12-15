@@ -84,9 +84,17 @@ AUTO_RECOVER_HEALTHY_S = 5.0
 AUTO_RECOVER_MAX = 3
 
 
+_default_stop_flag_path_cache: Path | None = None
+
+
 def _default_stop_flag_path() -> Path:
     """data/nova_stop.flag, resolved like the other data/ files."""
-    return Path(__file__).resolve().parent.parent / "data" / STOP_FLAG_NAME
+    global _default_stop_flag_path_cache
+    if _default_stop_flag_path_cache is None:
+        _default_stop_flag_path_cache = (
+            Path(__file__).resolve().parent.parent / "data"
+            / STOP_FLAG_NAME)
+    return _default_stop_flag_path_cache
 
 
 def stop_flag_path() -> Path:
@@ -661,17 +669,26 @@ _CANCEL_ALL_FORMS = _CANCEL_ALL_BASE | {
 }
 
 
+def _cancel_all_forms() -> frozenset:
+    try:
+        from .languages import all_stop_all_phrases
+
+        base = all_stop_all_phrases()
+    except Exception:  # noqa: BLE001
+        base = _CANCEL_ALL_BASE
+    return base | {f"vyuk {phrase}" for phrase in base}
+
+
 def is_cancel_all_utterance(text) -> bool:
     """True when `text` is ONLY a bare cancel-all phrase (see above)."""
     try:
         normalized = " ".join(str(text or "").lower().split())
     except Exception:  # noqa: BLE001 — a predicate must never raise
         return False
-    normalized = normalized.strip(" .,!?")
-    # A comma after her name ("vyuk, stop") is punctuation, not words.
-    normalized = normalized.replace(",", " ")
-    normalized = " ".join(normalized.split()).strip(" .,!?")
-    return normalized in _CANCEL_ALL_FORMS
+    normalized = normalized.strip(" .,!?।。")
+    normalized = normalized.replace(",", " ").replace("、", " ")
+    normalized = " ".join(normalized.split()).strip(" .,!?।。")
+    return normalized in _cancel_all_forms()
 
 
 def _monitor_loop(gen=None) -> None:

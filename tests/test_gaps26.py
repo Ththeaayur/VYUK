@@ -262,6 +262,33 @@ class RestartTests(_Base):
 
 
 class RiderTests(unittest.TestCase):
+    def test_next_run_mixed_naive_aware_never_raises(self):
+        """Stored last-run stamps are naive local ISO; an aware
+        clock (or an offset stamp beside a naive clock) must not
+        crash next_run or the scheduler tick comparing due."""
+        from core.brain import planner_routines as pr
+
+        daily = {"schedule": {"kind": "daily", "time": "07:30"}}
+        aware_now = datetime.datetime(2026, 12, 15, 9, 0, tzinfo=UTC)
+        naive_last = datetime.datetime(2026, 12, 15, 8, 51)
+        self.assertEqual(
+            pr.next_run(daily, aware_now, naive_last),
+            datetime.datetime(2026, 12, 16, 7, 30, tzinfo=UTC))
+        naive_now = datetime.datetime(2026, 12, 15, 9, 0)
+        aware_last = datetime.datetime(2026, 12, 15, 8, 51, tzinfo=UTC)
+        self.assertEqual(
+            pr.next_run(daily, naive_now, aware_last),
+            datetime.datetime(2026, 12, 16, 7, 30))
+        once = {"schedule": {"kind": "once", "at": "2026-12-15 07:30"}}
+        self.assertIsNone(pr.next_run(once, aware_now, naive_last))
+        self.assertEqual(
+            pr.next_run(once, aware_now, None),
+            datetime.datetime(2026, 12, 15, 7, 30, tzinfo=UTC))
+        interval = {"schedule": {"kind": "interval", "minutes": 45}}
+        self.assertEqual(
+            pr.next_run(interval, aware_now, naive_last),
+            datetime.datetime(2026, 12, 15, 9, 36, tzinfo=UTC))
+
     def test_no_bare_except_pass_in_routine_tick(self):
         """S-V3: no rider in RoutineScheduler.tick() fails
         silently any more."""

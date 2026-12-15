@@ -418,7 +418,7 @@ class WizardStringsTests(unittest.TestCase):
 
         self.assertEqual(ws.chrome("xx", "continue"), "Continue")
         self.assertEqual(ws.chrome(None, "hello"), "Hello")
-        self.assertEqual(ws.chrome("hi", "no_such_key"), "no_such_key")
+        self.assertEqual(ws.chrome("hi", "no_such_key"), "")
         self.assertEqual(ws.hello("hi"), "नमस्ते")
         self.assertEqual(ws.sample_sentence("xx"),
                          ws.sample_sentence("en-gb"))

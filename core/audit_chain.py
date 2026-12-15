@@ -56,6 +56,7 @@ Stdlib only. No new dependency.
 """
 
 import atexit
+import copy
 import hashlib
 import json
 import logging
@@ -484,7 +485,186 @@ def read(kind: str | None = None, limit: int = 50) -> list[dict]:
     return entries
 
 
+_verified_cache: tuple | None = None
+
+
+def _chain_signature() -> tuple:
+    parts = []
+    live = store_path()
+    try:
+        st = live.stat()
+        parts.append((str(live), st.st_size, st.st_mtime_ns))
+    except OSError:
+        parts.append((str(live), -1, -1))
+    arch = archive_dir()
+    try:
+        names = sorted(p.name for p in arch.glob("*.jsonl"))
+    except OSError:
+        names = []
+    for name in names:
+        path = arch / name
+        try:
+            st = path.stat()
+            parts.append((str(path), st.st_size, st.st_mtime_ns))
+        except OSError:
+            parts.append((str(path), -1, -1))
+    return tuple(parts)
+
+
 def _verified_prefix() -> tuple:
+    entries, first_break, warnings, checked = _verified_cached()
+    return (copy.deepcopy(entries),
+            dict(first_break) if first_break is not None else None,
+            [dict(w) for w in warnings], checked)
+
+
+def _make_verified_cache(signature, result, parseable=None,
+                         entries_copied=False):
+    entries, first_break, warnings, checked = result
+    live = store_path()
+    try:
+        raw = live.read_bytes()
+    except OSError:
+        raw = b""
+    live_lines = raw.count(b"\n")
+    if raw and not raw.endswith(b"\n"):
+        live_lines += 1
+    if parseable is None:
+        parseable = sum(1 for _n, e in _read_lines_detailed(live)
+                        if e is not None)
+    return (signature,
+            list(entries) if entries_copied
+            else copy.deepcopy(entries),
+            first_break,
+            list(warnings), checked, len(raw),
+            hashlib.sha256(raw).hexdigest(), live_lines,
+            raw.endswith(b"\n") or not raw, parseable)
+
+
+def _try_incremental(cached, signature):
+    (_sig, entries, first_break, warnings, checked, live_size,
+     live_sha, live_lines, ends_newline, live_parseable) = cached
+    if first_break is not None or not ends_newline or not live_parseable:
+        return None
+    if signature[1:] != _sig[1:] or signature[0][0] != _sig[0][0]:
+        return None
+    if signature[0][1] <= live_size:
+        return None
+    live = store_path()
+    try:
+        raw = live.read_bytes()
+    except OSError:
+        return None
+    if len(raw) != signature[0][1]:
+        return None
+    if hashlib.sha256(raw[:live_size]).hexdigest() != live_sha:
+        return None
+    tail = raw[live_size:].decode("utf-8", "replace")
+    arch = archive_dir()
+    expected_prev = entries[-1]["hash"] if entries else GENESIS_PREV_HASH
+    new_entries = list(entries)
+    new_warnings = list(warnings)
+    i = live_parseable - 1
+    for offset, line in enumerate(tail.splitlines()):
+        line_no = live_lines + offset
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            e = None
+        if not isinstance(e, dict):
+            return (new_entries,
+                    {"segment": "live", "index": line_no, "id": None,
+                     "reason": "unparseable line %d" % line_no},
+                    new_warnings, checked)
+        i += 1
+        checked += 1
+        try:
+            seq, eid = e["seq"], e["id"]
+            recomputed = _entry_hash(seq, eid, e["ts"], e["kind"],
+                                     e["data"], e["prev_hash"])
+        except (KeyError, TypeError):
+            return (new_entries,
+                    {"segment": "live", "index": i,
+                     "id": e.get("id"), "reason": "malformed entry"},
+                    new_warnings, checked)
+        if e.get("hash") != recomputed:
+            return (new_entries,
+                    {"segment": "live", "index": i, "id": eid,
+                     "reason": "hash mismatch"},
+                    new_warnings, checked)
+        reanchored = False
+        if e.get("kind") == "checkpoint":
+            cdata = e.get("data") or {}
+            seg = cdata.get("archived_file")
+            if seg and not (arch / seg).exists():
+                if e.get("prev_hash") != cdata.get("archived_last_hash"):
+                    return (new_entries,
+                            {"segment": "live", "index": i, "id": eid,
+                             "reason": "checkpoint "
+                             "prev_hash != recorded "
+                             "archived_last_hash"},
+                            new_warnings, checked)
+                reanchored = True
+        if not reanchored and e.get("prev_hash") != expected_prev:
+            return (new_entries,
+                    {"segment": "live", "index": i, "id": eid,
+                     "reason": "link break: prev_hash "
+                     "!= previous hash"},
+                    new_warnings, checked)
+        if e.get("kind") == "checkpoint":
+            data = e.get("data") or {}
+            seg_name = data.get("archived_file")
+            if seg_name:
+                seg_path = arch / seg_name
+                if not seg_path.exists():
+                    new_warnings.append({"archive_missing": seg_name})
+                else:
+                    seg_entries = _read_lines(seg_path)
+                    if seg_entries:
+                        last = seg_entries[-1]
+                        if data.get("archived_last_hash") \
+                                and last.get("hash") != \
+                                data["archived_last_hash"]:
+                            return (new_entries,
+                                    {"segment": "live", "index": i,
+                                     "id": eid,
+                                     "reason": "checkpoint "
+                                     "archived_last_hash "
+                                     "mismatch"},
+                                    new_warnings, checked)
+        expected_prev = e["hash"]
+        new_entries.append(e)
+    return new_entries, None, new_warnings, checked
+
+
+def _verified_cached() -> tuple:
+    global _verified_cache
+    signature = _chain_signature()
+    with _lock:
+        cached = _verified_cache
+    if cached is not None and cached[0] == signature:
+        return cached[1], cached[2], cached[3], cached[4]
+    if cached is not None:
+        result = _try_incremental(cached, signature)
+        if result is not None:
+            if _chain_signature() == signature:
+                with _lock:
+                    _verified_cache = _make_verified_cache(
+                        signature, result,
+                        parseable=cached[9] + (result[3] - cached[4]),
+                        entries_copied=True)
+            return result
+    result = _verified_prefix_uncached()
+    if _chain_signature() == signature:
+        with _lock:
+            _verified_cache = _make_verified_cache(signature, result)
+    return result
+
+
+def _verified_prefix_uncached() -> tuple:
     """Walk live + archived segments in chronological order,
     validating every link exactly as verify_chain_detail() does,
     collecting entries until the FIRST break.
@@ -625,20 +805,25 @@ def read_trusted(kind: str | None = None, limit: int = 50) -> dict:
     ``limit`` <= 0 means no limit. The old read() is unchanged:
     it still returns every parseable entry, for callers that
     already verify separately."""
-    entries, first_break, warnings, _checked = _verified_prefix()
+    entries, first_break, warnings, _checked = _verified_cached()
     if kind is not None:
         entries = [e for e in entries if e.get("kind") == kind]
+    else:
+        entries = list(entries)
     entries.reverse()
     if limit and limit > 0:
         entries = entries[:limit]
-    return {"entries": entries, "ok": first_break is None,
-            "first_break": first_break, "warnings": warnings}
+    return {"entries": copy.deepcopy(entries),
+            "ok": first_break is None,
+            "first_break": (dict(first_break)
+                            if first_break is not None else None),
+            "warnings": [dict(w) for w in warnings]}
 
 
 def chain_break() -> dict | None:
     """The chain's first break, or None when it verifies intact."""
-    _entries, first_break, _warnings, _checked = _verified_prefix()
-    return first_break
+    _entries, first_break, _warnings, _checked = _verified_cached()
+    return dict(first_break) if first_break is not None else None
 
 
 def verify_chain_detail() -> dict:
@@ -661,9 +846,11 @@ def verify_chain_detail() -> dict:
     entries for checkpoint-named segments that are no longer
     on disk).
     """
-    _entries, first_break, warnings, checked = _verified_prefix()
+    _entries, first_break, warnings, checked = _verified_cached()
     return {"ok": first_break is None, "checked": checked,
-            "first_break": first_break, "warnings": warnings}
+            "first_break": (dict(first_break)
+                            if first_break is not None else None),
+            "warnings": [dict(w) for w in warnings]}
 
 
 def verify_chain() -> bool:

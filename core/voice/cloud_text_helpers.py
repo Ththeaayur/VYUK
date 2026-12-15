@@ -1133,6 +1133,10 @@ def _classify_http_error(status: int, parsed: Any,
         else:
             line = (f"ERROR: {name} rate limit reached (429) — too many "
                     "requests right now. Give it a moment and try again.")
+    elif status >= 500:
+        line = (f"ERROR: {name} is having trouble right now "
+                f"(HTTP {status}) - this is not your connection "
+                "or your key. Try again in a little while.")
     elif status == 200:
         line = (f"ERROR: {name} sent back a reply I couldn't read — "
                 "nothing was run; try again.")
@@ -1291,6 +1295,12 @@ def translate_provider_error(provider, error, *, parsed=None,
                         "That model doesn't exist on this key.")
         return (kind, sentence,
                 "Pick another model in Settings → Advanced.")
+    if kind == "network" and isinstance(error, int) and error >= 500:
+        return (kind,
+                "%s is having trouble right now - this is not "
+                "your connection or your key." % display,
+                "Try again in a little while, or switch to the "
+                "local brain.")
     if kind == "network":
         return (kind,
                 "Couldn't reach %s — check your connection and "

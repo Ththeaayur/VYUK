@@ -104,6 +104,16 @@ MISSED_GRACE = datetime.timedelta(hours=24)
 _STORE_FILENAME = "scheduler_reminders.json"
 _STORE_VERSION = 1
 
+
+def _default_store_path() -> Path:
+    legacy = Path(__file__).resolve().parent.parent / "data" / _STORE_FILENAME
+    try:
+        from .config import DATA_DIR, adopt_legacy_file
+
+        return adopt_legacy_file(Path(DATA_DIR) / _STORE_FILENAME, legacy)
+    except Exception:
+        return legacy
+
 _REPEAT_KINDS = ("daily", "weekly", "monthly")
 
 
@@ -323,9 +333,8 @@ def migrate_legacy_briefing_records(store_path=None):
     QSettings store) writes the returned time into the presence
     keys presence/briefing_enabled + presence/briefing_time.
     """
-    path = (Path(store_path) if store_path is not None else
-            (Path(__file__).resolve().parent.parent
-             / "data" / _STORE_FILENAME))
+    path = (Path(store_path) if store_path is not None
+            else _default_store_path())
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -391,8 +400,7 @@ class ProactiveScheduler:
         if store_path is not None:
             self._store_path = Path(store_path)
         else:
-            self._store_path = (Path(__file__).resolve().parent.parent
-                                / "data" / _STORE_FILENAME)
+            self._store_path = _default_store_path()
 
     # -- time ---------------------------------------------------------
     def _now_utc(self) -> datetime.datetime:

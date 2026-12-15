@@ -709,6 +709,8 @@ class TestRun29HomeOnlyFinishSetup(WindowBase):
         self._show()
         self.window._show_home_page()
         self.app.processEvents()
+        self.window._brain_engine = lambda: "gemini"
+        self.window._local_pack_wanted = lambda: False
         self.window._refresh_home_download_card()
         self.app.processEvents()
         card = getattr(self.window, "home_download_card", None)

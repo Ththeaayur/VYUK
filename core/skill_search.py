@@ -19,6 +19,7 @@ per-call rescan, no second matcher in any widget.
 
 from __future__ import annotations
 
+import bisect
 import re
 
 from core.catalogue_groups_data import GROUP_MEMBERS
@@ -82,6 +83,9 @@ def _expand(stemmed: set[str]) -> set[str]:
     return out
 
 
+_BUILD_CACHE: dict = {}
+
+
 def build_index(group_members=None, declarations=None):
     """Build the shared index.
 
@@ -105,6 +109,15 @@ def build_index(group_members=None, declarations=None):
         declarations = tools.get_declarations()
     descriptions = {d.get("name", ""): d.get("description", "")
                     for d in declarations}
+    fingerprint = hash((
+        tuple(sorted(
+            (group, tuple(names))
+            for group, names in group_members.items())),
+        tuple(sorted(descriptions.items())),
+    ))
+    cached = _BUILD_CACHE.get("entry")
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
     entries = []
     for name in sorted(group_of):
         tokens: dict[str, int] = {}
@@ -124,7 +137,14 @@ def build_index(group_members=None, declarations=None):
              _DESCRIPTION_WEIGHT)
         entries.append({"name": name, "group": group_of[name],
                         "tokens": tokens})
-    return {"entries": entries}
+    inverted: dict[str, list] = {}
+    for position, entry in enumerate(entries):
+        for tok, weight in entry["tokens"].items():
+            inverted.setdefault(tok, []).append((position, weight))
+    index = {"entries": entries, "inverted": inverted,
+             "sorted_tokens": sorted(inverted)}
+    _BUILD_CACHE["entry"] = (fingerprint, index)
+    return index
 
 
 def search(index, query, limit=50):
@@ -153,6 +173,46 @@ def search(index, query, limit=50):
         return []
     expanded = _expand(core) - core
     group_order = {g: i for i, g in enumerate(GROUP_MEMBERS)}
+    inverted = (index or {}).get("inverted")
+    if inverted is not None:
+        sorted_tokens = index.get("sorted_tokens") or sorted(inverted)
+        totals: dict[int, int] = {}
+        for qs in core:
+            hits = inverted.get(qs) or []
+            exact_positions = set()
+            for position, weight in hits:
+                exact_positions.add(position)
+                totals[position] = totals.get(position, 0) + weight
+            if len(qs) >= 3:
+                best: dict[int, int] = {}
+                start = bisect.bisect_left(sorted_tokens, qs)
+                for tok in sorted_tokens[start:]:
+                    if not tok.startswith(qs):
+                        break
+                    if tok == qs:
+                        continue
+                    for position, weight in inverted[tok]:
+                        if position in exact_positions:
+                            continue
+                        if weight > best.get(position, 0):
+                            best[position] = weight
+                for position, weight in best.items():
+                    if weight // 2:
+                        totals[position] = (
+                            totals.get(position, 0) + weight // 2)
+        for qs in expanded:
+            for position, weight in inverted.get(qs, ()):
+                if weight // 2:
+                    totals[position] = (
+                        totals.get(position, 0) + weight // 2)
+        scored = [
+            (-score, group_order.get(entries[position]["group"], 99),
+             entries[position]["name"])
+            for position, score in totals.items() if score]
+        scored.sort()
+        if limit is None:
+            return [name for _s, _g, name in scored]
+        return [name for _s, _g, name in scored[:limit]]
     scored = []
     for entry in entries:
         tokens = entry["tokens"]

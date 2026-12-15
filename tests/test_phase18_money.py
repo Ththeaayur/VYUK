@@ -611,8 +611,13 @@ class TranslateErrorTests(unittest.TestCase):
         self.assertIn("Pick another model", fix)
 
     def test_5xx_and_transport_errors_are_network(self):
-        for error in (500, 503,
-                      urllib.error.URLError("dns fail"),
+        for error in (500, 503):
+            kind, sentence, fix = cth.translate_provider_error(
+                "groq", error)
+            self.assertEqual(kind, "network", error)
+            self.assertIn("having trouble", sentence)
+            self.assertNotIn("check your connection", sentence.lower())
+        for error in (urllib.error.URLError("dns fail"),
                       OSError("conn reset")):
             kind, sentence, fix = cth.translate_provider_error(
                 "groq", error)

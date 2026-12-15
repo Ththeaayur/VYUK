@@ -142,6 +142,20 @@ _HIN_MISSING_NOTE = (
     "Hindi OCR data (hin.traineddata) isn't installed on this "
     "machine, so the screen was read in English only.")
 
+_OCR_LANGUAGE_BY_PREFERENCE = {
+    "hi": ("hin", "Hindi"),
+    "hin": ("hin", "Hindi"),
+    "ja": ("jpn", "Japanese"),
+    "cmn": ("chi_sim", "Mandarin"),
+    "zh": ("chi_sim", "Mandarin"),
+    "es": ("spa", "Spanish"),
+    "fr-fr": ("fra", "French"),
+    "fr": ("fra", "French"),
+    "it": ("ita", "Italian"),
+    "pt-br": ("por", "Portuguese"),
+    "pt": ("por", "Portuguese"),
+}
+
 
 def _tessdata_candidate_dirs() -> list[Path]:
     """Directories that may hold *.traineddata, in resolution
@@ -214,16 +228,17 @@ def resolve_ocr_language(preferred_language: str | None = None):
     for one OCR call (v5.44, E2).
 
     The language follows the user's preferred language
-    (config.preferred_language when none is passed): "hi" reads
-    Hindi + English when the bundled hin data is present
-    ("hin+eng", or "hin" alone when only Hindi data resolves);
-    every other preference reads English. A Hindi preference
-    whose hin data is MISSING never hard-fails: it degrades to
-    "eng" and `note` says so, in words the caller surfaces —
-    silent English-only reading of a Hindi screen is the pre-E2
-    lie this item removes. `tessdata_dir` is a directory that
-    actually contains every language in `lang` (else None, and
-    the engine's own default tessdata applies)."""
+    (config.preferred_language when none is passed): a
+    non-English preference reads that language + English when
+    the matching traineddata is present ("hin+eng", "jpn+eng",
+    "chi_sim+eng", "spa+eng", "fra+eng", "ita+eng", "por+eng",
+    or the language alone when only its data resolves); English
+    preferences read English. A non-English preference whose
+    data is MISSING never hard-fails and never silently pretends:
+    it degrades to "eng" and `note` says so, in words the caller
+    surfaces. `tessdata_dir` is a directory that actually
+    contains every language in `lang` (else None, and the
+    engine's own default tessdata applies)."""
     if preferred_language is None:
         try:
             preferred_language = getattr(
@@ -240,14 +255,22 @@ def resolve_ocr_language(preferred_language: str | None = None):
                 return d
         return None
 
-    if pref == "hi" or pref.startswith("hi-") or pref == "hin":
-        both = first_with("hin", "eng")
+    mapped = _OCR_LANGUAGE_BY_PREFERENCE.get(pref)
+    if mapped is None and pref.startswith("hi-"):
+        mapped = _OCR_LANGUAGE_BY_PREFERENCE["hi"]
+    if mapped is not None:
+        code, display = mapped
+        both = first_with(code, "eng")
         if both is not None:
-            return "hin+eng", both, None
-        hin_only = first_with("hin")
-        if hin_only is not None:
-            return "hin", hin_only, None
-        return "eng", first_with("eng"), _HIN_MISSING_NOTE
+            return f"{code}+eng", both, None
+        only = first_with(code)
+        if only is not None:
+            return code, only, None
+        note = _HIN_MISSING_NOTE if code == "hin" else (
+            f"{display} OCR data ({code}.traineddata) isn't "
+            "installed on this machine, so the screen was read "
+            "in English only.")
+        return "eng", first_with("eng"), note
     return "eng", first_with("eng"), None
 
 

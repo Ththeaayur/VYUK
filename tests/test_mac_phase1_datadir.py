@@ -111,14 +111,17 @@ def test_migrate_skips_missing_or_empty_source(tmp_path):
     assert not target.exists()
 
 
-def test_migrate_skips_populated_target(tmp_path):
+def test_migrate_merges_into_populated_target(tmp_path):
     source = tmp_path / "legacy"
     target = tmp_path / "target"
     _write_legacy(source)
     target.mkdir()
     (target / "mine.txt").write_text("mine", encoding="utf-8")
-    assert _migrate_data_dir(target, source) is False
+    assert _migrate_data_dir(target, source) is True
     assert (target / "mine.txt").read_text(encoding="utf-8") == "mine"
+    assert (target / "plans.json").exists()
+    (target / "plans.json").unlink()
+    assert _migrate_data_dir(target, source) is True
     assert not (target / "plans.json").exists()
 
 

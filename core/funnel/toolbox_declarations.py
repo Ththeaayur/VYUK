@@ -243,6 +243,9 @@ def _cap_description_tree(node: Any, cap: int) -> None:
             _cap_description_tree(item, cap)
 
 
+_GEMINI_DECL_CACHE: dict = {}
+
+
 def gemini_decl_for_names(registry: Any, names: Any,
                           description_cap: int | None = None,
                           ) -> list[dict[str, Any]]:
@@ -260,7 +263,21 @@ def gemini_decl_for_names(registry: Any, names: Any,
     the conversion seam (test doubles) fall back to a deep
     copy of the canonical declaration, parameters untouched
     — the same fallback the old desktop builder had."""
+    names = tuple(names)
     tools_map = getattr(registry, "_tools", None)
+    cache_key = None
+    if isinstance(tools_map, dict):
+        cache_key = (
+            id(registry), description_cap, names,
+            hash(tuple(
+                (name,
+                 (tools_map.get(name) or {}).get("description", ""),
+                 id((tools_map.get(name) or {}).get("parameters")))
+                for name in names)),
+        )
+        cached = _GEMINI_DECL_CACHE.get(cache_key)
+        if cached is not None:
+            return copy.deepcopy(cached)
     safe_schema = getattr(registry, "_gemini_safe_schema", None)
     cap_fn = getattr(registry, "_cap_descriptions", None)
     canonical: dict[str, Any] = {}
@@ -291,6 +308,10 @@ def gemini_decl_for_names(registry: Any, names: Any,
             else:
                 _cap_description_tree(decl, description_cap)
         out.append(decl)
+    if cache_key is not None:
+        if len(_GEMINI_DECL_CACHE) >= 8:
+            _GEMINI_DECL_CACHE.clear()
+        _GEMINI_DECL_CACHE[cache_key] = copy.deepcopy(out)
     return out
 
 

@@ -706,7 +706,10 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
                 "stage_permissions": "Permissions",
                 "stage_first_mission": "First mission",
                 "hello": "Hello",
-            }.get(key, key)
+                "sample": ("Hello, I'm VYUK — your voice assistant. "
+                           "I can help with your day, your files, "
+                           "and your computer."),
+            }.get(key, "")
 
     def _apply_wizard_language(self) -> None:
         """Re-label the dialog chrome in the session language:

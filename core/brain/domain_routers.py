@@ -93,6 +93,7 @@ resident set changed, no registry entry added or removed.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
@@ -322,6 +323,9 @@ def domain_router_membership(registry: Any, core_names: Any = None,
             for rname, _label, members in _router_groups(registry, core_names)}
 
 
+_ROUTER_CACHE: dict = {}
+
+
 def build_domain_routers(registry: Any, core_names: Any = None,
                          ) -> list[dict[str, Any]]:
     """The router declarations for a registry: one synthetic
@@ -363,6 +367,14 @@ def build_domain_routers(registry: Any, core_names: Any = None,
         tools_map = getattr(registry, "_tools", None) or {}
         descriptions = {name: entry.get("description", "")
                         for name, entry in tools_map.items()}
+    cache_key = (
+        id(registry),
+        tuple(core_names) if core_names is not None else None,
+        hash(tuple(sorted(descriptions.items()))),
+    )
+    cached = _ROUTER_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     routers: list[dict[str, Any]] = []
     for rname, group, members in _router_groups(registry, core_names):
         lines = "; ".join(f"{name}: {_purpose(descriptions.get(name, ''))}"
@@ -389,6 +401,9 @@ def build_domain_routers(registry: Any, core_names: Any = None,
                 "required": ["tool"],
             },
         })
+    if len(_ROUTER_CACHE) >= 8:
+        _ROUTER_CACHE.clear()
+    _ROUTER_CACHE[cache_key] = copy.deepcopy(routers)
     return routers
 
 

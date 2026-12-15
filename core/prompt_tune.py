@@ -210,12 +210,16 @@ def _sign_in_refusal():
     try:
         from .gemini_oauth import (
             NOT_SIGNED_IN_REFUSAL,
+            SIGN_IN_UNREACHABLE_REFUSAL,
             resolve_auth,
             sign_in_expired_refusal,
         )
 
-        if resolve_auth()[0] == "oauth_expired":
+        kind = resolve_auth()[0]
+        if kind == "oauth_expired":
             return sign_in_expired_refusal()
+        if kind == "oauth_unreachable":
+            return SIGN_IN_UNREACHABLE_REFUSAL
         return NOT_SIGNED_IN_REFUSAL
     except Exception:  # noqa: BLE001 — fall back to the plain
         return ("refused: not signed in with Google — sign in in "

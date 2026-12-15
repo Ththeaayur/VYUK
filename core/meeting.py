@@ -331,7 +331,11 @@ def _resolve_language(name):
                "japanese": "ja", "ja": "ja", "jp": "ja",
                "hindi": "hi", "hi": "hi", "spanish": "es", "es": "es",
                "french": "fr-fr", "fr": "fr-fr",
-               "italian": "it", "it": "it"}
+               "italian": "it", "it": "it",
+               "हिन्दी": "hi", "हिंदी": "hi", "日本語": "ja",
+               "中文": "cmn", "普通话": "cmn", "español": "es",
+               "français": "fr-fr", "italiano": "it",
+               "português": "pt-br"}
     code = aliases.get(key)
     if code:
         return _languages.language_by_code(code)

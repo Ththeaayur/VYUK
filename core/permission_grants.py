@@ -390,11 +390,21 @@ def clear_path_override() -> None:
         _PATH_OVERRIDE = None
 
 
+def _data_file(name: str) -> pathlib.Path:
+    legacy = (pathlib.Path(__file__).resolve().parent.parent
+              / "data" / name)
+    try:
+        from .config import DATA_DIR, adopt_legacy_file
+
+        return adopt_legacy_file(pathlib.Path(DATA_DIR) / name, legacy)
+    except Exception:
+        return legacy
+
+
 def _grants_path() -> pathlib.Path:
     if _PATH_OVERRIDE is not None:
         return _PATH_OVERRIDE
-    return (pathlib.Path(__file__).resolve().parent.parent
-            / "data" / _GRANTS_FILE)
+    return _data_file(_GRANTS_FILE)
 
 
 def _now_iso() -> str:
@@ -1272,8 +1282,7 @@ def _folders_path() -> pathlib.Path:
         # Tests point the grants store at a temp file; the folder
         # file lives beside it, so test isolation holds for both.
         return _PATH_OVERRIDE.parent / _FOLDERS_FILE
-    return (pathlib.Path(__file__).resolve().parent.parent
-            / "data" / _FOLDERS_FILE)
+    return _data_file(_FOLDERS_FILE)
 
 
 def _normalise_path_for_scope(raw) -> str | None:

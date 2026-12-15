@@ -27,7 +27,42 @@ _STOPWORDS = {
     "hi": {"का", "है", "में", "और", "के", "से", "को", "ने", "यह",
            "वह", "एक", "पर", "हैं", "भी", "नहीं", "तो", "था",
            "हो", "गया", "कर", "जब", "तक", "बहुत"},
+    "it": {"il", "lo", "la", "di", "che", "e", "è", "un", "una",
+           "uno", "in", "con", "del", "della", "dei", "per", "sono",
+           "anche", "come", "ma", "più", "questo", "questa",
+           "grazie", "ciao", "non", "da", "le", "gli", "nel",
+           "alla", "essere"},
+    "pt": {"o", "a", "os", "as", "de", "que", "e", "do", "da",
+           "dos", "das", "em", "um", "uma", "para", "é", "com",
+           "não", "no", "na", "se", "por", "pelo", "pela", "ela",
+           "são", "como", "mais", "obrigado", "você", "eu", "ao",
+           "está", "muito"},
 }
+
+
+def _script_language(text: str) -> str:
+    counts = {"hi": 0, "ja": 0, "cmn": 0}
+    letters = 0
+    for ch in text or "":
+        if not ch.isalpha():
+            continue
+        letters += 1
+        code = ord(ch)
+        if 0x0900 <= code <= 0x097F:
+            counts["hi"] += 1
+        elif 0x3040 <= code <= 0x30FF:
+            counts["ja"] += 1
+        elif 0x4E00 <= code <= 0x9FFF:
+            counts["cmn"] += 1
+    total = sum(counts.values())
+    if total < 3 or not letters or total < 0.3 * letters:
+        return "unknown"
+    if counts["hi"] >= counts["ja"] + counts["cmn"]:
+        return "hi"
+    if counts["ja"]:
+        return "ja" if counts["ja"] >= 0.25 * max(
+            counts["cmn"], 1) else "cmn"
+    return "cmn" if counts["cmn"] else "unknown"
 
 
 def _detect_language(words: list[str]) -> str:
@@ -35,8 +70,11 @@ def _detect_language(words: list[str]) -> str:
     "unknown" when nothing hits at all."""
     if not words:
         return "unknown"
+    script = _script_language(" ".join(words))
+    if script != "unknown":
+        return script
     best, best_hits = "unknown", 0
-    for lang in ("en", "es", "fr", "de", "hi"):
+    for lang in ("en", "es", "fr", "de", "hi", "it", "pt"):
         hits = sum(1 for w in words if w in _STOPWORDS[lang])
         if hits > best_hits:
             best, best_hits = lang, hits

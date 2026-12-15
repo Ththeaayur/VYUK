@@ -518,7 +518,8 @@ class CalendarWiringTests(_Base):
         self._calendar_service(_FakeCalendar(self._events(5), [],
                                              fail_times=99))
         out = cal.upcoming_events(days=2, limit=10)
-        self.assertIn("Couldn't read your calendar", out)
+        self.assertIn("your calendar could not be read", out)
+        self.assertIn("Google is having trouble", out)
 
     def test_partial_calendar_is_disclosed(self):
         events = self._events(150)

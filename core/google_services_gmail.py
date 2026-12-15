@@ -7,7 +7,7 @@ import os
 from email.header import decode_header, make_header
 from email.utils import parsedate_to_datetime, parseaddr
 from pathlib import Path
-from .google_services_helpers import GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, _MONTHS, _short  # INTENTIONAL (B25): shared names
+from .google_services_helpers import GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, _MONTHS, _google_api_failure, _short  # INTENTIONAL (B25): shared names
 from .google_services_services import _granted_scopes, _is_scope_error, _load_credentials, _mail_read_service_or_failure, _read_scope_missing_message, _scope_missing_message, _service_or_failure, _write_service_or_failure  # INTENTIONAL (B25): service family
 from .google_services_calendar import _local_tz  # INTENTIONAL (B25): _message_time converts to local time; calendar does not import gmail, so no cycle
 from . import injection  # INTENTIONAL (B25): module-level injection, as in the old module
@@ -180,7 +180,7 @@ def unread_email(limit: int = 8) -> str:
     except Exception as e:  # noqa: BLE001
         if _is_scope_error(e):
             return _read_scope_missing_message("reading")
-        return f"Couldn't read your mail just now ({_short(e)})."
+        return _google_api_failure(e, "your mail")
     # B2 (follow-up): a scope refusal arrives through the
     # partial-listing path, not the except path — paginate turns
     # a failed page into an incomplete listing (the error rides
@@ -365,7 +365,7 @@ def search_email(query: str, limit: int = 6,
     except Exception as e:  # noqa: BLE001
         if _is_scope_error(e):
             return _read_scope_missing_message("searching")
-        return f"Couldn't search your mail just now ({_short(e)})."
+        return _google_api_failure(e, "your mail")
     # B2 (follow-up): same partial-listing route as unread_email
     # — a scope refusal rides in listing["error"], never the
     # except above. Permanent, not transient: say so up front.
@@ -611,7 +611,7 @@ def triage_inbox(limit: int = 8) -> dict:
             return {"ok": False,
                     "error": _read_scope_missing_message("reading")}
         return {"ok": False,
-                "error": f"Couldn't read your mail just now ({_short(e)})."}
+                "error": _google_api_failure(e, "your mail")}
     stubs = listing.get("messages") or []
     if not stubs:
         # A failed first page is a read failure, never "inbox
@@ -1089,7 +1089,7 @@ def download_attachment(message_id: str = "", filename: str = "",
             "; the attempt did not succeed")
         if _is_scope_error(e):
             return _read_scope_missing_message("reading")
-        return f"Couldn't read your mail just now ({_short(e)})."
+        return _google_api_failure(e, "your mail")
     _record_mail_egress(
         "to download an attachment from Gmail",
         bytes_band="unknown")

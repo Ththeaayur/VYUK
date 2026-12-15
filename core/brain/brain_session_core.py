@@ -25,6 +25,7 @@ from .brain_helpers import _bump_epoch  # INTENTIONAL (brain split B5): helper m
 from .cloud_failure import (  # Brain track Phase 3: one shared failure classification
     AUTH_STATUS_MARKERS as _AUTH_STATUS_MARKERS,
     OFFLINE_FALLBACK_MESSAGE,
+    PROVIDER_DOWN_MESSAGE,
     QUOTA_STATUS_MARKERS as _QUOTA_STATUS_MARKERS,
     SIGN_IN_EXPIRED_MESSAGE,
     cap_hit_message,
@@ -247,6 +248,8 @@ def fallback_message_for_kind(kind, provider=None, requests=None,
         return AUTH_FALLBACK_MESSAGE
     if kind == "offline":
         return OFFLINE_FALLBACK_MESSAGE
+    if kind == "provider_down":
+        return PROVIDER_DOWN_MESSAGE
     if kind == "cap_hit":
         return cap_hit_message(requests, budget)
     return None

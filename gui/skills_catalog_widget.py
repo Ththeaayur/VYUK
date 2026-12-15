@@ -405,6 +405,7 @@ class SkillsCatalogWidget(QWidget):
         self._total = 0
         self._visible = 0
         self._search_index = None
+        self._loaded_fingerprint = None
         self._load_tools(declarations)
 
         layout = QVBoxLayout(self)
@@ -470,6 +471,15 @@ class SkillsCatalogWidget(QWidget):
         declarations. De-duplicate by raw name (first wins) so
         a tool can never appear twice, then bucket by group
         preserving registry order."""
+        fingerprint = hash((
+            tuple(((decl or {}).get("name") or "",
+                   (decl or {}).get("description") or "")
+                  for decl in declarations or []),
+            tuple(sorted(self._friendly_names.items())),
+        ))
+        if fingerprint == self._loaded_fingerprint and self._tools:
+            return
+        self._loaded_fingerprint = fingerprint
         self._tools = []
         seen: set[str] = set()
         for decl in declarations or []:
@@ -486,14 +496,7 @@ class SkillsCatalogWidget(QWidget):
                 }
             )
         self._total = len(self._tools)
-        # The search index is built from THIS widget's tools, so
-        # a fixture catalogue searches its own rows and the live
-        # catalogue searches the live registry — same builder,
-        # same ranking, never a second matcher.
-        self._search_index = skill_search.build_index(
-            declarations=[{"name": t["name"],
-                           "description": t["description"]}
-                          for t in self._tools])
+        self._search_index = None
 
     # -- public surface -------------------------------------------------
 
@@ -763,6 +766,11 @@ class SkillsCatalogWidget(QWidget):
     def _rebuild(self, query: str) -> None:
         needle = (query or "").strip()
         if needle:
+            if self._search_index is None:
+                self._search_index = skill_search.build_index(
+                    declarations=[{"name": t["name"],
+                                   "description": t["description"]}
+                                  for t in self._tools])
             # Goal search (UI Phase 2, D-P2-04): the ONE shared
             # token index ranks the tools for the phrase — the
             # rows follow that ranking within each group. No cap:

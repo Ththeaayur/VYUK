@@ -185,12 +185,14 @@ def localisation_scope() -> dict:
 
 def chrome(code: str | None, key: str) -> str:
     """One chrome string for a language code, English on any miss.
-    A missing key reads as the key itself — never blank, never a
-    raise (the wizard chrome must never break on a gap)."""
+    A key missing everywhere reads as empty, never as the raw key
+    and never as a raise (the wizard chrome must never break on a
+    gap); the completeness guard keeps every used key present in
+    every language, so the empty path is unreachable in the app."""
     table = NAV.get(str(code or "").strip().lower())
     if table is not None and key in table:
         return table[key]
-    return _EN.get(key, key)
+    return _EN.get(key, "")
 
 
 def hello(code: str | None) -> str:

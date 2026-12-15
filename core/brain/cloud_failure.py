@@ -107,6 +107,10 @@ def is_paid_billing(explicit=None, environ=None) -> bool:
 # line. The plan's wording, verbatim.
 OFFLINE_FALLBACK_MESSAGE = "No network — local only"
 
+PROVIDER_DOWN_MESSAGE = (
+    "the cloud service is having trouble right now; on-device "
+    "brain for now - try again shortly")
+
 # Brain track Phase 3 (3b): the expired-sign-in sentence — verbatim
 # the sentence the live client emits with the SIGN_IN_EXPIRED
 # status (core/voice/live_client_lifecycle.py). The live client
@@ -237,6 +241,21 @@ def is_sign_in_expired_status(status: str) -> bool:
     return "sign_in_expired" in (status or "").lower()
 
 
+PROVIDER_DOWN_STATUS_MARKERS = (
+    "http 500", "http 502", "http 503", "http 504",
+    "500 internal", "502 bad gateway", "503 unavailable",
+    "503 service", "504 gateway", "service unavailable",
+    "temporarily unavailable", "internal error",
+    "internal_error", "server error", "bad gateway",
+    "gateway timeout",
+)
+
+
+def is_provider_down_status_text(status: str) -> bool:
+    low = (status or "").lower()
+    return any(marker in low for marker in PROVIDER_DOWN_STATUS_MARKERS)
+
+
 def is_offline_status_text(status: str) -> bool:
     """True when a status string LOOKS like a network failure.
     Looking offline is not being offline — the caller must
@@ -270,6 +289,8 @@ def classify_cloud_failure(status, offline_probe=None):
             return "sign_in_expired"
         if is_auth_status_text(status):
             return "auth"
+        if is_provider_down_status_text(status):
+            return "provider_down"
         if is_offline_status_text(status) and offline_probe is not None:
             try:
                 if bool(offline_probe()):

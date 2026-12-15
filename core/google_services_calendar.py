@@ -1,7 +1,7 @@
 """Part of the core/google_services.py split (B25): google_services_calendar. Move only — see core/google_services.py for the facade."""
 
 import datetime
-from .google_services_helpers import CALENDAR_EVENTS_SCOPE, _MONTHS, _WEEKDAYS, _short  # INTENTIONAL (B25): shared names
+from .google_services_helpers import CALENDAR_EVENTS_SCOPE, _MONTHS, _WEEKDAYS, _google_api_failure, _short  # INTENTIONAL (B25): shared names
 from .google_services_services import _calendar_service_or_none, _is_scope_error, _scope_missing_message, _service_or_failure, _write_service_or_failure  # INTENTIONAL (B25): service family
 from . import injection  # INTENTIONAL (B25): module-level injection, as in the old module
 from .connector_sync import (  # GAPS-7: the shared sync engine
@@ -242,7 +242,7 @@ def todays_schedule_data() -> dict:
     try:
         items, report = _fetch_events_paged(svc, start, end)
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"Couldn't read your calendar just now ({_short(e)})."}
+        return {"ok": False, "error": _google_api_failure(e, "your calendar")}
     return {"ok": True, "events": items, "report": report}
 
 
@@ -279,7 +279,7 @@ def todays_schedule(for_person=None) -> str:
     try:
         items, report = _fetch_events_paged(svc, start, end)
     except Exception as e:  # noqa: BLE001
-        return f"Couldn't read your calendar just now ({_short(e)})."
+        return _google_api_failure(e, "your calendar")
     if not items:
         return "Nothing on your calendar today." + (
             f" ({_SCOPE_NOTE})" if report["scope_note"] else "")
@@ -315,7 +315,7 @@ def upcoming_events(days: int = 2, limit: int = 10,
         items, report = _fetch_events_paged(svc, now, end,
                                             max_per_calendar=limit)
     except Exception as e:  # noqa: BLE001
-        return f"Couldn't read your calendar just now ({_short(e)})."
+        return _google_api_failure(e, "your calendar")
     items = items[:limit]
     if not items:
         return (
@@ -742,7 +742,7 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
     try:
         items, complete = _fetch_events(svc, day_start, day_end)
     except Exception as e:  # noqa: BLE001
-        return f"Couldn't read your calendar just now ({_short(e)})."
+        return _google_api_failure(e, "your calendar")
     window_start = day_start.replace(hour=start_h, minute=0)
     window_end = day_start.replace(hour=end_h, minute=0) \
         if end_h < 24 else day_start + datetime.timedelta(days=1)
@@ -825,7 +825,7 @@ def _resolve_event(svc, event: str, date: str, calendar_id: str):
         items, _complete = _fetch_events(
             svc, start, end, calendar_ids=[calendar_id or "primary"])
     except Exception as e:  # noqa: BLE001
-        return [], f"Couldn't read your calendar just now ({_short(e)})."
+        return [], _google_api_failure(e, "your calendar")
     matches = [ev for ev in items or []
                if fragment in str(ev.get("summary") or "").lower()]
     return matches, ""

@@ -137,14 +137,22 @@ class DoctorEgressTableTests(unittest.TestCase):
 
 class DisconnectCacheTests(unittest.TestCase):
     def test_disconnect_leaves_no_token_trace_in_caches(self):
-        from core import gemini_oauth, google_services_token as token
+        from core import audit, gemini_oauth
+        from core import google_services_token as token
 
         secret = "probe-refresh-token-value-4711"
         gemini_oauth._EMAIL_CACHE["refresh_fingerprint"] = "fp"
         gemini_oauth._EMAIL_CACHE["email"] = "probe@example.com"
         token._LIVE_PROBE_CACHE["gemini_token.json"] = (
             "fingerprint", True, 0.0)
-        with mock.patch.object(
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(
+                    token, "_token_path",
+                    return_value=pathlib.Path(tmp) / "gemini_token.json"), \
+                mock.patch.object(
+                    audit, "scan_logs_for_secrets",
+                    return_value={"hits": []}), \
+                mock.patch.object(
                 token, "_keyring_token_read", return_value=None), \
                 mock.patch.object(
                     token, "_read_token_file_text",

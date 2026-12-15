@@ -71,7 +71,12 @@ class DictationMode:
         with self._lock:
             self._active = True
         self._sync_turn_context(True)
-        return DICTATION_ENTER_ANNOUNCEMENT
+        try:
+            from ..languages import dictation_announcement
+
+            return dictation_announcement("enter")
+        except Exception:  # noqa: BLE001
+            return DICTATION_ENTER_ANNOUNCEMENT
 
     def exit(self) -> str:
         """Turn dictation off. Returns the announcement. The
@@ -80,7 +85,12 @@ class DictationMode:
         with self._lock:
             self._active = False
         self._sync_turn_context(False)
-        return DICTATION_EXIT_ANNOUNCEMENT
+        try:
+            from ..languages import dictation_announcement
+
+            return dictation_announcement("exit")
+        except Exception:  # noqa: BLE001
+            return DICTATION_EXIT_ANNOUNCEMENT
 
     @property
     def active(self) -> bool:

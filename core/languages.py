@@ -474,6 +474,257 @@ def resolve_transcription_profile(
         hallucination_phrases=entry.hallucination_phrases)
 
 
+AFFIRMATIONS_BY_LANGUAGE: dict[str, frozenset] = {
+    "en-us": frozenset({
+        "yes", "yeah", "yep", "yup", "sure", "ok", "okay",
+        "go ahead", "do it", "confirm", "confirmed",
+    }),
+    "en-gb": frozenset({
+        "yes", "yeah", "yep", "yup", "sure", "ok", "okay",
+        "go ahead", "do it", "confirm", "confirmed",
+    }),
+    "hi": frozenset({"हाँ", "हां", "ठीक है", "haan", "theek hai"}),
+    "ja": frozenset({"はい", "うん", "そうです"}),
+    "cmn": frozenset({"是的", "好的", "可以", "对", "没问题"}),
+    "es": frozenset({"sí", "vale", "de acuerdo", "claro"}),
+    "fr-fr": frozenset({"oui", "d'accord", "bien sûr"}),
+    "it": frozenset({"sì", "va bene", "certo", "d'accordo"}),
+    "pt-br": frozenset({"sim", "tudo bem", "claro", "certo"}),
+}
+
+STOP_ALL_PHRASES_BY_LANGUAGE: dict[str, frozenset] = {
+    "en-us": frozenset({
+        "stop", "stop everything", "cancel everything", "enough",
+    }),
+    "en-gb": frozenset({
+        "stop", "stop everything", "cancel everything", "enough",
+    }),
+    "hi": frozenset({"रुको", "रुक जाओ", "बंद करो", "सब बंद करो", "बस"}),
+    "ja": frozenset({"止めて", "やめて", "ストップ", "全部止めて"}),
+    "cmn": frozenset({"停下", "停", "停止", "全部停下", "够了"}),
+    "es": frozenset({"para", "detente", "alto", "para todo", "basta"}),
+    "fr-fr": frozenset({"arrête", "stop", "arrête tout", "ça suffit"}),
+    "it": frozenset({"fermati", "basta", "stop", "ferma tutto"}),
+    "pt-br": frozenset({"pare", "para", "chega", "pare tudo"}),
+}
+
+WATCH_STOP_PHRASES_BY_LANGUAGE: dict[str, tuple] = {
+    "en-us": (
+        "stop watching my screen", "stop watching the screen",
+        "stop watching", "don't watch my screen",
+        "do not watch my screen",
+        "stop keeping an eye on my screen", "stop keeping watch",
+        "watch my screen off", "turn off watch my screen",
+        "stop screen watching",
+    ),
+    "en-gb": (
+        "stop watching my screen", "stop watching the screen",
+        "stop watching", "don't watch my screen",
+        "do not watch my screen",
+        "stop keeping an eye on my screen", "stop keeping watch",
+        "watch my screen off", "turn off watch my screen",
+        "stop screen watching",
+    ),
+    "hi": ("मेरी स्क्रीन देखना बंद करो", "स्क्रीन देखना बंद करो"),
+    "ja": ("画面を見るのをやめて", "画面を見ないで"),
+    "cmn": ("不要看我的屏幕", "停止看我的屏幕"),
+    "es": ("deja de mirar mi pantalla", "no mires mi pantalla"),
+    "fr-fr": ("arrête de regarder mon écran",
+              "ne regarde pas mon écran"),
+    "it": ("smetti di guardare il mio schermo",
+           "non guardare il mio schermo"),
+    "pt-br": ("pare de olhar minha tela", "não olhe minha tela"),
+}
+
+ALWAYS_ALLOW_PHRASES_BY_LANGUAGE: dict[str, frozenset] = {
+    "en-us": frozenset({
+        "always allow", "always allow this",
+        "always allow this kind", "always allow that",
+        "remember this", "remember this kind", "never ask again",
+        "don't ask again", "dont ask again", "do not ask again",
+        "always allow it",
+    }),
+    "en-gb": frozenset({
+        "always allow", "always allow this",
+        "always allow this kind", "always allow that",
+        "remember this", "remember this kind", "never ask again",
+        "don't ask again", "dont ask again", "do not ask again",
+        "always allow it",
+    }),
+    "hi": frozenset({"हमेशा अनुमति दो", "हमेशा अनुमति",
+                     "फिर कभी मत पूछो"}),
+    "ja": frozenset({"いつも許可して", "いつも許可",
+                     "もう聞かないで"}),
+    "cmn": frozenset({"总是允许", "永远允许", "不要再问了"}),
+    "es": frozenset({"permite siempre", "siempre permite",
+                     "no preguntes más"}),
+    "fr-fr": frozenset({"autorise toujours", "toujours autoriser",
+                        "ne demande plus"}),
+    "it": frozenset({"consenti sempre", "sempre consenti",
+                     "non chiedere più"}),
+    "pt-br": frozenset({"permita sempre", "sempre permita",
+                        "não pergunte mais"}),
+}
+
+
+DICTATION_ANNOUNCEMENTS_BY_LANGUAGE: dict[str, dict] = {
+    "en-us": {
+        "enter": "Dictation on — I'll write down exactly what you "
+                 "say and won't act on any of it until you say "
+                 "dictation off.",
+        "exit": "Dictation off — back to normal. Nothing you "
+                "dictated was acted on.",
+    },
+    "en-gb": {
+        "enter": "Dictation on — I'll write down exactly what you "
+                 "say and won't act on any of it until you say "
+                 "dictation off.",
+        "exit": "Dictation off — back to normal. Nothing you "
+                "dictated was acted on.",
+    },
+    "hi": {
+        "enter": "डिक्टेशन चालू है — आप जो कहेंगे, मैं ठीक वही "
+                 "लिखूँगी और जब तक आप डिक्टेशन बंद न कहें, उस पर "
+                 "कोई कार्रवाई नहीं करूँगी।",
+        "exit": "डिक्टेशन बंद है — अब सामान्य स्थिति है। आपके "
+                "डिक्टेशन पर कोई कार्रवाई नहीं हुई।",
+    },
+    "ja": {
+        "enter": "ディクテーションを開始します。言ったことをそのまま"
+                 "書き留め、ディクテーション終了と言うまで何も"
+                 "実行しません。",
+        "exit": "ディクテーションを終了しました。通常に戻ります。"
+                "書き留めた内容は実行されていません。",
+    },
+    "cmn": {
+        "enter": "听写已开启——我会原样记录你说的话，在你说关闭听写"
+                 "之前不会执行任何内容。",
+        "exit": "听写已关闭——恢复正常。你听写的内容没有被执行。",
+    },
+    "es": {
+        "enter": "Dictado activado: escribiré exactamente lo que "
+                 "digas y no actuaré sobre nada hasta que digas "
+                 "que desactive el dictado.",
+        "exit": "Dictado desactivado: volvemos a la normalidad. "
+                "No se actuó sobre nada de lo dictado.",
+    },
+    "fr-fr": {
+        "enter": "Dictée activée : j'écrirai exactement ce que "
+                 "vous dites et je n'agirai sur rien tant que "
+                 "vous ne direz pas de désactiver la dictée.",
+        "exit": "Dictée désactivée : retour à la normale. Rien "
+                "de ce que vous avez dicté n'a été exécuté.",
+    },
+    "it": {
+        "enter": "Dettatura attiva: scriverò esattamente ciò che "
+                 "dici e non agirò su nulla finché non dirai di "
+                 "disattivare la dettatura.",
+        "exit": "Dettatura disattivata: si torna alla normalità. "
+                "Nulla di ciò che hai dettato è stato eseguito.",
+    },
+    "pt-br": {
+        "enter": "Ditado ativado: vou escrever exatamente o que "
+                 "você disser e não agirei sobre nada até você "
+                 "dizer para desativar o ditado.",
+        "exit": "Ditado desativado: de volta ao normal. Nada do "
+                "que você ditou foi executado.",
+    },
+}
+
+CONFIRMATION_PROMPT_BY_LANGUAGE: dict[str, str] = {
+    "en-us": "To be sure before I do something I can't undo: "
+             "I'll {action} {target} — {consequence}. If that's "
+             "really what you want, say it back to me, for "
+             "example 'yes, {action} it'.",
+    "en-gb": "To be sure before I do something I can't undo: "
+             "I'll {action} {target} — {consequence}. If that's "
+             "really what you want, say it back to me, for "
+             "example 'yes, {action} it'.",
+    "hi": "कुछ ऐसा करने से पहले जिसे मैं वापस नहीं ले सकती, "
+          "निश्चित करने के लिए: मैं {action} {target} — "
+          "{consequence}। अगर आप सच में यही चाहते हैं, तो मुझे "
+          "वापस कहकर बताइए, जैसे 'हाँ, {action}'।",
+    "ja": "取り消せないことをする前に確認します。{action} "
+          "{target} — {consequence}。本当にそれでよければ、"
+          "「はい、{action}」のように言い返してください。",
+    "cmn": "在做无法撤销的事情之前确认一下：我将{action} "
+           "{target}——{consequence}。如果你真的想要这样，"
+           "请复述给我，例如“好的，{action}”。",
+    "es": "Para estar segura antes de hacer algo que no puedo "
+          "deshacer: voy a {action} {target} — {consequence}. "
+          "Si eso es realmente lo que quieres, repítemelo, por "
+          "ejemplo 'sí, {action}'.",
+    "fr-fr": "Pour être sûre avant de faire quelque chose que "
+             "je ne peux pas annuler : je vais {action} "
+             "{target} — {consequence}. Si c'est vraiment ce "
+             "que vous voulez, redites-le-moi, par exemple "
+             "« oui, {action} ».",
+    "it": "Per essere sicura prima di fare qualcosa che non "
+          "posso annullare: {action} {target} — {consequence}. "
+          "Se è davvero ciò che vuoi, ripetilo a me, per "
+          "esempio 'sì, {action}'.",
+    "pt-br": "Para ter certeza antes de fazer algo que não "
+             "posso desfazer: vou {action} {target} — "
+             "{consequence}. Se é isso mesmo que você quer, "
+             "repita para mim, por exemplo 'sim, {action}'.",
+}
+
+
+def _home_code(code: str | None) -> str:
+    if code is None:
+        code = str(getattr(config, "preferred_language",
+                           DEFAULT_LANGUAGE) or DEFAULT_LANGUAGE)
+    entry = language_by_code(code)
+    return entry.code if entry is not None else DEFAULT_LANGUAGE
+
+
+def dictation_announcement(kind: str,
+                           code: str | None = None) -> str:
+    table = DICTATION_ANNOUNCEMENTS_BY_LANGUAGE[_home_code(code)]
+    return table.get(kind) or (
+        DICTATION_ANNOUNCEMENTS_BY_LANGUAGE[DEFAULT_LANGUAGE]
+        .get(kind, ""))
+
+
+def confirmation_prompt(action: str, target: str,
+                        consequence: str,
+                        code: str | None = None) -> str:
+    template = CONFIRMATION_PROMPT_BY_LANGUAGE[_home_code(code)]
+    return template.format(action=action, target=target,
+                           consequence=consequence)
+
+
+def _union(table) -> frozenset:
+    out: set = set()
+    for phrases in table.values():
+        out.update(phrases)
+    return frozenset(out)
+
+
+_ALL_AFFIRMATIONS = _union(AFFIRMATIONS_BY_LANGUAGE)
+_ALL_STOP_ALL = _union(STOP_ALL_PHRASES_BY_LANGUAGE)
+_ALL_WATCH_STOP = tuple(
+    phrase for phrases in WATCH_STOP_PHRASES_BY_LANGUAGE.values()
+    for phrase in phrases)
+_ALL_ALWAYS_ALLOW = _union(ALWAYS_ALLOW_PHRASES_BY_LANGUAGE)
+
+
+def all_affirmations() -> frozenset:
+    return _ALL_AFFIRMATIONS
+
+
+def all_stop_all_phrases() -> frozenset:
+    return _ALL_STOP_ALL
+
+
+def all_watch_stop_phrases() -> tuple:
+    return _ALL_WATCH_STOP
+
+
+def all_always_allow_phrases() -> frozenset:
+    return _ALL_ALWAYS_ALLOW
+
+
 def kokoro_voice_for_text(text: str | None, home_voice: str) -> str:
     """The Kokoro voice for one utterance: the detected language's
     curated voice, or `home_voice` when detection stays home

@@ -84,6 +84,13 @@ def _failure_message(state: str, detail: str, thing: str) -> str:
         return _LIBS_MISSING
     if state == "auth":
         return _AUTH_EXPIRED
+    if state == "unreachable":
+        return (
+            f"Google is connected, but VYUK couldn't reach Google "
+            f"to renew the sign-in and read {thing} just now "
+            f"({detail}). Your sign-in has not been removed - "
+            "check this PC's internet connection and try again."
+        )
     if state == "api":
         return (
             f"Google is connected, but VYUK couldn't reach {thing} "

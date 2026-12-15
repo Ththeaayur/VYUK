@@ -99,16 +99,17 @@ def _migrate_legacy_state(legacy: Path, target: Path) -> list[str]:
             return copied
     except OSError:
         return copied
+    from ..config import copy_missing_file, copy_missing_tree
+
     for name in _LEGACY_STATE_NAMES:
         source = legacy / name
         dest = target / name
         try:
-            if dest.exists():
-                continue
-            if not source.is_file():
+            if not source.is_file() or source.is_symlink():
                 continue
             target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
+            if copy_missing_file(source, dest) == "differing":
+                continue
             copied.append(name)
             try:
                 source.unlink()
@@ -120,10 +121,14 @@ def _migrate_legacy_state(legacy: Path, target: Path) -> list[str]:
         source = legacy / name
         dest = target / name
         try:
-            if dest.exists() or not source.is_dir():
+            if not source.is_dir() or source.is_symlink():
+                continue
+            if dest.exists() and not dest.is_dir():
                 continue
             target.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source, dest)
+            result = copy_missing_tree(source, dest)
+            if result["differing"]:
+                continue
             copied.append(name)
             shutil.rmtree(source, ignore_errors=True)
         except OSError:
@@ -137,12 +142,24 @@ def _legacy_migration_complete(legacy: Path, target: Path) -> bool:
             return True
     except OSError:
         return False
+    from ..config import _is_prefix_copy
+
     for name in _LEGACY_STATE_NAMES:
-        if (legacy / name).is_file() and not (target / name).exists():
-            return False
+        source = legacy / name
+        dest = target / name
+        if source.is_file():
+            if not dest.is_file() or _is_prefix_copy(dest, source):
+                return False
     for name in (_STAGING_DIRNAME, _BACKUP_DIRNAME):
-        if (legacy / name).is_dir() and not (target / name).exists():
-            return False
+        source = legacy / name
+        dest = target / name
+        if source.is_dir():
+            for path in source.rglob("*"):
+                if path.is_file() and not path.is_symlink():
+                    moved = dest / path.relative_to(source)
+                    if not moved.is_file() or _is_prefix_copy(
+                            moved, path):
+                        return False
     return True
 
 

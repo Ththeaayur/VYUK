@@ -301,6 +301,32 @@ def setup_incomplete(store=None) -> bool:
     return not (isinstance(choice, str) and choice.strip())
 
 
+def configured_without_onboarded_flag(store) -> bool:
+    """True when the stored first-run evidence proves setup was
+    already finished or deliberately skipped, even though the
+    onboarded flag itself is missing.
+
+    The flag and the stage records are separate QSettings keys,
+    so an upgrade, a partial settings restore, or a quarantined
+    settings file can lose the flag while the evidence remains.
+    Re-running the wizard at a configured user would ask them
+    to redo choices they already made. The evidence required
+    is strict: a stored brain choice, and every wizard step
+    except the guided first task recorded done or skipped.
+    Anything less is a first run genuinely still in progress,
+    and the wizard resumes as before.
+    """
+    try:
+        choice = store.get("setup/brain_choice")
+    except Exception:
+        return False
+    if not (isinstance(choice, str) and choice.strip()):
+        return False
+    progress = FirstRunProgress(store, FIRST_RUN_STEP_IDS)
+    return all(progress.state(step) in ("done", "skipped")
+               for step in ("hello", "signin", "voice"))
+
+
 # ------------------------------------------------------------ Done record
 # Phase 4 (installer plan §2.6): the Done record — the durable flag
 # for the guided first task. It is the FirstRunProgress

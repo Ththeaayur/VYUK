@@ -134,11 +134,16 @@ def explicit_confirmation_prompt(action: str, target: str,
     then ask for a restating confirmation — never a bare
     "say yes". A bare "yes" to this prompt is rejected by
     :func:`accepts_confirmation` by design."""
-    return (
-        f"To be sure before I do something I can't undo: I'll "
-        f"{action} {target} — {consequence}. If that's really "
-        f"what you want, say it back to me, for example "
-        f"'yes, {action} it'.")
+    try:
+        from ..languages import confirmation_prompt
+
+        return confirmation_prompt(action, target, consequence)
+    except Exception:  # noqa: BLE001
+        return (
+            f"To be sure before I do something I can't undo: I'll "
+            f"{action} {target} — {consequence}. If that's really "
+            f"what you want, say it back to me, for example "
+            f"'yes, {action} it'.")
 
 
 def accepts_confirmation(utterance: str, action_kind: str) -> bool:
@@ -159,28 +164,45 @@ def accepts_confirmation(utterance: str, action_kind: str) -> bool:
         return False
     if not text:
         return False
-    # Strip multi-word bare phrases ("go ahead", "do it") BEFORE the
-    # word-level check: split into single words, "do"/"it"/"go"/"ahead"
-    # would otherwise count as restatement content words and a bare
-    # "yes, do it" would wrongly confirm an irreversible action.
-    for _phrase in _BARE_AFFIRMATIONS:
-        if " " in _phrase:
-            text = re.sub(r"\b" + re.escape(_phrase) + r"\b", " ", text)
-    words = re.findall(r"[a-z]+", text)
-    if not words:
+    try:
+        from ..languages import all_affirmations
+
+        affirmations = all_affirmations()
+    except Exception:  # noqa: BLE001
+        affirmations = _BARE_AFFIRMATIONS
+    stripped = text
+    for _phrase in affirmations:
+        if " " in _phrase or "'" in _phrase:
+            stripped = re.sub(
+                r"(?<!\w)" + re.escape(_phrase) + r"(?!\w)",
+                " ", stripped)
+    multiword_hit = stripped != text
+    words = [token.strip(".,!?;:।。…\"()[]{}<>|")
+             for token in re.split(r"[\s,;।。]+", stripped)]
+    words = [w for w in words if w]
+    single = {p for p in affirmations if " " not in p}
+    glued_hit = False
+    restatement_words = []
+    for w in words:
+        if w in single:
+            continue
+        remainder = w
+        for phrase in single:
+            if len(phrase) >= 2 and phrase in remainder and any(
+                    ord(ch) > 0x2FFF for ch in phrase):
+                remainder = remainder.replace(phrase, "", 1)
+                glued_hit = True
+        if remainder:
+            restatement_words.append(remainder)
+    has_affirmation = (
+        multiword_hit or glued_hit
+        or any(w in single for w in words))
+    if not words and not multiword_hit:
         return False
-    has_affirmation = any(w in _BARE_AFFIRMATIONS for w in words) or (
-        "yes" in words)
     if confirmation_shape(action_kind) == "plain":
         return has_affirmation
     if not has_affirmation:
         return False
-    # Irreversible: need affirmation + restatement.
-    restatement_words = [w for w in words
-                         if w not in _BARE_AFFIRMATIONS and w != "yes"]
-    # The multi-word bare phrases were stripped above, so any
-    # remaining word is genuine restatement content (a verb,
-    # object, or "it" naming the thing being confirmed).
     return bool(restatement_words)
 
 

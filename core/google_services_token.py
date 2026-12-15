@@ -364,18 +364,64 @@ def _save_token_text(text: str, token_name="google_token.json") -> None:
     secrets_store.tighten_windows_file_acl(path)
 
 
-def _read_token_file_text(token_name="google_token.json") -> str | None:
+def _token_shape(text) -> tuple[bool, object]:
+    try:
+        data = json.loads(text)
+    except Exception:
+        return False, None
+    if not isinstance(data, dict):
+        return False, None
+    usable = bool(
+        (isinstance(data.get("refresh_token"), str)
+         and data["refresh_token"].strip())
+        or (isinstance(data.get("token"), str)
+            and data["token"].strip()))
+    expiry = None
+    raw_expiry = data.get("expiry")
+    if raw_expiry:
+        try:
+            expiry = datetime.datetime.fromisoformat(
+                str(raw_expiry).replace("Z", "+00:00"))
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(
+                    tzinfo=datetime.timezone.utc)
+        except Exception:
+            expiry = None
+    return usable, expiry
+
+
+def _file_token_is_newer(file_text, keyring_text) -> bool:
+    if not file_text or file_text == keyring_text:
+        return False
+    file_usable, file_expiry = _token_shape(file_text)
+    if not file_usable:
+        return False
+    keyring_usable, keyring_expiry = _token_shape(keyring_text)
+    if not keyring_usable:
+        return True
+    if file_expiry is not None and keyring_expiry is None:
+        return True
+    return bool(file_expiry is not None
+                and keyring_expiry is not None
+                and file_expiry > keyring_expiry)
+
+
+def _read_token_file_text(token_name="google_token.json",
+                          migrate=True) -> str | None:
     """The token JSON from the envelope file only — no keyring,
     no migration. The file half of _read_token_text, kept
     separate so the disconnect path can read the token for
     revocation without migrating (and then deleting) it first.
 
     A protected file is unprotected here; an unprotected file is
-    legacy plaintext (pre-v5.47): it is used AND rewritten
-    protected via _save_token_text (first-run migration — the
-    rewrite is best-effort; a read-only data dir keeps the legacy
-    file working, just unmigrated). A protected file that cannot
-    be unprotected returns None, exactly like a missing file."""
+    legacy plaintext (pre-v5.47): a usable token is used AND
+    rewritten protected via _save_token_text (first-run
+    migration — the rewrite is best-effort; a read-only data
+    dir keeps the legacy file working, just unmigrated). A
+    file that is not a usable token is left exactly as found:
+    migration must never convert or delete data it cannot
+    recognise. A protected file that cannot be unprotected
+    returns None, exactly like a missing file."""
     from . import secrets_store
 
     path = _token_path(token_name)
@@ -388,10 +434,11 @@ def _read_token_file_text(token_name="google_token.json") -> str | None:
             return secrets_store.unprotect_text(raw.strip())
         except Exception:  # noqa: BLE001 — corrupt/tampered/key lost
             return None
-    try:
-        _save_token_text(raw, token_name)
-    except Exception:  # noqa: BLE001 — migration is best-effort
-        pass
+    if migrate and _token_shape(raw)[0]:
+        try:
+            _save_token_text(raw, token_name)
+        except Exception:  # noqa: BLE001 — migration is best-effort
+            pass
     return raw
 
 
@@ -401,20 +448,50 @@ def _read_token_text(token_name="google_token.json") -> str | None:
     so no caller can accidentally parse the envelope (or, worse,
     ship it somewhere) as if it were the token.
 
-    Phase 18 §5d (D-TOK-1): the keyring is read first. When it
-    holds the token, a stale file copy is removed (best-effort)
-    and the keyring value is returned. When it does not — no
-    usable engine, or a pre-migration install — the envelope
-    file is read; if the engine IS usable, the token is moved
-    to the keyring (verified by read-back) and the file is
+    Phase 18 §5d (D-TOK-1): the keyring is the primary store.
+    When only the envelope file holds the token — no usable
+    engine, or a pre-migration install — the file is read; if
+    the engine IS usable, the token is moved to the keyring
+    (verified by read-back) and the file is
     overwritten-then-unlinked, so the migration is one-time and
     leaves no copy behind. A failed move keeps the file as the
     source: migration never breaks auth.
+
+    When BOTH stores hold a token, the newer one wins by
+    expiry. A file token can reappear after the keyring move
+    when an older build ran again and signed in afresh, or a
+    backup was restored; deleting it unread would destroy the
+    current sign-in and resurrect the stale keyring one. A
+    usable file token that is older or identical beside a
+    usable keyring token is the stale copy and is removed; an
+    unusable file is left in place, never converted or deleted
+    by a read.
     """
     keyring_text = _keyring_token_read(token_name)
-    if keyring_text is not None:
-        _remove_stale_token_file(token_name)
+    file_text = _read_token_file_text(token_name, migrate=False)
+    if keyring_text is not None and file_text is not None:
+        if _file_token_is_newer(file_text, keyring_text):
+            if _keyring_token_write(token_name, file_text):
+                _overwrite_then_unlink(_token_path(token_name))
+                try:
+                    from . import secrets_store
+
+                    secrets_store.delete_protected(
+                        key_id=f"token:{token_name}")
+                except Exception:
+                    pass
+            return file_text
+        if _token_shape(keyring_text)[0] and (
+                _token_shape(file_text)[0] or not file_text.strip()):
+            _remove_stale_token_file(token_name)
+            return keyring_text
         return keyring_text
+    if keyring_text is not None:
+        return keyring_text
+    if file_text is None:
+        return None
+    if not _token_shape(file_text)[0]:
+        return file_text
     text = _read_token_file_text(token_name)
     if text is None:
         return None
@@ -917,8 +994,10 @@ def disconnect(token_name="google_token.json") -> str:
     # file read): migrating a token about to be deleted would
     # write a copy that step (2) then has to delete again.
     token_text = _keyring_token_read(token_name)
-    if not token_text:
-        token_text = _read_token_file_text(token_name)
+    file_text = _read_token_file_text(token_name, migrate=False)
+    if file_text and (not token_text
+                      or _file_token_is_newer(file_text, token_text)):
+        token_text = file_text
     token_value = ""
     try:
         data = json.loads(token_text) if token_text is not None else None
@@ -1113,6 +1192,25 @@ def _is_unrecoverable_refresh_error(exc: Exception) -> bool:
     return any(marker in text for marker in _UNRECOVERABLE_REFRESH_ERRORS)
 
 
+_UNREACHABLE_REFRESH_MARKERS = (
+    "connection", "connect", "timed out", "timeout", "dns",
+    "getaddrinfo", "name resolution", "name or service",
+    "unreachable", "network", "ssl", "certificate", "eof",
+    "reset by peer", "broken pipe", "temporarily unavailable",
+    "service unavailable", "bad gateway", "gateway timeout",
+    "internal error", "http 500", "http 502", "http 503",
+    "http 504", "500 internal", "502 bad", "503 service",
+    "504 gateway",
+)
+
+
+def _is_unreachable_refresh_error(exc: Exception) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError)):
+        return True
+    text = (type(exc).__name__ + ": " + str(exc)).lower()
+    return any(marker in text for marker in _UNREACHABLE_REFRESH_MARKERS)
+
+
 def _is_client_error(exc: Exception) -> bool:
     """True when the refresh failed because the OAuth CLIENT is
     dead (invalid/unauthorized/deleted client) rather than the
@@ -1236,6 +1334,8 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
                     "app's Google client has changed — update or "
                     "reinstall VYUK.")
             return None, "auth", f"{detail} ({_auth_detail(e)})"
+        if _is_unreachable_refresh_error(e):
+            return None, "unreachable", _auth_detail(e)
         return None, "auth", _auth_detail(e)
     if creds is None:
         _log_credential_failure(ValueError("stored sign-in read as empty"))

@@ -251,8 +251,10 @@ def quiet_check_due(now: datetime | None = None,
     if not last:
         return True, "never checked"
     checked_at = _parse_when(last.get("checked_at"))
-    if checked_at is None or checked_at > moment + timedelta(days=1):
+    if checked_at is None:
         return True, "last check timestamp unreadable"
+    if checked_at > moment + timedelta(minutes=5):
+        return True, "last check timestamp is in the future (clock moved)"
     age = moment - checked_at
     if str(last.get("state") or "") == "error":
         if age >= _ERROR_RETRY:
@@ -378,7 +380,7 @@ def _manual_check_locked(*, now=None, data_dir=None,
         cached = last.get("result") if isinstance(
             last.get("result"), dict) else None
         if (manual_at is not None and cached is not None
-                and moment - manual_at < _MANUAL_DEBOUNCE):
+                and timedelta(0) <= moment - manual_at < _MANUAL_DEBOUNCE):
             out = dict(cached)
             out["cached"] = True
             return out

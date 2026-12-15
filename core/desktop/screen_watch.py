@@ -231,8 +231,14 @@ def match_watch_command(text: str) -> bool | None:
     through to None exactly like unrelated text."""
     if not text:
         return None
-    lowered = " ".join(str(text).lower().split())
-    for phrase in _STOP_PHRASES:
+    lowered = " ".join(str(text).lower().split()).strip(" .,!?।。")
+    try:
+        from ..languages import all_watch_stop_phrases
+
+        stop_phrases = all_watch_stop_phrases()
+    except Exception:  # noqa: BLE001
+        stop_phrases = _STOP_PHRASES
+    for phrase in stop_phrases:
         if phrase in lowered:
             # Tier 5 B-L17: a bare substring disarms on near-misses
             # ("stop watching the movie on my screen" contains

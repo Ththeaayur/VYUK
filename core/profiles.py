@@ -1104,35 +1104,50 @@ def perform_migration(base, *, confirm=False):
     base = Path(base)
     backup = base / BACKUP_DIRNAME
     owner_root = profile_dir(base, OWNER_SLUG)
+    from .config import copy_missing_file, copy_missing_tree
+
     try:
         items = [p for p in base.iterdir()
-                 if p.name not in ("profiles", BACKUP_DIRNAME)]
+                 if p.name not in ("profiles", BACKUP_DIRNAME)
+                 and not p.is_symlink()]
         backup.mkdir(parents=True, exist_ok=True)
-        for item in items:
-            dest = backup / item.name
-            if item.is_dir():
-                shutil.copytree(item, dest, dirs_exist_ok=True)
-            else:
-                shutil.copy2(item, dest)
         owner_root.mkdir(parents=True, exist_ok=True)
+        conflicts = 0
         for item in items:
-            dest = owner_root / item.name
-            if item.is_dir():
-                shutil.copytree(item, dest, dirs_exist_ok=True)
-            else:
-                shutil.copy2(item, dest)
-        # The copy verified by construction (copytree/copy2 raise
-        # on failure); only now remove the originals.
-        for item in items:
+            for root in (backup, owner_root):
+                dest = root / item.name
+                if item.is_dir():
+                    result = copy_missing_tree(item, dest)
+                    if root == owner_root:
+                        conflicts += result["differing"]
+                elif item.is_file():
+                    status = copy_missing_file(item, dest)
+                    if root == owner_root and status == "differing":
+                        conflicts += 1
+        if conflicts:
+            return {"ok": False, "moved": False,
+                    "backup_path": str(backup),
+                    "reason": "migration stopped before removing "
+                              "anything: %d file(s) already in the "
+                              "owner profile differ from the loose "
+                              "copies, and neither was overwritten. "
+                              "Your loose files are still in place; "
+                              "the backup is at %s"
+                              % (conflicts, backup)}
+    except OSError as exc:
+        return {"ok": False, "moved": False,
+                "reason": "migration failed part-way: %s — your loose "
+                          "files are still in place; the backup (if "
+                          "any) is at %s" % (exc, backup)}
+    removal_failures = []
+    for item in items:
+        try:
             if item.is_dir():
                 shutil.rmtree(item)
             else:
                 item.unlink()
-    except OSError as exc:
-        return {"ok": False, "moved": False,
-                "reason": "migration failed part-way: %s — your files "
-                          "are still in place; the backup (if any) is at %s"
-                          % (exc, backup)}
+        except OSError as exc:
+            removal_failures.append("%s (%s)" % (item.name, exc))
     registry = _load_registry(base)
     profiles = registry.setdefault("profiles", {})
     profiles.setdefault(OWNER_SLUG, {
@@ -1141,9 +1156,22 @@ def perform_migration(base, *, confirm=False):
         "manifest": {"can_send": True, "can_call": True,
                      "can_spend": True, "google": "own", "folders": []},
         "shares": []})
-    _save_registry(base, registry)
+    registry_saved = _save_registry(base, registry)
     _audit(base, "migration", OWNER_SLUG,
            "owner data moved into the owner profile (backup kept)")
+    if removal_failures or not registry_saved:
+        details = []
+        if removal_failures:
+            details.append(
+                "some loose originals could not be removed: "
+                + ", ".join(removal_failures))
+        if not registry_saved:
+            details.append("the profile registry could not be saved")
+        return {"ok": False, "moved": True,
+                "backup_path": str(backup),
+                "reason": "Copied into the owner profile and backed "
+                          "up at %s, but %s. Nothing was overwritten."
+                          % (backup, "; ".join(details))}
     return {"ok": True, "moved": True,
             "backup_path": str(backup),
             "reason": "Moved into the owner profile. The backup is kept "

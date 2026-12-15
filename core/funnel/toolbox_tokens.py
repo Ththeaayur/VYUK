@@ -7,6 +7,7 @@ until B37."""
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
 
@@ -53,6 +54,7 @@ def _tokens(text: str) -> set[str]:
     return set(_TOKEN.findall((text or "").lower()))
 
 
+@lru_cache(maxsize=65536)
 def stem(token: str) -> str:
     """Conservative English stem: lowercases, then strips ONE
     derivational suffix (longest first) when the remaining stem
@@ -481,6 +483,33 @@ def tool_search_text(decl: dict) -> str:
     return " ".join(p for p in parts if p)
 
 
+_KEYWORD_TOKEN_CACHE: dict = {}
+
+
+def _keyword_token_sets(registry: Any):
+    decls = registry.get_declarations()
+    fingerprint = hash(tuple(
+        (d.get("name", ""), d.get("description", "")) for d in decls))
+    cached = _KEYWORD_TOKEN_CACHE.get("entry")
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
+    rows = []
+    for decl in decls:
+        name = decl["name"]
+        if name == "use_toolbox":
+            continue
+        syn_text = " ".join(TOOL_SYNONYMS.get(name, ()))
+        rows.append((
+            name,
+            frozenset(_stemmed(name.replace("_", " "))),
+            frozenset(_stemmed(syn_text)) if syn_text else frozenset(),
+            frozenset(_stemmed(decl.get("description", ""))),
+        ))
+    rows = tuple(rows)
+    _KEYWORD_TOKEN_CACHE["entry"] = (fingerprint, rows)
+    return rows
+
+
 def keyword_scores(registry: Any, query: str) -> dict[str, int]:
     """B6(a) scores for every tool with a non-zero score:
     stemmed + synonym-expanded token overlap. Exact tool-name
@@ -499,18 +528,14 @@ def keyword_scores(registry: Any, query: str) -> dict[str, int]:
     forbidden, _reasons = _negative_forbidden(query)
     exact_name = (query or "").strip().lower()
     scores: dict[str, int] = {}
-    for decl in registry.get_declarations():
-        name = decl["name"]
-        if name == "use_toolbox":
-            continue
+    for name, name_stems, syn_stems, desc_stems in _keyword_token_sets(registry):
         score = 0
         if exact_name == name:
             score += 100
-        score += 12 * len(q & _stemmed(name.replace("_", " ")))
-        syn_text = " ".join(TOOL_SYNONYMS.get(name, ()))
-        if syn_text:
-            score += 8 * len(q & _stemmed(syn_text))
-        score += 2 * len(q & _stemmed(decl.get("description", "")))
+        score += 12 * len(q & name_stems)
+        if syn_stems:
+            score += 8 * len(q & syn_stems)
+        score += 2 * len(q & desc_stems)
         if name in forbidden and exact_name != name:
             score -= NEGATIVE_PAIR_PENALTY
         if score:

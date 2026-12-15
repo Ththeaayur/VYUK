@@ -58,8 +58,11 @@ def _vyuk_data_dir() -> Path:
     except OSError:
         return _DATA_DIR
     if not _VYUK_DATA_MIGRATED:
-        _VYUK_DATA_MIGRATED = True
-        _migrate_install_tree_data(root)
+        try:
+            _migrate_install_tree_data(root)
+            _VYUK_DATA_MIGRATED = True
+        except Exception:
+            pass
     return root
 
 
@@ -69,25 +72,37 @@ def _migrate_install_tree_data(root: Path) -> None:
     Only the three L42 items move — activity.log, the toggle
     flag, and the automation profile dir. Nothing else is
     copied (notably not ms-playwright, which is a multi-GB
-    cache that belongs to the engine, not to user data). A file
-    that already exists at the destination is never overwritten.
+    cache that belongs to the engine, not to user data). Missing
+    files merge in, so an interrupted copy resumes instead of
+    stranding the rest of the profile. A destination file is
+    never overwritten unless it is a truncated prefix of the
+    source, the shape an interrupted copy leaves.
     """
     legacy = _DATA_DIR
-    if legacy == root or not legacy.is_dir():
+    try:
+        if legacy.resolve() == root.resolve():
+            return
+    except OSError:
+        if legacy == root:
+            return
+    if not legacy.is_dir():
         return
+    from ..config import copy_missing_file, copy_missing_tree
+
     for name in ("activity.log", "browser_toggle_left_on.json"):
         src = legacy / name
         dst = root / name
         try:
-            if src.is_file() and not dst.exists():
-                shutil.copy2(src, dst)
+            if src.is_file() and not src.is_symlink():
+                copy_missing_file(src, dst)
         except OSError:
             pass
     src_profile = legacy / "browser_profile"
     dst_profile = root / "browser_profile"
     try:
-        if src_profile.is_dir() and not dst_profile.exists():
-            shutil.copytree(src_profile, dst_profile)
+        if src_profile.is_dir() and not src_profile.is_symlink():
+            if not dst_profile.exists() or dst_profile.is_dir():
+                copy_missing_tree(src_profile, dst_profile)
     except OSError:
         pass
 

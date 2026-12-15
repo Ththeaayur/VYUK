@@ -218,6 +218,7 @@ def _is_fatal_error(raw: str) -> bool:
         # unauthorized); a Groq-style 401 already reads as
         # fatal via "api key" above.
         "invalid_grant", "unauthenticated", "unauthorized",
+        "sign_in_expired", "sign-in has expired",
     )):
         return True
     return "model" in low and "not" in low
@@ -271,6 +272,30 @@ def _friendly_error(raw: str) -> str:
             "hit its Live usage limit for now. Wait a while, or turn "
             "on billing for the key's project in Google AI Studio. "
             "Hover here for Google's exact reply."
+        )
+    if ("sign_in_expired" in low or "sign-in has expired" in low
+            or "invalid_grant" in low or "unauthenticated" in low
+            or "unauthorized" in low):
+        return (
+            "Your Google sign-in has expired or was revoked — sign in "
+            "again in Settings."
+        )
+    if ("certificate" in low and ("verify" in low or "expired" in low
+            or "not yet valid" in low or "ssl" in low)):
+        return (
+            "VYUK couldn't verify Google's secure connection — check "
+            "this PC's date and time are set correctly, then press "
+            "Connect to try again."
+        )
+    if any(marker in low for marker in (
+            "http 500", "http 502", "http 503", "http 504",
+            "service unavailable", "temporarily unavailable",
+            "bad gateway", "gateway timeout", "internal error",
+            "server error", "having trouble right now")):
+        return (
+            "The cloud service is having trouble right now — this "
+            "is not your connection or your sign-in. Try again in "
+            "a little while."
         )
     if (
         "api key" in low or "api_key" in low or "401" in low
@@ -442,6 +467,12 @@ def _friendly_fallback(reason: str, provider: str | None = None) -> str:
             "Your Google sign-in has expired or was revoked — sign in "
             "again in Settings. I've switched to the on-device brain so "
             "you can keep talking."
+        )
+    elif "having trouble right now" in low:
+        return (
+            "The cloud service is having trouble right now. I've "
+            "switched to the on-device brain so you can keep "
+            "talking — try the cloud again in a little while."
         )
     elif "no network — local only" in low:
         # Brain track Phase 3 (3b): a confirmed-offline fallback

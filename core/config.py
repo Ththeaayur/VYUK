@@ -19,9 +19,11 @@ migrated values. 100+ import sites rely on that; removing the
 load would not remove the need, only move it to every caller.
 """
 
+import json
 import os
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -96,34 +98,203 @@ def _legacy_data_candidates() -> list[Path]:
     return candidates
 
 
+_DATA_MIGRATION_MARKER = ".vyuk-data-migration.json"
+
+
+def _is_prefix_copy(partial: Path, source: Path) -> bool:
+    try:
+        partial_size = partial.stat().st_size
+        if partial_size >= source.stat().st_size:
+            return False
+        with open(partial, "rb") as have, open(source, "rb") as want:
+            while True:
+                chunk = have.read(65536)
+                if not chunk:
+                    return True
+                if want.read(len(chunk)) != chunk:
+                    return False
+    except OSError:
+        return False
+
+
+def _copy_file_atomically(source: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=dest.name + ".", suffix=".vyuk-migrate",
+        dir=str(dest.parent))
+    os.close(fd)
+    try:
+        shutil.copy2(source, tmp_name)
+        os.replace(tmp_name, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def copy_missing_file(source: Path, dest: Path) -> str:
+    if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+        return "differing"
+    if dest.is_file():
+        try:
+            if dest.stat().st_size == source.stat().st_size:
+                return "present"
+        except OSError:
+            return "differing"
+        if not _is_prefix_copy(dest, source):
+            return "differing"
+    _copy_file_atomically(source, dest)
+    return "copied"
+
+
+def copy_missing_tree(source: Path, target: Path) -> dict:
+    result = {"copied": 0, "present": 0, "differing": 0}
+    for path in sorted(source.rglob("*")):
+        if path.is_symlink():
+            continue
+        dest = target / path.relative_to(source)
+        if path.is_dir():
+            dest.mkdir(parents=True, exist_ok=True)
+        elif path.is_file():
+            result[copy_missing_file(path, dest)] += 1
+    return result
+
+
+def _migration_sources_done(target: Path) -> list[str]:
+    try:
+        data = json.loads(
+            (target / _DATA_MIGRATION_MARKER).read_text(
+                encoding="utf-8"))
+    except Exception:
+        return []
+    sources = data.get("sources") if isinstance(data, dict) else None
+    if not isinstance(sources, list):
+        return []
+    return [str(item) for item in sources if isinstance(item, str)]
+
+
+def _record_migration_source(target: Path, source: Path) -> None:
+    sources = _migration_sources_done(target)
+    key = str(source.resolve())
+    if key not in sources:
+        sources.append(key)
+    marker = target / _DATA_MIGRATION_MARKER
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=marker.name + ".", dir=str(target))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"sources": sources}, handle)
+        os.replace(tmp_name, marker)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _migrate_data_dir(target: Path, source: Path) -> bool:
     """Copy a legacy tree-relative data/ into the frozen target.
 
-    Only when the target is empty/missing and the source holds
-    files. Copies, never moves — the source is left untouched.
-    Returns True when anything was copied. Raises RuntimeError
-    (naming the target and the underlying error) when the target
-    cannot be created or written — a frozen app must fail loudly
-    rather than silently write into its bundle or /tmp.
+    Missing files merge in even when the target already holds
+    data, so a copy interrupted part-way resumes on the next
+    launch instead of stranding the rest of the legacy tree.
+    An existing target file is never overwritten unless it is
+    byte-for-byte a truncated prefix of the source file, which
+    is the shape an interrupted copy leaves. Completion is
+    recorded per source in the target, so files the user later
+    deletes from the target are not resurrected from the legacy
+    tree on every launch. Copies, never moves. Returns True
+    when this source is fully migrated. Raises RuntimeError
+    when the target cannot be created or written.
     """
-    if not source.is_dir():
+    if not source.is_dir() or source.is_symlink():
         return False
-    files = [p for p in source.rglob("*") if p.is_file()]
+    try:
+        if source.resolve() == target.resolve():
+            return False
+    except OSError:
+        return False
+    files = [p for p in source.rglob("*")
+             if p.is_file() and not p.is_symlink()]
     if not files:
         return False
-    if target.is_dir() and any(target.iterdir()):
-        return False  # Target already populated — never overwrite.
+    if str(source.resolve()) in _migration_sources_done(target):
+        return True
     try:
         target.mkdir(parents=True, exist_ok=True)
-        for src in files:
-            dest = target / src.relative_to(source)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
+        copy_missing_tree(source, target)
+        _record_migration_source(target, source)
     except OSError as exc:
         raise RuntimeError(
             f"VYUK cannot migrate its data directory to {target}: {exc}"
         ) from exc
     return True
+
+
+def adopt_legacy_file(target: Path, legacy: Path) -> Path:
+    try:
+        if legacy.resolve() == target.resolve():
+            return target
+        if not legacy.is_file() or legacy.is_symlink():
+            return target
+        if target.is_file() and (
+                legacy.stat().st_mtime_ns
+                <= target.stat().st_mtime_ns):
+            return target
+        if target.is_file() and (
+                legacy.stat().st_size == target.stat().st_size
+                and legacy.read_bytes() == target.read_bytes()):
+            return target
+        _copy_file_atomically(legacy, target)
+    except OSError:
+        pass
+    return target
+
+
+def merge_legacy_lines(target: Path, legacy: Path) -> Path:
+    try:
+        if legacy.resolve() == target.resolve():
+            return target
+        if not legacy.is_file() or legacy.is_symlink():
+            return target
+        if target.is_file() and (
+                legacy.stat().st_mtime_ns
+                <= target.stat().st_mtime_ns):
+            return target
+        legacy_lines = legacy.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+        target_lines = []
+        if target.is_file():
+            target_lines = target.read_text(
+                encoding="utf-8", errors="replace").splitlines()
+        seen = set(target_lines)
+        merged = list(target_lines)
+        for line in legacy_lines:
+            if line and line not in seen:
+                merged.append(line)
+                seen.add(line)
+        if merged == target_lines and target.is_file():
+            return target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=target.name + ".", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                for line in merged:
+                    handle.write(line + "\n")
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+    return target
 
 
 def _ensure_writable(target: Path) -> None:

@@ -406,7 +406,7 @@ class TokenLifecycleTests(unittest.TestCase):
             finally:
                 _gcreds.Credentials.from_authorized_user_info = orig
             self.assertIsNone(creds)
-            self.assertEqual(state, "auth")
+            self.assertEqual(state, "unreachable")
             self.assertTrue(path.exists())
 
 
