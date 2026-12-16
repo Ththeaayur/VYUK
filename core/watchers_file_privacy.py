@@ -225,31 +225,62 @@ def _probe_clipboard():
         kernel32.GlobalLock.restype = ctypes.c_void_p
         kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
         kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalSize.restype = ctypes.c_size_t
+        kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
         if not user32.OpenClipboard(None):
             return None
         try:
+            for flag_name in (
+                    "ExcludeClipboardContentFromMonitorProcessing",
+                    "CanIncludeInClipboardHistory",
+                    "CanUploadToCloudClipboard"):
+                fmt = user32.RegisterClipboardFormatW(flag_name)
+                if not fmt:
+                    continue
+                flag_handle = user32.GetClipboardData(fmt)
+                if not flag_handle:
+                    continue
+                if flag_name.endswith("MonitorProcessing"):
+                    return None
+                if kernel32.GlobalSize(flag_handle) >= 4:
+                    flag_ptr = kernel32.GlobalLock(flag_handle)
+                    if flag_ptr:
+                        try:
+                            flag_value = ctypes.c_uint32.from_address(
+                                flag_ptr).value
+                        finally:
+                            kernel32.GlobalUnlock(flag_handle)
+                        if flag_value == 0:
+                            return None
             handle = user32.GetClipboardData(CF_UNICODETEXT)
             if not handle:
                 return None
+            size = kernel32.GlobalSize(handle)
+            if not size or size < 2:
+                return None
+            char_count = size // 2
             ptr = kernel32.GlobalLock(handle)
             if not ptr:
                 return None
             try:
-                text = ctypes.wstring_at(ptr)
+                prefix = ctypes.wstring_at(
+                    ptr, min(char_count, 4096))
             finally:
                 kernel32.GlobalUnlock(handle)
         finally:
             user32.CloseClipboard()
+        text = prefix.split("\x00", 1)[0]
         if not text:
             return None
+        length = char_count - 1 if char_count > 4096 else len(text)
         stripped = text.strip()
         if stripped.lower().startswith(("http://", "https://")):
             category = "link"
-        elif Path(stripped).exists():
+        elif length <= 1024 and Path(stripped).exists():
             category = "path"
         else:
             category = "text"
-        return (category, len(text))
+        return (category, length)
     except Exception:  # noqa: BLE001 — a broken probe disables its watcher
         return None
 

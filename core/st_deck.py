@@ -113,8 +113,15 @@ class StudyModel:
     def __init__(self, model_id, name, fields, templates, css="",
                  model_type=FRONT_BACK, sort_field_index=0,
                  latex_pre=DEFAULT_LATEX_PRE, latex_post=DEFAULT_LATEX_POST):
-        if not isinstance(model_id, int):
-            raise DeckError("model_id must be an integer, not %r" % (model_id,))
+        if not isinstance(model_id, int) or isinstance(model_id, bool) \
+                or model_id <= 0:
+            raise DeckError("model_id must be a positive integer, "
+                            "not %r" % (model_id,))
+        if not isinstance(sort_field_index, int) \
+                or isinstance(sort_field_index, bool) \
+                or not 0 <= sort_field_index < len(fields):
+            raise DeckError("sort_field_index must name one of the "
+                            "model fields")
         self.model_id = model_id
         self.name = name
         # fields: list of {"name": ...}; templates: list of {"name","qfmt","afmt"}
@@ -251,10 +258,24 @@ class StudyNote:
                 % (len(model.fields), len(fields)))
         self.model = model
         self.fields = list(fields)
+        for field in self.fields:
+            if not isinstance(field, str):
+                raise DeckError("note fields must be text, not %r"
+                                % (field,))
+            if "\x1f" in field:
+                raise DeckError(
+                    "a note field contains the unit-separator "
+                    "character the deck format uses between fields; "
+                    "it would split into extra fields on import")
         self.tags = list(tags)
         for tag in self.tags:
-            if " " in tag:
-                raise DeckError("Tag %r contains a space; not allowed." % tag)
+            if not isinstance(tag, str) or not tag \
+                    or any(ch.isspace() or ch == "\x1f" for ch in tag):
+                raise DeckError("Tag %r is not a single tag word; "
+                                "not allowed." % (tag,))
+        if guid is not None and (not isinstance(guid, str)
+                                 or not guid.strip()):
+            raise DeckError("guid must be non-empty text when given")
         self._guid = guid
         self.due = due
 
@@ -310,10 +331,14 @@ class StudyDeck:
     """A deck: id, name, description, notes."""
 
     def __init__(self, deck_id, name, description=""):
-        if not isinstance(deck_id, int):
-            raise DeckError("deck_id must be an integer, not %r" % (deck_id,))
-        if not isinstance(name, str):
-            raise DeckError("name must be a string, not %r" % (name,))
+        if not isinstance(deck_id, int) or isinstance(deck_id, bool) \
+                or deck_id <= 1:
+            raise DeckError("deck_id must be an integer above 1 "
+                            "(1 is the built-in Default deck), "
+                            "not %r" % (deck_id,))
+        if not isinstance(name, str) or not name.strip():
+            raise DeckError("name must be non-empty text, not %r"
+                            % (name,))
         self.deck_id = deck_id
         self.name = name
         self.description = description
@@ -450,16 +475,49 @@ _DCONF_JSON = json.dumps({
 })
 
 
+def _note_csum(first_field):
+    stripped = re.sub(r"<[^>]+>", "", first_field)
+    return int(hashlib.sha1(stripped.encode("utf-8")).hexdigest()[:8], 16)
+
+
 def write_apkg(deck, path, media_files=None, timestamp=None):
     """Write a StudyDeck to a self-contained .apkg file. Every note
     is Source-checked before writing; media_files is a list of file
     paths attached by index (Anki's media mapping). Returns path."""
+    import math as _math
     import time as _time
     if timestamp is None:
         timestamp = _time.time()
-    media_files = list(media_files or [])
+    if isinstance(timestamp, bool) \
+            or not isinstance(timestamp, (int, float)) \
+            or not _math.isfinite(float(timestamp)) \
+            or not 0 < float(timestamp) < 4102444800:
+        raise DeckError("timestamp must be a real epoch time")
+    media_files = [str(p) for p in (media_files or [])]
+    seen_media = {}
+    for media_path in media_files:
+        base = os.path.basename(media_path)
+        if not base:
+            raise DeckError("media file %r has no file name"
+                            % media_path)
+        if base in seen_media:
+            raise DeckError(
+                "two media files are both named %r; they would "
+                "collide in the deck's media folder" % base)
+        seen_media[base] = media_path
+        if not os.path.isfile(media_path):
+            raise DeckError("media file does not exist: %s"
+                            % media_path)
+    model_defs = {}
     for note in deck.notes:
         note.check_source()
+        existing = model_defs.get(note.model.model_id)
+        if existing is not None and existing is not note.model:
+            raise DeckError(
+                "two different models share model_id %d; one "
+                "would overwrite the other in the deck"
+                % note.model.model_id)
+        model_defs[note.model.model_id] = note.model
 
     fd, dbfilename = tempfile.mkstemp()
     os.close(fd)
@@ -488,7 +546,8 @@ def write_apkg(deck, path, media_files=None, timestamp=None):
                 cur.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
                     note_id, note.guid, note.model.model_id, int(timestamp), -1,
                     " " + " ".join(note.tags) + " " if note.tags else " ",
-                    "\x1f".join(note.fields), note.sort_field, 0, 0, ""))
+                    "\x1f".join(note.fields), note.sort_field,
+                    _note_csum(note.fields[0]), 0, ""))
                 for ord_ in note.card_ords():
                     cur.execute("INSERT INTO cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                         next(id_gen), note_id, deck.deck_id, ord_, int(timestamp),
@@ -496,12 +555,27 @@ def write_apkg(deck, path, media_files=None, timestamp=None):
             conn.commit()
         finally:
             conn.close()
-        with zipfile.ZipFile(path, "w") as outzip:
-            outzip.write(dbfilename, "collection.anki2")
-            media_json = {i: os.path.basename(p) for i, p in enumerate(media_files)}
-            outzip.writestr("media", json.dumps(media_json))
-            for i, p in enumerate(media_files):
-                outzip.write(p, str(i))
+        parent = os.path.dirname(os.path.abspath(str(path)))
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=parent,
+                                        prefix=".vyuk-deck-",
+                                        suffix=".tmp")
+        os.close(fd)
+        try:
+            with zipfile.ZipFile(tmp_path, "w") as outzip:
+                outzip.write(dbfilename, "collection.anki2")
+                media_json = {i: os.path.basename(p)
+                              for i, p in enumerate(media_files)}
+                outzip.writestr("media", json.dumps(media_json))
+                for i, p in enumerate(media_files):
+                    outzip.write(p, str(i))
+            os.replace(tmp_path, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
     finally:
         if os.path.exists(dbfilename):
             os.unlink(dbfilename)

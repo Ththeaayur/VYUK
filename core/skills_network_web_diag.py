@@ -142,27 +142,21 @@ def _fetch_once(url: str) -> dict:
     capped at _BODY_CAP. Returns {'outcome': 'response', ...} for ANY
     HTTP answer (including 4xx/5xx — the site did answer) or
     {'outcome': 'error', 'kind': ...} when no answer arrived."""
-    from .reach import metadata_url_refusal
-    from .senses_wifi import (_build_sniff_opener,
-                              _GuardedRedirectHandler,
-                              _proxy_for_scheme)
-    scheme = urllib.parse.urlsplit(url).scheme.lower()
-    refusal = metadata_url_refusal(
-        url, proxied=bool(_proxy_for_scheme(scheme)))
+    from .senses_wifi import (_build_guarded_opener,
+                              _guarded_addresses, _stamp_target,
+                              read_capped_deadline)
+    refusal, addresses = _guarded_addresses(url, allow_private=True)
     if refusal:
         return {"outcome": "error", "kind": "other",
                 "detail": "refused: " + refusal}
     req = urllib.request.Request(
         url, headers={"User-Agent": _UA, "Accept": "*/*"})
+    _stamp_target(req, url, addresses)
     started = time.perf_counter()
-    opener = _build_sniff_opener((_GuardedRedirectHandler(
-        lambda target: metadata_url_refusal(
-            target,
-            proxied=bool(_proxy_for_scheme(
-                urllib.parse.urlsplit(target).scheme.lower())))),))
+    opener = _build_guarded_opener(url=url, allow_private=True)
     try:
         with opener.open(req, timeout=_FETCH_TIMEOUT) as resp:
-            resp.read(_BODY_CAP)
+            read_capped_deadline(resp, _BODY_CAP, _FETCH_TIMEOUT * 2)
             ms = int((time.perf_counter() - started) * 1000)
             return {"outcome": "response",
                     "code": resp.getcode() or 0,
@@ -185,8 +179,10 @@ def _fetch_once(url: str) -> dict:
                 "server": headers.get("Server", "") if headers else "",
                 "ms": ms}
     except Exception as e:  # noqa: BLE001 — classified, never a traceback
+        from .plain_errors import plain_error_text
+
         return {"outcome": "error", "kind": _error_kind(e),
-                "detail": str(e)[:160]}
+                "detail": plain_error_text(e)[:240]}
 
 
 def _describe_response(url: str, result: dict) -> str:
@@ -214,7 +210,7 @@ def _describe_error(url: str, host: str, result: dict) -> str:
     if kind == "tls":
         return (f"The secure connection to {host} failed (a TLS/SSL "
                 "error) — the site's certificate or encryption "
-                f"handshake was rejected. Details: {result['detail']}")
+                f"handshake was rejected. {result['detail']}")
     if kind == "timeout":
         return (f"{host} didn't answer within {_FETCH_TIMEOUT} seconds "
                 "— it may be down, or something is silently dropping "

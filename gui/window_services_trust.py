@@ -276,8 +276,8 @@ class ServicesTrustMixin:
             pin_label.setFont(pin_font)
             layout.addWidget(pin_label)
             note = QLabel(
-                "The PIN changes every start. It is shown only "
-                "here, on this laptop.")
+                "The PIN changes every start and after each "
+                "pairing. It is shown only here, on this laptop.")
             note.setWordWrap(True)
             layout.addWidget(note)
             close_button = QPushButton("Close")

@@ -31,6 +31,7 @@ head's behaviour unchanged rather than inventing confirmation.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 # Seconds the verifier has to confirm a primary fire before the
@@ -49,9 +50,11 @@ class VerifierGate:
 
     def __init__(self, verifier=None, verifier_threshold: float = 0.5,
                  window_s: float = VERIFIER_WINDOW_S):
-        if not 0.0 <= verifier_threshold <= 1.0:
+        if (isinstance(verifier_threshold, bool)
+                or not math.isfinite(verifier_threshold)
+                or not 0.0 <= verifier_threshold <= 1.0):
             raise ValueError("verifier threshold must be in [0, 1]")
-        if window_s <= 0:
+        if not math.isfinite(window_s) or window_s <= 0:
             raise ValueError("verifier window must be positive")
         self.verifier_threshold = verifier_threshold
         self.window_s = window_s
@@ -76,7 +79,15 @@ class VerifierGate:
         None (no verifier, failed inference) NEVER confirms."""
         if not self.available or verifier_score is None:
             return False
-        return verifier_score >= self.verifier_threshold
+        if isinstance(verifier_score, bool):
+            return False
+        try:
+            score = float(verifier_score)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+            return False
+        return score >= self.verifier_threshold
 
     def decide(self, primary_fired: bool,
                verifier_score: float | None) -> str:
@@ -92,6 +103,8 @@ class VerifierGate:
         rate, valid only under independence of the two models'
         false accepts. Labelled estimate everywhere it is used;
         a rig run's measured joint rate supersedes it."""
-        if primary_fa_per_hour < 0 or not 0.0 <= verifier_fa_rate <= 1.0:
+        if (not math.isfinite(primary_fa_per_hour)
+                or primary_fa_per_hour < 0
+                or not 0.0 <= verifier_fa_rate <= 1.0):
             raise ValueError("invalid rates for combined estimate")
         return primary_fa_per_hour * verifier_fa_rate

@@ -534,24 +534,25 @@ def _cost_preflight_or_raise(model: str, prompt_text: str,
     try:
         ledger = _cost_ledger()
         prompt_tokens = _cost_ledger_mod.estimate_tokens(prompt_text)
-        verdict = ledger.preflight("cloud_text", model,
-                                   prompt_tokens=prompt_tokens,
-                                   completion_tokens=0)
+        verdict = ledger.preflight(
+            "cloud_text", model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=_cost_ledger_mod.FIRST_USE_TOKENS_OUT)
         if verdict["warning"]:
             _log_line(f"Cost ledger: {verdict['warning']}")
         if not verdict["allowed"]:
-            if verdict["requires_confirm"] and ledger.confirm_cloud_spend(
-                    verdict["warning"] or ""):
-                return
-            _record_spend_cap(ledger, verdict, provider, model)
-            raise _GroqTurnError(
-                "Cost cap reached — cloud spend refused until"
-                " explicitly confirmed (MN-2.8 ledger).")
+            if not (verdict["requires_confirm"]
+                    and ledger.confirm_cloud_spend(
+                        verdict["warning"] or "")):
+                _record_spend_cap(ledger, verdict, provider, model)
+                raise _GroqTurnError(
+                    "Cost cap reached — cloud spend refused until"
+                    " explicitly confirmed (MN-2.8 ledger).")
         if str(provider or "").strip().lower() == "gemini":
             _gate_fn = getattr(ledger, "pool_call_gate", None)
             if callable(_gate_fn):
                 _gate = _gate_fn("cloud_text", provider="gemini",
-                                 count=False)
+                                 count=True)
                 if not _gate.get("allowed"):
                     raise _GroqTurnError(_gate.get("warning") or "")
             else:
@@ -779,7 +780,7 @@ def byok_spend_meter(provider: str, now=None) -> dict:
     meter["spent_usd"] = float(spent)
     cap = meter["cap_usd"]
     if cap is not None:
-        meter["remaining_usd"] = float(cap - spent)
+        meter["remaining_usd"] = float(max(0.0, cap - spent))
     try:
         import calendar as _calendar
 
@@ -812,7 +813,9 @@ def _cost_record(parsed: Any, model: str, prompt_text: str,
                 completion_text = msg["content"]
         _cost_ledger().record_from_usage(
             "cloud_text", model, usage, prompt_text, completion_text,
-            provider=provider)
+            provider=provider,
+            pool_reserved=str(provider or "").strip().lower()
+            == "gemini")
     except Exception as exc:  # noqa: BLE001 — ledger failure
         # never breaks a turn. C3-F6: a lost row means the cap
         # totals undercount, so the loss is logged and the
@@ -982,25 +985,48 @@ def set_key_endpoint_hosts(hosts) -> None:
 # parses to None. Tests fake these two functions and nothing else.
 # ---------------------------------------------------------------------- #
 
-def _build_opener():
-    """System-proxy opener — core.voice.local_assets._build_opener's
-    approach in miniature (the v3.3 download lesson): honour
-    urllib.request.getproxies() so a campus/system proxy is used,
-    never log proxy values (they can carry credentials), and fall
-    back to a plain opener when the proxy config is unusable."""
+class _KeySafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if new.scheme.lower() not in ("http", "https"):
+            raise urllib.error.URLError(
+                "the redirect was refused: unsupported scheme")
+        if old.scheme.lower() == "https" \
+                and new.scheme.lower() == "http":
+            raise urllib.error.URLError(
+                "the redirect was refused: it would drop the "
+                "secure connection to plain http")
+        if (new.hostname or "").lower() != (old.hostname or "").lower():
+            raise urllib.error.URLError(
+                "the redirect was refused: it would send this "
+                "request to a different host")
+        chain = list(getattr(req, "_vyuk_redirect_chain", ()) or ())
+        if newurl in chain or len(chain) >= 5:
+            raise urllib.error.URLError(
+                "the redirect chain loops or is too long")
+        new_req = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            new_req._vyuk_redirect_chain = chain + [req.full_url]
+        return new_req
+
+
+def _build_opener(url=None):
     try:
-        proxies = urllib.request.getproxies() or {}
-        clean = {
-            scheme: value
-            for scheme, value in proxies.items()
-            if scheme in ("http", "https") and isinstance(value, str) and value
-        }
+        from ..senses_wifi import (_BypassProxyHandler,
+                                   _clean_proxies, _proxy_for_url)
+
+        clean = _clean_proxies()
+        if url is not None and not _proxy_for_url(url):
+            clean = {}
         if clean:
             return urllib.request.build_opener(
-                urllib.request.ProxyHandler(clean))
-    except Exception:  # noqa: BLE001 — proxy trouble must not block the brain
+                _BypassProxyHandler(clean), _KeySafeRedirectHandler())
+    except Exception:
         pass
-    return urllib.request.build_opener()
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _KeySafeRedirectHandler())
 
 
 def _request_json(method: str, url: str, key: str,
@@ -1038,21 +1064,35 @@ def _request_json(method: str, url: str, key: str,
         headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method=method)
-    opener = _build_opener()
+    opener = _build_opener(url)
+    from ..senses_wifi import (captive_portal_line,
+                               looks_like_captive_portal,
+                               read_capped_deadline)
+
+    content_type = ""
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = resp.getcode()
-            raw = resp.read().decode("utf-8", "replace")
+            content_type = resp.headers.get("Content-Type", "") \
+                if getattr(resp, "headers", None) else ""
+            raw = read_capped_deadline(
+                resp, 8 * 1024 * 1024,
+                max(30.0, float(timeout) * 2)).decode(
+                    "utf-8", "replace")
     except urllib.error.HTTPError as e:
-        # An HTTP error status is an ANSWER, not a transport failure:
-        # return it with its body so the caller classifies it.
         status = e.code
         try:
-            raw = e.read().decode("utf-8", "replace")
+            content_type = e.headers.get("Content-Type", "") \
+                if getattr(e, "headers", None) else ""
+            raw = read_capped_deadline(
+                e, 1024 * 1024, 30.0).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             raw = ""
         finally:
             e.close()
+    if looks_like_captive_portal(raw, content_type):
+        raise ConnectionError(captive_portal_line(
+            "The provider answer"))
     try:
         parsed = json.loads(raw) if raw.strip() else None
     except ValueError:

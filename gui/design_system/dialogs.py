@@ -78,6 +78,43 @@ class HudDialog(QDialog):
         self._buttons = {}
         self._default_button = None
         self._eyebrow = eyebrow
+        self._theme = None
+        self._apply_theme_sheet(None)
+        parent_theme = getattr(parent, "_resolved_theme", None)
+        if isinstance(parent_theme, dict):
+            self.set_theme(parent_theme)
+        # P8 (A13): the countdown row, attached by
+        # attach_countdown() on timed dialogs. None until then.
+        self._countdown_label = None
+        self._countdown_bar = None
+        self._countdown_timer = None
+        self._countdown_remaining_s = None
+
+    def set_theme(self, resolved: dict) -> None:
+        try:
+            self._theme = dict(resolved or {})
+        except Exception:
+            self._theme = None
+        self._apply_theme_sheet(self._theme)
+        self.update()
+
+    def _apply_theme_sheet(self, resolved) -> None:
+        from .palette import darken, luminance, with_alpha
+
+        theme = resolved if isinstance(resolved, dict) else {}
+        bg = theme.get("surface_l2") or theme.get("surface_2") or SURFACE_L2
+        surface = theme.get("surface_1") or SURFACE_L1
+        text = theme.get("text") or TEXT
+        muted = theme.get("text_muted") or TEXT_MUTED
+        accent = theme.get("accent") or ACCENT
+        base_bg = theme.get("bg") or BG
+        light = luminance(base_bg) > 0.5
+        line = with_alpha(text, 102) if theme else LINE_STRONG
+        pressed = theme.get("input_bg") or PRIMARY_WASH
+        disabled = theme.get("text_disabled") or TEXT_DISABLED
+        danger = darken(DANGER, 0.45) if light else DANGER
+        amber = darken(AMBER, 0.55) if light else AMBER
+        input_bg = theme.get("input_bg") or SURFACE_L2
         self.setStyleSheet(
             "QDialog { background-color: %s; }"
             "QDialog QLabel { color: %s; }"
@@ -120,29 +157,16 @@ class HudDialog(QDialog):
             # (object name, below) instead of its own call.
             "QDialog QLabel#hudEyebrow { color: %s; }"
             % (
-                SURFACE_L2, TEXT, TEXT_MUTED, SURFACE_L1, LINE_STRONG,
-                RADIUS_SM, TEXT, SURFACE_L2, PRIMARY_WASH, TEXT_DISABLED,
-                ACCENT, ACCENT, BG, DANGER, DANGER,
-                # Merge fix (Wave 4b): the hudDefaultBtn[danger]
-                # rule's two values — the 421f0a9 merge added the
-                # rule (2 placeholders) but dropped its args, so
-                # HudDialog.__init__ raised TypeError and NO dialog
-                # could be constructed (recovery dialog test failed
-                # on the base the same way). Values are the main
-                # side's own (682316b): DANGER, DANGER.
-                DANGER, DANGER,
-                AMBER, SURFACE_L1, LINE_STRONG, AMBER,
-                SURFACE_L2, TEXT, LINE_STRONG, RADIUS_MD,
-                SURFACE_L2, TEXT, LINE_STRONG, RADIUS_MD,
-                TEXT_MUTED,
+                bg, text, muted, surface, line,
+                RADIUS_SM, text, bg, pressed, disabled,
+                accent, accent, base_bg, danger, danger,
+                danger, danger,
+                amber, surface, line, amber,
+                input_bg, text, line, RADIUS_MD,
+                input_bg, text, line, RADIUS_MD,
+                muted,
             )
         )
-        # P8 (A13): the countdown row, attached by
-        # attach_countdown() on timed dialogs. None until then.
-        self._countdown_label = None
-        self._countdown_bar = None
-        self._countdown_timer = None
-        self._countdown_remaining_s = None
 
     def _minimum_width(self) -> int:
         """Minimum width, derived from the parent (or screen)
@@ -353,12 +377,21 @@ class HudDialog(QDialog):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = self.rect().adjusted(1, 1, -1, -1)
-        edge = DANGER if self._destructive else _SEVERITY_EDGE.get(
-            self._severity, LINE_STRONG
-        )
+        from .palette import darken, luminance, with_alpha
+
+        theme = self._theme if isinstance(self._theme, dict) else {}
+        light = luminance(theme.get("bg") or BG) > 0.5
+        danger = darken(DANGER, 0.45) if light else DANGER
+        amber = darken(AMBER, 0.55) if light else AMBER
+        edge = danger if self._destructive else {
+            "warning": amber,
+            "danger": danger,
+        }.get(self._severity,
+              with_alpha(theme["text"], 102) if theme.get("text")
+              else LINE_STRONG)
         painter.setPen(QPen(qcolor(edge), 1))
         painter.drawPath(chamfered_path(rect, CHAMFER_PX))
-        painter.setPen(QPen(qcolor(ACCENT), 2))
+        painter.setPen(QPen(qcolor(theme.get("accent") or ACCENT), 2))
         x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
         painter.drawPolyline(
             [QPoint(x, y + TICK_PX), QPoint(x, y), QPoint(x + TICK_PX, y)]

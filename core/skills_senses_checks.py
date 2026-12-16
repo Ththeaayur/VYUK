@@ -390,10 +390,28 @@ def _grab_selection() -> str:
     except Exception as e:  # noqa: BLE001
         raise _DeviceUnavailable(
             f"the clipboard library isn't available ({e})") from e
+    snapshot = None
+    previous = None
     try:
-        previous = pyperclip.paste()
-    except Exception:  # noqa: BLE001 — clipboard may hold non-text
-        previous = None
+        from .desktop.desktop_clipboard import save_clipboard
+
+        snapshot = save_clipboard()
+    except Exception:  # noqa: BLE001
+        snapshot = None
+    if snapshot is not None and snapshot.skipped:
+        snapshot.clear()
+        raise _DeviceUnavailable(
+            "the clipboard holds a format that cannot be saved "
+            "and restored safely, so the selection was not read")
+    if snapshot is None:
+        try:
+            previous = pyperclip.paste()
+        except Exception:  # noqa: BLE001
+            previous = None
+        if previous is not None and len(previous) > 1000000:
+            raise _DeviceUnavailable(
+                "the clipboard holds too much text to save and "
+                "restore safely, so the selection was not read")
     sentinel = "\u200b__visor_selection_probe__"
     try:
         try:
@@ -412,9 +430,18 @@ def _grab_selection() -> str:
                 f"the clipboard couldn't be read ({e})") from e
         if not grabbed or grabbed == sentinel:
             return ""
-        return grabbed
+        return grabbed[:20000]
     finally:
-        if previous is not None:
+        if snapshot is not None:
+            try:
+                from .desktop.desktop_clipboard import (
+                    _restore_snapshot)
+
+                _restore_snapshot(snapshot)
+            except Exception:  # noqa: BLE001
+                pass
+            snapshot.clear()
+        elif previous is not None:
             try:
                 pyperclip.copy(previous)
             except Exception:  # noqa: BLE001 — restore is best effort
@@ -783,6 +810,15 @@ def read_selection_aloud() -> str:
                     "clipboard was left exactly as it was.")
         spoken, note = _speak(text)
         preview = text.strip().replace("\n", " ")[:80]
+        try:
+            from .confirm_gate import _looks_like_secret
+            from .distribution_hardening import _scrub_text
+
+            preview = ("(content hidden — it looks like a secret)"
+                       if _looks_like_secret(preview)
+                       else _scrub_text(preview))
+        except Exception:  # noqa: BLE001
+            pass
         if spoken:
             return (f"Reading the selected text aloud now "
                     f"({len(text)} character(s)): “{preview}…”")

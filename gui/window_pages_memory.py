@@ -770,6 +770,8 @@ class PagesMemoryMixin:
             state = "semantic search ready"
         elif data.get("model_ready"):
             state = "semantic search readying — documents not yet embedded"
+        elif "runtime" in str(data.get("reason") or ""):
+            state = "semantic search off — embedding runtime unavailable"
         else:
             state = "semantic search off — embedding model not installed"
         self._doc_count_label.setText(

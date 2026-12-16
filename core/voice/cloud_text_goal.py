@@ -468,7 +468,8 @@ class GroqSessionGoalMixin:
         _ledger_egress(ledger_destination(provider), "screenshot",
                        purpose="to read your screen",
                        n_chars=len(image_bytes))
-        if status == 200:
+        if status == 200 or (isinstance(parsed, dict)
+                              and parsed.get("usage")):
             _cost_record(parsed, model, question, provider=provider)
         return status, parsed
 

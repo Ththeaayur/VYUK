@@ -176,6 +176,8 @@ from .style_theme import (
     _apply_density,
     _build_from_theme,
     build_stylesheet,
+    validate_font_scale,
+    validate_theme_dict,
 )
 from .theme import Theme, resolve_theme, ACCENT_CHOICES, ACCENT_NAMES
 from .orb_palette import orb_triple, TEAL_TRIPLE

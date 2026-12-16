@@ -68,6 +68,10 @@ def pdf_merge_bookmarks(paths: str, output_path: str = "") -> str:
                     f"'{target.name}' couldn't be read as a PDF: {e}")
     if output_path and str(output_path).strip():
         dest = Path(str(output_path)).expanduser()
+        if dest.suffix.lower() != ".pdf":
+            return ("Merge stopped before anything was written — "
+                    "the output name must end in .pdf so the file "
+                    "opens as what it is.")
     else:
         dest = targets[0].parent / "merged_bookmarked.pdf"
     final = _non_clobbering(dest)

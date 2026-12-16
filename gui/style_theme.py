@@ -5,6 +5,7 @@ font scaling, density, and build_stylesheet().
 """
 
 import colorsys
+import math
 import re
 
 from .style_sheet import PREMIUM_STYLE, _QSS, _TOKENS
@@ -160,6 +161,57 @@ _WHITE_WASH_RE = re.compile(
     r"rgba\(255, 255, 255, ([0-9]*\.?[0-9]+)\)")
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_FOCUS_BORDER_RE = re.compile(r"^[1-4]px solid #[0-9A-Fa-f]{6}$")
+_THEME_COLOUR_KEYS = frozenset({
+    "accent", "accent_2", "highlight", "accent_hover",
+    "accent_2_hover", "accent_pressed", "accent_2_pressed",
+    "disabled_a", "disabled_b", "bg", "surface_1", "surface_2",
+    "text", "text_muted", "text_faint",
+})
+FONT_SCALE_MIN = 0.5
+FONT_SCALE_MAX = 2.5
+
+
+def validate_theme_dict(theme) -> dict:
+    if not isinstance(theme, dict) \
+            or "accent" not in theme or "accent_2" not in theme:
+        raise ValueError(
+            "theme must be a THEMES name or a theme dict with "
+            "accent and accent_2 (see derive_theme())")
+    for key, value in theme.items():
+        if key == "name":
+            if not isinstance(value, str) or len(value) > 80:
+                raise ValueError("theme name must be a short string")
+        elif key == "focus_border":
+            if value is not None and (
+                    not isinstance(value, str)
+                    or not _FOCUS_BORDER_RE.match(value)):
+                raise ValueError(
+                    "focus_border must look like '1px solid #RRGGBB'")
+        elif key in _THEME_COLOUR_KEYS:
+            if not isinstance(value, str) or not _HEX_RE.match(value):
+                raise ValueError(f"theme {key} must be a #RRGGBB colour")
+        else:
+            raise ValueError(f"unknown theme key {key!r}")
+    return theme
+
+
+def validate_font_scale(font_scale) -> float:
+    if isinstance(font_scale, bool):
+        raise ValueError(
+            f"font_scale must be a number, got {font_scale!r}")
+    try:
+        scale = float(font_scale)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"font_scale must be a number, got {font_scale!r}"
+        ) from None
+    if not math.isfinite(scale) \
+            or not FONT_SCALE_MIN <= scale <= FONT_SCALE_MAX:
+        raise ValueError(
+            f"font_scale must be from {FONT_SCALE_MIN} to "
+            f"{FONT_SCALE_MAX}, got {scale}")
+    return scale
 
 
 def _hex_rgb(value: str) -> tuple[int, int, int]:
@@ -510,14 +562,7 @@ def build_stylesheet(theme=None, font_scale: float = 1.0,
     non-positive font_scale, and unknown density values raise
     ValueError.
     """
-    try:
-        scale = float(font_scale)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"font_scale must be a number, got {font_scale!r}"
-        ) from None
-    if scale <= 0:
-        raise ValueError(f"font_scale must be positive, got {scale}")
+    scale = validate_font_scale(font_scale)
     if density not in _DENSITY_FACTORS:
         raise ValueError(
             f"density must be one of {sorted(_DENSITY_FACTORS)}, "
@@ -540,12 +585,7 @@ def build_stylesheet(theme=None, font_scale: float = 1.0,
                     f"unknown theme {theme!r}; "
                     f"choose from {sorted(THEMES)}")
             theme = THEMES[theme]
-        if (not isinstance(theme, dict)
-                or "accent" not in theme or "accent_2" not in theme):
-            raise ValueError(
-                "theme must be a THEMES name or a theme dict with "
-                "accent and accent_2 (see derive_theme())")
-        resolved = _resolve_theme(theme)
+        resolved = _resolve_theme(validate_theme_dict(theme))
 
     if resolved is None and scale == 1.0 and density == "comfortable":
         return PREMIUM_STYLE

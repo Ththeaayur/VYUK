@@ -2310,8 +2310,9 @@ class HomeHudMixin:
             _reduced = False
             try:
                 _reduced = bool(
-                    getattr(self, "_hud_profile_name", "") == "Minimal")
-            except Exception:  # noqa: BLE001
+                    getattr(self, "_hud_profile_name", "") == "Minimal"
+                    or not self._animate_enabled())
+            except Exception:
                 _reduced = False
             if _reduced:
                 hero.setGraphicsEffect(None)

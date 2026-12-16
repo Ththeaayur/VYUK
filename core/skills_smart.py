@@ -610,15 +610,50 @@ def _write_clipboard(text: str) -> bool:
             handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
             if handle:
                 locked = kernel32.GlobalLock(handle)
-                ctypes.memmove(locked, data, len(data))
-                kernel32.GlobalUnlock(handle)
+                if not locked:
+                    kernel32.GlobalFree(handle)
+                    handle = None
+                else:
+                    try:
+                        ctypes.memmove(locked, data, len(data))
+                    finally:
+                        kernel32.GlobalUnlock(handle)
+            if handle:
                 if user32.OpenClipboard(None):
                     try:
                         user32.EmptyClipboard()
-                        if user32.SetClipboardData(CF_UNICODETEXT, handle):
-                            return True
+                        if not user32.SetClipboardData(
+                                CF_UNICODETEXT, handle):
+                            kernel32.GlobalFree(handle)
+                            return False
+                        for flag_name in (
+                                "CanIncludeInClipboardHistory",
+                                "CanUploadToCloudClipboard",
+                                "ExcludeClipboardContentFromMonitorProcessing"):
+                            fmt = user32.RegisterClipboardFormatW(
+                                flag_name)
+                            if not fmt:
+                                continue
+                            flag_handle = kernel32.GlobalAlloc(
+                                GMEM_MOVEABLE, 4)
+                            if not flag_handle:
+                                continue
+                            flag_ptr = kernel32.GlobalLock(flag_handle)
+                            if not flag_ptr:
+                                kernel32.GlobalFree(flag_handle)
+                                continue
+                            try:
+                                ctypes.memmove(
+                                    flag_ptr, b"\x00\x00\x00\x00", 4)
+                            finally:
+                                kernel32.GlobalUnlock(flag_handle)
+                            if not user32.SetClipboardData(
+                                    fmt, flag_handle):
+                                kernel32.GlobalFree(flag_handle)
+                        return True
                     finally:
                         user32.CloseClipboard()
+                kernel32.GlobalFree(handle)
         except Exception:  # noqa: BLE001 — fall through to the tools
             pass
     import shutil

@@ -721,29 +721,33 @@ def _clipboard_file_paths():
         if not handle:
             return None
         count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
+        if count > 100000:
+            return None
         paths = []
-        for index in range(count):
+        for index in range(min(count, 1000)):
             length = shell32.DragQueryFileW(handle, index, None, 0)
-            if length <= 0:
+            if length <= 0 or length > 32768:
                 continue
             buffer = ctypes.create_unicode_buffer(length + 1)
             shell32.DragQueryFileW(handle, index, buffer, length + 1)
             if buffer.value:
                 paths.append(buffer.value)
-        return paths
+        return paths, count
     finally:
         user32.CloseClipboard()
 
 
-def _summarise_paths(paths) -> str:
+def _summarise_paths(paths, total=None) -> str:
     """The clipboard-files receipt: every path up to the cap, with
     the remainder counted. Pure."""
+    if total is None:
+        total = len(paths)
     shown = paths[:_MAX_CLIP_PATHS]
-    lines = [f"The clipboard holds {len(paths)} "
-             f"file{'s' if len(paths) != 1 else ''}:"]
+    lines = [f"The clipboard holds {total} "
+             f"file{'s' if total != 1 else ''}:"]
     lines.extend(f"• {p}" for p in shown)
-    if len(paths) > _MAX_CLIP_PATHS:
-        lines.append(f"…and {len(paths) - _MAX_CLIP_PATHS} more.")
+    if total > len(shown):
+        lines.append(f"…and {total - len(shown)} more.")
     return "\n".join(lines)
 
 
@@ -767,14 +771,15 @@ def clipboard_files() -> str:
     if kind == "other":
         return ("The clipboard holds something that isn't files "
                 "or text — an image, most likely.")
-    paths = _clipboard_file_paths()
-    if paths is None:
+    result = _clipboard_file_paths()
+    if result is None:
         return ("Windows says the clipboard holds files, but the "
                 "file list couldn't be read.")
+    paths, total = result
     if not paths:
         return ("Windows says the clipboard holds files, but the "
                 "file list read back empty.")
-    return _summarise_paths(paths)
+    return _summarise_paths(paths, total)
 
 
 # ---------------------------------------------------------------------------

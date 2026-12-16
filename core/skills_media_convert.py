@@ -103,6 +103,12 @@ def _open_oriented(Image, target: Path):
     detached from the file handle before returning."""
     try:
         image = Image.open(target)
+        if image.size[0] * image.size[1] > 100000000:
+            return None, (
+                f"'{target.name}' is {image.size[0]}x{image.size[1]} "
+                "pixels — over the 100-megapixel safety cap, so it "
+                "was not loaded. Nothing was written.")
+        frames = getattr(image, "n_frames", 1) or 1
         image.load()
     except Exception as e:  # noqa: BLE001
         return None, (f"Could not read '{target.name}' as an image: {e}. "
@@ -113,6 +119,10 @@ def _open_oriented(Image, target: Path):
 
         image = ImageOps.exif_transpose(image)
     except Exception:  # noqa: BLE001 — no usable EXIF: work with stored pixels
+        pass
+    try:
+        image.info["_vyuk_frames"] = frames
+    except Exception:  # noqa: BLE001
         pass
     return image, None
 
@@ -224,6 +234,11 @@ def resize_image(path: str, width: int = 0, height: int = 0,
         lines.append(
             "Both a width and a height were given, so the picture was "
             "stretched to exactly that size — its proportions changed.")
+    frames = image.info.get("_vyuk_frames", 1)
+    if frames and frames > 1:
+        lines.append(
+            f"The source is animated ({frames} frames); only the "
+            "first frame was resized.")
     note = _suffix_note(dest, final)
     if note:
         lines.append(note.strip())
@@ -280,6 +295,7 @@ def convert_image(path: str, format: str, output: str = "",
     image, err = _open_oriented(Image, target)
     if err:
         return err
+    frames = image.info.get("_vyuk_frames", 1)
     notes: list[str] = []
     if pil_format in ("JPEG", "BMP"):
         if _has_alpha(image):
@@ -318,6 +334,10 @@ def convert_image(path: str, format: str, output: str = "",
         lines.append(f"quality doesn't apply to {pil_format} "
                      "(it's lossless) — the setting was ignored.")
     lines.extend(notes)
+    if frames and frames > 1:
+        lines.append(
+            f"The source is animated ({frames} frames); only the "
+            "first frame was converted.")
     note = _suffix_note(dest, final)
     if note:
         lines.append(note.strip())
@@ -343,6 +363,9 @@ def _parse_page_spec(spec: str, total: int) -> list[tuple[list[int], str]] | str
         return ("No pages given — say which pages to split out, like "
                 "'1-3,5', or 'each' for one file per page.")
     if text.lower() == "each":
+        if total > 200:
+            return (f"'each' would write {total} files — the cap is "
+                    "200 parts per split. Split by ranges instead.")
         return [([i], f"p{i + 1}") for i in range(total)]
     groups: list[tuple[list[int], str]] = []
     for token in text.split(","):
@@ -362,6 +385,11 @@ def _parse_page_spec(spec: str, total: int) -> list[tuple[list[int], str]] | str
             if first > last:
                 return (f"The range '{token}' runs backwards — give the "
                         "lower page first.")
+            if first < 1 or last > total:
+                bad = first if first < 1 else last
+                return (f"Page {bad} doesn't exist — '{spec}' was "
+                        f"checked against the real document, which has "
+                        f"{total} page(s). Nothing was written.")
             label = f"p{first}-{last}"
             pages = list(range(first, last + 1))
         else:
@@ -378,6 +406,10 @@ def _parse_page_spec(spec: str, total: int) -> list[tuple[list[int], str]] | str
                         f"checked against the real document, which has "
                         f"{total} page(s). Nothing was written.")
         groups.append(([p - 1 for p in pages], label))
+        if len(groups) > 200:
+            return ("That spec would write more than 200 files — "
+                    "the cap is 200 parts per split. Use wider "
+                    "ranges.")
     return groups
 
 
@@ -401,6 +433,12 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
         return err
     try:
         reader = pypdf.PdfReader(str(target))
+    except Exception as e:  # noqa: BLE001
+        return f"'{target.name}' couldn't be read as a PDF: {e}"
+    if reader.is_encrypted:
+        return (f"'{target.name}' is encrypted (password-protected) — "
+                "it can't be split without the password.")
+    try:
         total = len(reader.pages)
     except Exception as e:  # noqa: BLE001
         return f"'{target.name}' couldn't be read as a PDF: {e}"

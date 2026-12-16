@@ -48,6 +48,14 @@ def _brain_failure_line(error: str) -> str:
     or download problem. Never raises; unknown errors get the
     honest fallback with their first line."""
     low = (error or "").lower()
+    if ("corrupt" in low or "truncated" in low
+            or "invalid magic" in low
+            or "failed to load model" in low
+            or "error loading model" in low):
+        return ("My on-PC brain could not start because its "
+                "model file looks damaged. Open Settings and "
+                "download the on-PC brain again, or switch to "
+                "the cloud brain.")
     if ("llama_cpp" in low or "llama.dll" in low or "ggml" in low
             or "dll" in low or "winerror 3" in low
             or "cannot find the path" in low
@@ -179,6 +187,7 @@ class LocalLiveSessionLifecycleMixin:
                                                    # only inside _speak_chunked
         self._setup_cancel: threading.Event | None = None  # fresh per start(); stop() sets it
         self._backend = "builtin"   # fixed in start() from config.local_backend
+        self._ollama_model_missing = False
         self._whisper = None        # faster-whisper model, lazily loaded + cached
         self._llama = None          # llama_cpp.Llama (builtin backend), cached
         # Session-design Fix B: True normally; the cloud-text
@@ -302,7 +311,9 @@ class LocalLiveSessionLifecycleMixin:
                 return  # start() returns, mirroring the MISSING_API_KEY path
             # GAPS-22 (B-V5): the model actually serving — the
             # Ollama model name the reachability gate just checked.
-            self.connected_model = config.ollama_model
+            self.connected_model = (
+                None if getattr(self, "_ollama_model_missing", False)
+                else config.ollama_model)
         else:
             if not await self._prepare_builtin():
                 return
@@ -331,11 +342,18 @@ class LocalLiveSessionLifecycleMixin:
             self._notify_status("ERROR: Local brain offline — is Ollama running?")
             return False
 
-        names = [m.get("name", "") for m in tags.get("models", [])]
-        if config.ollama_model not in names:
-            # Not fatal: the user may pull the model mid-session.
-            print(f"[LocalBrain] Model '{config.ollama_model}' is not in Ollama's "
-                  f"model list {names}. Pull it with: ollama pull {config.ollama_model}")
+        names = [str(m.get("name", "")) for m in tags.get("models", [])
+                 if isinstance(m, dict)]
+        wanted = str(config.ollama_model or "").strip()
+        present = wanted in names or f"{wanted}:latest" in names
+        self._ollama_model_missing = not present
+        if not present:
+            print(f"[LocalBrain] Model '{wanted}' is not in Ollama's "
+                  f"model list {names}. Pull it with: ollama pull {wanted}")
+            self._notify_status(
+                f"SETUP: Ollama is running, but its model {wanted} "
+                f"is not downloaded yet. Pull it with: ollama pull "
+                f"{wanted}. I will use it as soon as it lands.")
         return True
 
     async def _prepare_builtin(self) -> bool:

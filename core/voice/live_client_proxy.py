@@ -29,9 +29,8 @@ def _apply_system_proxy_env() -> str | None:
     proxy in the environment is our guess (removable for the
     direct retry) or the user's own setting (never touched)."""
     try:
-        if any((os.environ.get(var) or "").strip()
-               for var in _PROXY_ENV_VARS):
-            return None  # the environment already speaks for itself
+        if any(var in os.environ for var in _PROXY_ENV_VARS):
+            return None
         try:
             found = urllib.request.getproxies() or {}
         except Exception:  # noqa: BLE001 — discovery must never break connect
@@ -39,13 +38,14 @@ def _apply_system_proxy_env() -> str | None:
         from .local_assets import _usable_proxy  # Phase 3 V2: local_assets now in core/voice/; V1b interim closed
 
         usable: dict[str, str] = {}
-        for scheme in ("https", "http"):
+        for scheme in ("https", "http", "all"):
             checked = _usable_proxy(found.get(scheme))
             if checked:
                 usable[scheme] = checked
         if not usable:
             return None
-        value = usable.get("https") or usable.get("http")
+        value = (usable.get("https") or usable.get("http")
+                 or usable.get("all"))
         os.environ["HTTPS_PROXY"] = value
         os.environ["HTTP_PROXY"] = value
         parts = urllib.parse.urlsplit(value)

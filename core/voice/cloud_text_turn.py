@@ -110,7 +110,8 @@ class GroqSessionTurnMixin:
         _ledger_egress(ledger_destination(provider), "words+memory-context",
                        purpose="to answer your turn",
                        n_chars=len(prompt_text))
-        if status == 200:
+        if status == 200 or (isinstance(parsed, dict)
+                              and parsed.get("usage")):
             _cost_record(parsed, model, prompt_text, provider=provider)
         return status, parsed
 

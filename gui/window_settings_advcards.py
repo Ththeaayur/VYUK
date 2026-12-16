@@ -317,9 +317,17 @@ class SettingsAdvCardsMixin:
                     _self._w9_pack_status.setText(
                         f"Pack rejected — nothing changed: {_exc}")
                     return
+                _requested = _applied.get("requested_accent")
+                _note = (
+                    f" Pack accent {_requested} did not pass the "
+                    f"contrast gate, so the live accent is "
+                    f"{_applied['accent']}."
+                    if _requested
+                    and str(_requested).upper()
+                    != str(_applied["accent"]).upper() else "")
                 _self._w9_pack_status.setText(
                     f"Applied pack “{_applied['name']}” — accent "
-                    f"{_applied['accent']} is live as Custom.")
+                    f"{_applied['accent']} is live as Custom.{_note}")
                 _self._w9_pack_combo.clear()
                 _self._w9_pack_combo.addItems(
                     _w9.saved_theme_pack_names(_self.settings))
@@ -340,10 +348,15 @@ class SettingsAdvCardsMixin:
                     _tokens = _json.loads(str(
                         _self.settings.value(
                             "theme_pack/tokens", "") or ""))
-                    _accent = str(_tokens.get("accent") or "")
+                    if not isinstance(_tokens, dict):
+                        raise ValueError("saved pack tokens are invalid")
+                    from voice_assistant.core.gui_facade import (
+                        gate_custom_accent as _gate_accent)
+                    _requested = str(_tokens.get("accent") or "")
+                    _accent = _gate_accent(_requested)
                     _saved = str(_self.settings.value(
                         "theme_pack/name", "") or "")
-                    if _name != _saved or not _accent:
+                    if _name != _saved or not _requested:
                         raise ValueError("saved pack not found")
                     _self.settings.setValue("theme", "Custom")
                     _self.settings.setValue(
@@ -354,9 +367,13 @@ class SettingsAdvCardsMixin:
                         f"Saved pack could not apply — nothing "
                         f"changed: {_exc}")
                     return
+                _note = (
+                    f" Pack accent {_requested} did not pass the "
+                    f"contrast gate, so the live accent is {_accent}."
+                    if _requested.upper() != _accent.upper() else "")
                 _self._w9_pack_status.setText(
                     f"Applied saved pack “{_name}” — accent "
-                    f"{_accent} is live as Custom.")
+                    f"{_accent} is live as Custom.{_note}")
                 try:
                     _self._apply_theme_to_orb()
                     _self._apply_appearance()
@@ -445,7 +462,9 @@ class SettingsAdvCardsMixin:
         try:
             from voice_assistant.core.gui_facade import backup as _backup
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
-            has = _backup.has_backup_passphrase(str(_cfg_mod.DATA_DIR))
+            from voice_assistant.core.gui_facade import effective_data_dir
+
+            has = _backup.has_backup_passphrase(str(effective_data_dir()))
             self.backup_passphrase_label.setText(
                 "A backup passphrase is set — backups are encrypted "
                 "with it." if has else
@@ -478,7 +497,9 @@ class SettingsAdvCardsMixin:
                 masked=True, ok_label="Set passphrase")
             if value is None or not value.strip():
                 return
-            _backup.set_backup_passphrase(str(_cfg_mod.DATA_DIR), value)
+            from voice_assistant.core.gui_facade import effective_data_dir
+
+            _backup.set_backup_passphrase(str(effective_data_dir()), value)
             self._refresh_backup_passphrase_status()
         except Exception:  # noqa: BLE001 — Settings must still work
             pass
@@ -491,7 +512,9 @@ class SettingsAdvCardsMixin:
         try:
             from voice_assistant.core.gui_facade import backup as _backup
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
-            _backup.set_backup_passphrase(str(_cfg_mod.DATA_DIR), "")
+            from voice_assistant.core.gui_facade import effective_data_dir
+
+            _backup.set_backup_passphrase(str(effective_data_dir()), "")
             self._refresh_backup_passphrase_status()
         except Exception:  # noqa: BLE001 — Settings must still work
             pass

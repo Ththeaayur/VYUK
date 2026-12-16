@@ -38,8 +38,10 @@ class SettingsPrivacyMixin:
             # bundle under the stored backup passphrase — without
             # one set, the export refuses and says so (never a
             # plaintext file).
+            from voice_assistant.core.gui_facade import effective_data_dir
+
             _passphrase = _backup.get_backup_passphrase(
-                str(_cfg_mod.DATA_DIR))
+                str(effective_data_dir()))
             if not _passphrase:
                 self._w10_port_status.setText(
                     "Export refused: no backup passphrase is set — "

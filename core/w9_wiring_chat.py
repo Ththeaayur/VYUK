@@ -206,7 +206,10 @@ def apply_theme_pack_text(text: str, settings=None):
     """
     pack = _packs.load_pack(text)  # raises ThemePackError when invalid
     tokens = _packs.apply_pack(pack)
-    accent = tokens.get("accent")
+    from .tokens_gate import gate_custom_accent
+
+    requested_accent = tokens.get("accent")
+    accent = gate_custom_accent(str(requested_accent or ""))
     if settings is not None:
         # Round-3 item 14: a valid pack that applies in-session but
         # never persists is a silent loss — the theme is back to the
@@ -223,7 +226,7 @@ def apply_theme_pack_text(text: str, settings=None):
             qsettings_set_noted("appearance/custom_hex", accent,
                                 settings=settings)
     return {"name": pack.get("name", ""), "tokens": tokens,
-            "accent": accent}
+            "accent": accent, "requested_accent": requested_accent}
 
 
 def saved_theme_pack_names(settings) -> list[str]:

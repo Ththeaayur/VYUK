@@ -1076,7 +1076,12 @@ class ChatBubblesMixin:
                 old.deleteLater()
             except Exception:  # noqa: BLE001 — a dead toast is gone
                 pass
-        toast = HudToast(self, text, attention=attention, animate=True)
+        try:
+            animate = bool(self._animate_enabled())
+        except Exception:
+            animate = True
+        toast = HudToast(self, text, attention=attention,
+                         animate=animate)
         self._active_toast = toast
         # Phase 0: a toast is born on demand, after the
         # appearance pass — theme it from the window's stored

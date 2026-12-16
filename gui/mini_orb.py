@@ -91,6 +91,34 @@ except Exception:  # noqa: BLE001 — the orb never breaks for a missing HUD mod
 THEMES = THEME_TRIPLES
 
 SIZE = 92
+
+
+def clamp_orb_pos(pos, rects, size=SIZE):
+    if not rects:
+        return pos
+    px, py = int(pos[0]), int(pos[1])
+
+    def _dist2(rect):
+        x, y, w, h = rect
+        dx = max(x - px, 0, px + size - (x + w))
+        dy = max(y - py, 0, py + size - (y + h))
+        return dx * dx + dy * dy
+
+    x, y, w, h = min(rects, key=_dist2)
+    cx = min(max(px, x), max(x, x + w - size))
+    cy = min(max(py, y), max(y, y + h - size))
+    return (cx, cy)
+
+
+def orb_visible_fraction(pos, rects, size=SIZE):
+    px, py = int(pos[0]), int(pos[1])
+    visible = 0
+    for x, y, w, h in rects:
+        iw = min(px + size, x + w) - max(px, x)
+        ih = min(py + size, y + h) - max(py, y)
+        if iw > 0 and ih > 0:
+            visible += iw * ih
+    return visible / float(size * size)
 _DRAG_THRESHOLD = 4  # px of movement before a press becomes a drag
 _HOLD_MS = 350  # press-and-hold without move -> push-to-talk. Under
 # the ~400 ms double-click interval, so two quick presses still read
@@ -651,6 +679,17 @@ class MiniOrb(QWidget):
         self._tap_timer.timeout.connect(self._on_tap_timeout)
 
         self._restore_position()
+        try:
+            app = QGuiApplication.instance()
+            if app is not None:
+                app.screenRemoved.connect(
+                    lambda *_: QTimer.singleShot(0, self._heal_position))
+                app.screenAdded.connect(
+                    lambda *_: QTimer.singleShot(0, self._heal_position))
+                app.primaryScreenChanged.connect(
+                    lambda *_: QTimer.singleShot(0, self._heal_position))
+        except Exception:
+            pass
         self.set_state("DISCONNECTED")
 
     # ------------------------------------------------------------------ API
@@ -1066,6 +1105,27 @@ class MiniOrb(QWidget):
             print(f"[MiniOrb] gesture callback failed: {exc!r}")
 
     # ------------------------------------------------------------- position
+    def _screen_rects(self):
+        rects = []
+        for screen in QGuiApplication.screens():
+            geo = screen.availableGeometry()
+            rects.append((geo.x(), geo.y(), geo.width(), geo.height()))
+        return rects
+
+    def _heal_position(self, *_args):
+        try:
+            rects = self._screen_rects()
+            if not rects:
+                return
+            pos = (self.pos().x(), self.pos().y())
+            if orb_visible_fraction(pos, rects) >= 0.5:
+                return
+            healed = clamp_orb_pos(pos, rects)
+            self.move(QPoint(*healed))
+            qsettings_set_noted("mini_orb/pos", self.pos())
+        except Exception:
+            pass
+
     def _restore_position(self):
         pos = qsettings_get("mini_orb/pos")
         if isinstance(pos, QPoint) and self._on_screen(pos):
@@ -1218,10 +1278,7 @@ class MiniOrb(QWidget):
                 # Open already fired on the double-click press.
                 pass
             elif was_drag:
-                # Persist where the user left it (move end).
-                # Round-3 item 14: a position that never persists
-                # jumps the orb back to its default spot at the
-                # next launch. Noted on failure, never swallowed.
+                self._heal_position()
                 qsettings_set_noted("mini_orb/pos", self.pos())
                 # Wave 2 (P-01): a drag that ended over a DIFFERENT
                 # window than it started over is a pointer

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -77,6 +78,19 @@ _REFRACTORY_S = 2.5
 
 _HIDDEN = 48
 _DEFAULT_THRESHOLD = 0.7
+
+
+def _validate_threshold(value) -> float:
+    if isinstance(value, bool):
+        raise ValueError("wake threshold must be a number in (0, 1]")
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "wake threshold must be a number in (0, 1]") from None
+    if not math.isfinite(threshold) or not 0.0 < threshold <= 1.0:
+        raise ValueError("wake threshold must be a number in (0, 1]")
+    return threshold
 
 
 def _data_dir() -> Path:
@@ -146,7 +160,8 @@ class WakeModelCard:
         return cls(
             phrase=str(data.get("phrase", "")),
             slug=str(data.get("slug", "")),
-            threshold=float(data.get("threshold", _DEFAULT_THRESHOLD)),
+            threshold=_validate_threshold(
+                data.get("threshold", _DEFAULT_THRESHOLD)),
             feature_dim=int(data.get("feature_dim", FEATURE_DIM)),
             n_mels=int(data.get("n_mels", N_MELS)),
             window_frames=int(data.get("window_frames", WINDOW_FRAMES)),
@@ -179,7 +194,7 @@ class WakeModel:
 
     def __init__(self, *, threshold: float = _DEFAULT_THRESHOLD,
                  seed: int = 7):
-        self.threshold = float(threshold)
+        self.threshold = _validate_threshold(threshold)
         self.seed = int(seed)
         rng = np.random.default_rng(self.seed)
         limit1 = float(np.sqrt(6.0 / (FEATURE_DIM + _HIDDEN)))
@@ -369,7 +384,7 @@ def set_active(slug: str, threshold: float | None = None,
     if not model_path.is_file():
         raise ValueError(f"no trained model named {slug!r} — train it first")
     pointer = {"slug": slug,
-               "threshold": float(threshold)
+               "threshold": _validate_threshold(threshold)
                if threshold is not None else _DEFAULT_THRESHOLD,
                "set_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     path = directory / _ACTIVE_FILENAME
@@ -400,7 +415,7 @@ class StreamingWakeScorer:
 
     def __init__(self, model: WakeModel, *, threshold: float | None = None):
         self.model = model
-        self.threshold = float(
+        self.threshold = _validate_threshold(
             threshold if threshold is not None else model.threshold)
         self._pcm = np.zeros(0, dtype=np.int16)
         self._since_score_s = 0.0
@@ -411,7 +426,6 @@ class StreamingWakeScorer:
     def reset(self) -> None:
         self._pcm = np.zeros(0, dtype=np.int16)
         self._since_score_s = 0.0
-        self._last_fire_s = 0.0
         self.last_score = None
 
     def feed(self, pcm: np.ndarray | bytes, *, now: float | None = None) -> bool:

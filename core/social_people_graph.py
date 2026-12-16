@@ -290,9 +290,9 @@ _PEOPLE_GRAPH_FILENAME = "people_graph.json"
 
 def default_graph_path() -> str:
     """The graph's home: data/people_graph.json."""
-    from .config import DATA_DIR
+    from .profiles import profile_store_path
 
-    return os.path.join(str(DATA_DIR), _PEOPLE_GRAPH_FILENAME)
+    return str(profile_store_path(_PEOPLE_GRAPH_FILENAME))
 
 
 def load_default_graph(path=None) -> "PeopleGraph":

@@ -351,7 +351,23 @@ class ServicesAudioMixin:
         self._persist_config_setting("WAKE_SENSITIVITY", f"{sens:.2f}")
 
     def _on_wake_phrase_changed(self):
-        phrase = self.input_wake_phrase.text().strip().lower()
+        phrase = " ".join(
+            self.input_wake_phrase.text().strip().lower().split())
+        current = " ".join(
+            str(getattr(config, "wake_phrase_alt", "") or "")
+            .strip().lower().split())
+        if phrase and phrase != current:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    validate_custom_wake_phrase)
+                errors = validate_custom_wake_phrase(phrase)
+            except Exception:  # noqa: BLE001
+                errors = []
+            if errors:
+                self._note_settings_feedback(
+                    "Extra wake phrase not saved: "
+                    + "; ".join(errors) + ".")
+                return
         try:
             config.wake_phrase_alt = phrase
         except Exception:  # noqa: BLE001

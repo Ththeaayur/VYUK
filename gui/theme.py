@@ -25,16 +25,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .style_theme import _luminance, _resolve_theme, _triplet, THEMES
+from .style_theme import (
+    _luminance, _mix, _resolve_theme, _triplet, THEMES,
+    validate_font_scale, validate_theme_dict,
+)
 from .style_tokens import (
     ACCENT,
     ACCENT_2,
     AMBER,
     BG,
+    BLACK,
     CODE_BG,
     DANGER,
     FOCUS_BORDER,
-    HIGHLIGHT_PALE,
     INPUT_BG,
     LIGHT_ACCENT,
     LIGHT_ACCENT_2,
@@ -59,6 +62,7 @@ from .style_tokens import (
     TEXT_MUTED,
     TYPE_SCALE,
     VIOLET,
+    WHITE,
     dpi_scale,
     scaled_spacing,
 )
@@ -284,6 +288,7 @@ def resolve_theme(
                 f"unknown theme {theme!r}; choose from {sorted(THEMES)}")
         base_name, base_dict = theme, THEMES[theme]
     elif isinstance(theme, dict):
+        validate_theme_dict(theme)
         base_name, base_dict = theme.get("name", "Custom"), theme
     else:
         raise ValueError("theme must be None, a THEMES name, a dict, "
@@ -294,9 +299,7 @@ def resolve_theme(
     if density not in ("comfortable", "compact"):
         raise ValueError(f"density must be comfortable/compact, "
                          f"got {density!r}")
-    scale = float(font_scale)
-    if scale <= 0:
-        raise ValueError(f"font_scale must be positive, got {scale}")
+    scale = validate_font_scale(font_scale)
 
     effective_mode = mode
     if mode == "System":
@@ -305,6 +308,16 @@ def resolve_theme(
     if base_dict is None:
         base_dict = THEMES[base_name]
     resolved = _resolve_theme(base_dict)
+
+    def _readable(colour: str, background: str) -> str:
+        if contrast_ratio(colour, background) >= CONTRAST_FLOOR:
+            return colour
+        target = BLACK if _luminance(background) > 0.5 else WHITE
+        for step in range(1, 21):
+            candidate = _mix(colour, target, step / 20)
+            if contrast_ratio(candidate, background) >= CONTRAST_FLOOR:
+                return candidate
+        return target
 
     # Light chrome: the Light values relabelled onto the v2
     # levels (§3.1). The accent stays the chosen accent unless
@@ -318,38 +331,45 @@ def resolve_theme(
             accent_hex, accent_2 = LIGHT_ACCENT, LIGHT_ACCENT_2
         else:
             accent_hex, accent_2 = resolved["accent"], resolved["accent_2"]
-        highlight = HIGHLIGHT_PALE
+        accent_hex = _readable(accent_hex, bg)
+        accent_2 = _readable(accent_2, bg)
+        highlight = _readable(_mix(accent_hex, BLACK, 0.10), bg)
         line_subtle = f"rgba({_triplet(text)}, 36)"
         line_strong = f"rgba({_triplet(text)}, 102)"
         input_bg = surface_l2
         selection_bg = accent_hex
-        code_bg = CODE_BG  # code blocks stay dark on every theme
+        code_bg = CODE_BG
         status_strip_bg = STATUS_STRIP_BG
+        surface_1 = WHITE
+        surface_2 = LIGHT_SURFACE_L2
     else:
         bg = resolved["bg"]
-        surface_l1, surface_l2 = SURFACE_L1, SURFACE_L2
+        surface_l1 = resolved.get("surface_l1", SURFACE_L1)
+        surface_l2 = resolved.get("surface_l2", SURFACE_L2)
         text, text_muted, text_faint = (
             resolved["text"], resolved["text_muted"],
             resolved["text_faint"])
-        accent_hex, accent_2 = resolved["accent"], resolved["accent_2"]
-        highlight = resolved["highlight"]
-        line_subtle = LINE_SUBTLE
-        line_strong = LINE_STRONG
+        accent_hex = _readable(resolved["accent"], bg)
+        accent_2 = _readable(resolved["accent_2"], bg)
+        highlight = _readable(resolved["highlight"], bg)
+        if _luminance(bg) > 0.5:
+            line_subtle = f"rgba({_triplet(text)}, 36)"
+            line_strong = f"rgba({_triplet(text)}, 102)"
+        else:
+            line_subtle = LINE_SUBTLE
+            line_strong = LINE_STRONG
         input_bg = resolved["input_bg"]
-        selection_bg = resolved["selection_bg"]
+        selection_bg = (
+            accent_hex if _luminance(bg) > 0.5
+            else resolved["selection_bg"])
         code_bg = CODE_BG
         status_strip_bg = STATUS_STRIP_BG
+        surface_1 = resolved.get("surface_1", SURFACE_1)
+        surface_2 = resolved.get("surface_2", SURFACE_2)
 
-    # D4 contrast floor: an accent that cannot read as text on
-    # the background falls back to cyan (house accent).
-    if contrast_ratio(accent_hex, bg) < CONTRAST_FLOOR and base_name not in ("Cyan", "Light"):
-        # Only the *text* use of the accent is floored; the orb
-        # and fills keep the chosen accent. The Theme records
-        # the fallback in focus_border so the picker can show it.
-        focus_border = FOCUS_BORDER
-    else:
-        focus_border = resolved.get("focus_border") or (
-            f"1px solid {accent_hex}")
+    focus_border = resolved.get("focus_border")
+    if effective_mode == "Light" or not focus_border:
+        focus_border = f"1px solid {accent_hex}"
 
     def _round_half(value: float) -> float:
         return round(value * 2) / 2
@@ -372,8 +392,8 @@ def resolve_theme(
         surface_l0=bg if effective_mode == "Dark" else bg,
         surface_l1=surface_l1,
         surface_l2=surface_l2,
-        surface_1=resolved.get("surface_1", SURFACE_1),
-        surface_2=resolved.get("surface_2", SURFACE_2),
+        surface_1=surface_1,
+        surface_2=surface_2,
         text=text,
         text_muted=text_muted,
         text_faint=text_faint,

@@ -19,15 +19,38 @@ VERSION = "1.0.0"
 def parse_version(text: object) -> tuple[int, ...] | None:
     """Parses a dotted-numeric version string into a comparable
     tuple of ints, or None when the text isn't one. Each component
-    must be a non-negative integer; anything else ("5.x", "v5.2",
-    "", None) is unparseable rather than silently coerced."""
+    must be a non-negative ASCII integer; anything else ("5.x",
+    "v5.2", "", None, non-ASCII digits) is unparseable rather
+    than silently coerced. Never raises: str.isdigit() accepts
+    characters int() rejects (superscripts), so the digit test
+    is ASCII-explicit."""
     if not isinstance(text, str) or len(text) > 64:
         return None
     parts = text.strip().split(".")
     if not parts or len(parts) > 8 or any(
-            not p.isdigit() or len(p) > 9 for p in parts):
+            not p or len(p) > 9
+            or any(c not in "0123456789" for c in p) for p in parts):
         return None
     return tuple(int(p) for p in parts)
+
+
+def canonical_version(text: object) -> str | None:
+    """The one spelling of a version, or None when unparseable.
+    Identity comparisons (revoked lists, bad-version marks,
+    staged markers) must use this, never the raw string:
+    "01.1.0", " 1.1.0 " and "1.1" are the same build as
+    "1.1.0", and a respelled feed version must not slip past a
+    revocation or a bad-version mark. Trailing zero components
+    drop, then the result pads to three components."""
+    parsed = parse_version(text)
+    if parsed is None:
+        return None
+    parts = list(parsed)
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    while len(parts) < 3:
+        parts.append(0)
+    return ".".join(str(p) for p in parts)
 
 
 def version_newer(candidate: str, current: str) -> bool:

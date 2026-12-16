@@ -3483,8 +3483,10 @@ class PagesViewsMixin:
         head = QLabel("Review before sending")
         head.setObjectName("sectionTitle")
         lay.addWidget(head)
+        from voice_assistant.core.gui_facade import privacy_copy
+        shown_body = privacy_copy.message_with_disclosure(body)
         for label, value in (("To:", to), ("Subject:", subject),
-                             ("Body:", body)):
+                             ("Body:", shown_body)):
             key = QLabel(label)
             key.setObjectName("muted")
             lay.addWidget(key)
@@ -3529,7 +3531,8 @@ class PagesViewsMixin:
         receipt.setText("Sending…")
         try:
             result = google_services.send_email(
-                to, subject, body, attachments=attachments or None)
+                to, subject, body, attachments=attachments or None,
+                owner_typed=True)
         except Exception as exc:  # noqa: BLE001
             result = f"Couldn't send that mail. {plain_error_text(exc)}"
         if outcome_kind(result) == "failed":

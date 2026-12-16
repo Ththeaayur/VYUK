@@ -65,56 +65,24 @@ HF_MIRROR_BASE = "https://hf-mirror.com"
 
 
 def _merged_proxies() -> dict[str, str]:
-    """Raw system proxy values for http/https: getproxies() first
-    (registry + environment), then explicit HTTP_PROXY / HTTPS_PROXY
-    env vars win per scheme. Values are NOT yet validated — a stack
-    can hand back a PAC file URL or plain garbage, and dialing either
-    would be worse than going direct (see _usable_proxy)."""
-    found: dict = {}
     try:
-        found = urllib.request.getproxies() or {}
-    except Exception:  # noqa: BLE001 — proxy discovery must never break a download
-        found = {}
-    merged: dict[str, str] = {}
-    for scheme in ("http", "https"):
-        value = found.get(scheme)
-        if isinstance(value, str) and value.strip():
-            merged[scheme] = value.strip()
-    for scheme in ("http", "https"):
-        for var in (f"{scheme.upper()}_PROXY", f"{scheme}_proxy"):
-            value = (os.environ.get(var) or "").strip()
-            if value:
-                merged[scheme] = value
-                break
-    return merged
+        from ..senses_wifi import _clean_proxies
+
+        return _clean_proxies()
+    except Exception:
+        return {}
 
 
 def _usable_proxy(value) -> str | None:
-    """A proxy value urllib can actually dial: an http/https URL with
-    a host and a sane port. Anything else — a PAC (.pac) URL, a bare
-    host:port with no scheme, malformed junk — returns None so the
-    caller connects directly instead of crashing on proxy discovery."""
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if not value or value.lower().endswith(".pac"):
-        return None
     try:
-        parts = urllib.parse.urlsplit(value)
-        host = parts.hostname
-        _ = parts.port  # property access raises on a malformed port
-    except Exception:  # noqa: BLE001
+        from ..senses_wifi import _usable_proxy as _shared
+
+        return _shared(value)
+    except Exception:
         return None
-    if parts.scheme not in ("http", "https") or not host:
-        return None
-    return value
 
 
 def _proxy_description(clean: dict[str, str]) -> str | None:
-    """"host:port" of the proxy a download will use (https preferred —
-    every pack download is https), credentials stripped: this string
-    goes into progress lines and logs, so it must never carry a
-    password."""
     for scheme in ("https", "http"):
         value = clean.get(scheme)
         if not value:
@@ -123,33 +91,32 @@ def _proxy_description(clean: dict[str, str]) -> str | None:
             parts = urllib.parse.urlsplit(value)
             host = parts.hostname or ""
             port = parts.port
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if host:
             return f"{host}:{port}" if port else host
     return None
 
 
-def _build_opener() -> tuple[object, str | None]:
-    """(opener, proxy description) for one download_file() call.
-
-    The opener is built from the validated system proxies. ANY
-    problem — getproxies() raising, every value unusable — falls back
-    to an explicitly proxy-free opener: direct, like the pre-v3.3
-    behaviour, and never a crash over proxy discovery."""
+def _build_opener(url: str | None = None) -> tuple[object, str | None]:
     try:
-        clean: dict[str, str] = {}
-        for scheme, value in _merged_proxies().items():
-            usable = _usable_proxy(value)
-            if usable:
-                clean[scheme] = usable
+        from ..senses_wifi import (_BypassProxyHandler,
+                                   _GuardedRedirectHandler,
+                                   _clean_proxies, _proxy_for_url)
+
+        clean = _clean_proxies()
+        if url is not None and not _proxy_for_url(url):
+            clean = {}
+        redirect = _GuardedRedirectHandler(lambda target: None)
         if clean:
-            handler = urllib.request.ProxyHandler(clean)
-            return (urllib.request.build_opener(handler),
+            return (urllib.request.build_opener(
+                        _BypassProxyHandler(clean), redirect),
                     _proxy_description(clean))
-    except Exception:  # noqa: BLE001 — fall through to direct
-        pass
-    return urllib.request.build_opener(urllib.request.ProxyHandler({})), None
+        return (urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}), redirect), None)
+    except Exception:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({})), None
 
 
 def _open_response(req, opener, timeout: float):
@@ -422,7 +389,7 @@ def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
                     _la._progress_update(progress_asset, state="error",
                                          error=_refusal)
                 return _refusal
-    opener, proxy_desc = _build_opener()
+    opener, proxy_desc = _build_opener(url)
     if proxy_desc:
         progress_cb(f"Downloading via proxy {proxy_desc}")
     result = _download_once(url, dest, progress_cb, label,
@@ -447,8 +414,9 @@ def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
         f"{label}: huggingface.co didn't answer — "
         "retrying via the hf-mirror.com mirror…"
     )
+    mirror_opener, _mirror_desc = _build_opener(mirror)
     retry = _download_once(mirror, dest, progress_cb, label,
-                           cancel_event, progress_asset, opener)
+                           cancel_event, progress_asset, mirror_opener)
     integrity = _integrity_error(retry)
     if integrity is not None:
         return integrity
@@ -489,7 +457,7 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
     fallback. `_range_retried` latches the single retry."""
     from . import local_assets as _la  # INTENTIONAL: facade-at-call-time for batch-3 progress names
     if opener is None:
-        opener, _desc = _build_opener()
+        opener, _desc = _build_opener(url)
     part = dest.with_suffix(dest.suffix + ".part")
 
     def cancelled() -> bool:
@@ -566,6 +534,9 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             else:
                 last_pct = -2
             last_mb_step = downloaded // (10 * 1024 * 1024)
+            first_chunk = not (existing > 0 and status == 206)
+            content_type = resp.headers.get("Content-Type", "") \
+                if getattr(resp, "headers", None) else ""
             with open(part, mode) as out:
                 while True:
                     if cancelled():
@@ -576,6 +547,28 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                     chunk = resp.read(_CHUNK_BYTES)
                     if not chunk:
                         break
+                    if first_chunk:
+                        first_chunk = False
+                        from ..senses_wifi import (
+                            captive_portal_line,
+                            looks_like_captive_portal)
+
+                        if looks_like_captive_portal(
+                                chunk, content_type) or chunk.lstrip(
+                                    b" \xef\xbb\xbf\r\n\t").lower().startswith(
+                                        (b"<!doctype html", b"<html")):
+                            out.close()
+                            try:
+                                part.unlink()
+                            except OSError:
+                                pass
+                            err_text = captive_portal_line(
+                                f"The {label} download")
+                            if progress_asset:
+                                _la._progress_update(
+                                    progress_asset, done=0,
+                                    state="error", error=err_text)
+                            return _INTEGRITY_PREFIX + err_text
                     out.write(chunk)
                     downloaded += len(chunk)
                     if progress_asset and (

@@ -49,13 +49,26 @@ from pathlib import Path
 # skills_senses_checks, skills_web_watch, skills_web6_watch, watchers)
 # work unchanged and with identical function objects.
 from .senses_wifi import (
+    _build_guarded_opener,
     _build_sniff_opener,
     _GuardedRedirectHandler,
+    _guarded_addresses,
+    _host_bypasses_proxy,
     _parse_netsh_networks,
     _parse_nmcli_networks,
+    _PinnedGuardedRedirectHandler,
+    _PinnedHTTPConnection,
+    _PinnedHTTPHandler,
+    _PinnedHTTPSConnection,
+    _PinnedHTTPSHandler,
     _proxy_for_scheme,
+    _proxy_for_url,
+    _stamp_target,
     _usable_proxy,
     _wifi_command_output,
+    captive_portal_line,
+    looks_like_captive_portal,
+    read_capped_deadline,
     wifi_scan,
 )
 from .senses_quality import (

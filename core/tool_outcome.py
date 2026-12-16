@@ -696,10 +696,17 @@ def _clipboard_files_windows():
             if not handle:
                 return []
             count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
+            if count > 100000:
+                return None
             paths = []
-            for index in range(count):
-                buf = ctypes.create_unicode_buffer(32768)
-                got = shell32.DragQueryFileW(handle, index, buf, 32768)
+            for index in range(min(count, 1000)):
+                length = shell32.DragQueryFileW(
+                    handle, index, None, 0)
+                if length <= 0 or length > 32768:
+                    continue
+                buf = ctypes.create_unicode_buffer(length + 1)
+                got = shell32.DragQueryFileW(
+                    handle, index, buf, length + 1)
                 if got:
                     paths.append(buf.value)
             return paths

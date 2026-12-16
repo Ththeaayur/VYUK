@@ -432,10 +432,11 @@ class PagesMixin:
         cards.setSpacing(12)
         cards.addWidget(self._choice_card(
             "local", "On this PC", "The brain lives here, on this machine.",
-            ["Works fully offline, forever",
-             "Nothing you say ever leaves this PC",
+            ["The brain works fully offline, forever",
+             "What you say to the brain stays on this PC",
              "No key, no account, no cost",
-             "Every tool, the wake word and the voice run on-device",
+             "Tools run on your PC; ones you ask to go online "
+             "(mail, weather) still do",
              "Sized to this PC automatically (RAM-aware)"],
             [f"One-time download of {self._pack_size_text()}",
              "A compact on-device brain — capable, but the cloud's "

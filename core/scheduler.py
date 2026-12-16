@@ -118,9 +118,9 @@ _STORE_VERSION = 1
 def _default_store_path() -> Path:
     legacy = Path(__file__).resolve().parent.parent / "data" / _STORE_FILENAME
     try:
-        from .config import DATA_DIR, adopt_legacy_file
+        from .profiles import profile_store_path
 
-        return adopt_legacy_file(Path(DATA_DIR) / _STORE_FILENAME, legacy)
+        return profile_store_path(_STORE_FILENAME, legacy)
     except Exception:
         return legacy
 
@@ -448,10 +448,30 @@ class ProactiveScheduler:
         self._tz = tz if tz is not None else _default_tz()
         self._now_fn = now_fn
         self._loaded = False
-        if store_path is not None:
-            self._store_path = Path(store_path)
-        else:
-            self._store_path = _default_store_path()
+        self._loaded_path = None
+        self._explicit_store_path = (
+            Path(store_path) if store_path is not None else None)
+
+    @property
+    def _store_path(self) -> Path:
+        if self._explicit_store_path is not None:
+            return self._explicit_store_path
+        return _default_store_path()
+
+    @_store_path.setter
+    def _store_path(self, value) -> None:
+        self._explicit_store_path = Path(value)
+
+    def _sync_profile(self) -> None:
+        if self._loaded and self._loaded_path != self._store_path:
+            with self._lock:
+                self._reminders = []
+                self._fired_history = []
+                self._missed_history = []
+            self._loaded = False
+            self._loaded_path = None
+        if not self._loaded:
+            self._load_and_apply_policy(self._now_utc())
 
     # -- time ---------------------------------------------------------
     def _now_utc(self) -> datetime.datetime:
@@ -501,7 +521,8 @@ class ProactiveScheduler:
             if not self._loaded:
                 self._load_and_apply_policy(self._now_utc())
             payload = self._snapshot_payload()
-            self._store_path.parent.mkdir(parents=True, exist_ok=True)
+            save_path = self._loaded_path or self._store_path
+            save_path.parent.mkdir(parents=True, exist_ok=True)
             # F-01 audit: the temp file is mkstemp-unique, not the
             # old fixed ".tmp" name — the snapshot is taken under
             # the lock, but _save itself runs on the tick thread
@@ -511,12 +532,12 @@ class ProactiveScheduler:
             # the in-memory list stays the single source of truth,
             # so no stale-snapshot loss is possible in-process.
             fd, tmp_name = tempfile.mkstemp(
-                prefix=self._store_path.name + ".",
-                dir=str(self._store_path.parent))
+                prefix=save_path.name + ".",
+                dir=str(save_path.parent))
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(payload, f, indent=1)
-                os.replace(tmp_name, self._store_path)
+                os.replace(tmp_name, save_path)
             except Exception:
                 try:
                     os.unlink(tmp_name)
@@ -556,9 +577,15 @@ class ProactiveScheduler:
         one is skipped. Runs at most once per instance (start()
         or the first lazy load in _save()); a second call is a
         no-op, so histories are never appended twice."""
-        if self._loaded:
+        if self._loaded and self._loaded_path == self._store_path:
             return
+        if self._loaded:
+            with self._lock:
+                self._reminders = []
+                self._fired_history = []
+                self._missed_history = []
         self._loaded = True
+        self._loaded_path = self._store_path
         data = self._read_store()
         raw = data.get("reminders", [])
         if not isinstance(raw, list):
@@ -641,6 +668,7 @@ class ProactiveScheduler:
             raise ValueError(
                 "trigger must be {\"kind\": \"call\", \"from\": "
                 "\"<contact>\"}")
+        self._sync_profile()
         fire_utc = _to_utc(fire_at, self._tz)
         now_utc = self._now_utc()
         if fire_utc <= now_utc:
@@ -666,6 +694,7 @@ class ProactiveScheduler:
         return label
 
     def get_all_reminders(self) -> list[dict]:
+        self._sync_profile()
         with self._lock:
             return [
                 {
@@ -688,6 +717,7 @@ class ProactiveScheduler:
             ]
 
     def get_all_reminders_with_epoch(self) -> list[dict]:
+        self._sync_profile()
         """Every active reminder with its fire epoch.
 
         Same rows as get_all_reminders(), plus "fire_at_epoch"
@@ -715,6 +745,7 @@ class ProactiveScheduler:
             ]
 
     def get_fired_history(self) -> list[dict]:
+        self._sync_profile()
         """Fired one-shot records (capped at MAX_HISTORY, oldest
         dropped). Fired records live here, not in the active
         store — get_all_reminders() never lists them."""
@@ -722,12 +753,14 @@ class ProactiveScheduler:
             return list(self._fired_history)
 
     def get_missed_events(self) -> list[dict]:
+        self._sync_profile()
         """One-shots dropped as expired-while-down (capped at
         MAX_HISTORY). Surfaces should report these to the user."""
         with self._lock:
             return list(self._missed_history)
 
     def cancel_reminder(self, label: str) -> bool:
+        self._sync_profile()
         with self._lock:
             before = len(self._reminders)
             self._reminders = [r for r in self._reminders if r.label != label]
@@ -779,6 +812,7 @@ class ProactiveScheduler:
         into the scheduler without deadlocking."""
         if now_utc is None:
             now_utc = self._now_utc()
+        self._sync_profile()
         due: list[tuple[str, str]] = []
         with self._lock:
             kept: list[ScheduledReminder] = []

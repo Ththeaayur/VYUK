@@ -11,8 +11,9 @@ from pathlib import Path
 
 # INTENTIONAL (senses split B4): _build_sniff_opener lives in
 # senses_wifi (proxy family); sniff_link imports it from there.
-from .reach import metadata_url_refusal
-from .senses_wifi import _build_sniff_opener, _proxy_for_scheme
+from .senses_wifi import (_build_sniff_opener, _guarded_addresses,
+                          _PinnedHTTPHandler, _PinnedHTTPSHandler,
+                          _proxy_for_url, _stamp_target)
 
 # INTENTIONAL (senses split B4): _UA moves with its sole consumer
 # (sniff_link below); it was defined beside the proxy opener in
@@ -110,20 +111,30 @@ def sniff_link(url) -> dict:
         if scheme not in ("http", "https"):
             return {"ok": False,
                     "verdict": "I only sniff http and https links."}
-        opener = _build_sniff_opener((_NoRedirect(),))
+        opener = _build_sniff_opener(
+            (_NoRedirect(), _PinnedHTTPHandler(),
+             _PinnedHTTPSHandler()))
         hops: list[dict] = []
         current = raw
         final: dict = {}
+        seen_urls = []
+        downgraded = False
         for _ in range(_MAX_REDIRECTS + 1):
-            hop_scheme = urllib.parse.urlsplit(current).scheme.lower()
-            refusal = metadata_url_refusal(
-                current, proxied=bool(_proxy_for_scheme(hop_scheme)))
+            if current in seen_urls:
+                return {"ok": False, "url": raw, "hops": hops,
+                        "shortener": is_shortener(raw),
+                        "verdict": "That link redirects in a loop, "
+                                   "so I stopped."}
+            seen_urls.append(current)
+            refusal, addresses = _guarded_addresses(
+                current, allow_private=True)
             if refusal:
                 return {"ok": False, "url": raw, "hops": hops,
                         "shortener": is_shortener(raw),
                         "verdict": "I stopped before that hop: " + refusal + "."}
             req = urllib.request.Request(
                 current, headers={"User-Agent": _UA, "Accept": "*/*"})
+            _stamp_target(req, current, addresses)
             try:
                 with opener.open(req, timeout=_LINK_TIMEOUT) as resp:
                     status = resp.getcode() or 0
@@ -147,7 +158,11 @@ def sniff_link(url) -> dict:
                 location = headers.get("Location", "") if headers else ""
                 hops.append({"url": current, "status": status})
                 if 300 <= status < 400 and location:
-                    current = urllib.parse.urljoin(current, location)
+                    nxt = urllib.parse.urljoin(current, location)
+                    if urllib.parse.urlsplit(current).scheme.lower() == "https" \
+                            and urllib.parse.urlsplit(nxt).scheme.lower() == "http":
+                        downgraded = True
+                    current = nxt
                     final = {}
                     continue
                 final = {
@@ -161,10 +176,13 @@ def sniff_link(url) -> dict:
                 }
                 break
             except Exception as e:  # noqa: BLE001 — honest unreachable
+                from .plain_errors import plain_error_text
+
                 hops.append({"url": current, "status": None})
                 return {"ok": False, "url": raw, "hops": hops,
                         "shortener": is_shortener(raw),
-                        "verdict": f"I couldn't reach it: {e}"}
+                        "verdict": "I couldn't reach it. "
+                                   + plain_error_text(e)}
         else:
             return {"ok": False, "url": raw, "hops": hops,
                     "shortener": is_shortener(raw),
@@ -173,10 +191,15 @@ def sniff_link(url) -> dict:
         # `current` always names the URL that produced the final
         # answer: the loop only advances it along redirects.
         final_url = current
-        host = urllib.parse.urlsplit(final_url).hostname or ""
+        parsed_final = urllib.parse.urlsplit(final_url)
+        host = parsed_final.hostname or ""
         tls = None
-        if urllib.parse.urlsplit(final_url).scheme == "https" and host:
-            tls = _cert_expiry(host)
+        tls_skipped_proxy = False
+        if parsed_final.scheme == "https" and host:
+            if _proxy_for_url(final_url):
+                tls_skipped_proxy = True
+            else:
+                tls = _cert_expiry(host, parsed_final.port or 443)
         redirects = max(0, len(hops) - 1)
         parts = []
         if is_shortener(raw):
@@ -190,6 +213,13 @@ def sniff_link(url) -> dict:
             parts.append(f"It answers directly at {host}.")
         if final.get("status"):
             parts.append(f"Final answer: HTTP {final['status']}.")
+        if downgraded:
+            parts.append("Warning: a redirect dropped the secure "
+                         "connection to plain http.")
+        if tls_skipped_proxy:
+            parts.append("Its certificate was not checked "
+                         "directly because this PC reaches it "
+                         "through a proxy.")
         if tls is not None:
             if tls["days_left"] < 0:
                 parts.append("Its certificate has EXPIRED — "
@@ -207,5 +237,9 @@ def sniff_link(url) -> dict:
                 "tls": tls,
                 "verdict": " ".join(parts)}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "verdict": f"I couldn't sniff that link: {e}"}
+        from .plain_errors import plain_error_text
+
+        return {"ok": False,
+                "verdict": "I couldn't sniff that link. "
+                           + plain_error_text(e)}
 

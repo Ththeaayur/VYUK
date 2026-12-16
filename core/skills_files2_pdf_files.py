@@ -1,4 +1,5 @@
 # Skills split (Phase A): pdf-files tool implementations moved verbatim from core/skills_files_ops.py.
+import math
 import os
 import shutil
 import struct
@@ -70,6 +71,15 @@ def merge_pdfs(paths, output: str = "") -> str:
     for target in targets:
         try:
             reader = pypdf.PdfReader(str(target))
+            if reader.is_encrypted:
+                for opened in readers:
+                    try:
+                        opened.stream.close()
+                    except Exception:
+                        pass
+                return (f"Merge stopped before anything was written — "
+                        f"'{target.name}' is encrypted "
+                        "(password-protected).")
             page_total += len(reader.pages)
             readers.append(reader)
         except Exception as e:  # noqa: BLE001
@@ -82,10 +92,20 @@ def merge_pdfs(paths, output: str = "") -> str:
                     f"'{target.name}' couldn't be read as a PDF: {e}")
     if output and str(output).strip():
         dest = Path(str(output)).expanduser()
+        if dest.suffix.lower() != ".pdf":
+            for reader in readers:
+                try:
+                    reader.stream.close()
+                except Exception:
+                    pass
+            return ("Merge stopped before anything was written — "
+                    "the output name must end in .pdf so the file "
+                    "opens as what it is.")
     else:
         dest = targets[0].parent / "merged.pdf"
     final = _non_clobbering(dest)
     try:
+        final.parent.mkdir(parents=True, exist_ok=True)
         writer = pypdf.PdfWriter()
         for reader in readers:
             writer.append(reader)
@@ -140,6 +160,13 @@ def merge_pdfs(paths, output: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 
+def _clean_exif_text(value) -> str:
+    text = str(value or "")
+    cleaned = "".join(
+        ch if ch.isprintable() else " " for ch in text[:512])
+    return " ".join(cleaned.split())[:120]
+
+
 def image_info(path: str) -> str:
     """Report an image's facts: format, oriented size, mode, file
     size, and EXIF highlights (camera, date, GPS presence only)."""
@@ -151,7 +178,8 @@ def image_info(path: str) -> str:
         return err
     try:
         image = Image.open(target)
-        image.load()
+        if image.size[0] * image.size[1] <= 50000000:
+            image.load()
     except Exception as e:  # noqa: BLE001
         return (f"Could not read '{target.name}' as an image: {e}. "
                 "The file may be corrupt or in a format Pillow doesn't support.")
@@ -167,23 +195,32 @@ def image_info(path: str) -> str:
         exif = None
     if exif:
         orientation = exif.get(274)
-        make = str(exif.get(271, "")).strip()
-        model = str(exif.get(272, "")).strip()
+        make = _clean_exif_text(exif.get(271, ""))
+        model = _clean_exif_text(exif.get(272, ""))
         if model and make and model.lower().startswith(make.lower()):
             camera = model
         else:
             camera = " ".join(part for part in (make, model) if part)
         if camera:
             exif_lines.append(f"Camera: {camera}")
-        taken = str(exif.get(306, "")).strip()
+        taken = _clean_exif_text(exif.get(306, ""))
         if not taken:
             try:
                 exif_ifd = exif.get_ifd(0x8769)
-                taken = str(exif_ifd.get(36867, "")).strip()
+                taken = _clean_exif_text(exif_ifd.get(36867, ""))
             except Exception:  # noqa: BLE001
                 taken = ""
         if taken:
-            exif_lines.append(f"Date taken: {taken}")
+            from datetime import datetime
+
+            try:
+                parsed_taken = datetime.strptime(
+                    taken, "%Y:%m:%d %H:%M:%S")
+            except ValueError:
+                parsed_taken = None
+            if parsed_taken is not None and \
+                    1900 <= parsed_taken.year <= 2200:
+                exif_lines.append(f"Date taken: {taken}")
         gps_present = False
         try:
             gps_present = bool(exif.get_ifd(0x8825))
@@ -203,7 +240,9 @@ def image_info(path: str) -> str:
             if shutter:
                 try:
                     secs = float(shutter)
-                    if 0 < secs < 1:
+                    if not math.isfinite(secs):
+                        pass
+                    elif 0 < secs < 1:
                         bits.append(f"1/{round(1 / secs)} s")
                     elif secs >= 1:
                         bits.append(f"{secs:g} s")
@@ -212,19 +251,25 @@ def image_info(path: str) -> str:
             aperture = settings_ifd.get(33437)
             if aperture:
                 try:
-                    bits.append(f"f/{float(aperture):g}")
+                    fnum = float(aperture)
+                    if math.isfinite(fnum) and 0 < fnum < 1000:
+                        bits.append(f"f/{fnum:g}")
                 except (TypeError, ValueError):
                     pass
             iso = settings_ifd.get(34855)
             if iso:
                 try:
-                    bits.append(f"ISO {int(iso)}")
+                    iso_value = int(iso)
+                    if 0 < iso_value < 10000000:
+                        bits.append(f"ISO {iso_value}")
                 except (TypeError, ValueError):
                     pass
             focal = settings_ifd.get(37386)
             if focal:
                 try:
-                    bits.append(f"{float(focal):g} mm")
+                    focal_mm = float(focal)
+                    if math.isfinite(focal_mm) and 0 < focal_mm < 100000:
+                        bits.append(f"{focal_mm:g} mm")
                 except (TypeError, ValueError):
                     pass
             if bits:

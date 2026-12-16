@@ -511,6 +511,11 @@ def _parse_page_selection(spec: str, total: int) -> set[int] | str:
             if first > last:
                 return (f"The range '{token}' runs backwards — give the "
                         "lower page first.")
+            if first < 1 or last > total:
+                bad = first if first < 1 else last
+                return (f"Page {bad} doesn't exist — '{spec}' was "
+                        f"checked against the real document, which has "
+                        f"{total} page(s). Nothing was written.")
             pages = list(range(first, last + 1))
         else:
             try:
@@ -581,6 +586,9 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
         return selection
     if output and str(output).strip():
         dest = Path(str(output)).expanduser()
+        if dest.suffix.lower() != ".pdf":
+            return ("The output name must end in .pdf so the file "
+                    "opens as what it is. Nothing was written.")
     else:
         dest = target.with_name(f"{target.stem}_rotated.pdf")
     final = _non_clobbering(dest)
@@ -591,6 +599,7 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
         except Exception:  # noqa: BLE001
             before.append(0)
     try:
+        final.parent.mkdir(parents=True, exist_ok=True)
         writer = pypdf.PdfWriter()
         for index, page in enumerate(reader.pages):
             if index in selection:

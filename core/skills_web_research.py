@@ -26,10 +26,8 @@ module never touches the registry singleton itself.
 """
 
 import hashlib
-import http.client
 import json
 import re
-import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,120 +51,19 @@ _WATCH_FILE = "page_watch.json"
 
 
 def _guard_target(url: str):
-    from .reach import url_target_refusal
-
-    refusal, _addresses = url_target_refusal(url, resolve=False)
-    if refusal:
-        return refusal, []
-    refusal, addresses = url_target_refusal(url)
-    if refusal:
-        scheme = urllib.parse.urlsplit(url).scheme.lower()
-        if senses._proxy_for_scheme(scheme):
-            return None, []
-        return refusal, []
-    return None, addresses
+    return senses._guarded_addresses(url)
 
 
-def _stamp_target(req, url: str, addresses) -> None:
-    parsed = urllib.parse.urlsplit(url)
-    req._vyuk_target_host = (parsed.hostname or "").lower().rstrip(".")
-    req._vyuk_target_port = parsed.port or (
-        443 if parsed.scheme.lower() == "https" else 80)
-    req._vyuk_pinned = list(addresses or [])
+_stamp_target = senses._stamp_target
+_GuardedRedirect = senses._PinnedGuardedRedirectHandler
+_PinnedHTTPConnection = senses._PinnedHTTPConnection
+_PinnedHTTPSConnection = senses._PinnedHTTPSConnection
+_PinnedHTTPHandler = senses._PinnedHTTPHandler
+_PinnedHTTPSHandler = senses._PinnedHTTPSHandler
 
 
-def _pinned_connect(addresses, port, timeout):
-    last_error = None
-    for address in addresses:
-        try:
-            return socket.create_connection(
-                (address, port), timeout=timeout)
-        except OSError as exc:
-            last_error = exc
-    if last_error is not None:
-        raise last_error
-    raise OSError("no validated address to connect to")
-
-
-class _PinnedHTTPConnection(http.client.HTTPConnection):
-    pinned_addresses: tuple = ()
-    pinned_port: int = 80
-
-    def connect(self):
-        self.sock = _pinned_connect(
-            self.pinned_addresses, self.pinned_port, self.timeout)
-
-
-class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    pinned_addresses: tuple = ()
-    pinned_port: int = 443
-
-    def connect(self):
-        raw = _pinned_connect(
-            self.pinned_addresses, self.pinned_port, self.timeout)
-        try:
-            self.sock = self._context.wrap_socket(
-                raw, server_hostname=self.host)
-        except Exception:
-            raw.close()
-            raise
-
-
-def _connection_factory(req, pinned_class, plain_class):
-    pinned = tuple(getattr(req, "_vyuk_pinned", ()) or ())
-    target_host = getattr(req, "_vyuk_target_host", "")
-    target_port = getattr(req, "_vyuk_target_port", None)
-
-    def factory(host, timeout=None, **kwargs):
-        host_text = str(host or "").lower()
-        if host_text.startswith("["):
-            name = host_text[1:].split("]", 1)[0]
-        else:
-            name = host_text.rsplit(":", 1)[0].rstrip(".")
-        if pinned and name == target_host:
-            conn = pinned_class(host, timeout=timeout, **kwargs)
-            conn.pinned_addresses = pinned
-            conn.pinned_port = int(target_port or conn.port)
-            return conn
-        return plain_class(host, timeout=timeout, **kwargs)
-
-    return factory
-
-
-class _PinnedHTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, req):
-        return self.do_open(
-            _connection_factory(
-                req, _PinnedHTTPConnection, http.client.HTTPConnection),
-            req)
-
-
-class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req):
-        return self.do_open(
-            _connection_factory(
-                req, _PinnedHTTPSConnection,
-                http.client.HTTPSConnection),
-            req, context=self._context)
-
-
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        refusal, addresses = _guard_target(newurl)
-        if refusal:
-            raise urllib.error.URLError(
-                "the redirect was refused: " + refusal)
-        new_req = super().redirect_request(
-            req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            _stamp_target(new_req, newurl, addresses)
-        return new_req
-
-
-def _opener():
-    return senses._build_sniff_opener(
-        (_GuardedRedirect(), _PinnedHTTPHandler(),
-         _PinnedHTTPSHandler()))
+def _opener(url=None):
+    return senses._build_guarded_opener(url=url)
 
 
 def _normalise_url(raw: str) -> tuple[str, str]:
@@ -182,6 +79,8 @@ def _normalise_url(raw: str) -> tuple[str, str]:
 
 
 def _fetch(url: str, cap: int) -> tuple[bytes | None, object, str]:
+    from .plain_errors import plain_error_text
+
     refusal, addresses = _guard_target(url)
     if refusal:
         return None, None, "the fetch was refused: " + refusal
@@ -189,16 +88,20 @@ def _fetch(url: str, cap: int) -> tuple[bytes | None, object, str]:
         url, headers={"User-Agent": _UA, "Accept": "*/*"})
     _stamp_target(req, url, addresses)
     try:
-        with _opener().open(req, timeout=_TIMEOUT) as resp:
-            return resp.read(cap), resp, ""
+        with _opener(url).open(req, timeout=_TIMEOUT) as resp:
+            body = senses.read_capped_deadline(
+                resp, cap, _TIMEOUT * 2)
+            return body, resp, ""
     except urllib.error.HTTPError as e:
         try:
-            body = e.read(cap)
+            body = senses.read_capped_deadline(
+                e, cap, _TIMEOUT * 2)
         except Exception:
             body = b""
         return body, e, ""
     except Exception as e:
-        return None, None, f"the fetch failed: {e}"
+        return None, None, plain_error_text(e)
+
 
 # ---------------------------------------------------------------------------
 # RSS DIGEST — a feed's headlines (read-only)
@@ -290,6 +193,8 @@ def rss_digest(url: str, count: int = 5, filter: str = "") -> str:
     body, _resp, err = _fetch(full, _FEED_CAP)
     if body is None:
         return f"Couldn't fetch the feed at {full} — {err}."
+    if senses.looks_like_captive_portal(body):
+        return senses.captive_portal_line("The feed")
     try:
         root = ET.fromstring(body)
     except ET.ParseError:
@@ -340,7 +245,9 @@ def link_unshorten(url: str) -> str:
     try:
         report = senses.sniff_link(url)
     except Exception as e:  # noqa: BLE001
-        return f"I couldn't follow that link: {e}"
+        from .plain_errors import plain_error_text
+
+        return "I couldn't follow that link. " + plain_error_text(e)
     if not report.get("ok"):
         return report.get("verdict", "I couldn't check that link.")
     hops = report.get("hops", [])
@@ -508,10 +415,14 @@ def http_headers(url: str, all_headers: bool = False) -> str:
     if not host:
         return ("Give me a page address — e.g. "
                 "http_headers('example.com').")
+    refusal, addresses = _guard_target(full)
+    if refusal:
+        return f"Refused: {refusal}."
     req = urllib.request.Request(
         full, headers={"User-Agent": _UA, "Accept": "*/*"})
+    _stamp_target(req, full, addresses)
     try:
-        with _opener().open(req, timeout=_TIMEOUT) as resp:
+        with _opener(full).open(req, timeout=_TIMEOUT) as resp:
             status = resp.getcode() or 0
             headers = resp.headers
             final = resp.geturl() or full
@@ -520,7 +431,9 @@ def http_headers(url: str, all_headers: bool = False) -> str:
         headers = getattr(e, "headers", None) or getattr(e, "hdrs", None)
         final = e.geturl() or full
     except Exception as e:  # noqa: BLE001
-        return f"Couldn't fetch {full} — the fetch failed: {e}."
+        from .plain_errors import plain_error_text
+
+        return f"Couldn't fetch {full}: {plain_error_text(e)}"
     if headers is None:
         return f"{host} answered {status} but sent no headers to read."
     lines = [f"{final} answered HTTP {status}."]
@@ -575,6 +488,10 @@ def ip_geolocate(ip: str = "") -> str:
     try:
         data = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError:
+        if senses.looks_like_captive_portal(body):
+            return senses.captive_portal_line("The lookup")
+        return "The geolocation service answered something I couldn't read."
+    if not isinstance(data, dict):
         return "The geolocation service answered something I couldn't read."
     if data.get("status") != "success":
         return (f"The geolocation service couldn't place "
@@ -628,6 +545,10 @@ def wayback_lookup(url: str) -> str:
     try:
         data = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError:
+        if senses.looks_like_captive_portal(body):
+            return senses.captive_portal_line("The archive lookup")
+        return "The Internet Archive answered something I couldn't read."
+    if not isinstance(data, dict):
         return "The Internet Archive answered something I couldn't read."
     closest = (data.get("archived_snapshots") or {}).get("closest") or {}
     if not closest.get("available") or not closest.get("url"):

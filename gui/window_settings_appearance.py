@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QTimeEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -244,7 +245,7 @@ class SettingsAppearanceMixin:
                     mini.set_theme(orb_name)
                 return
             if name == "Custom":
-                hexv = str(qsettings_get("appearance/custom_hex", settings=self.settings))
+                hexv = gate_custom_accent(str(qsettings_get("appearance/custom_hex", settings=self.settings)))
                 theme_dict = derive_theme(hexv)
             else:
                 theme_dict = STYLE_THEMES.get(name)
@@ -447,6 +448,9 @@ class SettingsAppearanceMixin:
             try:
                 from .design_system import (
                     HudSwitch, HudTabs, HudToast, StatusPill)
+                from .design_system.dialogs import HudDialog
+                for dialog in self.findChildren(HudDialog):
+                    dialog.set_theme(resolved)
                 for switch in self.findChildren(HudSwitch):
                     switch.set_theme(resolved)
                 for tabs in self.findChildren(HudTabs):
@@ -554,7 +558,7 @@ class SettingsAppearanceMixin:
             "|".join(_re.escape(k) for k in mapping), _re.IGNORECASE)
         bg_pattern = _re.compile(
             r"background(?:-color)?\s*:\s*(#[0-9a-fA-F]{6})")
-        for cls in (QLabel, QPushButton):
+        for cls in (QLabel, QPushButton, QToolButton):
             for widget in self.findChildren(cls):
                 try:
                     original = widget.property("_vyuk_house_sheet")

@@ -72,7 +72,7 @@ class LocalLiveSessionPlanGoalMixin:
             if parsed is None:
                 return None
             name, args = parsed
-            return (name, args) if name in ranked else (ranked[0], {})
+            return (name, args) if name in ranked else None
 
         def _emit(line: str):
             if self.on_transcript:

@@ -72,9 +72,9 @@ def _store_path() -> Path:
     """Where snippets live: the app's data dir (core/config.py's
     DATA_DIR — the same helper google_services uses), resolved lazily
     so tests can point it at a temp dir."""
-    from .config import DATA_DIR
+    from .profiles import profile_store_path
 
-    return DATA_DIR / "snippets.json"
+    return profile_store_path("snippets.json")
 
 
 def _valid_entry(value) -> dict | None:

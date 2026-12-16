@@ -471,6 +471,16 @@ def effective_idle_unload_s() -> float:
 MIN_MODEL_BYTES = 1_000_000_000          # sanity floor: real tier GGUFs are 1.1 / 2.5 / 5.0 GB
 
 
+def _gguf_plausible(path: Path) -> bool:
+    if _size(path) <= MIN_MODEL_BYTES:
+        return False
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
 def _size(path: Path) -> int:
     try:
         return path.stat().st_size
@@ -523,7 +533,7 @@ def model_path() -> Path:
     exactly as before (bundled, else the effective path under
     data/models)."""
     downloaded = MODELS_DIR / effective_model_file()
-    if _size(downloaded) > MIN_MODEL_BYTES:
+    if _gguf_plausible(downloaded):
         return downloaded
     bundled = bundled_model_path()
     if bundled is not None:
@@ -547,7 +557,7 @@ def model_is_bundled() -> bool:
 
 
 def model_ready() -> bool:
-    return _size(model_path()) > MIN_MODEL_BYTES
+    return _gguf_plausible(model_path())
 
 
 def brain_ready() -> bool:

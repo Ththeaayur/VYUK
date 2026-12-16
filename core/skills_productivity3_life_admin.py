@@ -111,8 +111,12 @@ def _weather_now(place: str):
             + urllib.parse.quote_plus(place)
             + "&count=1&language=en&format=json"
         )
+        from .senses_wifi import read_capped_deadline
+
         with urllib.request.urlopen(geo_url, timeout=6) as r:
-            geo = json.loads(r.read().decode())
+            geo = json.loads(
+                read_capped_deadline(r, 512 * 1024, 12.0).decode(
+                    "utf-8", "replace"))
         results = geo.get("results") or []
         if not results:
             return None
@@ -125,7 +129,9 @@ def _weather_now(place: str):
             "&forecast_days=1"
         )
         with urllib.request.urlopen(wx_url, timeout=6) as r:
-            wx = json.loads(r.read().decode())
+            wx = json.loads(
+                read_capped_deadline(r, 512 * 1024, 12.0).decode(
+                    "utf-8", "replace"))
         cur = wx.get("current") or {}
         code = cur.get("weathercode")
         temp = cur.get("temperature_2m")

@@ -73,12 +73,15 @@ def render_cost_text(view):
         summary = view.get("summary") or {}
         today = summary.get("spend_today_usd") or 0
         month = summary.get("spend_month_usd") or 0
-        day_cap = summary.get("daily_cap_usd") or 0
-        month_cap = summary.get("monthly_cap_usd") or 0
+        day_cap = summary.get("daily_cap_usd")
+        month_cap = summary.get("monthly_cap_usd")
         lines = [
-            f"Spend today: {format_usd(today)} (cap {format_usd(day_cap)})",
+            f"Spend today: {format_usd(today)} "
+            + (f"(cap {format_usd(day_cap)})" if day_cap
+               else "(no daily cap set)"),
             f"Spend this month: {format_usd(month)} "
-            f"(cap {format_usd(month_cap)})",
+            + (f"(cap {format_usd(month_cap)})" if month_cap
+               else "(no monthly cap set)"),
         ]
         for row in summary.get("by_brain") or []:
             lines.append(
@@ -251,8 +254,10 @@ def build_cost_dialog(parent=None, db_path=None):
             f"Spend today {format_usd(today)} / "
             f"month {format_usd(month)}.")
         hero.set_value(format_usd(today))
-        hero.set_sub(f"This month {format_usd(month)} · "
-                     f"daily cap {format_usd(day_cap)}")
+        hero.set_sub(
+            f"This month {format_usd(month)} · "
+            + (f"daily cap {format_usd(day_cap)}" if day_cap
+               else "no daily cap set"))
         if day_cap:
             frac = min(1.0, float(today) / float(day_cap))
             cap_bar.setValue(int(frac * 1000))

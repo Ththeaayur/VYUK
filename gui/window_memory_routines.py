@@ -128,6 +128,17 @@ class MemoryRoutinesMixin:
             name = ""
         if not name:
             return
+        late_seconds = 0
+        try:
+            late_seconds = int((routine or {}).get("_late_seconds") or 0)
+        except Exception:  # noqa: BLE001
+            late_seconds = 0
+        late_note = ""
+        if late_seconds > 900:
+            late_note = (
+                f" It is running late - it was due "
+                f"{late_seconds // 60} minutes ago, while VYUK was "
+                "off or asleep; say so when you report it.")
         if self.worker and self.worker.loop and live_session.is_connected:
             flat_name = " ".join(name.split()).replace(
                 "'", "").replace("[", "").replace("]", "")
@@ -193,23 +204,29 @@ class MemoryRoutinesMixin:
                 future.add_done_callback(_on_routine_sent)
             except Exception:  # noqa: BLE001 — a future that cannot
                 pass           # take a callback is already done
-            self._add_system(f"⏰ Routine '{name}' — asking VYUK to run it.")
+            self._add_system(
+                f"⏰ Routine '{name}' — asking VYUK to run it."
+                + (f" (due {late_seconds // 60} minutes ago)"
+                   if late_seconds > 900 else ""))
         else:
             threading.Thread(
-                target=self._run_routine_headless, args=(name,), daemon=True
+                target=self._run_routine_headless,
+                args=(name, late_seconds), daemon=True
             ).start()
 
-    def _run_routine_headless(self, name: str):
+    def _run_routine_headless(self, name: str, late_seconds=0):
         try:
             from voice_assistant.core.gui_facade import run_routine  # Phase 3 B2-remainder: planner moved to core/brain/
 
             summary = str(run_routine(name) or "")
         except Exception as exc:  # noqa: BLE001
             summary = f"Could not run routine '{name}'. {plain_error_text(exc)}"
-        lines = summary.splitlines()
-        first = lines[0] if lines else summary
+        lines = [line for line in summary.splitlines() if line.strip()]
+        outcome = lines[-1] if lines else summary
+        when = (f"ran late (due {late_seconds // 60} minutes ago)"
+                if late_seconds > 900 else "ran on schedule")
         self.signals.routine_result.emit(
-            f"⏰ Routine '{name}' ran on schedule: {first}")
+            f"⏰ Routine '{name}' {when}: {outcome}")
 
     def _on_routine_result(self, text: str):
         self._add_system(text)

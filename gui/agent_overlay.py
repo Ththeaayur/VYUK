@@ -568,6 +568,11 @@ if QT_AVAILABLE:
         def build_windows(self):
             """Create (not show) one window per screen."""
             ensure_dpi_aware()
+            for window in self.windows:
+                try:
+                    window.close()
+                except Exception:
+                    continue
             self.windows = []
             try:
                 screens = QGuiApplication.screens()

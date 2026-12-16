@@ -490,6 +490,54 @@ def _normalise_probe(probe):
             "pane_text": None}
 
 
+
+_GROUP_MEMBER_COUNT = re.compile(
+    r"\b\d+\s+(members|participants|subscribers)\b")
+_DM_STATUS_MARKERS = ("online", "last seen", "typing", "click here",
+                      "tap here", "view contact", "encryption")
+
+
+def _header_is_group(header_text) -> bool:
+    """True when the header shape is a group conversation: a
+    participant list under (or as) the title, or a member count.
+    A direct chat header carries a status line instead."""
+    lines = [line.strip() for line in
+             str(header_text or "").splitlines() if line.strip()]
+    if not lines:
+        return False
+    if lines[0].count(",") >= 2:
+        return True
+    for line in lines[1:]:
+        lowered = _norm(line)
+        if _GROUP_MEMBER_COUNT.search(lowered):
+            return True
+        if any(marker in lowered for marker in _DM_STATUS_MARKERS):
+            continue
+        tokens = [t.strip() for t in line.split(",") if t.strip()]
+        if len(tokens) >= 3:
+            return True
+        if len(tokens) == 2 and "you" in (
+                _norm(tokens[0]), _norm(tokens[1])):
+            return True
+    return False
+
+
+def _header_number_conflicts(header_text, number_digits) -> bool:
+    """True when the header shows a full phone number that is not
+    the resolved recipient number."""
+    if not number_digits:
+        return False
+    resolved = re.sub(r"\D", "", str(number_digits))
+    for match in re.finditer(r"\+?\d[\d\s\-]{8,}\d",
+                             str(header_text or "")):
+        digits = re.sub(r"\D", "", match.group(0))
+        if len(digits) < 10:
+            continue
+        if digits[-10:] != resolved[-10:]:
+            return True
+    return False
+
+
 def guard_check(probe, recipient_name, number_digits, text):
     """The conversation guard (pure): does the screen probe prove
     the OPEN conversation is the right person's AND the
@@ -509,6 +557,10 @@ def guard_check(probe, recipient_name, number_digits, text):
     header_text = normalised.get("header_text")
     if header_text is None or not str(header_text).strip():
         return False, "header_unverifiable"
+    if _header_is_group(header_text):
+        return False, "group_conversation"
+    if _header_number_conflicts(header_text, number_digits):
+        return False, "header_mismatch"
     if not _header_matches(header_text, recipient_name,
                            number_digits, exclude_text=text):
         return False, "header_mismatch"
@@ -1081,6 +1133,13 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
     # send returns needs_reconfirm; the caller re-prepares with
     # re_confirm_duplicate=True after the owner re-confirms it.
     from .abuse_guard import check_outbound
+    existing = _load_state()
+    if (existing.get("reconfirm_pending")
+            and not _draft_expired(existing)
+            and existing.get("recipient") == name
+            and existing.get("number") == number
+            and existing.get("text_sha256") == text_sha(given_text)):
+        re_confirm_duplicate = True
     gate = check_outbound("message", name, given_text,
                           re_confirm_duplicate=re_confirm_duplicate)
     if not gate["allowed"]:
@@ -1092,6 +1151,7 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
              "platform": platform,
              "text_sha256": text_sha(given_text),
              "state": "prepared",
+             "reconfirm_pending": bool(gate.get("needs_reconfirm")),
              "press_enter_heard": False,
              "send_mode": None,
              "created_ts": time.time()}
@@ -1107,10 +1167,16 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
                 "text": given_text,
                 "needs_reconfirm": bool(gate.get("needs_reconfirm")),
                 "reconfirm_note": gate.get("reconfirm_note", ""),
-                "confirm": "approve this exact message to this "
-                           "exact recipient before anything is "
-                           "opened — the voice instruction alone is "
-                           "not approval",
+                "confirm": ("this needs a re-confirm before it "
+                            "can open: " + gate.get(
+                                "reconfirm_note", "")
+                            + " Ask the owner, then prepare the "
+                            "same message again to re-confirm."
+                            if gate.get("needs_reconfirm") else
+                            "approve this exact message to this "
+                            "exact recipient before anything is "
+                            "opened — the voice instruction alone is "
+                            "not approval"),
                 "note": "the draft expires after 30 minutes"})
 
 
@@ -1125,6 +1191,10 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
     if _draft_expired(state):
         _clear_state()
         return _fail("that draft has expired — call prepare again")
+    if state.get("reconfirm_pending"):
+        return _fail("that message needs a re-confirm first — ask "
+                     "the owner about the repetition, then prepare "
+                     "the same message again")
     given_text = str(text or "")
     if not given_text.strip():
         return _fail("the exact message text is needed to open — "
@@ -1182,6 +1252,10 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
                              "conversation header could not be read "
                              "on its own, so the conversation was "
                              "not proven to be the right one",
+                         "group_conversation": "the open "
+                             "conversation is a group chat, not "
+                             "the recipient's own chat, so Enter "
+                             "would send to the whole group",
                          "box_mismatch": "the pre-filled message "
                              "does not match the approved text",
                      }.get(guard_reason, guard_reason),
@@ -1244,6 +1318,10 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
         return _fail("no open send — call prepare, then open, first")
     if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
         return _fail("that draft_id does not match the open send")
+    if state.get("reconfirm_pending"):
+        return _fail("that message needs a re-confirm first — "
+                     "prepare the same message again after asking "
+                     "the owner")
     if _draft_expired(state):
         _record_receipt(state.get("recipient"), state.get("number"),
                         "unverified", "draft_expired",
@@ -1308,6 +1386,10 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
                              "conversation header could not be read "
                              "on its own, so the conversation was "
                              "not proven to be the right one",
+                         "group_conversation": "the open "
+                             "conversation is a group chat, not "
+                             "the recipient's own chat, so Enter "
+                             "would send to the whole group",
                          "box_mismatch": "the pre-filled message "
                              "does not match the approved text",
                      }.get(guard_reason, guard_reason),
@@ -1411,6 +1493,9 @@ def _action_verify(draft_id, text, _reader=None):
                               "say 'press Enter' to send, then "
                               "verify again"})
     in_thread = thread_contains(screen, given_text) and \
+        not _header_is_group(screen.get("header_text")) and \
+        not _header_number_conflicts(
+            screen.get("header_text"), number) and \
         _header_matches(screen.get("header_text"), name, number,
                         exclude_text=given_text)
     # Phase 19 item 4 (D4): the verify step checks the sent text
@@ -1567,6 +1652,14 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
         return _fail("the thread could not be read - the screen "
                      "could not be read back, so nothing is claimed "
                      "about %s's messages" % name)
+    if _header_is_group(screen.get("header_text")):
+        return _fail("the open conversation is a group chat, not "
+                     "%s's own chat, so nothing is read aloud "
+                     "as theirs" % name)
+    if _header_number_conflicts(screen.get("header_text"), number):
+        return _fail("the open conversation header shows a "
+                     "different number than %s's, so nothing is "
+                     "read aloud as theirs" % name)
     if not _header_matches(screen.get("header_text"), name, number):
         return _fail("the open conversation header does not show "
                      "%s - the thread was not proven to be theirs, "

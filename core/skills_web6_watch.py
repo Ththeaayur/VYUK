@@ -340,24 +340,29 @@ class _StopRedirect(urllib.request.HTTPRedirectHandler):
 def _probe(url: str) -> dict:
     """Walk one URL by hand (≤6 hops). Returns {status, final_url,
     hops, error}: status None + error set when it never answered."""
-    opener = senses._build_sniff_opener((_StopRedirect(),))
+    opener = senses._build_sniff_opener(
+        (_StopRedirect(), senses._PinnedHTTPHandler(),
+         senses._PinnedHTTPSHandler()))
     hops: list[str] = []
     current = url
     for _ in range(7):
-        from .reach import metadata_url_refusal
-        hop_scheme = urllib.parse.urlsplit(current).scheme.lower()
-        refusal = metadata_url_refusal(
-            current, proxied=bool(senses._proxy_for_scheme(hop_scheme)))
+        refusal, addresses = senses._guarded_addresses(
+            current, allow_private=True)
         if refusal:
             return {"status": None, "final_url": current,
                     "hops": hops,
                     "error": "refused: " + refusal}
+        if current in hops:
+            return {"status": None, "final_url": current,
+                    "hops": hops,
+                    "error": "it redirects in a loop"}
         status = None
         location = ""
         for method in ("HEAD", "GET"):
             req = urllib.request.Request(
                 current, method=method,
                 headers={"User-Agent": _UA, "Accept": "*/*"})
+            senses._stamp_target(req, current, addresses)
             try:
                 with opener.open(req, timeout=_TIMEOUT) as resp:
                     status = resp.getcode() or 0
@@ -372,9 +377,12 @@ def _probe(url: str) -> dict:
                     continue  # the site refuses HEAD — try a GET
                 break
             except Exception as e:  # noqa: BLE001 — plainly reported
+                from .plain_errors import plain_error_text
+
                 return {"status": None, "final_url": current,
                         "hops": hops,
-                        "error": f"it didn't answer ({e})"}
+                        "error": "it did not answer: "
+                                 + plain_error_text(e)}
         if status is not None and 300 <= status < 400 and location:
             hops.append(current)
             current = urllib.parse.urljoin(current, location)

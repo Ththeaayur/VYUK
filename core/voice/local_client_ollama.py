@@ -255,8 +255,28 @@ class LocalLiveSessionOllamaMixin:
             print(f"[LocalBrain] Chat error: {e}")
             if self._history and self._history[-1] is user_msg:
                 self._history.pop()  # don't leave a dangling unanswered turn
-            self._notify_status(f"ERROR: {str(e)[:300]}")
+            low = str(e).lower()
+            if (getattr(self, "_ollama_model_missing", False)
+                    or "not found" in low or "404" in low):
+                reply = (
+                    f"Ollama is running, but its model "
+                    f"{config.ollama_model} is not downloaded yet. "
+                    f"Pull it with: ollama pull {config.ollama_model}, "
+                    "then ask me again.")
+            else:
+                reply = (
+                    "I could not reach the on-PC brain just now, so "
+                    "nothing was run. Check Ollama is running, then "
+                    "ask me again.")
+            self._history.append(
+                {"role": "assistant", "content": reply})
+            self._history = self._history[-HISTORY_CAP:]
+            note_session_turn(self, "assistant", reply)
+            if self.on_transcript:
+                self.on_transcript("assistant", reply)
+            memory_store.log_message("assistant", reply)
             self._notify_status("LISTENING")
+            await self._speak(reply)
             return
 
         # Brain-quality guard (v5.19 parity): the builtin path has

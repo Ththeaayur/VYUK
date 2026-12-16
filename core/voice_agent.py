@@ -78,6 +78,7 @@ are free. A call never starts without the operator's approval
 """
 
 import hashlib
+import ipaddress
 import json
 import random
 import re
@@ -236,7 +237,11 @@ class SIPMessage:
 
 
 def parse_sip(data: bytes):
-    """Parse raw UDP bytes into a SIPMessage, or None if not SIP."""
+    """Parse raw UDP bytes into a SIPMessage, or None if not SIP.
+    Strict start line: a response carries a three-digit status
+    100-699, a request is exactly METHOD SP URI SP SIP/2.0.
+    Malformed input is garbage to ignore, never a status-0
+    refusal or a method guessed from a junk line."""
     try:
         text = data.decode("utf-8", "replace")
     except Exception:
@@ -250,18 +255,36 @@ def parse_sip(data: bytes):
     if not lines:
         return None
     start = lines[0].strip()
-    if not (start.startswith(_SIP_VERSION)
-            or " SIP/2.0" in start):
+    if start.startswith(_SIP_VERSION):
+        match = re.fullmatch(r"SIP/2\.0 (\d{3})(?: .*)?", start)
+        if not match or not 100 <= int(match.group(1)) <= 699:
+            return None
+    elif not re.fullmatch(r"[A-Z][A-Z0-9_-]* \S+ SIP/2\.0", start):
         return None
     headers = {}
+    last_key = None
     for line in lines[1:]:
+        if line[:1] in (" ", "\t") and last_key is not None:
+            headers[last_key] = headers[last_key] + " " + line.strip()
+            continue
         if ":" not in line:
+            last_key = None
             continue
         name, _, value = line.partition(":")
         key = name.strip().lower()
+        if not re.fullmatch(r"[a-z0-9!#$%&'*+.^_`|~-]+", key):
+            last_key = None
+            continue
         if key not in headers:
+            if len(headers) >= 200:
+                return None
             headers[key] = value.strip()
-    return SIPMessage(start, headers, body.encode("utf-8", "replace"))
+        last_key = key
+    raw_body = body.encode("utf-8", "replace")
+    length = headers.get("content-length", "")
+    if length.isdigit() and len(raw_body) > int(length):
+        raw_body = raw_body[:int(length)]
+    return SIPMessage(start, headers, raw_body)
 
 
 def build_sip_request(method, uri, headers, body=b""):
@@ -391,6 +414,14 @@ def parse_trunk(trunk_json, _prompt=None):
                       "it into a dialog on this computer")
     host = str(trunk.get("host", "")).strip()
     user = str(trunk.get("user", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?",
+                        host):
+        return None, ("trunk host must be a bare hostname/IP with "
+                      "no spaces, port, or control characters")
+    if not re.fullmatch(r"[A-Za-z0-9._~+%-]+", user):
+        return None, ("trunk user must be a plain SIP user name "
+                      "with no spaces, quotes, or control "
+                      "characters")
     port = trunk.get("port", _SIP_PORT)
     if not host or "://" in host or "@" in host:
         return None, ("trunk host must be a bare hostname/IP, never a URL "
@@ -502,10 +533,18 @@ def parse_sdp(body) -> dict:
                     dtmf_pt = pt
             except (IndexError, ValueError):
                 pass
-    if not ip or not port or _RTP_PAYLOAD_PCMU not in payloads:
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
         return {}
+    if not 1 <= port <= 65535 or _RTP_PAYLOAD_PCMU not in payloads:
+        return {}
+    if dtmf_pt is not None and dtmf_pt not in payloads:
+        dtmf_pt = None
+    if dtmf_pt is None and _RTP_PAYLOAD_DTMF in payloads:
+        dtmf_pt = _RTP_PAYLOAD_DTMF
     return {"ip": ip, "port": port, "payloads": payloads,
-            "dtmf_pt": dtmf_pt if dtmf_pt is not None else _RTP_PAYLOAD_DTMF}
+            "dtmf_pt": dtmf_pt}
 
 
 # ---------------------------------------------------------------------------
@@ -560,6 +599,8 @@ class RTPSession:
         self._closed = False
         self._seen_dtmf_end = {}
         self._connected_peer = None
+        self.dtmf_pt = _RTP_PAYLOAD_DTMF
+        self.accept_dtmf_pts = {_RTP_PAYLOAD_DTMF}
 
     def _send(self, data: bytes):
         """Send one packet to the RTP peer over a CONNECTED socket.
@@ -613,6 +654,8 @@ class RTPSession:
         while not stop.is_set():
             try:
                 data, _addr = sock.recvfrom(2048)
+                if self.peer is not None and _addr[0] != self.peer[0]:
+                    continue
             except socket.timeout:
                 continue
             except OSError:
@@ -621,7 +664,7 @@ class RTPSession:
             if parsed is None:
                 continue
             pt, _seq, _ts, _ssrc, payload, _marker = parsed
-            if pt == _RTP_PAYLOAD_DTMF and len(payload) >= 4:
+            if pt in self.accept_dtmf_pts and len(payload) >= 4:
                 event = payload[0]
                 end = bool(payload[1] & 0x80)
                 if event < len(_DTMF_EVENTS) and end:
@@ -629,7 +672,7 @@ class RTPSession:
                     with self._lock:
                         # One digit per event (the end packet is the
                         # reliable one; duplicates are dropped).
-                        seen_key = (event, payload[2:4])
+                        seen_key = (event, _ts)
                         if seen_key not in self._seen_dtmf_end:
                             self._seen_dtmf_end[seen_key] = True
                             while len(self._seen_dtmf_end) \
@@ -670,19 +713,21 @@ class RTPSession:
     def send_dtmf(self, digit: str, duration_ms: int = 100):
         """Send one DTMF digit as RFC 2833 telephone-events: a
         start packet, then an end packet (E bit set)."""
-        if self.peer is None or digit not in _DTMF_EVENTS:
+        if self.peer is None or digit not in _DTMF_EVENTS \
+                or self.dtmf_pt is None:
             return False
         event = _DTMF_EVENTS.index(digit)
         duration = int(duration_ms * 8)  # 8 kHz clock
         start = struct.pack(">BBH", event, 0x00, 0)
         end = struct.pack(">BBH", event, 0x80 | 0x0A, duration)
         try:
-            self._send(rtp_pack(_RTP_PAYLOAD_DTMF, self.seq,
+            self._send(rtp_pack(self.dtmf_pt, self.seq,
                                 self.timestamp, self.ssrc, start))
             self.seq = (self.seq + 1) & 0xFFFF
-            self._send(rtp_pack(_RTP_PAYLOAD_DTMF, self.seq,
+            self._send(rtp_pack(self.dtmf_pt, self.seq,
                                 self.timestamp, self.ssrc, end))
             self.seq = (self.seq + 1) & 0xFFFF
+            self.timestamp = (self.timestamp + duration) & 0xFFFFFFFF
         except OSError:
             return False
         return True
@@ -963,6 +1008,10 @@ def run_flow(steps, session):
     pc = 0
     executed = 0
     while 0 <= pc < len(steps) and executed < _MAX_FLOW_STEPS:
+        if getattr(session, "remote_ended", False):
+            transcript.append({"step": pc, "kind": "ended",
+                               "detail": "the other party hung up"})
+            break
         step = steps[pc]
         kind = str(step.get("kind", "")).strip().lower()
         executed += 1
@@ -1023,6 +1072,7 @@ class TextSession:
 
     def say(self, text):
         self.said.append(text)
+        return True
 
     def gather(self, timeout_s, max_digits, mode):
         if not self.inputs:
@@ -1095,6 +1145,16 @@ class SIPUA:
         self.registered_expires_s = None
         self._register_call_id = None
         self.pending_requests = []
+        self.pending_responses = []
+        self._send_lock = threading.Lock()
+        self._routed = False
+        self._ack_event = None
+        self._active_call_id = None
+        self._active_session = None
+        self._active_answer = None
+        self._remote_ended_event = threading.Event()
+        self._monitor_stop = None
+        self._monitor_thread = None
 
     def _send(self, data: bytes, peer):
         """Send one SIP message to `peer` over a CONNECTED socket.
@@ -1103,10 +1163,11 @@ class SIPUA:
         peer on first use (or when the peer changes). A connected
         socket still receives (recvfrom) — only from that peer,
         which is exactly the trunk for this UA."""
-        if self._connected_peer != peer:
-            self.sock.connect(peer)
-            self._connected_peer = peer
-        self.sock.send(data)
+        with self._send_lock:
+            if self._connected_peer != peer:
+                self.sock.connect(peer)
+                self._connected_peer = peer
+            self.sock.send(data)
 
     def close(self):
         self.rtp.close()
@@ -1133,7 +1194,8 @@ class SIPUA:
         ]
 
     def _send_and_wait(self, raw, peer, want_final=True,
-                       timeout_s=None):
+                       timeout_s=None, provisional_extend_s=None,
+                       cap_s=None):
         """Send one request and wait for its response. Provisional
         (1xx) responses are skipped when want_final. A response
         whose Call-ID or CSeq does not match the request sent is
@@ -1148,7 +1210,9 @@ class SIPUA:
         want_cseq = _cseq_key(request.header("cseq")) if request else None
         self._send(raw, peer)
         wait = _SIP_TIMEOUT_S if timeout_s is None else timeout_s
-        deadline = time.monotonic() + wait
+        started = time.monotonic()
+        deadline = started + wait
+        cap_deadline = started + (cap_s if cap_s is not None else wait)
         while time.monotonic() < deadline:
             try:
                 self.sock.settimeout(max(0.1, deadline - time.monotonic()))
@@ -1161,7 +1225,8 @@ class SIPUA:
             if msg is None:
                 continue
             if not msg.is_response:
-                self.pending_requests.append((msg, addr))
+                if len(self.pending_requests) < 16:
+                    self.pending_requests.append((msg, addr))
                 continue
             if want_call_id and msg.header("call-id") != want_call_id:
                 continue
@@ -1169,6 +1234,10 @@ class SIPUA:
                     and _cseq_key(msg.header("cseq")) != want_cseq:
                 continue
             if want_final and 100 <= msg.status < 200:
+                if provisional_extend_s:
+                    deadline = min(
+                        cap_deadline,
+                        time.monotonic() + provisional_extend_s)
                 continue
             return msg, addr
         return None, None
@@ -1292,34 +1361,33 @@ class SIPUA:
         return self.registered_at + max(
             1.0, self.registered_expires_s
             * _REGISTER_REFRESH_FRACTION)
-    def invite(self, number, trunk, offer_sdp):
+    def _dialog_request(self, method, trunk, call_id, cseq,
+                        local_tag, uri, to_header, extra=()):
+        headers = self._base_headers(trunk, call_id, cseq, method)
+        headers[2] = ("From", "<sip:%s@%s>;tag=%s"
+                      % (trunk["user"], trunk["host"], local_tag))
+        headers[3] = ("To", to_header)
+        headers += list(extra)
+        return build_sip_request(method, uri, headers)
+
+    def invite(self, number, trunk, offer_sdp, timeout_s=60):
         """INVITE a number through the trunk. Returns (dialog, "")
-        or (None, reason). On 200 OK the ACK is sent and the RTP
-        peer is set from the SDP answer."""
+        or (None, reason). Ringing (1xx) extends the wait up to
+        timeout_s overall; on timeout a CANCEL is sent so the
+        callee does not keep ringing into a dead dialog. Every
+        final response is ACKed, including refusals and the auth
+        challenge. On 200 OK the RTP peer and the negotiated
+        DTMF payload type are set from the SDP answer; a 200
+        without usable SDP is BYEd, never left up."""
         host = trunk["host"]
         peer = (host, trunk["port"])
         uri = "sip:%s@%s" % (number, host)
         call_id = _new_call_id(self.local_ip)
-        cseq = self._next_cseq()
         local_tag = _new_tag()
         body = offer_sdp.encode("utf-8")
-        headers = self._base_headers(trunk, call_id, cseq, "INVITE")
-        headers[2] = ("From", "<sip:%s@%s>;tag=%s"
-                      % (trunk["user"], host, local_tag))
-        headers[3] = ("To", "<%s>" % uri)
-        headers += [
-            ("Contact", "<sip:%s@%s:%d>"
-                        % (trunk["user"], self.local_ip, self.local_port)),
-            ("Content-Type", "application/sdp"),
-        ]
-        raw = build_sip_request("INVITE", uri, headers, body)
-        resp, _addr = self._send_and_wait(raw, peer)
-        if resp is None:
-            return None, "no answer from the trunk (timeout)"
-        if resp.status in (401, 407):
-            challenge = resp.header("www-authenticate") \
-                or resp.header("proxy-authenticate")
-            cseq = self._next_cseq()
+        cap = max(1.0, float(timeout_s))
+
+        def _headers(cseq):
             headers = self._base_headers(trunk, call_id, cseq, "INVITE")
             headers[2] = ("From", "<sip:%s@%s>;tag=%s"
                           % (trunk["user"], host, local_tag))
@@ -1330,44 +1398,56 @@ class SIPUA:
                                self.local_port)),
                 ("Content-Type", "application/sdp"),
             ]
+            return headers
+
+        def _ack(cseq, resp):
+            try:
+                self._send(self._dialog_request(
+                    "ACK", trunk, call_id, cseq, local_tag, uri,
+                    resp.header("to") or "<%s>" % uri,
+                    [("Contact", "<sip:%s@%s:%d>"
+                      % (trunk["user"], self.local_ip,
+                         self.local_port))]), peer)
+            except OSError:
+                pass
+
+        def _cancel(cseq):
+            try:
+                self._send(self._dialog_request(
+                    "CANCEL", trunk, call_id, cseq, local_tag, uri,
+                    "<%s>" % uri), peer)
+            except OSError:
+                pass
+
+        def _wait(raw):
+            return self._send_and_wait(
+                raw, peer, timeout_s=min(30.0, cap),
+                provisional_extend_s=30.0, cap_s=cap)
+
+        cseq = self._next_cseq()
+        resp, _addr = _wait(build_sip_request(
+            "INVITE", uri, _headers(cseq), body))
+        if resp is None:
+            _cancel(cseq)
+            return None, "no answer from the trunk (timeout)"
+        if resp.status in (401, 407):
+            challenge = resp.header("www-authenticate") \
+                or resp.header("proxy-authenticate")
+            _ack(cseq, resp)
+            cseq = self._next_cseq()
             raw = self._with_auth("INVITE", uri, trunk, call_id, cseq,
-                                  headers, body, challenge)
+                                  _headers(cseq), body, challenge)
             if raw is None:
                 return None, "the trunk challenged without a Digest realm/nonce"
-            resp, _addr = self._send_and_wait(raw, peer)
+            resp, _addr = _wait(raw)
             if resp is None:
+                _cancel(cseq)
                 return None, "no answer from the trunk after auth (timeout)"
         if resp.status != 200:
+            _ack(cseq, resp)
             return None, "the call was refused (%d %s)" % (
                 resp.status, resp.start_line.split(" ", 2)[-1])
-        answer = parse_sdp(resp.body)
-        if not answer:
-            return None, ("the trunk answered without a usable SDP "
-                          "(no PCMU audio)")
-        self.rtp.peer = (answer["ip"], answer["port"])
-        self.rtp.start()
-        # ACK (no response is expected for an ACK). The ACK carries
-        # the INVITE's CSeq number (RFC 3261: the ACK for a 2xx
-        # uses the INVITE's sequence number, method ACK).
         to_header = resp.header("to")
-        ack_headers = self._base_headers(trunk, call_id,
-                                         cseq, "ACK")
-        ack_headers[2] = ("From", "<sip:%s@%s>;tag=%s"
-                          % (trunk["user"], host, local_tag))
-        ack_headers[3] = ("To", to_header)
-        ack_headers += [
-            ("Contact", "<sip:%s@%s:%d>"
-                        % (trunk["user"], self.local_ip, self.local_port)),
-        ]
-        try:
-            self._send(build_sip_request("ACK", uri, ack_headers), peer)
-        except OSError:
-            pass
-        from . import record_family as _rf
-
-        _rf.record_egress_quiet(
-            "phone-provider", "voice-call",
-            purpose="for the outbound call you approved")
         dialog = {
             "call_id": call_id, "local_tag": local_tag,
             "remote_tag": _tag_from_header(to_header),
@@ -1375,6 +1455,23 @@ class SIPUA:
             "from": "<sip:%s@%s>;tag=%s" % (trunk["user"], host, local_tag),
             "to": to_header, "trunk": trunk,
         }
+        answer = parse_sdp(resp.body)
+        _ack(cseq, resp)
+        if not answer:
+            self.bye(dialog)
+            return None, ("the trunk answered without a usable SDP "
+                          "(no PCMU audio)")
+        self.rtp.peer = (answer["ip"], answer["port"])
+        self.rtp.dtmf_pt = answer["dtmf_pt"]
+        self.rtp.accept_dtmf_pts = {_RTP_PAYLOAD_DTMF}
+        if answer["dtmf_pt"] is not None:
+            self.rtp.accept_dtmf_pts.add(answer["dtmf_pt"])
+        self.rtp.start()
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "phone-provider", "voice-call",
+            purpose="for the outbound call you approved")
         return dialog, ""
 
     def bye(self, dialog):
@@ -1429,23 +1526,132 @@ class SIPUA:
     def _wait_response(self, dialog, cseq=None, method=None):
         deadline = time.monotonic() + _SIP_TIMEOUT_S
         while time.monotonic() < deadline:
+            for index, (msg, addr) in enumerate(
+                    list(self.pending_responses)):
+                if msg.header("call-id") != dialog.get("call_id"):
+                    continue
+                if cseq is not None and _cseq_key(msg.header("cseq")) \
+                        != (cseq, str(method or "").upper()):
+                    continue
+                del self.pending_responses[index]
+                return msg, addr
+            if self._routed:
+                time.sleep(0.05)
+                continue
             try:
-                self.sock.settimeout(max(0.1, deadline - time.monotonic()))
+                self.sock.settimeout(
+                    max(0.1, min(0.5, deadline - time.monotonic())))
                 data, addr = self.sock.recvfrom(65535)
             except socket.timeout:
-                return None, None
+                continue
             except OSError:
                 return None, None
             msg = parse_sip(data)
-            if msg is None or not msg.is_response:
+            if msg is None:
                 continue
-            if msg.header("call-id") != dialog.get("call_id"):
+            if not msg.is_response:
+                if len(self.pending_requests) < 16:
+                    self.pending_requests.append((msg, addr))
                 continue
-            if cseq is not None and _cseq_key(msg.header("cseq")) \
-                    != (cseq, str(method or "").upper()):
-                continue
-            return msg, addr
+            if len(self.pending_responses) < 32:
+                self.pending_responses.append((msg, addr))
         return None, None
+
+    def _route_message(self, msg, addr):
+        """Route one SIP message while a call is active and a
+        single reader (the listener loop or the outbound
+        monitor) owns the socket. Responses queue for waiters,
+        ACK releases the inbound handler, BYE/CANCEL for the
+        active dialog marks the session remote-ended and is
+        answered, a retransmitted INVITE for the active dialog
+        resends the stored 200, any other INVITE gets 486."""
+        if msg.is_response:
+            if len(self.pending_responses) < 32:
+                self.pending_responses.append((msg, addr))
+            return "response"
+        method = msg.method
+        same_dialog = bool(self._active_call_id) and \
+            msg.header("call-id") == self._active_call_id
+        if method == "ACK" and same_dialog:
+            if self._ack_event is not None:
+                self._ack_event.set()
+            return "ack"
+        if method in ("BYE", "CANCEL") and same_dialog:
+            self._remote_ended_event.set()
+            if self._active_session is not None:
+                self._active_session.remote_ended = True
+            try:
+                self._send(build_sip_response(200, "OK", msg, []),
+                           addr)
+            except OSError:
+                pass
+            return "ended"
+        if method == "INVITE":
+            if same_dialog and self._active_answer:
+                try:
+                    self._send(self._active_answer, addr)
+                except OSError:
+                    pass
+                return "retransmit"
+            try:
+                self._send(build_sip_response(
+                    486, "Busy Here", msg, []), addr)
+            except OSError:
+                pass
+            return "busy"
+        if method in ("BYE", "CANCEL", "OPTIONS"):
+            try:
+                self._send(build_sip_response(200, "OK", msg, []),
+                           addr)
+            except OSError:
+                pass
+            return "answered"
+        return "ignored"
+
+    def start_call_monitor(self, dialog, session):
+        self._active_call_id = dialog.get("call_id")
+        self._active_session = session
+        self._active_answer = None
+        self._remote_ended_event = threading.Event()
+        if session.remote_ended:
+            self._remote_ended_event.set()
+        self._routed = True
+        self._monitor_stop = threading.Event()
+        stop = self._monitor_stop
+
+        def _loop():
+            self.sock.settimeout(0.5)
+            while not stop.is_set():
+                try:
+                    data, addr = self.sock.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                msg = parse_sip(data)
+                if msg is not None:
+                    self._route_message(msg, addr)
+
+        self._monitor_thread = threading.Thread(
+            target=_loop, daemon=True)
+        self._monitor_thread.start()
+
+    def stop_call_monitor(self):
+        if self._monitor_stop is not None:
+            self._monitor_stop.set()
+        thread = self._monitor_thread
+        if thread is not None and thread.is_alive() \
+                and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        self._monitor_thread = None
+        self._monitor_stop = None
+        self._routed = False
+        self._active_session = None
+        self._active_call_id = None
+        try:
+            self.sock.settimeout(_SIP_TIMEOUT_S)
+        except OSError:
+            pass
 
 
 def _tag_from_header(header_value):
@@ -1459,7 +1665,11 @@ class SIPSession:
     TTS to mu-law RTP, `gather` listens for DTMF digits and/or a
     spoken reply, `transfer` REFERs, `hangup` BYEs. `notes`
     collects honest failures (a render that failed, a gather that
-    heard nothing) so the transcript says so."""
+    heard nothing) so the transcript says so. `remote_ended` is
+    set by the SIP reader when the other party hangs up; say,
+    gather and transfer then stop instead of talking to a dead
+    call. `deadline` bounds the whole call: say truncates its
+    audio to the time left instead of pacing past the limit."""
 
     def __init__(self, ua, dialog, transfer_to="", _renderer=None,
                  _opener=None, pace=True):
@@ -1471,37 +1681,67 @@ class SIPSession:
         self.pace = pace
         self.notes = []
         self.ended = False
-        self.deadline = None  # monotonic deadline for the whole call
+        self.remote_ended = False
+        self.deadline = None
+        self._pending_digits = ""
+        self._hangup_lock = threading.Lock()
+
+    def _past_deadline(self):
+        return self.deadline is not None \
+            and time.monotonic() > self.deadline
 
     def say(self, text):
-        if self.deadline is not None \
-                and time.monotonic() > self.deadline:
-            self.notes.append("say skipped — the call ran past its "
+        if self.ended or self.remote_ended:
+            self.notes.append("say skipped - the call has ended")
+            return False
+        if self._past_deadline():
+            self.notes.append("say skipped - the call ran past its "
                               "time limit")
-            return
+            return False
         pcmu, reason = render_speech_to_ulaw(text, self._renderer)
         if pcmu is None:
-            self.notes.append("say failed (%s) — the caller heard "
+            self.notes.append("say failed (%s) - the caller heard "
                               "silence for this step" % reason)
-            return
-        self.ua.rtp.send_pcmu(pcmu, pace=self.pace)
+            return False
+        if self.deadline is not None:
+            allowed = int(max(0.0, self.deadline
+                              - time.monotonic()) * 8000)
+            if len(pcmu) > allowed:
+                pcmu = pcmu[:allowed]
+                self.notes.append(
+                    "say truncated at the call time limit")
+                if not pcmu:
+                    return False
+        sent = self.ua.rtp.send_pcmu(pcmu, pace=self.pace)
+        if sent <= 0:
+            self.notes.append("say failed (no audio could be sent) "
+                              "- the caller heard silence for "
+                              "this step")
+            return False
+        return True
 
     def gather(self, timeout_s, max_digits, mode):
-        digits = self.ua.rtp.drain_dtmf()
+        digits = self._pending_digits + self.ua.rtp.drain_dtmf()
+        self._pending_digits = ""
         deadline = time.monotonic() + timeout_s
         if self.deadline is not None:
             deadline = min(deadline, self.deadline)
         audio = b""
-        while time.monotonic() < deadline and len(digits) < max_digits:
+        while time.monotonic() < deadline \
+                and len(digits) < max_digits \
+                and not self.remote_ended and not self.ended:
             digits += self.ua.rtp.drain_dtmf()
-            if digits:
+            if len(digits) >= max_digits:
                 break
             audio += self.ua.rtp.drain_audio()
             time.sleep(0.05)
-        digits = digits[:max_digits]
+        digits += self.ua.rtp.drain_dtmf()
+        if len(digits) > max_digits:
+            self._pending_digits = digits[max_digits:]
+            digits = digits[:max_digits]
         if digits:
             return digits, ""
-        if mode in ("speech", "both"):
+        if mode in ("speech", "both") and not self.remote_ended:
             audio += self.ua.rtp.drain_audio()
             if audio:
                 pcm = ulaw_to_pcm16(audio)
@@ -1513,16 +1753,24 @@ class SIPSession:
 
     def transfer(self):
         if not self.transfer_to:
-            return "no transfer number configured — transfer refused"
+            return "no transfer number configured - transfer refused"
+        if self.ended or self.remote_ended:
+            return "transfer refused (the call has ended)"
+        if self._past_deadline():
+            return "transfer refused (the call ran past its time limit)"
         ok, reason = self.ua.refer(self.dialog, self.transfer_to)
         if ok:
             return "transferred to %s" % self.transfer_to
         return "transfer refused (%s)" % reason
 
     def hangup(self):
-        if not self.ended:
-            self.ua.bye(self.dialog)
+        with self._hangup_lock:
+            if self.ended:
+                return
             self.ended = True
+            remote = self.remote_ended
+        if not remote:
+            self.ua.bye(self.dialog)
 
 # ---------------------------------------------------------------------------
 # Store: agents + flows + calls + the hash-chained ledger (A1-store:
@@ -1968,21 +2216,39 @@ def listener_status(now=None):
 
 def _serve_loop(stop_event, ua, trunk, agent_id, store,
                 _renderer=None, _opener=None, generation=None):
-    """The listener thread: reads SIP messages off the UA socket.
-    On INVITE, answers with the agent's flow (or 486 when busy).
-    Between calls it re-registers before the granted expiry, so
-    inbound keeps working past the first hour; a refresh due
-    during a call runs as soon as the call ends. Busy and call
-    counts are published only while this loop's generation is
-    the live listener, so a superseded loop cannot corrupt a
-    newer listener's state."""
-    busy = False
+    """The listener thread: sole reader of the UA socket. An
+    inbound INVITE runs its flow on a handler thread so this
+    loop keeps reading: a second INVITE while busy gets 486
+    Busy Here, a retransmit of the active INVITE resends the
+    stored 200, a duplicate of a just-finished call gets 486
+    instead of running the flow twice, and BYE/CANCEL for the
+    active dialog marks the session remote-ended. Between
+    calls it re-registers before the granted expiry. The loop
+    exits on stop only once no call handler is alive, so stop
+    can never close the sockets under a live call."""
+    handler = None
+    last_call_id = None
+    last_done_at = 0.0
     ua.sock.settimeout(0.5)
-    while not stop_event.is_set():
+    while not stop_event.is_set() or (
+            handler is not None and handler.is_alive()):
+        busy = handler is not None and handler.is_alive()
+        if not busy and handler is not None:
+            handler = None
+            ua._routed = False
+            ua._active_session = None
+            ua._active_call_id = None
+            ua._active_answer = None
+            ua._ack_event = None
+            last_done_at = time.monotonic()
+            if _listener_current(generation):
+                _LISTENER["busy"] = False
+                _LISTENER["calls"] = _LISTENER.get("calls", 0) + 1
+            busy = False
         if ua.pending_requests:
             msg, addr = ua.pending_requests.pop(0)
         else:
-            if not busy:
+            if not busy and not stop_event.is_set():
                 try:
                     _refresh_registration_if_due(
                         ua, trunk, generation=generation)
@@ -1996,40 +2262,54 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
             except OSError:
                 break
             msg = parse_sip(data)
-            if msg is None or msg.is_response:
+            if msg is None:
                 continue
         if msg.method != "INVITE":
-            if msg.method in ("BYE", "CANCEL", "OPTIONS"):
-                try:
-                    ua._send(
-                        build_sip_response(200, "OK", msg, []), addr)
-                except OSError:
-                    pass
+            ua._route_message(msg, addr)
             continue
         if busy:
+            ua._route_message(msg, addr)
+            continue
+        if msg.header("call-id") and \
+                msg.header("call-id") == last_call_id and \
+                time.monotonic() - last_done_at < 32:
             try:
-                ua._send(
-                    build_sip_response(486, "Busy Here", msg, []), addr)
+                ua._send(build_sip_response(
+                    486, "Busy Here", msg, []), addr)
             except OSError:
                 pass
             continue
-        busy = True
+        last_call_id = msg.header("call-id")
+        ua._active_call_id = last_call_id
+        ua._active_session = None
+        ua._active_answer = None
+        ua._ack_event = threading.Event()
+        ua._remote_ended_event = threading.Event()
+        ua._routed = True
         if _listener_current(generation):
             _LISTENER["busy"] = True
-        try:
-            _handle_inbound(ua, trunk, agent_id, msg, addr, store,
-                            _renderer, _opener)
-        finally:
-            busy = False
-            if _listener_current(generation):
-                _LISTENER["busy"] = False
-                _LISTENER["calls"] = _LISTENER.get("calls", 0) + 1
+        handler = threading.Thread(
+            target=_handle_inbound,
+            args=(ua, trunk, agent_id, msg, addr, store,
+                  _renderer, _opener),
+            daemon=True)
+        handler.start()
+
+
+def _caller_number(request):
+    from_header = request.header("from") or ""
+    match = re.search(r"sip:([^@>]+)@", from_header)
+    if match:
+        return match.group(1)
+    return _tag_from_header(from_header) or "unknown"
+
 
 def _handle_inbound(ua, trunk, agent_id, request, addr, store,
                     _renderer=None, _opener=None):
     """Answer one inbound INVITE with the agent's flow, then BYE.
     Returns the call record (or None when the call never started)."""
     started = time.time()
+    started_mono = time.monotonic()
     agent = store.get_agent(agent_id) if store is not None else None
     if agent is None:
         try:
@@ -2098,8 +2378,10 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     lines.append("Content-Length: %d" % len(body))
     lines.append("")
     lines.append("")
+    answer_raw = "\r\n".join(lines).encode("utf-8") + body
+    ua._active_answer = answer_raw
     try:
-        ua._send("\r\n".join(lines).encode("utf-8") + body, addr)
+        ua._send(answer_raw, addr)
     except OSError:
         return None
     from . import record_family as _rf
@@ -2107,27 +2389,68 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     _rf.record_egress_quiet(
         "phone-provider", "voice-call",
         purpose="for an inbound call your agent answered")
-    # Wait briefly for the ACK, then start the media.
-    ua.sock.settimeout(2.0)
-    try:
-        while True:
-            data, _a = ua.sock.recvfrom(65535)
-            ack = parse_sip(data)
-            if ack is not None and not ack.is_response \
-                    and ack.method == "ACK" \
-                    and ack.header("call-id") \
-                    == request.header("call-id"):
-                break
-    except (socket.timeout, OSError):
-        pass
-    finally:
-        ua.sock.settimeout(0.5)
+    if ua._routed and ua._ack_event is not None:
+        ua._ack_event.wait(timeout=2.0)
+    else:
+        ua.sock.settimeout(2.0)
+        try:
+            while True:
+                data, _a = ua.sock.recvfrom(65535)
+                ack = parse_sip(data)
+                if ack is None:
+                    continue
+                if ack.is_response:
+                    if len(ua.pending_responses) < 32:
+                        ua.pending_responses.append((ack, _a))
+                    continue
+                if ack.method == "ACK" and ack.header("call-id") \
+                        == request.header("call-id"):
+                    break
+                if ack.method in ("BYE", "CANCEL") and \
+                        ack.header("call-id") \
+                        == request.header("call-id"):
+                    ua._remote_ended_event.set()
+                    try:
+                        ua._send(build_sip_response(
+                            200, "OK", ack, []), _a)
+                    except OSError:
+                        pass
+                    break
+                if len(ua.pending_requests) < 16:
+                    ua.pending_requests.append((ack, _a))
+        except (socket.timeout, OSError):
+            pass
+        finally:
+            ua.sock.settimeout(0.5)
+    if ua._remote_ended_event.is_set():
+        ended = time.time()
+        number = _caller_number(request)
+        record = None
+        if store is not None:
+            record = store.record_call(
+                "in", number, agent_id, started, ended,
+                "cancelled", [{"step": -1, "kind": "ended",
+                               "detail": "the caller hung up "
+                                         "before the call started"}],
+                disclosure="not-spoken")
+            store.append_event("call_in", {
+                "number": number, "agent_id": agent_id,
+                "duration_s": round(ended - started, 1),
+                "steps": 1})
+        return record
     ua.rtp.peer = (offer["ip"], offer["port"])
+    ua.rtp.dtmf_pt = _RTP_PAYLOAD_DTMF
+    ua.rtp.accept_dtmf_pts = {_RTP_PAYLOAD_DTMF}
+    if offer.get("dtmf_pt") is not None:
+        ua.rtp.accept_dtmf_pts.add(offer["dtmf_pt"])
     ua.rtp.start()
+    contact_match = re.search(r"sip:[^;>\s]+",
+                              request.header("contact") or "")
     dialog = {
         "call_id": request.header("call-id"), "local_tag": local_tag,
         "remote_tag": _tag_from_header(request.header("from")),
-        "cseq": 1, "uri": request.header("contact") or
+        "cseq": 1, "uri": contact_match.group(0)
+        if contact_match else
         "sip:%s@%s" % (trunk["user"], trunk["host"]),
         "peer": addr,
         "from": request.header("to"),
@@ -2137,12 +2460,14 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     session = SIPSession(ua, dialog,
                          transfer_to=agent.get("transfer_to") or "",
                          _renderer=_renderer, _opener=_opener, pace=True)
+    session.deadline = started_mono + _MAX_CALL_SECONDS
+    ua._active_session = session
     transcript = []
     # Phase 19 item 4: inbound too — the caller called VYUK's number
     # but may not know it is an AI, so the disclosure is still first.
     from .privacy_copy import disclosure_voice
     _disclosure = disclosure_voice()
-    session.say(_disclosure)
+    disclosure_spoken = session.say(_disclosure)
     transcript.append({"step": -2, "kind": "disclosure",
                        "detail": _disclosure})
     if agent.get("greeting"):
@@ -2155,16 +2480,14 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     if not session.ended:
         session.hangup()
     ended = time.time()
-    number = _tag_from_header(request.header("from")) or "unknown"
-    from_header = request.header("from") or ""
-    m = re.search(r"sip:([^@>]+)@", from_header)
-    if m:
-        number = m.group(1)
+    number = _caller_number(request)
     record = None
     if store is not None:
-        record = store.record_call("in", number, agent_id, started, ended,
-                                   "answered", transcript,
-                                   disclosure="spoken")
+        record = store.record_call(
+            "in", number, agent_id, started, ended,
+            "remote-hangup" if session.remote_ended else "answered",
+            transcript,
+            disclosure="spoken" if disclosure_spoken else "failed")
         store.append_event("call_in", {
             "number": number, "agent_id": agent_id,
             "duration_s": round(ended - started, 1),
@@ -2628,47 +2951,61 @@ def _place_call(store, agent_id, flow, steps, greeting, transfer_to,
                 number, trunk, timeout_s, _renderer, _opener,
                 _sock_factory):
     """Place one outbound call through the trunk and run the flow.
-    The UA is closed on every path (the call is over either way)."""
+    A monitor thread owns the SIP socket during the flow so a
+    remote BYE ends the session instead of the flow talking to
+    a dead call, and an inbound INVITE during the call gets
+    486. The UA is closed on every path."""
     started = time.time()
     ua = SIPUA(sock_factory=_sock_factory)
     try:
         ok, reason = ua.register(trunk)
         if not ok:
             return "voice_agent refused: %s" % reason
-        # Advertise the local IP that reaches the trunk, not the
-        # socket's 0.0.0.0 bind address.
         offer = build_sdp_offer(_local_ip_for(trunk["host"]),
                                 ua.rtp.local_port)
-        dialog, reason = ua.invite(number, trunk, offer)
+        dialog, reason = ua.invite(
+            number, trunk, offer,
+            timeout_s=min(90, max(5, timeout_s)))
         if dialog is None:
             return "voice_agent refused: %s" % reason
         session = SIPSession(ua, dialog, transfer_to=transfer_to,
                              _renderer=_renderer, _opener=_opener,
                              pace=True)
-        session.deadline = started + timeout_s
+        session.deadline = time.monotonic() + timeout_s
         transcript = []
-        # Phase 19 item 4: the disclosure is the FIRST utterance of
-        # every call, spoken before the stored greeting and before the
-        # flow — the greeting is owner-supplied free text and is never
-        # trusted to identify VYUK as an AI.
-        from .privacy_copy import disclosure_voice
-        _disclosure = disclosure_voice()
-        session.say(_disclosure)
-        transcript.append({"step": -2, "kind": "disclosure",
-                           "detail": _disclosure})
-        if greeting:
-            session.say(greeting)
-            transcript.append({"step": -1, "kind": "say",
-                               "detail": greeting})
-        transcript.extend(run_flow(steps, session))
-        for note in session.notes:
-            transcript.append({"step": -1, "kind": "note", "detail": note})
-        if not session.ended:
-            session.hangup()
+        disclosure_spoken = False
+        outcome = "completed"
+        ua.start_call_monitor(dialog, session)
+        try:
+            from .privacy_copy import disclosure_voice
+            _disclosure = disclosure_voice()
+            disclosure_spoken = session.say(_disclosure)
+            transcript.append({"step": -2, "kind": "disclosure",
+                               "detail": _disclosure})
+            if greeting:
+                session.say(greeting)
+                transcript.append({"step": -1, "kind": "say",
+                                   "detail": greeting})
+            transcript.extend(run_flow(steps, session))
+        except Exception as exc:
+            outcome = "failed"
+            transcript.append({"step": -1, "kind": "note",
+                               "detail": "the call failed (%s)"
+                                         % type(exc).__name__})
+        finally:
+            for note in session.notes:
+                transcript.append({"step": -1, "kind": "note",
+                                   "detail": note})
+            if not session.ended:
+                session.hangup()
+            ua.stop_call_monitor()
+        if session.remote_ended and outcome == "completed":
+            outcome = "remote-hangup"
         ended = time.time()
-        record = store.record_call("out", number, agent_id, started,
-                                   ended, "completed", transcript,
-                                   disclosure="spoken")
+        record = store.record_call(
+            "out", number, agent_id, started, ended, outcome,
+            transcript,
+            disclosure="spoken" if disclosure_spoken else "failed")
         store.append_event("call_out", {
             "number": number,
             "agent_id": agent_id if agent_id is not None else 0,
@@ -2682,5 +3019,6 @@ def _place_call(store, agent_id, flow, steps, greeting, transfer_to,
                          % (entry["step"], entry["kind"], entry["detail"]))
         return "\n".join(lines)
     finally:
+        ua.stop_call_monitor()
         ua.deregister(trunk)
         ua.close()

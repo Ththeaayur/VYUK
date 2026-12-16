@@ -21,9 +21,17 @@ from . import anticipation  # sibling module used by this family
 # as a list of dicts (each with dict args), so an anticipation
 # routine's plain-language string actions would read as damaged
 # there and be dropped on the planner's next save.
-_ANTICIPATION_ROUTINES_PATH = (
-    Path(__file__).resolve().parent.parent / "data"
-    / "anticipation_routines.json")
+def _initial_anticipation_path():
+    try:
+        from .profiles import profile_store_path
+
+        return profile_store_path("anticipation_routines.json")
+    except Exception:
+        return (Path(__file__).resolve().parent.parent / "data"
+                / "anticipation_routines.json")
+
+
+_ANTICIPATION_ROUTINES_PATH = _initial_anticipation_path()
 
 _PREDICTOR: Optional[anticipation.NextActionPredictor] = None
 

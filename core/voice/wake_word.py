@@ -59,24 +59,63 @@ from ..config import config  # Phase 3 V1a-2: config stays flat
 _WAKE_REFRACTORY_S = 2.5
 
 
-def _match_wake_phrase(text: str, wake_words: list[str]) -> str | None:
-    """The wake phrase in a transcript, or None.
+def _normalize_wake_phrase(phrase) -> str:
+    tokens = []
+    for token in str(phrase or "").lower().split():
+        if token.strip(".,!?;:\"(){}<>") == "[unk]":
+            return ""
+        token = token.strip(".,!?;:\"()[]{}<>")
+        if token:
+            tokens.append(token)
+    if not tokens:
+        return ""
+    return " ".join(tokens)
 
-    Whole-phrase matching on word boundaries: "via oak" matches
-    the transcripts "via oak" and "hey via oak", never as part of
-    a longer word it happens to sit inside — the embedded-word
-    trap is rejected here in text space, whatever produced the
-    transcript."""
+
+def _match_tokens(tokens: list[str], wake_words: list[str]) -> str | None:
+    phrases = []
+    for phrase in wake_words:
+        normalized = _normalize_wake_phrase(phrase)
+        if normalized:
+            phrases.append(normalized)
+    spans = []
+    for phrase in phrases:
+        phrase_tokens = phrase.split()
+        span = len(phrase_tokens)
+        for i in range(len(tokens) - span + 1):
+            if tokens[i:i + span] == phrase_tokens:
+                spans.append((i, i + span, phrase))
+    poisoned_ends = set()
+    for start, end, _phrase in spans:
+        if start > 0 and tokens[start - 1] == "[unk]":
+            longest = max(
+                (e - s for s, e, _p in spans if e == end), default=0)
+            if end - start == longest:
+                poisoned_ends.add(end)
+    for start, end, phrase in sorted(
+            spans, key=lambda item: (-(item[1] - item[0]), item[0])):
+        if start > 0 and tokens[start - 1] == "[unk]":
+            continue
+        if end in poisoned_ends:
+            continue
+        return phrase
+    return None
+
+
+def _match_wake_phrase(text: str, wake_words: list[str]) -> str | None:
     if not text:
         return None
-    cleaned = " ".join(text.replace("[unk]", " ").split())
-    if not cleaned:
+    tokens = []
+    for token in str(text).lower().split():
+        if token == "[unk]":
+            tokens.append(token)
+            continue
+        token = token.strip(".,!?;:\"()[]{}<>")
+        if token:
+            tokens.append(token)
+    if not tokens:
         return None
-    padded = f" {cleaned} "
-    for phrase in wake_words:
-        if f" {phrase} " in padded:
-            return phrase
-    return None
+    return _match_tokens(tokens, wake_words)
 
 
 def _match_from_result(result: dict, wake_words: list[str]) -> str | None:
@@ -96,15 +135,7 @@ def _match_from_result(result: dict, wake_words: list[str]) -> str | None:
     tokens = text.split()
     if not tokens:
         return None
-    for phrase in sorted(wake_words, key=len, reverse=True):
-        phrase_tokens = phrase.split()
-        span = len(phrase_tokens)
-        for i in range(len(tokens) - span + 1):
-            if tokens[i:i + span] == phrase_tokens:
-                if i > 0 and tokens[i - 1] == "[unk]":
-                    continue  # glued reject-token — a longer word's tail
-                return phrase
-    return None
+    return _match_tokens(tokens, wake_words)
 
 
 def _result_word_confidences(result: dict) -> list[tuple[str, float | None]]:
@@ -181,14 +212,14 @@ def _match_partial_text(partial: str, wake_words: list[str]) -> str | None:
     word — the supernova trap), and a mere prefix ("via", "hey
     via") or a phrase embedded in more speech never matches:
     unlike finals, a partial gets no span search at all."""
-    text = (partial or "").strip().lower()
+    text = " ".join((partial or "").strip().lower().split())
     if not text:
         return None
     if "[unk]" in text.split():
         return None
     for phrase in wake_words:
-        if text == phrase:
-            return phrase
+        if text == _normalize_wake_phrase(phrase):
+            return _normalize_wake_phrase(phrase)
     return None
 
 
@@ -343,12 +374,23 @@ class WakeWordDetector:
             # list only. Callers passing an explicit list get
             # exactly that list — a hidden extra phrase would be
             # a nasty surprise wherever a list is pinned.
-            alt = (config.wake_phrase_alt or "").strip().lower()
+            alt = _normalize_wake_phrase(config.wake_phrase_alt)
+            self.wake_phrase_alt_error = ""
+            if (config.wake_phrase_alt or "").strip() and not alt:
+                self.wake_phrase_alt_error = (
+                    "extra wake phrase ignored: it contains no "
+                    "matchable words")
             if alt and alt not in words:
                 words.append(alt)
         else:
             words = list(wake_words)
-        self.wake_words = [w.lower() for w in words]
+            self.wake_phrase_alt_error = ""
+        normalized_words = []
+        for word in words:
+            normalized = _normalize_wake_phrase(word)
+            if normalized and normalized not in normalized_words:
+                normalized_words.append(normalized)
+        self.wake_words = normalized_words
         # Sensitivity (v5.17, A6) — legacy chain only. The base
         # values are the pre-v5.17 literals (SR energy 300,
         # cadence 0.18 burst / 0.08 quiet-ceiling / 0.22 recent);
@@ -367,7 +409,8 @@ class WakeWordDetector:
         self.sr_energy_threshold = 300.0 / self.sensitivity
         self.cadence_burst_level = 0.18 / self.sensitivity
         self.cadence_recent_min = 0.22 / self.sensitivity
-        self.cadence_prior_max = 0.08 * self.sensitivity
+        self.cadence_prior_max = min(
+            0.08 * self.sensitivity, self.cadence_recent_min * 0.5)
         self._running = False
         self._thread: threading.Thread | None = None
         self._lifecycle_lock = threading.RLock()
@@ -381,7 +424,8 @@ class WakeWordDetector:
         self._wake_gen = 0
         self._cooldown_until = 0.0
         self._arm_spotter_state: str | None = None
-        self.enabled = False
+        self._enable_epoch = 0
+        self._enabled = False
         self.on_wake: Callable[[], None] | None = None
         # R7-6 micro-wake-word: a trained custom model, armed
         # separately from wake itself. None until set_custom_model
@@ -391,6 +435,21 @@ class WakeWordDetector:
         self._post_wake_marker = None
         self._post_wake_at = 0.0
         self._post_wake_lock = threading.RLock()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(getattr(self, "_enabled", False))
+
+    @enabled.setter
+    def enabled(self, value) -> None:
+        value = bool(value)
+        if value == bool(getattr(self, "_enabled", False)):
+            self._enabled = value
+            return
+        self._enabled = value
+        self._enable_epoch = int(getattr(self, "_enable_epoch", 0)) + 1
+        if not value:
+            self.discard_post_wake()
 
     def set_sensitivity(self, sensitivity: float):
         """Re-aims the legacy-chain thresholds live (v5.17, Ears
@@ -408,7 +467,8 @@ class WakeWordDetector:
         self.sr_energy_threshold = 300.0 / self.sensitivity
         self.cadence_burst_level = 0.18 / self.sensitivity
         self.cadence_recent_min = 0.22 / self.sensitivity
-        self.cadence_prior_max = 0.08 * self.sensitivity
+        self.cadence_prior_max = min(
+            0.08 * self.sensitivity, self.cadence_recent_min * 0.5)
 
     def set_custom_model(self, slug=None, threshold=None):
         """Arm (or disarm, with slug=None) a trained custom wake
@@ -565,11 +625,15 @@ class WakeWordDetector:
                     _old is None or not _old.is_alive()):
                 self._thread = None
 
-    def _fire_wake(self, gen, marker, cooldown_s) -> bool:
+    def _fire_wake(self, gen, marker, cooldown_s, epoch=None) -> bool:
         with self._get_lifecycle_lock():
             if gen is not None and (
                     not self._running or not self.enabled
                     or gen != getattr(self, "_wake_gen", None)):
+                return False
+            if epoch is not None and (
+                    not self.enabled
+                    or epoch != getattr(self, "_enable_epoch", None)):
                 return False
             self._note_wake_fire(marker)
             self._cooldown_until = time.time() + cooldown_s
@@ -650,7 +714,7 @@ class WakeWordDetector:
         energy_history: list[float] = []
         is_recognizing = False
 
-        def _recognize_async(chunks_copy):
+        def _recognize_async(chunks_copy, epoch=None):
             nonlocal is_recognizing
             try:
                 if not chunks_copy:
@@ -678,7 +742,7 @@ class WakeWordDetector:
                 # was built to close.
                 if _match_wake_phrase(text, self.wake_words):
                     print(f"[WakeWord] Keyword detected: '{text}'")
-                    self._fire_wake(gen, None, 3.5)
+                    self._fire_wake(gen, None, 3.5, epoch=epoch)
             finally:
                 is_recognizing = False
 
@@ -686,11 +750,28 @@ class WakeWordDetector:
         # exits when its generation is retired (stop() or a
         # newer start()), not merely when _running flips — a
         # fast stop→start can otherwise resurrect the old thread.
+        was_enabled = False
         while self._running and (
                 gen is None or gen == getattr(self, "_wake_gen", None)):
             if not self.enabled:
+                was_enabled = False
                 time.sleep(0.2)
                 continue
+            epoch = getattr(self, "_enable_epoch", 0)
+            if not was_enabled:
+                was_enabled = True
+                fed_last = None
+                energy_history.clear()
+                if spotter is not None:
+                    try:
+                        spotter.reset()
+                    except Exception:
+                        pass
+                if self._custom_scorer is not None:
+                    try:
+                        self._custom_scorer.reset()
+                    except Exception:
+                        pass
 
             now = time.time()
             if now < self._cooldown_until:
@@ -789,7 +870,7 @@ class WakeWordDetector:
                             self._custom_scorer.reset()
                         except Exception:  # noqa: BLE001
                             pass
-                    self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S)
+                    self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S, epoch=epoch)
                 elif model_fired:
                     print("[WakeWord] Keyword detected (custom model): "
                           f"'{self._custom_model_slug}'")
@@ -802,7 +883,7 @@ class WakeWordDetector:
                         self._custom_scorer.reset()
                     except Exception:
                         pass
-                    self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S)
+                    self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S, epoch=epoch)
                 time.sleep(0.06)
                 continue
 
@@ -824,7 +905,7 @@ class WakeWordDetector:
                         chunks = self._audio_manager.get_recent_mic_audio(seconds=2.0)
                     except Exception:
                         chunks = []
-                    t = threading.Thread(target=_recognize_async, args=(chunks,), daemon=True)
+                    t = threading.Thread(target=_recognize_async, args=(chunks, epoch), daemon=True)
                     t.start()
                 elif not (recognizer and sr):
                     # Offline cadence trigger: quiet background followed by vocal burst
@@ -834,7 +915,7 @@ class WakeWordDetector:
                         if prior_avg < self.cadence_prior_max and recent_avg > self.cadence_recent_min:
                             # Distinct vocal onset detected
                             print(f"[WakeWord] Vocal cadence trigger detected (prior: {prior_avg:.2f}, burst: {recent_avg:.2f})")
-                            self._fire_wake(gen, None, 4.0)
+                            self._fire_wake(gen, None, 4.0, epoch=epoch)
 
             time.sleep(0.06)
 
