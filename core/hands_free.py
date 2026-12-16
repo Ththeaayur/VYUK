@@ -74,6 +74,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import store_base
+
 __all__ = [
     "WAKE_DEFAULT_OUTSIDE_MODE",
     "WAKE_PHRASE",
@@ -736,18 +738,12 @@ def save_mode(state: HandsFreeState, path=None) -> bool:
     target = path if path is not None else mode_file_path()
     target = Path(target)
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with open(target, "w", encoding="utf-8") as fh:
-            # Wave 4e (W-04): entered_via is persisted too, so a
-            # restore never misreports a voice-confirmed arm as
-            # a GUI-switch arm. Old files lack the key and read
-            # back as "gui-switch" (see load_mode).
-            # Wave 4e (W-05): last_answer is persisted too — the
-            # live voice loop loads the mode fresh every turn, so
-            # a memory-only last answer could never be repeated.
-            json.dump({"hands_free": bool(state.active),
-                       "entered_via": state.entered_via,
-                       "last_answer": state.last_answer}, fh)
+        store_base.save_json_store(
+            target,
+            {"hands_free": bool(state.active),
+             "entered_via": state.entered_via,
+             "last_answer": state.last_answer},
+            expect=dict)
         return True
     except Exception:  # noqa: BLE001 — persistence never breaks the mode
         return False

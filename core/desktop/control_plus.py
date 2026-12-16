@@ -379,7 +379,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="download_file",
-        description="Download a file from an http(s) URL to ~/Downloads (or the given destination path/folder) - this is how you save a file or page found with web_search or browser_read. Refuses non-http(s) URLs and anything over 25 MB. Open the result afterwards with open_path.",
+        description="Download a file from an http(s) URL to ~/Downloads (or the given destination path/folder) - this is how you save a file or page found with web_search or browser_read. Refuses non-http(s) URLs, anything over 25 MB, and a destination that already exists (pick a different destination). Open the result afterwards with open_path.",
         parameters={
             "type": "object",
             "properties": {

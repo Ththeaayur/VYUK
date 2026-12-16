@@ -3,6 +3,7 @@ import datetime
 import threading
 import time
 # INTENTIONAL (skills split B21): shared store plumbing lives in daily_helpers; QuietHours/AlarmStore methods resolve these by bare name.
+from .daily_helpers import STORE_LOCK as _STORE_LOCK
 from .daily_helpers import _load_json, _save_json_atomic, _parse_time
 
 # ===========================================================================
@@ -14,9 +15,12 @@ class QuietHours:
 
     ``store_path`` is mandatory: this class never picks a path
     itself, so it can never silently write into the tree's
-    ``data/``. A window is (start, end) as "HH:MM"; when end <=
-    start the window wraps midnight (e.g. 22:00–07:00). With no
-    window set, nothing is ever quiet.
+    ``data/``. A window is (start, end) as "HH:MM"; when end <
+    start the window wraps midnight (e.g. 22:00–07:00); when
+    end == start the window is the whole day (quiet around the
+    clock — never silently never-quiet). The start minute is
+    quiet, the end minute is not. With no window set, nothing
+    is ever quiet.
     """
 
     def __init__(self, store_path, *, calendar_cache=None,
@@ -24,7 +28,7 @@ class QuietHours:
         if not store_path:
             raise ValueError("QuietHours requires a caller-provided store_path")
         self.store_path = str(store_path)
-        self._lock = threading.Lock()
+        self._lock = _STORE_LOCK
         # Calendar-aware quiet (Stage 0 features batch 6,
         # item 14): an attached cache makes an in-progress timed
         # meeting quiet, the same as a fixed window. None means
@@ -47,10 +51,15 @@ class QuietHours:
             _save_json_atomic(self.store_path, data)
 
     def set_window(self, start: str, end: str) -> dict:
-        """Persist a quiet window. Raises ValueError on bad times."""
-        if _parse_time(start) is None or _parse_time(end) is None:
+        """Persist a quiet window. Raises ValueError on bad times.
+        The stored pair is normalized to HH:MM so what surfaces
+        display is exactly what the gate enforces."""
+        parsed_start = _parse_time(start)
+        parsed_end = _parse_time(end)
+        if parsed_start is None or parsed_end is None:
             raise ValueError(f"quiet hours need HH:MM times, got {start!r} / {end!r}")
-        window = {"start": str(start), "end": str(end)}
+        window = {"start": parsed_start.strftime("%H:%M"),
+                  "end": parsed_end.strftime("%H:%M")}
         self._write(window)
         return window
 
@@ -69,16 +78,23 @@ class QuietHours:
         return {"start": data["start"], "end": data["end"]}
 
     def is_quiet(self, now: datetime.datetime | datetime.time | None = None) -> bool:
-        """True when `now` falls inside the persisted window."""
+        """True when `now` falls inside the persisted window.
+        An aware datetime is converted to local wall time first
+        (the window is local); a naive datetime or bare time is
+        already local wall time."""
         window = self.window()
         if window is None:
             return False
         if now is None:
             now = datetime.datetime.now()
+        if isinstance(now, datetime.datetime) and now.tzinfo is not None:
+            now = now.astimezone().replace(tzinfo=None)
         moment = now.time() if isinstance(now, datetime.datetime) else now
         start = _parse_time(window["start"])
         end = _parse_time(window["end"])
-        if start <= end:
+        if start == end:
+            return True
+        if start < end:
             return start <= moment < end
         return moment >= start or moment < end
 

@@ -40,7 +40,8 @@ _ACT_TIMEOUT_S = 30.0
 _OBSERVE_TIMEOUT_S = 30.0
 _PROBE_REGISTERED = False
 _CHANNEL = None
-_CHANNEL_LOCK = threading.Lock()
+_CHANNEL_LOCK = threading.RLock()
+_PROBE_LOCK = threading.Lock()
 # The pinned tab (Tier 5 C-M4): the tab the last observation was
 # taken on. Every act command carries it (as target.tabId, which
 # background.js dispatchAct reads) so an act cannot land on a
@@ -155,9 +156,11 @@ def reset_for_tests():
     """Drop the channel singleton + probe flag (tests only).
     The channel itself is stopped by the test that started it."""
     global _CHANNEL, _PROBE_REGISTERED, _PINNED_TAB_ID
-    _CHANNEL = None
-    _PROBE_REGISTERED = False
-    _PINNED_TAB_ID = None
+    with _CHANNEL_LOCK:
+        _CHANNEL = None
+        _PINNED_TAB_ID = None
+    with _PROBE_LOCK:
+        _PROBE_REGISTERED = False
 
 
 def get_pinned_tab_id():
@@ -255,6 +258,11 @@ def register_extension_route():
     fallback import order is kept only when neither copy is
     loaded yet, and the winning module is named in the probe
     registration record for diagnosis."""
+    with _PROBE_LOCK:
+        return _register_extension_route_locked()
+
+
+def _register_extension_route_locked():
     global _PROBE_REGISTERED
     if _PROBE_REGISTERED:
         return True
@@ -288,24 +296,30 @@ def begin_browser_goal(goal=None):
     and tell the extension via a goal-start command. ``goal``
     is a dict (``{"state": "running", "scope": ...}``); when
     omitted, a minimal running goal is recorded. Returns the
-    goal record. Idempotent while a goal is already live."""
-    channel, ok, _message = ensure_channel()
-    if not ok:
-        return None
-    if channel.get_goal() is not None:
-        channel.touch_goal()
-        return channel.get_goal()
-    record = dict(goal or {})
-    record.setdefault("state", "running")
-    record.setdefault("started_at", time.time())
-    record.setdefault("last_activity_at", record["started_at"])
-    channel.set_goal(record)
-    # The extension's goal-start (background.js) creates the
-    # wake alarm and opens the native port; the host forwards
-    # this command like any other, and the worker answers the
-    # popup only after the hello handshake round-trips (M16).
-    channel.queue_command({"v": 1, "kind": "goal-start"})
-    return record
+    goal record. Idempotent while a goal is already live. The
+    check-and-record runs under the channel lock, serialised
+    against end_browser_goal/end_browser_session, so two
+    concurrent begins record one goal and one goal-start, and
+    a begin never records a goal on a channel a session end
+    just stopped."""
+    for _attempt in range(2):
+        channel, ok, _message = ensure_channel()
+        if not ok:
+            return None
+        with _CHANNEL_LOCK:
+            if _CHANNEL is not None and _CHANNEL is not channel:
+                continue
+            if channel.get_goal() is not None:
+                channel.touch_goal()
+                return channel.get_goal()
+            record = dict(goal or {})
+            record.setdefault("state", "running")
+            record.setdefault("started_at", time.time())
+            record.setdefault("last_activity_at", record["started_at"])
+            channel.set_goal(record)
+            channel.queue_command({"v": 1, "kind": "goal-start"})
+            return record
+    return None
 
 
 def end_browser_goal():
@@ -316,25 +330,26 @@ def end_browser_goal():
     in-app session disconnect by the window, and on app exit by
     :func:`end_browser_session` (registered with ``atexit`` when
     the channel first starts), so a goal never outlives the
-    session that began it."""
-    channel = _CHANNEL
-    if channel is None or channel.server is None:
-        return False
-    # Clear first (which drains the ended goal's queued commands,
-    # C-L7), then queue goal-end — the other order would drain
-    # the goal-end itself.
-    channel.set_goal(None)
-    channel.queue_command({"v": 1, "kind": "goal-end"})
-    set_pinned_tab_id(None)
-    return True
+    session that began it. The record clears first (which
+    drains the ended goal's queued commands) and goal-end is
+    queued after, or the drain would eat the goal-end itself."""
+    with _CHANNEL_LOCK:
+        channel = _CHANNEL
+        if channel is None or channel.server is None:
+            return False
+        channel.set_goal(None)
+        channel.queue_command({"v": 1, "kind": "goal-end"})
+        set_pinned_tab_id(None)
+        return True
 
 
 def end_browser_session():
-    ended = end_browser_goal()
-    channel = _CHANNEL
-    if channel is not None:
-        channel.stop()
-    return ended
+    with _CHANNEL_LOCK:
+        ended = end_browser_goal()
+        channel = _CHANNEL
+        if channel is not None:
+            channel.stop()
+        return ended
 
 
 def _register_session_end():
@@ -370,14 +385,18 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
     # the goal-start ahead of it (the goal record is set by
     # begin_browser_goal either way, and the alarm clearer reads
     # the record, not the command order).
-    channel.queue_command(command)
+    if channel.queue_command(command) is False:
+        return None, "browser host channel is not running (stopped)"
     begin_browser_goal()
     observation = channel.wait_for_observation(
         pass_id=pass_id, timeout=timeout)
     if observation is None:
+        cancel = getattr(channel, "cancel_observe_command", None)
+        if callable(cancel):
+            cancel(pass_id)
         return None, (
             f"the browser add-on did not answer the observe "
-            f"command in {timeout:g}s — it may be off, or the tab "
+            f"command in {timeout:g}s - it may be off, or the tab "
             f"closed; nothing was observed")
     tab_id = observation.get("tabId")
     if tab_id is not None:
@@ -429,7 +448,11 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
     disconnecting a minute after connect. Tier 5 C-M4: the
     pinned tab (from the last observation) rides on the
     command as ``target.tabId`` when the caller did not name
-    a tab, so the act lands on the observed tab."""
+    a tab, so the act lands on the observed tab. The act is
+    queued before the goal-start so a host polling /events
+    once receives the act first. On timeout the queued act is
+    withdrawn when it was never dispatched, which is the only
+    case that may claim nothing was done."""
     channel, ok, message = ensure_channel()
     if not ok:
         return {"ok": False,
@@ -452,18 +475,25 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
             cmd["tabId"] = pinned
     command_id = str(cmd.get("command_id") or secrets.token_hex(8))
     cmd["command_id"] = command_id
-    channel.queue_act_command(cmd)
-    # The act goes out FIRST, then the goal-start: a host
-    # polling /events once must receive the act, not the
-    # goal-start ahead of it (the goal record is set either
-    # way, and the alarm clearer reads the record).
+    if channel.queue_act_command(cmd) is False:
+        return {"ok": False,
+                "error": "browser host channel is not running (stopped)"}
     begin_browser_goal()
     result = channel.wait_for_act_result(command_id, timeout=timeout)
     if result is None:
+        cancel = getattr(channel, "cancel_act_command", None)
+        withdrawn = bool(cancel(command_id)) if callable(cancel) \
+            else False
+        if withdrawn:
+            return {"ok": False,
+                    "error": (f"the browser add-on did not answer in "
+                              f"{timeout:g}s - it may be off, or the "
+                              f"tab closed; nothing was done")}
         return {"ok": False,
                 "error": (f"the browser add-on did not answer in "
-                          f"{timeout:g}s — it may be off, or the tab "
-                          f"closed; nothing was done")}
+                          f"{timeout:g}s - the command had already "
+                          f"been sent to it, so it may still have "
+                          f"been carried out")}
     if not isinstance(result, dict):
         return {"ok": False,
                 "error": f"the browser add-on answered oddly ({result!r})"}

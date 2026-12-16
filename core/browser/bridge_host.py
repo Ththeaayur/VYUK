@@ -313,6 +313,8 @@ class BridgeHost:
         self.dpi_awareness = detect_dpi_awareness()
         self.client = None
         self.latest_pass_id = None
+        self._client_lock = threading.RLock()
+        self._rotation_result = None
         self._stop = threading.Event()
         # The stdio stream the extension is written to, set by
         # run(). _dispatch_command forwards act/observe commands
@@ -327,22 +329,37 @@ class BridgeHost:
         handshake payload. Raises FileNotFoundError (no rendezvous
         file) or RuntimeError (handshake refused, with the reason)."""
         rendezvous = read_rendezvous()
-        self.client = ChannelClient(rendezvous)
-        status, payload = self.client.handshake(
+        client = ChannelClient(rendezvous)
+        status, payload = client.handshake(
             self.host_id, self.extension_id, self.dpi_awareness)
         if status != 200:
             raise RuntimeError(
                 f"handshake refused ({status}): {payload.get('error', 'unknown reason')}")
-        goal = payload.get("goal") or {}
-        self.latest_pass_id = payload.get("latest_pass_id")
+        with self._client_lock:
+            self.client = client
+            self.latest_pass_id = payload.get("latest_pass_id")
         return payload
 
-    def rotate(self):
+    def rotate(self, expected=None):
         """Re-read the rendezvous file and re-handshake ONCE. Returns
         ``{"rotated": True, "pause_and_regate": True}`` on success —
         the goal PAUSES and RE-GATES on resume (the approval died
         with the old process) — or ``{"rotated": False, "reason": ...}``
-        with the reason by file presence."""
+        with the reason by file presence. Serialised by the client
+        lock: the events poller and the native-message handler can
+        both hit a rotation trigger for the same dead channel, and
+        only the first re-handshakes. A caller naming the client
+        that failed (``expected``) gets the stored result when a
+        peer already rotated away from that client, instead of
+        rotating a second time."""
+        with self._client_lock:
+            if expected is not None and self.client is not expected:
+                if self._rotation_result is not None:
+                    return dict(self._rotation_result)
+                return {"rotated": True, "pause_and_regate": True}
+            return self._rotate_locked()
+
+    def _rotate_locked(self):
         try:
             rendezvous = read_rendezvous()
         except FileNotFoundError:
@@ -366,7 +383,9 @@ class BridgeHost:
             return {"rotated": False, "reason": "VYUK restarted — re-handshaking"}
         self.client = client
         self.latest_pass_id = payload.get("latest_pass_id")
-        return {"rotated": True, "pause_and_regate": True}
+        self._rotation_result = {"rotated": True,
+                                 "pause_and_regate": True}
+        return dict(self._rotation_result)
 
     @staticmethod
     def _is_rotation_trigger(exc) -> bool:
@@ -456,20 +475,23 @@ class BridgeHost:
         the host: the extension asks the host, and the host asks the
         channel."""
         kind = message.get("kind")
+        client = self.client
         if message.get("v") != 1:
             return {"v": 1, "kind": "error", "error": "message v must be 1"}
         if kind == "observation":
-            if self.client is None:
+            if client is None:
                 return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
             obs = self._truncate_observation(dict(message))
             try:
-                status, payload = self.client.post_observation(obs)
+                status, payload = client.post_observation(obs)
             except (ConnectionError, OSError, http.client.HTTPException) as exc:
-                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc)}
+                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc, client)}
             if status == 403:
-                return {"v": 1, "kind": "rotation", "status": self.rotate()}
+                return {"v": 1, "kind": "rotation", "status": self.rotate(expected=client)}
             if obs.get("observation_pass_id") is not None:
-                self.latest_pass_id = obs["observation_pass_id"]
+                with self._client_lock:
+                    if self.client is client:
+                        self.latest_pass_id = obs["observation_pass_id"]
             return {"v": 1, "kind": "observation-ack",
                     "latest_pass_id": payload.get("latest_pass_id")}
         if kind == "act-result":
@@ -478,17 +500,17 @@ class BridgeHost:
             # command_id is holding. A failed forward is a
             # rotation (the channel moved) or an honest error —
             # never a silent drop.
-            if self.client is None:
+            if client is None:
                 return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
             try:
-                status, _payload = self.client.post_act_result({
+                status, _payload = client.post_act_result({
                     "v": 1, "command_id": message.get("command_id"),
                     "result": message.get("result") or {},
                 })
             except (ConnectionError, OSError, http.client.HTTPException) as exc:
-                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc)}
+                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc, client)}
             if status == 403:
-                return {"v": 1, "kind": "rotation", "status": self.rotate()}
+                return {"v": 1, "kind": "rotation", "status": self.rotate(expected=client)}
             if status != 200:
                 return {"v": 1, "kind": "error",
                         "error": f"POST /act-result failed ({status})"}
@@ -497,30 +519,33 @@ class BridgeHost:
         if kind == "goal-status":
             # The orphaned-alarm clearer (N-19, R-7) asks through here:
             # the host GETs /goal and applies alarm_clear_decision.
-            if self.client is None:
+            if client is None:
                 return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
             try:
                 from .browser_host_channel import alarm_clear_decision
-                status, payload = self.client.get_goal()
+                status, payload = client.get_goal()
             except (ConnectionError, OSError, http.client.HTTPException) as exc:
-                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc)}
+                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc, client)}
             if status == 403:
-                return {"v": 1, "kind": "rotation", "status": self.rotate()}
+                return {"v": 1, "kind": "rotation", "status": self.rotate(expected=client)}
             if status != 200:
                 return {"v": 1, "kind": "error", "error": "GET /goal failed"}
             goal = payload.get("goal")
-            self.latest_pass_id = payload.get("latest_pass_id")
+            with self._client_lock:
+                if self.client is client:
+                    self.latest_pass_id = payload.get("latest_pass_id")
+                latest_pass_id = self.latest_pass_id
             return {"v": 1, "kind": "goal-status", "goal": goal,
                     "alarm": alarm_clear_decision(goal),
-                    "latest_pass_id": self.latest_pass_id}
+                    "latest_pass_id": latest_pass_id}
         if kind == "hello":
             return {"v": 1, "kind": "hello", "host_id": self.host_id,
                     "dpi_awareness": self.dpi_awareness}
         return {"v": 1, "kind": "error", "error": f"unknown native message kind {kind!r}"}
 
-    def _rotate_after(self, exc):
+    def _rotate_after(self, exc, expected=None):
         if self._is_rotation_trigger(exc):
-            return self.rotate()
+            return self.rotate(expected=expected)
         return {"rotated": False, "reason": str(exc)}
 
     # -- main loop --------------------------------------------------------
@@ -580,34 +605,43 @@ class BridgeHost:
             # Holds GET /events (30 s long-poll); re-issues immediately
             # on empty timeout, per the plan.
             while not self._stop.is_set():
+                client = self.client
+                if client is None:
+                    events_q.put(("error",
+                                  {"ok": False, "reason": "not connected"},
+                                  None))
+                    return
                 try:
-                    status, payload = self.client.get_events()
+                    status, payload = client.get_events()
                 except (ConnectionError, OSError, http.client.HTTPException) as exc:
                     if self._is_rotation_trigger(exc):
-                        events_q.put(("rotation", self.rotate()))
+                        events_q.put(("rotation",
+                                      self.rotate(expected=client),
+                                      client))
                         return
-                    events_q.put(("error", {"ok": False, "reason": str(exc)}))
+                    events_q.put(("error",
+                                  {"ok": False, "reason": str(exc)},
+                                  client))
                     return
                 if status == 403:
-                    events_q.put(("rotation", self.rotate()))
+                    events_q.put(("rotation",
+                                  self.rotate(expected=client), client))
                     return
                 if status != 200:
                     events_q.put(("error", {"ok": False,
-                                            "reason": f"GET /events failed ({status})"}))
+                                            "reason": f"GET /events failed ({status})"},
+                                  client))
                     return
                 cmd = payload.get("command")
                 if cmd is not None:
-                    events_q.put(("command", cmd))
+                    events_q.put(("command", cmd, client))
                 # else: empty timeout — re-issue immediately.
 
         threading.Thread(target=_stdin_reader, name="vyuk-host-stdin", daemon=True).start()
         threading.Thread(target=_events_poller, name="vyuk-host-events", daemon=True).start()
 
-        def _finish(status):
-            # Tier 5 C-H9: the host is going away — tell the
-            # channel before returning, so the probe fails fast
-            # instead of trusting the stale handshake.
-            self._notify_disconnect()
+        def _finish(status, disconnect_client=None):
+            self._notify_disconnect(disconnect_client)
             return status
 
         while not self._stop.is_set():
@@ -640,45 +674,55 @@ class BridgeHost:
             # Then drain channel events.
             try:
                 while True:
-                    tag, value = events_q.get_nowait()
+                    tag, value, client = events_q.get_nowait()
                     if tag == "rotation":
                         self._stop.set()
-                        return _finish(value)
+                        return _finish(value, disconnect_client=client)
                     if tag == "error":
                         self._stop.set()
-                        return _finish(value)
+                        return _finish(value, disconnect_client=client)
                     if tag == "command":
-                        self._dispatch_command(value)
+                        self._dispatch_command(value, client=client)
             except queue.Empty:
                 pass
         return _finish({"ok": True, "reason": "stopped"})
 
-    def _notify_disconnect(self):
+    def _notify_disconnect(self, client=None):
         """Best-effort POST /disconnect (Tier 5 C-H9): the
         channel clears its handshake timestamp so the probe
         fails fast. No client yet (connect failed) means
-        nothing to notify."""
-        if self.client is None:
+        nothing to notify. A named client is notified as
+        itself: after a rotation the disconnect belongs to the
+        old channel, never to the one just rotated to."""
+        target = client if client is not None else self.client
+        if target is None:
             return
         try:
-            self.client.post_disconnect()
+            target.post_disconnect()
         except Exception:  # noqa: BLE001 — exiting anyway
             pass
 
-    def _dispatch_command(self, cmd: dict):
-        """A command arrived from the main process over /events."""
+    def _dispatch_command(self, cmd: dict, client=None):
+        """A command arrived from the main process over /events.
+        Replies go to the client the command arrived on, so a
+        rotation in between cannot deliver one channel's answer
+        to another."""
         if not isinstance(cmd, dict):
             return
+        if client is None:
+            client = self.client
         if cmd.get("kind") == "convert":
             result = self.handle_convert(cmd)
             # The result returns upstream over POST /observation — the
             # only upstream endpoint — tagged as a convert-result.
             try:
-                self.client.post_observation({
-                    "v": 1, "kind": "convert-result",
-                    "observation_pass_id": cmd.get("observation_pass_id"),
-                    "result": result,
-                })
+                if client is not None:
+                    client.post_observation({
+                        "v": 1, "kind": "convert-result",
+                        "observation_pass_id":
+                            cmd.get("observation_pass_id"),
+                        "result": result,
+                    })
             except (ConnectionError, OSError, http.client.HTTPException):
                 pass
             return
@@ -705,9 +749,9 @@ class BridgeHost:
             # a generic message. Post an honest error result for
             # the command_id instead, so the waiter fails at once.
             command_id = cmd.get("command_id")
-            if command_id and self.client is not None:
+            if command_id and client is not None:
                 try:
-                    self.client.post_act_result({
+                    client.post_act_result({
                         "v": 1, "command_id": command_id,
                         "result": {"ok": False, "error": (
                             "command over the 256 KB host->browser "

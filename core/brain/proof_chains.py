@@ -1509,6 +1509,11 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         outcome = state.get("transcript") or {}
         raw = outcome.get("result") if isinstance(outcome, dict) \
             else None
+        if isinstance(raw, str):
+            start = raw.find("{")
+            end = raw.rfind("}")
+            if start > 0 and end > start:
+                raw = raw[start:end + 1]
         try:
             parsed = json.loads(raw) if isinstance(raw, str) else None
         except ValueError:

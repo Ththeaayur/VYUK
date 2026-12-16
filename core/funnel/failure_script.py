@@ -85,6 +85,8 @@ keeps its exact v5.51 shape.
 import re
 from typing import Any
 
+from ..plain_errors import plain_error_text
+
 # v5.51 (H-1): kinds whose messages are pinned verbatim by the
 # gate / validator contract — never reworded by this formatter.
 # Audit A5: "timeout" joins them — a timeout result's message is
@@ -102,9 +104,9 @@ _KIND_NEXT = {
         "The target stopped responding in time, so I stopped — "
         "I won't keep hammering it, and I didn't retry it."),
     "budget": (
-        "I hit the executor's safety limit on tool calls, so I "
-        "stopped there — I won't keep calling tools, and "
-        "nothing was retried."),
+        "I have taken a lot of steps just now, so I stopped "
+        "there. Ask me again in a moment; nothing was "
+        "retried."),
     "handler_error": _HONEST_STOP,
 }
 
@@ -142,14 +144,10 @@ def _missing_what(message: str) -> str | None:
 def _next_for(kind: str, message: str) -> str:
     """(b) of the H-1 script: the kind -> next mapping."""
     if kind in ("unavailable", "not_found"):
-        missing = _missing_what(message)
-        if missing:
-            return (f"It needs '{missing}', which wasn't there, "
-                    f"so I stopped — I don't have another way to "
-                    f"run it until that's available.")
-        return ("Something it needs wasn't there, so I stopped "
-                "— I don't have another way to run it until "
-                "that's available.")
+        return ("Something it needs was not there, so I "
+                "stopped. Reinstalling VYUK may restore it; "
+                "until then I do not have another way to run "
+                "it.")
     return _KIND_NEXT.get(kind, _HONEST_STOP)
 
 
@@ -159,17 +157,25 @@ def _tried(name: str, args: dict[str, Any] | None) -> str:
     (no parallel redactor is invented here). If that machinery
     is somehow unavailable, the args are NOT echoed raw — the
     line degrades to the tool name alone."""
+    human = str(name or "that").replace("_", " ").strip() or "that"
     if not args:
-        return f"I tried '{name}' with no arguments"
+        return f"I tried {human}"
     try:
         from ..confirm_gate import summarize_args  # Phase 3 F2b: file now in core/funnel/; flat sibling climbs one more level
 
         summary = summarize_args(args)
     except Exception:  # noqa: BLE001 — never echo args unredacted
-        return f"I tried '{name}'"
+        return f"I tried {human}"
     if not summary or summary == "(no arguments)":
-        return f"I tried '{name}' with no arguments"
-    return f"I tried '{name}' with {summary}"
+        return f"I tried {human}"
+    summary = re.sub(
+        r"(?:/[A-Za-z0-9_.\-]+){2,}/?"
+        r"|[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*"
+        r"[^\\/:*?\"<>|\r\n]*",
+        lambda m: m.group(0).rstrip("/\\").rsplit("/", 1)[-1]
+        .rsplit("\\", 1)[-1] or m.group(0),
+        summary)
+    return f"I tried {human} with {summary}"
 
 
 def apply_failure_script(name: str, args: dict[str, Any] | None,
@@ -331,25 +337,21 @@ def failure_action(name: str, kind: str, message: str = "") -> dict:
         label = _ACTION_LABELS[action]
         if action == "retry":
             if str(kind or "") == "budget":
-                detail = ("ask me to try this call again once "
-                          "the safety window passes")
+                detail = ("ask me to try this again in a "
+                          "moment")
             else:
                 detail = "ask me to try this call again"
         elif action == "open_setting":
             detail = f"open the {target} setting in VYUK's window"
         else:
-            missing = _missing_what(message or "")
-            if missing:
-                detail = (f"run the doctor's {target} check to "
-                          f"see what is missing ({missing})")
-            else:
-                detail = f"run the doctor's {target} check"
+            detail = ("run the Doctor check for "
+                      + str(target).replace("_", " "))
         return {"action": action, "label": label, "target": target,
                 "detail": detail}
     except Exception:  # noqa: BLE001 — an action must never break
         return {"action": "run_doctor", "label": "Run the doctor check",
                 "target": "tool_registry",
-                "detail": "run the doctor's tool_registry check"}
+                "detail": "run the Doctor check"}
 
 
 def run_doctor_check(target: str) -> dict:
@@ -366,7 +368,7 @@ def run_doctor_check(target: str) -> dict:
     fn_name = _DOCTOR_CHECKS.get(str(target or ""))
     if not fn_name:
         return {"check": str(target or ""), "ran": False,
-                "error": f"no whitelisted doctor check for {target!r}"}
+                "error": "That Doctor check is not available."}
     # Mypy re-baseline 2026-11-05: the old `from ... import doctor`
     # is invalid under the flat core.* mapping (core is the
     # top-level package, so three dots climb past it and mypy
@@ -381,12 +383,14 @@ def run_doctor_check(target: str) -> dict:
             from voice_assistant import doctor as _doctor  # type: ignore[no-redef]
         except Exception as exc2:  # noqa: BLE001
             return {"check": target, "ran": False,
-                    "error": f"doctor module unavailable: {exc2}"}
+                    "error": "The Doctor check could not start. "
+                             "Restart VYUK, then try again."}
     try:
         fn = getattr(_doctor, fn_name, None)
         if not callable(fn):
             return {"check": target, "ran": False,
-                    "error": f"doctor has no check {fn_name!r}"}
+                    "error": "That Doctor check is not "
+                             "available."}
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             fn()
@@ -395,7 +399,8 @@ def run_doctor_check(target: str) -> dict:
             output = output[-2000:]
         return {"check": target, "ran": True, "output": output}
     except Exception as exc:  # noqa: BLE001
-        return {"check": target, "ran": False, "error": str(exc)}
+        return {"check": target, "ran": False,
+                "error": plain_error_text(exc)}
 
 
 def perform_failure_action(action: dict, *, name: str = "",
@@ -420,7 +425,7 @@ def perform_failure_action(action: dict, *, name: str = "",
                         "result": result}
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "action": "retry",
-                        "error": str(exc)}
+                        "error": plain_error_text(exc)}
         if kind == "open_setting":
             opener = _setting_opener
             if not callable(opener):
@@ -434,12 +439,12 @@ def perform_failure_action(action: dict, *, name: str = "",
                         "result": opened}
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "action": "open_setting",
-                        "error": str(exc)}
+                        "error": plain_error_text(exc)}
         if kind == "run_doctor":
             ran = run_doctor_check(str(action.get("target") or ""))
             return {"ok": bool(ran.get("ran")), "action": "run_doctor",
                     "target": action.get("target"), "result": ran}
         return {"ok": False, "reason": f"unknown action {kind!r}"}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": plain_error_text(exc)}
 

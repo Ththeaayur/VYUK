@@ -148,6 +148,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -533,6 +534,7 @@ class FolderWatch:
         self._settler = Settler(settle_seconds=self.settle_seconds,
                                 now=self._now, stat_fn=stat_fn)
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
         self._settled: list[dict] = []
         # folder (resolved string) -> {"backend", "recursive"}
         self._watches: dict[str, dict] = {}
@@ -546,6 +548,11 @@ class FolderWatch:
         """A raw event from a backend thread: feed the settler
         only. Never blocks, never reads file contents."""
         with self._lock:
+            if self._closed:
+                return
+            if not any(path == root or path.startswith(root + os.sep)
+                       for root in self._watches):
+                return
             if kind == "moved" and dest_path:
                 # D-14: a move whose destination is outside every
                 # watched folder is dropped — the driver never
@@ -594,7 +601,7 @@ class FolderWatch:
 
     # -- public --------------------------------------------------
 
-    def register(self, folder: str, *, recursive: bool = True) -> dict:
+    def _register_impl(self, folder: str, *, recursive: bool = True) -> dict:
         """Watch one folder: {"ok", "folder", "reason"}. The
         folder must exist and be a directory; registering the
         same resolved folder twice is an honest failure, not a
@@ -647,7 +654,7 @@ class FolderWatch:
         self._ensure_settle_thread()
         return {"ok": True, "folder": resolved, "reason": None}
 
-    def unregister(self, folder: str) -> dict:
+    def _unregister_impl(self, folder: str) -> dict:
         """Stop watching one folder: {"ok", "folder", "reason"}.
         Settled-but-undrained events stay in the queue;
         unsettled (still pending) events for that folder are
@@ -752,7 +759,7 @@ class FolderWatch:
         with self._lock:
             return self._settler.pending_count()
 
-    def close(self) -> dict:
+    def _close_impl(self) -> dict:
         """Stop every watch and the settle thread. Idempotent.
         Settled-but-undrained events are discarded with the
         wrapper — drain before closing when they matter."""
@@ -774,6 +781,19 @@ class FolderWatch:
         if thread is not None and thread.is_alive():
             thread.join(timeout=2.0)
         return {"ok": True, "reason": None}
+
+
+    def register(self, folder: str, *, recursive: bool = True) -> dict:
+        with self._lifecycle_lock:
+            return self._register_impl(folder, recursive=recursive)
+
+    def unregister(self, folder: str) -> dict:
+        with self._lifecycle_lock:
+            return self._unregister_impl(folder)
+
+    def close(self) -> dict:
+        with self._lifecycle_lock:
+            return self._close_impl()
 
 
 # ---------------------------------------------------------------------------
@@ -799,6 +819,7 @@ _WATCHES_FILENAME = "folder_watches.json"
 #: The process-wide service (tests replace it via
 #: reset_folder_watch_service with injectables).
 _WATCH_SERVICE = None
+_WATCH_SERVICE_LOCK = threading.Lock()
 
 
 def _watches_store_path() -> Path:
@@ -878,12 +899,23 @@ class FolderWatchService:
     def _save(self) -> None:
         try:
             self._store_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._store_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(
-                [{"folder": folder, **opts}
-                 for folder, opts in sorted(self._armed.items())],
-                indent=1, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, self._store_path)
+            fd, tmp = tempfile.mkstemp(
+                prefix=self._store_path.name + ".",
+                dir=str(self._store_path.parent))
+            try:
+                os.close(fd)
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(
+                        [{"folder": folder, **opts}
+                         for folder, opts in sorted(self._armed.items())],
+                        indent=1, sort_keys=True))
+                os.replace(tmp, self._store_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         except OSError:
             pass  # an unwritable store never breaks watching
 
@@ -897,24 +929,24 @@ class FolderWatchService:
         if not folder or not str(folder).strip():
             return {"ok": False, "folder": None,
                     "reason": "no folder given"}
-        result = self._watch.register(folder, recursive=recursive)
-        if not result.get("ok"):
-            return result
         with self._lock:
+            result = self._watch.register(folder, recursive=recursive)
+            if not result.get("ok"):
+                return result
             self._armed[str(result["folder"])] = {
                 "recursive": bool(recursive)}
             self._save()
-        return result
+            return result
 
     def disarm(self, folder: str) -> dict:
         """Stop watching one folder. {ok, folder, reason}."""
-        result = self._watch.unregister(folder)
-        if not result.get("ok"):
-            return result
         with self._lock:
+            result = self._watch.unregister(folder)
+            if not result.get("ok"):
+                return result
             self._armed.pop(str(result["folder"]), None)
             self._save()
-        return result
+            return result
 
     def list_watched(self) -> list[str]:
         """The armed folders, sorted."""
@@ -966,11 +998,12 @@ def get_folder_watch_service(*, clock=None, backend_factory=None,
     returned as-is, so a voice turn never rebuilds the watcher
     and drops its armed folders."""
     global _WATCH_SERVICE
-    if _WATCH_SERVICE is None:
-        _WATCH_SERVICE = FolderWatchService(
-            store_path=store_path, clock=clock,
-            backend_factory=backend_factory, stat_fn=stat_fn)
-    return _WATCH_SERVICE
+    with _WATCH_SERVICE_LOCK:
+        if _WATCH_SERVICE is None:
+            _WATCH_SERVICE = FolderWatchService(
+                store_path=store_path, clock=clock,
+                backend_factory=backend_factory, stat_fn=stat_fn)
+        return _WATCH_SERVICE
 
 
 def reset_folder_watch_service(*, clock=None, backend_factory=None,
@@ -980,8 +1013,9 @@ def reset_folder_watch_service(*, clock=None, backend_factory=None,
     old service is closed first, so no observer is left
     running."""
     global _WATCH_SERVICE
-    old = _WATCH_SERVICE
-    _WATCH_SERVICE = None
+    with _WATCH_SERVICE_LOCK:
+        old = _WATCH_SERVICE
+        _WATCH_SERVICE = None
     if old is not None:
         try:
             old.close()

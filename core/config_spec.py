@@ -124,23 +124,38 @@ def _env_int_value(raw: str | None, default: int | None) -> int | None:
 
 
 def _env_float_value(raw: str | None, default: float | None) -> float | None:
-    """A float value, or `default` when unset or unparseable."""
+    """A finite float value, or `default` when unset, unparseable,
+    or non-finite (nan/inf parse as floats but poison every
+    comparison downstream, so they heal like a typo)."""
     if raw is None or not str(raw).strip():
         return default
     try:
-        return float(str(raw).strip())
+        value = float(str(raw).strip())
     except (TypeError, ValueError):
         return default
+    return value if math.isfinite(value) else default
 
 
-def _coerce(raw: str | None, typ: Any, default: Any) -> Any:
-    """Coerce a raw env string to a field's declared type."""
+def _in_range(value, bounds) -> bool:
+    if bounds is None or value is None:
+        return True
+    lo, hi = bounds
+    return lo <= value <= hi
+
+
+def _coerce(raw: str | None, typ: Any, default: Any,
+            bounds=None) -> Any:
+    """Coerce a raw env string to a field's declared type. A
+    numeric value outside the field's declared range heals to
+    the default, exactly like an unparseable one."""
     if typ is bool:
         return _env_bool_value(raw, default)
     if typ is int:
-        return _env_int_value(raw, default)
+        value = _env_int_value(raw, default)
+        return value if _in_range(value, bounds) else default
     if typ is float:
-        return _env_float_value(raw, default)
+        value = _env_float_value(raw, default)
+        return value if _in_range(value, bounds) else default
     if typ is str:
         return default if raw is None else raw
     # Optional[int] / Optional[str] fields (probe keys): None stays None.
@@ -151,7 +166,7 @@ def _coerce(raw: str | None, typ: Any, default: Any) -> Any:
             return default
         if raw is None or not str(raw).strip():
             return None
-        return _coerce(raw, non_none[0], default)
+        return _coerce(raw, non_none[0], default, bounds)
     return default if raw is None else raw
 
 
@@ -218,26 +233,26 @@ class ConfigSpec:
     tool_profile: str = field(default="desktop", metadata={"env": "TOOL_PROFILE"})
     # Browser attach (GAPS-3, Chrome 136): real-Chrome CDP attach.
     browser_allow_real_chrome_attach: bool = field(default=False, metadata={"env": "BROWSER_ALLOW_REAL_CHROME_ATTACH", "env_alias": "VYUK_ALLOW_REAL_CHROME_ATTACH"})
-    browser_debug_port: int = field(default=9222, metadata={"env": "BROWSER_DEBUG_PORT"})
+    browser_debug_port: int = field(default=9222, metadata={"env": "BROWSER_DEBUG_PORT", "range": (1, 65535)})
     browser_debug_profile_dir: str = field(default="", metadata={"env": "BROWSER_DEBUG_PROFILE_DIR", "env_alias": "VYUK_BROWSER_DEBUG_PROFILE_DIR"})
     # Tool-call budgets (v5.33+).
-    cloud_tool_rounds: int = field(default=8, metadata={"env": "CLOUD_TOOL_ROUNDS"})
-    local_tool_rounds: int = field(default=6, metadata={"env": "LOCAL_TOOL_ROUNDS"})
+    cloud_tool_rounds: int = field(default=8, metadata={"env": "CLOUD_TOOL_ROUNDS", "range": (1, 64)})
+    local_tool_rounds: int = field(default=6, metadata={"env": "LOCAL_TOOL_ROUNDS", "range": (1, 64)})
     # Round-3 fix #2 (#55): the LIVE loop's hard round cap — one
     # batch is one round, 8 rounds per model turn (parity with the
     # cloud text loop). Enforced in _run_tool_batch; see
     # core/voice/live_client_receive.py LIVE_MAX_TOOL_ROUNDS.
-    live_tool_rounds: int = field(default=8, metadata={"env": "LIVE_TOOL_ROUNDS"})
-    tool_deadline_input_s: float = field(default=30.0, metadata={"env": "TOOL_DEADLINE_INPUT_S"})
-    tool_deadline_standard_s: float = field(default=120.0, metadata={"env": "TOOL_DEADLINE_STANDARD_S"})
-    tool_deadline_long_s: float = field(default=900.0, metadata={"env": "TOOL_DEADLINE_LONG_S"})
-    tool_timeout_cooldown_s: float = field(default=30.0, metadata={"env": "TOOL_TIMEOUT_COOLDOWN_S"})
-    tool_call_budget_per_minute: int = field(default=120, metadata={"env": "TOOL_CALL_BUDGET_PER_MINUTE"})
+    live_tool_rounds: int = field(default=8, metadata={"env": "LIVE_TOOL_ROUNDS", "range": (1, 64)})
+    tool_deadline_input_s: float = field(default=30.0, metadata={"env": "TOOL_DEADLINE_INPUT_S", "range": (0.1, 86400)})
+    tool_deadline_standard_s: float = field(default=120.0, metadata={"env": "TOOL_DEADLINE_STANDARD_S", "range": (0.1, 86400)})
+    tool_deadline_long_s: float = field(default=900.0, metadata={"env": "TOOL_DEADLINE_LONG_S", "range": (0.1, 86400)})
+    tool_timeout_cooldown_s: float = field(default=30.0, metadata={"env": "TOOL_TIMEOUT_COOLDOWN_S", "range": (0, 3600)})
+    tool_call_budget_per_minute: int = field(default=120, metadata={"env": "TOOL_CALL_BUDGET_PER_MINUTE", "range": (1, 100000)})
     # Local-model sampling.
-    local_quick_temperature: float = field(default=0.2, metadata={"env": "LOCAL_QUICK_TEMPERATURE"})
-    local_quick_max_tokens: int = field(default=256, metadata={"env": "LOCAL_QUICK_MAX_TOKENS"})
-    local_think_temperature: float = field(default=0.55, metadata={"env": "LOCAL_THINK_TEMPERATURE"})
-    local_think_max_tokens: int = field(default=1024, metadata={"env": "LOCAL_THINK_MAX_TOKENS"})
+    local_quick_temperature: float = field(default=0.2, metadata={"env": "LOCAL_QUICK_TEMPERATURE", "range": (0, 2)})
+    local_quick_max_tokens: int = field(default=256, metadata={"env": "LOCAL_QUICK_MAX_TOKENS", "range": (1, 1000000)})
+    local_think_temperature: float = field(default=0.55, metadata={"env": "LOCAL_THINK_TEMPERATURE", "range": (0, 2)})
+    local_think_max_tokens: int = field(default=1024, metadata={"env": "LOCAL_THINK_MAX_TOKENS", "range": (1, 1000000)})
     # Brain engine (default "local" — a fresh install does NOT bind
     # a Gemini Live session; the cloud brain is opt-in).
     brain_engine: str = field(default="local", metadata={"env": "BRAIN_ENGINE"})
@@ -247,7 +262,7 @@ class ConfigSpec:
     # Groq (second cloud provider). SECRET key: never logged.
     groq_api_key: str = field(default="", metadata={"env": "GROQ_API_KEY", "secret": True}, repr=False)
     groq_model: str = field(default="llama-3.3-70b-versatile", metadata={"env": "GROQ_MODEL"})
-    groq_temperature: float = field(default=0.6, metadata={"env": "GROQ_TEMPERATURE"})
+    groq_temperature: float = field(default=0.6, metadata={"env": "GROQ_TEMPERATURE", "range": (0, 2)})
     # Wave 2 Track A (Phase 11, BYOK): one key + model + fast
     # model + monthly cap per BYOK provider, following the Groq
     # pattern exactly. The cap is None when unset (no cap = the
@@ -257,27 +272,27 @@ class ConfigSpec:
     # the fast model is the per-provider value pick the user can
     # choose in Advanced (v1 does NOT auto-route between them).
     groq_fast_model: str = field(default="llama-3.1-8b-instant", metadata={"env": "GROQ_FAST_MODEL"})
-    groq_monthly_cap_usd: float | None = field(default=None, metadata={"env": "GROQ_MONTHLY_CAP_USD"})
+    groq_monthly_cap_usd: float | None = field(default=None, metadata={"env": "GROQ_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
     openai_api_key: str = field(default="", metadata={"env": "OPENAI_API_KEY", "secret": True}, repr=False)
     openai_model: str = field(default="gpt-6.1-terra", metadata={"env": "OPENAI_MODEL"})
     openai_fast_model: str = field(default="gpt-6-luna", metadata={"env": "OPENAI_FAST_MODEL"})
-    openai_monthly_cap_usd: float | None = field(default=None, metadata={"env": "OPENAI_MONTHLY_CAP_USD"})
+    openai_monthly_cap_usd: float | None = field(default=None, metadata={"env": "OPENAI_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
     claude_api_key: str = field(default="", metadata={"env": "CLAUDE_API_KEY", "secret": True}, repr=False)
     claude_model: str = field(default="claude-sonnet-5-5", metadata={"env": "CLAUDE_MODEL"})
     claude_fast_model: str = field(default="claude-haiku-5-5", metadata={"env": "CLAUDE_FAST_MODEL"})
-    claude_monthly_cap_usd: float | None = field(default=None, metadata={"env": "CLAUDE_MONTHLY_CAP_USD"})
+    claude_monthly_cap_usd: float | None = field(default=None, metadata={"env": "CLAUDE_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
     xai_api_key: str = field(default="", metadata={"env": "XAI_API_KEY", "secret": True}, repr=False)
     xai_model: str = field(default="grok-4.7", metadata={"env": "XAI_MODEL"})
     xai_fast_model: str = field(default="grok-4.3", metadata={"env": "XAI_FAST_MODEL"})
-    xai_monthly_cap_usd: float | None = field(default=None, metadata={"env": "XAI_MONTHLY_CAP_USD"})
+    xai_monthly_cap_usd: float | None = field(default=None, metadata={"env": "XAI_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
     mistral_api_key: str = field(default="", metadata={"env": "MISTRAL_API_KEY", "secret": True}, repr=False)
     mistral_model: str = field(default="mistral-large-latest", metadata={"env": "MISTRAL_MODEL"})
     mistral_fast_model: str = field(default="mistral-small-latest", metadata={"env": "MISTRAL_FAST_MODEL"})
-    mistral_monthly_cap_usd: float | None = field(default=None, metadata={"env": "MISTRAL_MONTHLY_CAP_USD"})
+    mistral_monthly_cap_usd: float | None = field(default=None, metadata={"env": "MISTRAL_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
     deepseek_api_key: str = field(default="", metadata={"env": "DEEPSEEK_API_KEY", "secret": True}, repr=False)
     deepseek_model: str = field(default="deepseek-flash", metadata={"env": "DEEPSEEK_MODEL"})
     deepseek_fast_model: str = field(default="deepseek-flash", metadata={"env": "DEEPSEEK_FAST_MODEL"})
-    deepseek_monthly_cap_usd: float | None = field(default=None, metadata={"env": "DEEPSEEK_MONTHLY_CAP_USD"})
+    deepseek_monthly_cap_usd: float | None = field(default=None, metadata={"env": "DEEPSEEK_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
     ollama_model: str = field(default="qwen2.5:7b", metadata={"env": "OLLAMA_MODEL"})
     ollama_host: str = field(default="http://127.0.0.1:11434", metadata={"env": "OLLAMA_HOST"})
     whisper_model: str = field(default="small", metadata={"env": "WHISPER_MODEL"})
@@ -297,19 +312,19 @@ class ConfigSpec:
     user_name: str = field(default="", metadata={"env": "USER_NAME"})
     transcription_profile: str = field(default="auto", metadata={"env": "TRANSCRIPTION_PROFILE"})
     voice_auto_switch: bool = field(default=True, metadata={"env": "VOICE_AUTO_SWITCH"})
-    kokoro_speed: float = field(default=0.95, metadata={"env": "KOKORO_SPEED"})
+    kokoro_speed: float = field(default=0.95, metadata={"env": "KOKORO_SPEED", "range": (0.25, 4)})
     kokoro_blend_voice: str = field(default="", metadata={"env": "KOKORO_BLEND_VOICE"})
-    kokoro_blend_ratio: float = field(default=0.0, metadata={"env": "KOKORO_BLEND_RATIO"})
+    kokoro_blend_ratio: float = field(default=0.0, metadata={"env": "KOKORO_BLEND_RATIO", "range": (0, 1)})
     tts_loudness_enabled: bool = field(default=True, metadata={"env": "TTS_LOUDNESS_ENABLED"})
-    tts_loudness_target_dbfs: float = field(default=-18.0, metadata={"env": "TTS_LOUDNESS_TARGET_DBFS"})
+    tts_loudness_target_dbfs: float = field(default=-18.0, metadata={"env": "TTS_LOUDNESS_TARGET_DBFS", "range": (-60, 0)})
     ack_enabled: bool = field(default=True, metadata={"env": "ACK_ENABLED"})
-    mic_gain: float = field(default=1.0, metadata={"env": "MIC_GAIN"})
-    vad_rms_threshold: int = field(default=400, metadata={"env": "VAD_RMS_THRESHOLD"})
-    barge_in_factor: float = field(default=1.6, metadata={"env": "BARGE_IN_FACTOR"})
-    barge_in_guard_ms: int = field(default=250, metadata={"env": "BARGE_IN_GUARD_MS"})
-    barge_in_sustain_ms: int = field(default=150, metadata={"env": "BARGE_IN_SUSTAIN_MS"})
-    listen_timeout_s: float = field(default=0.0, metadata={"env": "LISTEN_TIMEOUT_S"})
-    wake_sensitivity: float = field(default=1.0, metadata={"env": "WAKE_SENSITIVITY"})
+    mic_gain: float = field(default=1.0, metadata={"env": "MIC_GAIN", "range": (0, 4)})
+    vad_rms_threshold: int = field(default=400, metadata={"env": "VAD_RMS_THRESHOLD", "range": (0, 32767)})
+    barge_in_factor: float = field(default=1.6, metadata={"env": "BARGE_IN_FACTOR", "range": (0.1, 10)})
+    barge_in_guard_ms: int = field(default=250, metadata={"env": "BARGE_IN_GUARD_MS", "range": (0, 10000)})
+    barge_in_sustain_ms: int = field(default=150, metadata={"env": "BARGE_IN_SUSTAIN_MS", "range": (0, 10000)})
+    listen_timeout_s: float = field(default=0.0, metadata={"env": "LISTEN_TIMEOUT_S", "range": (0, 3600)})
+    wake_sensitivity: float = field(default=1.0, metadata={"env": "WAKE_SENSITIVITY", "range": (0.1, 10)})
     wake_phrase_alt: str = field(default="", metadata={"env": "WAKE_PHRASE_ALT"})
     wake_partial_fire: bool = field(default=False, metadata={"env": "WAKE_PARTIAL_FIRE"})
     # Session-provenance lock (v5.48; loophole batch 4): default
@@ -341,7 +356,7 @@ class ConfigSpec:
     whisper_hours_enabled: bool = field(default=False, metadata={"env": "WHISPER_HOURS_ENABLED"})
     whisper_start: str = field(default="22:00", metadata={"env": "WHISPER_START"})
     whisper_end: str = field(default="07:00", metadata={"env": "WHISPER_END"})
-    whisper_factor: float = field(default=0.5, metadata={"env": "WHISPER_FACTOR"})
+    whisper_factor: float = field(default=0.5, metadata={"env": "WHISPER_FACTOR", "range": (0, 1)})
     # Calendar-aware quiet (Stage 0 features batch 6, item 14):
     # when ON, an in-progress timed calendar event is quiet —
     # the same as a fixed quiet window — for both gates
@@ -372,7 +387,7 @@ class ConfigSpec:
     # QSettings key "appearance/hud_profile" below is the stored
     # value's home (the calendar_quiet_enabled dual pattern).
     hud_profile: str = field(default="Cinematic", metadata={"env": "VYUK_HUD_PROFILE"})
-    briefing_speed: float = field(default=1.0, metadata={"env": "BRIEFING_SPEED"})
+    briefing_speed: float = field(default=1.0, metadata={"env": "BRIEFING_SPEED", "range": (0.25, 4)})
     # Commercial Phase 2: the default is the GitHub Pages feed
     # (core/install_polish.UPDATE_FEED_URL); env UPDATE_FEED_URL
     # still overrides it. Empty used to mean "no feed" — a fresh
@@ -387,8 +402,8 @@ class ConfigSpec:
     # contain the secret. The id is public; the secret is SECRET.
     gemini_oauth_client_id: str = field(default="", metadata={"env": "GEMINI_OAUTH_CLIENT_ID"})
     gemini_oauth_client_secret: str = field(default="", metadata={"env": "GEMINI_OAUTH_CLIENT_SECRET", "secret": True}, repr=False)
-    sample_rate_in: int = field(default=16000, metadata={"env": "SAMPLE_RATE_IN"})
-    sample_rate_out: int = field(default=24000, metadata={"env": "SAMPLE_RATE_OUT"})
+    sample_rate_in: int = field(default=16000, metadata={"env": "SAMPLE_RATE_IN", "range": (1000, 384000)})
+    sample_rate_out: int = field(default=24000, metadata={"env": "SAMPLE_RATE_OUT", "range": (1000, 384000)})
     # No env key: plain constants of the voice path.
     channels: int = 1
     chunk_size: int = 1024
@@ -444,8 +459,8 @@ class ConfigSpec:
     local_vlm_describe: str = field(default="auto", metadata={"env": "LOCAL_VLM_DESCRIBE"})
     # Probe key: None when unset means "no explicit tuning — use the
     # RAM rules" (explicit_n_ctx). env() returns the int when set.
-    llm_n_ctx: int | None = field(default=None, metadata={"env": "LLM_N_CTX"})
-    session_summary_every_turns: int = field(default=12, metadata={"env": "SESSION_SUMMARY_EVERY_TURNS"})
+    llm_n_ctx: int | None = field(default=None, metadata={"env": "LLM_N_CTX", "range": (128, 1048576)})
+    session_summary_every_turns: int = field(default=12, metadata={"env": "SESSION_SUMMARY_EVERY_TURNS", "range": (1, 10000)})
     # --- flags where only an exact spelling matters (str, not bool)
     # NOVA_YTDLP_STREAM: only "1" enables (any other spelling,
     # including "true", does not). VYUK_GLOBE_PROXY: only "0"
@@ -476,9 +491,9 @@ class ConfigSpec:
     # Cost caps (cost_ledger._env_cap): a USD cap, or None = no cap.
     # An unparseable value is no cap, the _env_cap rule — env()
     # returns the float, the > 0 check stays at the call site.
-    vyuk_cost_daily_cap_usd: float | None = field(default=None, metadata={"env": "VYUK_COST_DAILY_CAP_USD"})
-    vyuk_cost_monthly_cap_usd: float | None = field(default=None, metadata={"env": "VYUK_COST_MONTHLY_CAP_USD"})
-    vyuk_cost_per_turn_cap_usd: float | None = field(default=None, metadata={"env": "VYUK_COST_PER_TURN_CAP_USD"})
+    vyuk_cost_daily_cap_usd: float | None = field(default=None, metadata={"env": "VYUK_COST_DAILY_CAP_USD", "range": (0.01, 1000000)})
+    vyuk_cost_monthly_cap_usd: float | None = field(default=None, metadata={"env": "VYUK_COST_MONTHLY_CAP_USD", "range": (0.01, 1000000)})
+    vyuk_cost_per_turn_cap_usd: float | None = field(default=None, metadata={"env": "VYUK_COST_PER_TURN_CAP_USD", "range": (0.01, 1000000)})
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +567,15 @@ def _record_spec_diagnostic(env_key: str, field_name: str, raw: str,
         _SPEC_DIAGNOSTICS.append(entry)
 
 
-def _coercion_failure(raw: str | None, typ: Any) -> str | None:
+def _field_bounds(name: str):
+    """A field's declared numeric range, or None."""
+    for f in fields(ConfigSpec):
+        if f.name == name:
+            return f.metadata.get("range")
+    return None
+
+
+def _coercion_failure(raw: str | None, typ: Any, bounds=None) -> str | None:
     """Why `raw` cannot be coerced to `typ`, or None when it can.
     Unset/empty is not a failure — it means 'use the default'."""
     if raw is None or not str(raw).strip():
@@ -565,16 +588,22 @@ def _coercion_failure(raw: str | None, typ: Any) -> str | None:
         return f"{raw!r} is not a recognised true/false spelling"
     if typ is int:
         try:
-            int(text)
-            return None
+            value = int(text)
         except ValueError:
             return f"{raw!r} is not an integer"
+        if not _in_range(value, bounds):
+            return f"{raw!r} is outside the allowed range {bounds}"
+        return None
     if typ is float:
         try:
-            float(text)
-            return None
+            value = float(text)
         except ValueError:
             return f"{raw!r} is not a number"
+        if not math.isfinite(value):
+            return f"{raw!r} is not a finite number"
+        if not _in_range(value, bounds):
+            return f"{raw!r} is outside the allowed range {bounds}"
+        return None
     if typ is str:
         return None
     args = getattr(typ, "__args__", ())
@@ -582,7 +611,7 @@ def _coercion_failure(raw: str | None, typ: Any) -> str | None:
         non_none = [a for a in args if a is not type(None)]
         if not non_none:
             return None
-        return _coercion_failure(raw, non_none[0])
+        return _coercion_failure(raw, non_none[0], bounds)
     return None
 
 
@@ -650,10 +679,12 @@ def env(key: str, environ: Mapping[str, str] | None = None) -> Any:
         source = os.environ if environ is None else environ
         _diagnose_provenance(source)
         return _provenance_lock_value(source)
-    failure = _coercion_failure(raw, _field_type(name))
+    failure = _coercion_failure(raw, _field_type(name),
+                                 _field_bounds(name))
     if failure is not None:
         _record_spec_diagnostic(key, name, raw, failure)
-    return _coerce(raw, _field_type(name), field_default(name))
+    return _coerce(raw, _field_type(name), field_default(name),
+                   _field_bounds(name))
 
 
 def explicit(key: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -714,11 +745,13 @@ def build_spec(environ: Mapping[str, str] | None = None) -> ConfigSpec:
             _diagnose_provenance(source)
             values[name] = _provenance_lock_value(source)
         else:
-            failure = _coercion_failure(raw, _field_type(name))
+            failure = _coercion_failure(
+                raw, _field_type(name), spec_field.metadata.get("range"))
             if failure is not None:
                 _record_spec_diagnostic(key, name, raw, failure)
-            values[name] = _coerce(raw, _field_type(name),
-                                   field_default(name))
+            values[name] = _coerce(
+                raw, _field_type(name), field_default(name),
+                spec_field.metadata.get("range"))
     version_raw = source.get(CONFIG_VERSION_KEY)
     try:
         version = int(str(version_raw).strip()) if version_raw is not None else CONFIG_VERSION
@@ -817,14 +850,14 @@ QSETTINGS_FIELDS: tuple[tuple[str, str, type, Any], ...] = (
     ("orb_style", "orb_style", str, "Aura"),
     ("sounds_enabled", "sounds_enabled", bool, True),
     ("suggestions_enabled", "suggestions/enabled", bool, True),
-    ("density", "density", str, "comfortable"),
+    ("density", "appearance/density", str, "comfortable"),
     # Appearance (gui/window_settings_appearance.py, gui/style_tokens).
     ("orb_style_chosen", "orb_style_chosen", bool, False),
     ("theme_pack_name", "theme_pack/name", str, ""),
     ("theme_pack_tokens", "theme_pack/tokens", str, ""),
     ("appearance_custom_hex", "appearance/custom_hex", str, "#35D6FF"),
     ("appearance_font_scale", "appearance/font_scale", float, 1.0),
-    ("appearance_density", "appearance/density", str, "comfortable"),
+    ("density_legacy", "density", str, "comfortable"),
     ("appearance_glass", "appearance/glass", bool, False),
     ("appearance_particles", "appearance/particles", bool, True),
     ("appearance_follow_windows", "appearance/follow_windows", bool, False),
@@ -1075,7 +1108,19 @@ def _qsettings_resolve(settings):
         return None
 
 
-def _qsettings_coerce(raw, typ, default):
+_QSETTINGS_RANGES: dict[str, tuple] = {
+    "appearance/font_scale": (0.5, 3.0),
+    "sounds_volume": (0.0, 1.0),
+    "voice/briefing_speed": (0.25, 4.0),
+    "pulse/refresh_ms": (100, 60000),
+    "audio/input_device": (0, 10000),
+    "audio/output_device": (0, 10000),
+    "chat/last_seen_id": (0, 2 ** 53),
+    "chat/last_seen_store_id": (0, 2 ** 53),
+}
+
+
+def _qsettings_coerce(raw, typ, default, key=None):
     """Coerce a stored QSettings value to the table type.
 
     bool: a real bool passes through; anything else is read by
@@ -1103,14 +1148,19 @@ def _qsettings_coerce(raw, typ, default):
             if len(raw) > 32:
                 return default
             try:
-                return int(raw.strip())
+                value = int(raw.strip())
             except ValueError:
                 return default
+            bounds = _QSETTINGS_RANGES.get(key)
+            return value if _in_range(value, bounds) else default
         try:
             value = int(raw)
         except (TypeError, ValueError, OverflowError):
             return default
-        return value if abs(value) <= 2 ** 53 else default
+        if abs(value) > 2 ** 53:
+            return default
+        bounds = _QSETTINGS_RANGES.get(key)
+        return value if _in_range(value, bounds) else default
     if typ is float:
         if isinstance(raw, str) and len(raw) > 64:
             return default
@@ -1118,7 +1168,10 @@ def _qsettings_coerce(raw, typ, default):
             value = float(raw)
         except (TypeError, ValueError, OverflowError):
             return default
-        return value if math.isfinite(value) else default
+        if not math.isfinite(value):
+            return default
+        bounds = _QSETTINGS_RANGES.get(key)
+        return value if _in_range(value, bounds) else default
     if typ is str:
         if isinstance(raw, str):
             return raw
@@ -1445,7 +1498,7 @@ def _qsettings_persisted(store, key: str, expected) -> bool:
         if got is None:
             return False
         _name, typ, default = _QSETTINGS_BY_KEY[key]
-        return _qsettings_coerce(got, typ, default) == expected
+        return _qsettings_coerce(got, typ, default, key) == expected
     except Exception:  # noqa: BLE001 — an unreadable copy is
         return False  # not proof the write persisted
     finally:
@@ -1512,7 +1565,7 @@ def qsettings_get(key: str, settings=None):
     raw = store.value(key, None)
     if raw is None:
         return default
-    return _qsettings_coerce(raw, typ, default)
+    return _qsettings_coerce(raw, typ, default, key)
 
 
 def qsettings_set(key: str, value, settings=None) -> None:

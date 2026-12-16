@@ -19,6 +19,7 @@ import random
 import threading
 import time
 from typing import Any, Callable
+from .. import store_base
 from ..config import config  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 from ..provider_identity import Engine, TEXT_PROVIDERS  # GAPS-22 (B-V3): engine identity
 from .brain_helpers import _bump_epoch  # INTENTIONAL (brain split B5): helper moved out, imported where used
@@ -268,6 +269,9 @@ def _quota_state_path() -> Path | None:
         return None
 
 
+_quota_state_lock = threading.Lock()
+
+
 def _read_quota_blocked_day(
         state_path: str | Path | None = None,
         provider: str | None = None) -> str | None:
@@ -280,6 +284,15 @@ def _read_quota_blocked_day(
     top-level day; a provider reads its entry in the
     "providers" map, falling back to the legacy day for
     gemini/groq (old files recorded one day for both)."""
+    try:
+        with _quota_state_lock:
+            return _read_quota_blocked_day_locked(
+                state_path, provider)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _read_quota_blocked_day_locked(state_path, provider):
     try:
         path = Path(state_path) if state_path is not None \
             else _quota_state_path()
@@ -317,13 +330,22 @@ def _write_quota_blocked_day(
     "providers" map (keeping "day" as the latest day across
     providers, so legacy readers still see a block)."""
     try:
+        with _quota_state_lock:
+            return _write_quota_blocked_day_locked(
+                day, state_path, provider)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _write_quota_blocked_day_locked(day, state_path, provider):
+    try:
         path = Path(state_path) if state_path is not None \
             else _quota_state_path()
         if path is None:
             return False
-        path.parent.mkdir(parents=True, exist_ok=True)
         if provider is None:
-            path.write_text(json.dumps({"day": day}), encoding="utf-8")
+            store_base.save_json_store(
+                path, {"day": day}, expect=dict)
             return True
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -339,7 +361,7 @@ def _write_quota_blocked_day(
         old_day = raw.get("day")
         if not isinstance(old_day, str) or day > old_day:
             raw["day"] = day
-        path.write_text(json.dumps(raw), encoding="utf-8")
+        store_base.save_json_store(path, raw, expect=dict)
         return True
     except Exception:  # noqa: BLE001 — persistence is best-effort
         return False
@@ -347,6 +369,7 @@ def _write_quota_blocked_day(
 
 class BrainSessionCoreMixin:
     _flag_lock = threading.RLock()
+    _status_lock = threading.RLock()
 
     def __init__(self):
         # Same settable callback surface as GeminiLiveSession. The proxy
@@ -370,6 +393,7 @@ class BrainSessionCoreMixin:
         self._last_status: str | None = None
         self._saw_connected = False
         self._stop_requested = False
+        self._stop_gen = 0
 
         # N4 (v5.44): the ambient packet this session last held /
         # forwarded; refresh_ambient_context() compares against it.
@@ -599,20 +623,33 @@ class BrainSessionCoreMixin:
             return _local_summarise
         return None
 
+    def arm_start(self) -> int:
+        with BrainSessionCoreMixin._flag_lock:
+            return int(getattr(self, "_stop_gen", 0))
+
+    def _stop_gen_now(self) -> int:
+        with BrainSessionCoreMixin._flag_lock:
+            return int(getattr(self, "_stop_gen", 0))
+
     def _emit_status(self, status: str) -> None:
         """Deliver a status to the GUI callback. A raising listener
         must never propagate into an inner session's notify path
         or a fallback decision — the status is best-effort, and
         every other callback-adjacent call in these mixins is
         already guarded the same way."""
-        if self.on_status_change is None:
-            return
-        try:
-            self.on_status_change(status)
-        except Exception:  # noqa: BLE001 — a broken listener never breaks the brain
-            pass
+        with BrainSessionCoreMixin._status_lock:
+            if self.on_status_change is None:
+                return
+            try:
+                self.on_status_change(status)
+            except Exception:
+                pass
 
     def _forward_status(self, status: str):
+        with BrainSessionCoreMixin._status_lock:
+            self._forward_status_locked(status)
+
+    def _forward_status_locked(self, status: str):
         """Trampoline for inner-session statuses (v5.17).
 
         Records the status for the fallback decision and notes
@@ -674,7 +711,10 @@ class BrainSessionCoreMixin:
             except Exception:  # noqa: BLE001 — backoff is best-effort
                 pass
         if self.on_status_change is not None:
-            self.on_status_change(status)
+            try:
+                self.on_status_change(status)
+            except Exception:
+                pass
 
     def _bind(self, inner):
         """Applies the proxy's callbacks to an inner session: the
@@ -1101,6 +1141,7 @@ class BrainSessionCoreMixin:
         instant); without one, the session is built fresh, the
         pre-B2 behaviour."""
         with BrainSessionCoreMixin._flag_lock:
+            _gen_at_fallback = int(getattr(self, "_stop_gen", 0))
             quota = self._quota_fallback_warranted()
             auth = self._auth_fallback_warranted()
             if not quota and not auth \
@@ -1168,15 +1209,27 @@ class BrainSessionCoreMixin:
         # requested-vs-effective gap survives past the notice.
         self._fallback_reason = reason
         self._emit_status(f"FALLBACK: {reason}")
+        if self._stop_gen_now() != _gen_at_fallback:
+            return
         local_inner = prepared if prepared is not None \
             else self._build_local_inner()
-        self._engine = Engine.LOCAL
-        _bump_epoch("brain fallback — session swap")  # v5.48 (item 20)
-        self._bind(local_inner)
+        with BrainSessionCoreMixin._flag_lock:
+            if int(getattr(self, "_stop_gen", 0)) != _gen_at_fallback:
+                return
+            self._engine = Engine.LOCAL
+            _bump_epoch("brain fallback — session swap")  # v5.48 (item 20)
+            self._bind(local_inner)
         # Reset the trampoline's memory so the local session's own
         # last status is readable afterwards (the cloud's is saved
         # in `reason` above).
         self._last_status = None
+        if self._stop_gen_now() != _gen_at_fallback:
+            if self._inner is local_inner:
+                try:
+                    local_inner.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
         try:
             await local_inner.start(audio_manager)
         except Exception as exc:  # noqa: BLE001 — a raising local fallback emits the both-failed error, never propagates
@@ -1193,6 +1246,13 @@ class BrainSessionCoreMixin:
         # AI and the Gemini key are colliding". A connected fallback
         # (incl. the lite session) never reaches this; a deliberate
         # stop never does either.
+        if (self._stop_gen_now() != _gen_at_fallback
+                and self._inner is local_inner):
+            try:
+                local_inner.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            return
         if self._stop_requested:
             return
         if bool(getattr(local_inner, "is_connected", False)):
@@ -1206,8 +1266,14 @@ class BrainSessionCoreMixin:
                 f"({local_reason})."
             )
 
-    async def start(self, audio_manager):
+    async def start(self, audio_manager, _arm_gen=None):
         """Picks the engine FRESH from config.brain_engine and runs it."""
+        with BrainSessionCoreMixin._flag_lock:
+            if (_arm_gen is not None
+                    and int(_arm_gen) != int(
+                        getattr(self, "_stop_gen", 0))):
+                return
+            _gen_at_start = int(getattr(self, "_stop_gen", 0))
         _bump_epoch("brain start — session swap")  # v5.48 (item 20)
         with BrainSessionCoreMixin._flag_lock:
             self._stop_requested = False
@@ -1394,6 +1460,13 @@ class BrainSessionCoreMixin:
                 self._engine = Engine.GEMINI
 
         self._bind(inner)
+        if self._stop_gen_now() != _gen_at_start:
+            if self._inner is inner:
+                try:
+                    inner.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
         # Companion sessions (2026-11-05): start the holder alongside
         # the primary. Best-effort and guarded inside — a companion
         # failure never breaks the primary start; the pair is simply
@@ -1402,9 +1475,8 @@ class BrainSessionCoreMixin:
         if (self._engine is Engine.LOCAL
                 and _resolution["provider"] is not Engine.LOCAL
                 and self._fallback_reason):
-            if self.on_status_change is not None:
-                self.on_status_change(
-                    f"FALLBACK: {self._fallback_reason}")
+            self._emit_status(
+                f"FALLBACK: {self._fallback_reason}")
             await inner.start(audio_manager)
         elif self._engine in (Engine.GEMINI, *TEXT_PROVIDERS):
             # v5.44 (B2): the cloud start runs with the warm
@@ -1413,3 +1485,9 @@ class BrainSessionCoreMixin:
             await self._start_cloud(inner, audio_manager)
         else:
             await inner.start(audio_manager)
+        if (self._stop_gen_now() != _gen_at_start
+                and self._inner is inner):
+            try:
+                inner.stop()
+            except Exception:  # noqa: BLE001
+                pass

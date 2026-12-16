@@ -360,17 +360,21 @@ class DirectednessGate:
 # arriving more than 20 s after the last directed turn ended
 # needs an explicit address ("hey VYUK …") or it stands down.
 
+_LAZY_SINGLETON_LOCK = threading.Lock()
+
+
 def machine_for(session) -> "TurnStateMachine":
     """The session's ONE TurnStateMachine, created on first use
     and stashed on the session (``_turn_state_machine``). Never
     raises — a session that cannot hold one gets a throwaway
     machine, so the loop's feeding never breaks a turn."""
     try:
-        machine = getattr(session, "_turn_state_machine", None)
-        if machine is None:
-            machine = TurnStateMachine()
-            session._turn_state_machine = machine
-        return machine
+        with _LAZY_SINGLETON_LOCK:
+            machine = getattr(session, "_turn_state_machine", None)
+            if machine is None:
+                machine = TurnStateMachine()
+                session._turn_state_machine = machine
+            return machine
     except Exception:  # noqa: BLE001 — feeding never breaks a turn
         return TurnStateMachine()
 
@@ -383,17 +387,20 @@ def gate_for(session) -> DirectednessGate:
     start time when the session records one, else at first use.
     Never raises."""
     try:
-        gate = getattr(session, "_turn_directedness", None)
-        if gate is None:
-            gate = DirectednessGate()
-            try:
-                started = getattr(session, "_session_started_at", None)
-                gate.note_directed_turn_ended(
-                    now=float(started) if started is not None else None)
-            except Exception:  # noqa: BLE001 — an unseeded gate
-                pass  # still decides; first turn is directed
-            session._turn_directedness = gate
-        return gate
+        with _LAZY_SINGLETON_LOCK:
+            gate = getattr(session, "_turn_directedness", None)
+            if gate is None:
+                gate = DirectednessGate()
+                try:
+                    started = getattr(
+                        session, "_session_started_at", None)
+                    gate.note_directed_turn_ended(
+                        now=float(started)
+                        if started is not None else None)
+                except Exception:  # noqa: BLE001 — an unseeded gate
+                    pass  # still decides; first turn is directed
+                session._turn_directedness = gate
+            return gate
     except Exception:  # noqa: BLE001 — gating never breaks a turn
         return DirectednessGate()
 
@@ -445,6 +452,8 @@ _CURRENT_TURN_ID: int | None = None
 _LAST_TURN_ID: int | None = None
 _TURN_SCREEN_HASHES: set[str] = set()
 _RE_READ_VIOLATIONS: list[dict] = []
+_RE_READ_VIOLATIONS_MAX = 200
+_RE_READ_VIOLATION_TOTAL = 0
 _CURRENT_TIMINGS: "TurnTimings | None" = None
 _LAST_TIMINGS: "TurnTimings | None" = None
 
@@ -595,12 +604,11 @@ def end_turn() -> int | None:
             _CURRENT_TURN_ID = None
             _CURRENT_TIMINGS = None
             _TURN_SCREEN_HASHES.clear()
-        if timings is not None:
-            try:
-                timings.finish()
-            except Exception:  # noqa: BLE001
-                pass
-            with _TURN_LOCK:
+            if timings is not None:
+                try:
+                    timings.finish()
+                except Exception:  # noqa: BLE001
+                    pass
                 _LAST_TIMINGS = timings
                 _LAST_TURN_ID = turn_id
         return turn_id
@@ -627,17 +635,20 @@ def note_screen_read(frame_hash: str, *, purpose: str = "") -> bool:
         key = str(frame_hash or "")
         if not key:
             return False
+        global _RE_READ_VIOLATION_TOTAL
         with _TURN_LOCK:
             turn_id = _CURRENT_TURN_ID
             if turn_id is None:
                 return False
             if key in _TURN_SCREEN_HASHES:
+                _RE_READ_VIOLATION_TOTAL += 1
                 _RE_READ_VIOLATIONS.append({
                     "turn_id": turn_id,
                     "frame_hash": key,
                     "purpose": str(purpose or ""),
                     "at": time.monotonic(),
                 })
+                del _RE_READ_VIOLATIONS[:-_RE_READ_VIOLATIONS_MAX]
                 print("[Turn] re-read violation: same frame "
                       "collected twice in turn %d (purpose %s)"
                       % (turn_id, purpose or "observe"))
@@ -657,20 +668,21 @@ def re_read_violations() -> list[dict]:
 def re_read_violation_count() -> int:
     """How many re-read violations have been recorded."""
     with _TURN_LOCK:
-        return len(_RE_READ_VIOLATIONS)
+        return _RE_READ_VIOLATION_TOTAL
 
 
 def reset_turn_tracking() -> None:
     """Clear all turn tracking (tests only): ids, hashes,
     violations, current and last timings."""
     global _TURN_ID_COUNTER, _CURRENT_TURN_ID, _CURRENT_TIMINGS
-    global _LAST_TIMINGS, _LAST_TURN_ID
+    global _LAST_TIMINGS, _LAST_TURN_ID, _RE_READ_VIOLATION_TOTAL
     with _TURN_LOCK:
         _TURN_ID_COUNTER = 0
         _CURRENT_TURN_ID = None
         _LAST_TURN_ID = None
         _TURN_SCREEN_HASHES.clear()
         _RE_READ_VIOLATIONS.clear()
+        _RE_READ_VIOLATION_TOTAL = 0
         _CURRENT_TIMINGS = None
         _LAST_TIMINGS = None
 

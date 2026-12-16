@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from .. import config_spec
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +54,7 @@ _LEGACY_STATE_NAMES = (
     "update_offer.json",
 )
 _migrated_legacy_state: set[tuple[str, str]] = set()
+_RUN_LOCK = threading.Lock()
 
 
 def _package_root() -> Path:

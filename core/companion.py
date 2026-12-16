@@ -130,6 +130,9 @@ import secrets
 import socket
 import sys
 import threading
+
+from . import store_base
+from .plain_errors import plain_error_text
 import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -233,8 +236,7 @@ def _mac_firewall_first_start_note(platform=None):
     except Exception:  # noqa: BLE001 — an unreadable marker explains again
         return _MAC_FIREWALL_PROMPT_TEXT
     try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("explained\n", encoding="utf-8")
+        store_base.atomic_write(marker, "explained\n")
     except Exception:  # noqa: BLE001 — marker write is best-effort
         pass
     return _MAC_FIREWALL_PROMPT_TEXT
@@ -417,6 +419,8 @@ class _CompanionSession:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
+        self._generation = 0
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
         self.pin: str | None = None
@@ -549,6 +553,22 @@ class _CompanionSession:
                                   "last_seen": time.time()}
             return token
 
+    def attempt_pair(self, ip: str, pin: str) -> tuple[str, str | None, tuple]:
+        with self._lock:
+            if self._pin_locked(ip):
+                return "locked", None, ()
+            if not self.is_running() or self.pin is None:
+                return "not_running", None, ()
+            if self.pin_expired():
+                return "expired", None, ()
+            if not secrets.compare_digest(pin, self.pin):
+                rotated = self._record_pin_failure(ip)
+                if rotated:
+                    return "rotated", None, (self.url, self.pin,
+                                             self.qr_path)
+                return "wrong", None, ()
+            return "paired", self.issue_token(ip), ()
+
     def valid_token(self, token: str | None,
                     ip: str | None = None) -> bool:
         if not token:
@@ -629,7 +649,7 @@ class _CompanionSession:
     def is_running(self) -> bool:
         return self.server is not None
 
-    def start(self, port: int = 0, files_root: str = "") -> tuple[bool, str]:
+    def _start_impl(self, port: int = 0, files_root: str = "") -> tuple[bool, str]:
         with self._lock:
             if self.is_running():
                 return False, (
@@ -739,6 +759,7 @@ class _CompanionSession:
             self.last_frame_at = 0.0
             self.frame_size = None
             self.screen_logged = False
+            self._generation += 1
             thread.start()
             from . import record_family as _rf
 
@@ -797,13 +818,14 @@ class _CompanionSession:
                 "pairing die with the server.")
             return True, "\n".join(lines)
 
-    def stop(self) -> tuple[bool, str]:
+    def _stop_impl(self) -> tuple[bool, str]:
         with self._lock:
             if not self.is_running():
                 return False, "The companion is not running."
             server, thread = self.server, self.thread
             url, screen_on = self.url, self.screen_on
             qr_path = self.qr_path
+            self._generation += 1
             self.server = None
             self.thread = None
             self.pin = None
@@ -852,6 +874,14 @@ class _CompanionSession:
                              "background — the port is closed either way.")
         _show_pairing_on_laptop("", "", "")
         return True, f"Companion stopped (was {url}).{lingering}{qr_note}"
+
+    def start(self, port: int = 0, files_root: str = "") -> tuple[bool, str]:
+        with self._lifecycle_lock:
+            return self._start_impl(port, files_root)
+
+    def stop(self) -> tuple[bool, str]:
+        with self._lifecycle_lock:
+            return self._stop_impl()
 
     def status(self) -> dict:
         with self._lock:
@@ -917,12 +947,14 @@ class _CompanionSession:
     def capture_frame(self) -> tuple[bytes | None, str | None]:
         """(jpeg_bytes, error): a fresh frame, throttled to 2/sec,
         denylist-checked per frame. None + reason when refused."""
-        if not self.screen_on:
-            return None, (f"Screen sharing is off: {self.screen_reason or 'not enabled'}")
-        now = time.time()
-        if (self.last_frame is not None
-                and now - self.last_frame_at < _SCREEN_MIN_INTERVAL_S):
-            return self.last_frame, None
+        with self._lock:
+            if not self.screen_on:
+                return None, (f"Screen sharing is off: {self.screen_reason or 'not enabled'}")
+            generation = self._generation
+            now = time.time()
+            if (self.last_frame is not None
+                    and now - self.last_frame_at < _SCREEN_MIN_INTERVAL_S):
+                return self.last_frame, None
         try:
             from . import capture_guard as _cg
 
@@ -940,18 +972,28 @@ class _CompanionSession:
             return None, f"Screen capture failed: {e}"
         if not data:
             return None, "Screen capture returned nothing."
-        self.last_frame = bytes(data)
-        self.last_frame_at = now
+        frame = bytes(data)
+        size = None
         try:
             from PIL import Image
             from io import BytesIO
 
-            with Image.open(BytesIO(self.last_frame)) as image:
-                self.frame_size = (int(image.width), int(image.height))
+            with Image.open(BytesIO(frame)) as image:
+                size = (int(image.width), int(image.height))
         except Exception:  # noqa: BLE001 — size is advisory
             pass
-        return self.last_frame, None
-
+        with self._lock:
+            if generation != self._generation or not self.screen_on:
+                return None, "Screen sharing is off: the companion stopped."
+            if (self.last_frame is not None
+                    and time.time() - self.last_frame_at
+                    < _SCREEN_MIN_INTERVAL_S):
+                return self.last_frame, None
+            self.last_frame = frame
+            self.last_frame_at = time.time()
+            if size is not None:
+                self.frame_size = size
+            return self.last_frame, None
 
 _SESSION = _CompanionSession()
 
@@ -971,6 +1013,9 @@ def get_session() -> _CompanionSession:
 # never the desktop function directly. A missing funnel refuses;
 # there is no direct-call fallback, ever.
 # ---------------------------------------------------------------------------
+_request_guard = threading.local()
+
+
 def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     """Run one funnel tool; translate the funnel's dict into the
     phone's {"result": ...} / {"error": ...} shape.
@@ -985,6 +1030,9 @@ def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     window first — it wasn't given, so nothing was run") instead
     of a success.
     """
+    guard = getattr(_request_guard, "check", None)
+    if guard is not None and not guard():
+        return {"error": "Not paired — enter the PIN first."}, 401
     try:
         from .funnel.tools_registry import tools as _tools
     except Exception as e:  # noqa: BLE001 — no funnel, no action
@@ -1157,13 +1205,18 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     def _require_session(self) -> str | None:
         """The valid session token, or None (with a 401 sent)."""
         token = self._session_token()
-        if self.session.valid_token(token, self._client_ip()):
+        ip = self._client_ip()
+        if self.session.valid_token(token, ip):
+            session = self.session
+            _request_guard.check = (
+                lambda: session.valid_token(token, ip))
             return token
         self._send_json({"error": "Not paired — enter the PIN first."}, 401)
         return None
 
     # -- routing ------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
+        _request_guard.check = None
         try:
             refusal = self._request_refusal()
             if refusal:
@@ -1195,6 +1248,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self) -> None:  # noqa: N802
+        _request_guard.check = None
         try:
             refusal = self._request_refusal()
             if refusal:
@@ -1235,36 +1289,34 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     def _post_pair(self) -> None:
         session = self.session
         ip = self._client_ip()
-        if session._pin_locked(ip):
+        body = self._read_json()
+        pin = str((body or {}).get("pin") or "").strip()
+        outcome, token, snapshot = session.attempt_pair(ip, pin)
+        if outcome == "locked":
             self.close_connection = True
             self._send_json(
                 {"error": "Too many wrong PINs — try again in a minute."}, 429)
             return
-        body = self._read_json()
-        pin = str((body or {}).get("pin") or "").strip()
-        if not session.is_running() or session.pin is None:
+        if outcome == "not_running":
             self._send_json({"error": "The companion is not running."}, 503)
             return
-        if session.pin_expired():
+        if outcome == "expired":
             self._send_json(
                 {"error": "That PIN has expired - ask VYUK for "
                           "the pairing details again and read "
                           "the new PIN on the laptop screen."},
                 401)
             return
-        if not secrets.compare_digest(pin, session.pin):
-            rotated = session._record_pin_failure(ip)
-            if rotated:
-                _show_pairing_on_laptop(
-                    session.url, session.pin, session.qr_path)
-                self._send_json(
-                    {"error": "Wrong PIN. Too many wrong tries, so "
-                              "the PIN has changed - read the new "
-                              "PIN on the laptop screen."}, 401)
-                return
+        if outcome == "rotated":
+            _show_pairing_on_laptop(snapshot[0], snapshot[1], snapshot[2])
+            self._send_json(
+                {"error": "Wrong PIN. Too many wrong tries, so "
+                          "the PIN has changed - read the new "
+                          "PIN on the laptop screen."}, 401)
+            return
+        if outcome == "wrong":
             self._send_json({"error": "Wrong PIN."}, 401)
             return
-        token = session.issue_token(ip)
         headers = {
             "Set-Cookie": (
                 f"{_COOKIE_NAME}={token}; HttpOnly; Path=/; "
@@ -1669,7 +1721,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             return
         except OSError as exc:
             self._send_json(
-                {"error": f"Could not save the file: {exc}"}, 500)
+                {"error": "Could not save the file. "
+                          + plain_error_text(exc)}, 500)
             return
         _audit("companion_files",
                f"uploaded {filename} ({len(data)} bytes)")

@@ -99,10 +99,9 @@ def _auth_detail(exc: Exception) -> str:
     actual cause cut off — the user could not tell a wrong
     client type from an unverified app from a revoked token.
     Auth errors are the one place the full text is the fix, so
-    this returns it whole. The 2000-char cap is only a guard
-    against a giant traceback landing in a QLabel; a real
-    Google refusal is far shorter, and the cap is high enough
-    that no real refusal is ever cut.
+    this returns it sanitized at a 300-char cap — long enough
+    for a real Google refusal, short enough that no giant
+    traceback lands in a QLabel.
 
     Mac Phase 2: a Testing-mode refusal is NAMED, not just
     quoted. When Google refuses because the app has not
@@ -128,10 +127,18 @@ def _auth_detail(exc: Exception) -> str:
             or "app is not verified" in lowered
             or "unverified app" in lowered):
         return (
-            text[:2000] + " — VYUK is still waiting for Google "
-            "verification (the app is in Testing), so only test "
-            "accounts can sign in right now.")
-    return text[:2000]
+            "Google has not finished checking VYUK yet, so "
+            "only test accounts can sign in right now. Sign "
+            "in with a test account, or wait for Google to "
+            "finish.")
+    from .plain_errors import sanitize_error_text
+
+    clean = sanitize_error_text(text, limit=300)
+    if clean:
+        return clean
+    return ("Google refused the sign-in, and the reason is "
+            "not clear. Sign in again; if it keeps happening, "
+            "restart VYUK.")
 
 
 def _google_api_failure(exc: Exception, thing: str) -> str:
@@ -151,8 +158,8 @@ def _google_api_failure(exc: Exception, thing: str) -> str:
             "ratelimitexceeded", "rate limit", "quota",
             "resource_exhausted", "too many requests")):
         return (
-            f"Google refused {thing} with a quota / rate limit "
-            f"just now ({_short(exc)}). Wait a while and try again.")
+            f"The Google allowance for {thing} is used up "
+            "for now. Wait a while and try again.")
     if status == 401 or any(marker in text for marker in (
             "invalid_grant", "unauthenticated", "unauthorized")):
         return (
@@ -165,16 +172,18 @@ def _google_api_failure(exc: Exception, thing: str) -> str:
                 "backend error")):
         return (
             f"Google is having trouble right now, so {thing} "
-            f"could not be read ({_short(exc)}). This is not your "
-            "connection or your sign-in - try again in a little "
-            "while.")
+            "could not be read. This is not your connection "
+            "or your sign-in. Try again in a little while.")
     if isinstance(exc, (ConnectionError, TimeoutError)) or any(
             marker in text for marker in (
                 "getaddrinfo", "name resolution", "name or service",
                 "dns", "unreachable", "timed out", "timeout",
                 "connection", "network")):
         return (
-            f"VYUK couldn't reach Google to read {thing} just now "
-            f"({_short(exc)}). Check this PC's internet "
-            "connection and try again.")
-    return f"Couldn't read {thing} just now ({_short(exc)})."
+            f"VYUK could not reach Google to read {thing} "
+            "just now. Check this PC's internet connection "
+            "and try again.")
+    from .plain_errors import plain_error_text
+
+    return (f"VYUK could not read {thing} just now. "
+            + plain_error_text(exc))

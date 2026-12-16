@@ -199,16 +199,15 @@ def _coerce_amount(value):
         return None
     if isinstance(value, bool):
         return None
+    from ..number_parse import parse_number
+
     if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "")
+        return parse_number(value)
+    text = str(value).strip()
     text = re.sub(r"^[₹$€£]", "", text).strip()
     if not text:
         return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
+    return parse_number(text)
 
 
 _APPROX_WORDS = ("about", "around", "approx", "roughly", "or so",

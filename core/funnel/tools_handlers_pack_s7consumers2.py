@@ -534,8 +534,8 @@ class S7Consumers2PacksMixin:
                             % receipt_id)
                 comp = _aj.compensation_plan(entry)
                 if comp["status"] == "no_undo_available":
-                    lines.append("Compensation for %s: no undo "
-                                 "available." % receipt_id)
+                    lines.append("Compensation for %s: no declared "
+                                 "compensation." % receipt_id)
                     for step in comp.get("manual_steps") or []:
                         lines.append("- %s" % step)
                 else:
@@ -607,7 +607,7 @@ class S7Consumers2PacksMixin:
                         % receipt_id)
             plan = _aj.compensation_plan(entry)
             if plan["status"] == "no_undo_available":
-                lines = ["No undo available for entry %s — the "
+                lines = ["No declared compensation for entry %s — the "
                          "executor is never called." % receipt_id]
                 for step in plan.get("manual_steps") or []:
                     lines.append("- %s" % step)

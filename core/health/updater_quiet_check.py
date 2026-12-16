@@ -71,6 +71,7 @@ from ..voice_origin import (
     voice_turn_active,
     voice_turn_active_anywhere,
 )
+from .. import store_base
 from ..version import parse_version
 from .updater_paths import _data_dir, _read_state_text
 from .updater_policy import _policy_refusal
@@ -160,9 +161,9 @@ def _write_last_check(result: dict, when: datetime,
             # The manual debounce clock is separate from the
             # quiet cadence — a quiet check must not reset it.
             record["manual_at"] = previous["manual_at"]
-        root.mkdir(parents=True, exist_ok=True)
-        (root / _LAST_CHECK_NAME).write_text(
-            json.dumps(record, sort_keys=True), encoding="utf-8")
+        store_base.save_json_store(
+            root / _LAST_CHECK_NAME, record,
+            expect=dict, sort_keys=True)
     except Exception:  # noqa: BLE001 — a lost timestamp never breaks a check
         pass
 
@@ -199,8 +200,7 @@ def _write_offer(result: dict, when: datetime,
                  data_dir: Path | None = None) -> None:
     root = _root(data_dir)
     try:
-        root.mkdir(parents=True, exist_ok=True)
-        (root / _OFFER_NAME).write_text(json.dumps({
+        store_base.save_json_store(root / _OFFER_NAME, {
             "version": str(result.get("version") or ""),
             "notes": str(result.get("notes") or ""),
             "min_version": result.get("min_version"),
@@ -209,7 +209,7 @@ def _write_offer(result: dict, when: datetime,
             "download_url": result.get("download_url"),
             "message": str(result.get("message") or ""),
             "updated_at": when.isoformat(timespec="seconds"),
-        }, sort_keys=True), encoding="utf-8")
+        }, expect=dict, sort_keys=True)
     except Exception:  # noqa: BLE001 — a lost offer never breaks a check
         pass
 

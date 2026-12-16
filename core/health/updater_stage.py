@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from ..resilience.resilience_power import preflight_free_space
 from ..version import VERSION, parse_version, version_newer
-from .updater_paths import _DOWNLOAD_TIMEOUT_S, _MARKER_NAME, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .updater_paths import _DOWNLOAD_TIMEOUT_S, _RUN_LOCK, _MARKER_NAME, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_policy import _policy_refusal, metered_state  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel  # INTENTIONAL: shared helper
 from .updater_transport import _opener_for, _transport_error  # INTENTIONAL: shared helpers
@@ -471,7 +471,7 @@ def download_and_stage(info: dict, *, on_progress=None,
         return {"state": "error", "message": f"staging failed: {exc}"[:300]}
 
 
-def _download_and_stage(info: dict, extract=None,
+def _download_and_stage_impl(info: dict, extract=None,
                         staging_dir=None, on_progress=None,
                         allow_on_unknown_metered: bool = False) -> dict:
     """`extract` / `staging_dir` are the Mac seam (Mac Phase 7,
@@ -638,3 +638,20 @@ def _download_and_stage(info: dict, extract=None,
          f"({len(extracted['files'])} files, sha256 verified)")
     return {"state": "staged", "version": version,
             "files": len(extracted["files"])}
+
+
+def _download_and_stage(info: dict, extract=None,
+                        staging_dir=None, on_progress=None,
+                        allow_on_unknown_metered: bool = False) -> dict:
+    if not _RUN_LOCK.acquire(blocking=False):
+        return {"state": "error",
+                "message": "an update download is already in "
+                           "progress - wait for it to finish "
+                           "before starting another"}
+    try:
+        return _download_and_stage_impl(
+            info, extract=extract, staging_dir=staging_dir,
+            on_progress=on_progress,
+            allow_on_unknown_metered=allow_on_unknown_metered)
+    finally:
+        _RUN_LOCK.release()

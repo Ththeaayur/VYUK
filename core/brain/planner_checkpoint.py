@@ -40,6 +40,9 @@ from .planner_plans import (
 # core/brain/planner_routines.py; imported, never redefined.
 from .planner_routines import (
     _find_routine,
+    claim_routine_run,
+    release_routine_run,
+    routine_already_running_text,
 )
 
 
@@ -161,6 +164,22 @@ def resume_checkpointed_run(run_id, decision, epoch, *, store_dir=None,
 
 def run_routine_checkpointed(name, *, store_dir=None, epoch="session",
                              gate_callback=None, reflect_fn=None):
+    claim = claim_routine_run(name)
+    if claim is False:
+        return {"state": "refused",
+                "detail": routine_already_running_text(name)}
+    try:
+        return _run_routine_checkpointed_claimed(
+            name, store_dir=store_dir, epoch=epoch,
+            gate_callback=gate_callback, reflect_fn=reflect_fn)
+    finally:
+        release_routine_run(claim)
+
+
+def _run_routine_checkpointed_claimed(name, *, store_dir=None,
+                                      epoch="session",
+                                      gate_callback=None,
+                                      reflect_fn=None):
     """Run a SAVED routine's actions through the checkpoint loop
     instead of run_routine's walk: same funnel executor, plus
     live-tool verification first and a durable checkpoint after

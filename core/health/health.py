@@ -101,6 +101,7 @@ from pathlib import Path
 from ..config import DATA_DIR  # Phase 3 H1: target stays flat in core/
 from .. import daily as _daily  # Phase 3 H1: target stays flat in core/
 from .. import reach as _reach  # Phase 3 H1: target stays flat in core/
+from .. import store_base
 
 __all__ = [
     "parse_health_record",
@@ -543,9 +544,8 @@ class FhirStore:
         return data if isinstance(data, list) else []
 
     def _save(self, records: list) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(records, indent=2),
-                             encoding="utf-8")
+        store_base.save_json_store(
+            self.path, records, expect=list, indent=2)
 
     def add(self, resource: dict) -> dict:
         """Store one FHIR-shaped resource, or refuse it."""

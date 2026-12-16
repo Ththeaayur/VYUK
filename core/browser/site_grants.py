@@ -25,12 +25,15 @@ unchanged by this module).
 import json
 import os
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 _VERSION = 1
 _FILENAME = "browser_site_grants.json"
+_LOCK = threading.RLock()
 
 
 def _app_data_dir() -> Path:
@@ -105,9 +108,19 @@ def _write_file(grants: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": _VERSION,
                "grants": {k: grants[k] for k in sorted(grants)}}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", dir=str(path.parent))
+    try:
+        os.close(fd)
+        with open(tmp_name, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _domain_matches(host: str, domain: str) -> bool:
@@ -174,7 +187,7 @@ def validate_grantable(host_or_url: str) -> str:
     return host
 
 
-def grant_site(host_or_url: str) -> dict:
+def _grant_site_impl(host_or_url: str) -> dict:
     """Record the user's yes for a site. Returns the updated
     grants dict. Raises :class:`ValueError` on an empty/unusable
     host, or when the host is denylisted (a grant never overrides
@@ -186,7 +199,7 @@ def grant_site(host_or_url: str) -> dict:
     return grants
 
 
-def revoke_site(host_or_url: str) -> dict:
+def _revoke_site_impl(host_or_url: str) -> dict:
     """Remove a site's grant (and its subdomains' inherited
     cover, which came from it). Returns the updated grants dict."""
     host = _normalise_domain(host_or_url)
@@ -213,3 +226,13 @@ def site_grant_prompt(host_or_url: str) -> str:
         "and click what you ask her to while you're on that site — "
         "nothing else changes, and you can take it back any time "
         "in Settings → Browser control.")
+
+
+def grant_site(host_or_url: str) -> dict:
+    with _LOCK:
+        return _grant_site_impl(host_or_url)
+
+
+def revoke_site(host_or_url: str) -> dict:
+    with _LOCK:
+        return _revoke_site_impl(host_or_url)

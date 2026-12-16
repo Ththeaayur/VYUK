@@ -52,7 +52,9 @@ class DefaultDeviceWatcher:
                  COALESCE_SECONDS):
         self._on_change = on_change
         self._coalesce = float(coalesce_seconds)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
+        self._generation = 0
         self._pending: dict | None = None
         self._timer: threading.Timer | None = None
         self._thread: threading.Thread | None = None
@@ -69,6 +71,8 @@ class DefaultDeviceWatcher:
         burst and (re)arms the coalesce timer — a burst fires
         on_change ONCE, 0.75 s after its LAST raw event."""
         with self._lock:
+            if self._stop_event.is_set():
+                return
             if self._pending is None:
                 self._pending = {"kind": kind, "role": role,
                                  "device_id": device_id,
@@ -92,13 +96,13 @@ class DefaultDeviceWatcher:
         with self._lock:
             pending, self._pending = self._pending, None
             self._timer = None
-        if pending is None:
-            return
-        try:
-            self._on_change(pending["kind"], pending["role"],
-                            pending["device_id"])
-        except Exception:  # noqa: BLE001 — a watcher callback
-            pass  # must never take the app down
+            if pending is None or self._stop_event.is_set():
+                return
+            try:
+                self._on_change(pending["kind"], pending["role"],
+                                pending["device_id"])
+            except Exception:  # noqa: BLE001 — a watcher callback
+                pass  # must never take the app down
 
     # -------------------------------------------------- lifecycle
     def start(self) -> bool:
@@ -106,35 +110,48 @@ class DefaultDeviceWatcher:
         True only when the registration actually landed."""
         if not sys.platform.startswith("win"):
             return False
-        if self._thread is not None:
-            return self._registered
-        self._thread = threading.Thread(target=self._run,
-                                        name="vyuk-device-watch",
-                                        daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout=3.0)
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return self._registered
+            self._generation += 1
+            generation = self._generation
+            self._stop_event = threading.Event()
+            self._ready = threading.Event()
+            self._registered = False
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(self._stop_event, self._ready, generation),
+                name="vyuk-device-watch", daemon=True)
+            self._thread.start()
+            ready = self._ready
+        ready.wait(timeout=3.0)
         return bool(self._registered)
 
     def stop(self) -> None:
-        self._stop_event.set()
-        with self._lock:
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-            self._pending = None
-        thread, self._thread = self._thread, None
-        if thread is not None:
+        with self._lifecycle_lock:
+            self._generation += 1
+            self._stop_event.set()
+            with self._lock:
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+                self._pending = None
+            thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
 
-    def _run(self) -> None:
+    def _run(self, stop_event=None, ready=None, generation=None) -> None:
+        stop_event = stop_event or self._stop_event
+        ready = ready or self._ready
         try:
-            self._run_com()
+            self._run_com(stop_event, ready, generation)
         except Exception:  # noqa: BLE001 — watcher is best-effort
-            self._registered = False
+            if generation is None or generation == self._generation:
+                self._registered = False
         finally:
-            self._ready.set()
+            ready.set()
 
-    def _run_com(self) -> None:
+    def _run_com(self, stop_event=None, ready=None, generation=None) -> None:
         import ctypes
 
         from comtypes import COMObject
@@ -187,15 +204,17 @@ class DefaultDeviceWatcher:
                 callback)
             self._enumerator = enumerator
             self._callback_obj = callback
-            self._registered = True
-            self._ready.set()
-            self._stop_event.wait()
+            if generation is None or generation == self._generation:
+                self._registered = True
+            (ready or self._ready).set()
+            (stop_event or self._stop_event).wait()
             try:
                 enumerator.UnregisterEndpointNotificationCallback(
                     callback)
             except Exception:  # noqa: BLE001
                 pass
-            self._registered = False
+            if generation is None or generation == self._generation:
+                self._registered = False
         finally:
             try:
                 ctypes.windll.ole32.CoUninitialize()

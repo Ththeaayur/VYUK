@@ -48,7 +48,7 @@ from pathlib import Path
 
 from ..version import VERSION, parse_version, version_newer
 from .updater_apply import _clear_staging, _journal_path, _write_journal
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_state_text, _read_version_file
+from .updater_paths import _APPLIED_NAME, _RUN_LOCK, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_state_text, _read_version_file
 from .updater_pending import _read_marker
 from .updater_records import (ROLLBACK_REASONS, last_rollback,
                               record_rollback,
@@ -104,7 +104,7 @@ def rollback_available() -> dict:
             "from_version": VERSION, "backup_dir": str(best[2])}
 
 
-def rollback_to_previous(reason: str = "user_requested") -> dict:
+def _rollback_to_previous_impl(reason: str = "user_requested") -> dict:
     """Request a rollback to the previous build. Writes a
     rollback journal and returns {"state": "rollback_pending",
     "version", "from_version", "detail"} — the restore itself
@@ -206,7 +206,7 @@ def rollback_to_previous(reason: str = "user_requested") -> dict:
                 "message": f"couldn't request the rollback: {exc}"}
 
 
-def discard_staged_update() -> dict:
+def _discard_staged_update_impl() -> dict:
     """Throw away a staged (downloaded, not yet installed) update:
     removes the whole staging dir including its marker, so
     pending_update() reports nothing afterwards and the next
@@ -227,3 +227,27 @@ def discard_staged_update() -> dict:
         return {"state": "error",  # never break Settings
                 "message": f"couldn't discard the staged update: "
                            f"{exc}"}
+
+
+def rollback_to_previous(reason: str = "user_requested") -> dict:
+    if not _RUN_LOCK.acquire(blocking=False):
+        return {"state": "error",
+                "message": "an update download is in progress - "
+                           "wait for it to finish before "
+                           "rolling back"}
+    try:
+        return _rollback_to_previous_impl(reason=reason)
+    finally:
+        _RUN_LOCK.release()
+
+
+def discard_staged_update() -> dict:
+    if not _RUN_LOCK.acquire(blocking=False):
+        return {"state": "error",
+                "message": "an update download is in progress - "
+                           "wait for it to finish before "
+                           "discarding the staged update"}
+    try:
+        return _discard_staged_update_impl()
+    finally:
+        _RUN_LOCK.release()

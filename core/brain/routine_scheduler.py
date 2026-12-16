@@ -146,6 +146,7 @@ class RoutineScheduler:
         self._interval = interval_seconds
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
         # Interval routines that have never run anchor their first
         # fire one interval after the scheduler starts (see
         # planner.next_run's docstring) — tick() passes this as the
@@ -155,28 +156,32 @@ class RoutineScheduler:
     # -- lifecycle --------------------------------------------------------
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop_event.clear()
-        self.started_at = self._now_fn()
-        self._thread = threading.Thread(
-            target=self._loop, name="RoutineScheduler", daemon=True
-        )
-        self._thread.start()
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event = threading.Event()
+            self.started_at = self._now_fn()
+            self._thread = threading.Thread(
+                target=self._loop, args=(self._stop_event,),
+                name="RoutineScheduler", daemon=True
+            )
+            self._thread.start()
 
     def stop(self) -> None:
-        self._stop_event.set()
-        thread, self._thread = self._thread, None
-        if thread is not None:
+        with self._lifecycle_lock:
+            self._stop_event.set()
+            thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
 
-    def _loop(self) -> None:
-        while not self._stop_event.is_set():
+    def _loop(self, stop_event=None) -> None:
+        stop_event = stop_event or self._stop_event
+        while not stop_event.is_set():
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 — the loop must outlive any tick bug
                 print(f"[RoutineScheduler] tick failed: {e}")
-            self._stop_event.wait(self._interval)
+            stop_event.wait(self._interval)
 
     # -- one scheduling pass ----------------------------------------------
 

@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from .google_services_helpers import _auth_detail  # Phase 0: full auth errors, not 120-char cuts
 from .google_services_helpers import CALENDAR_EVENTS_READONLY_SCOPE, CALENDAR_EVENTS_SCOPE, GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, _LIBS_MISSING  # INTENTIONAL (B25): SCOPES is built from the scope constants; connect() returns _LIBS_MISSING
+from . import store_base
 from .privacy_copy import CONNECTED_OK as _CONNECTED_OK  # L-32 (batch 8): the verdict sentence lives in privacy_copy.py
 
 
@@ -535,9 +536,9 @@ def _restore_token_store(token_name, snapshot: dict) -> bool:
         if file_old is None:
             ok = ok and _overwrite_then_unlink(path)
         else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(file_old, encoding="utf-8",
-                            errors="surrogateescape")
+            store_base.atomic_write(
+                path, file_old.encode(
+                    "utf-8", errors="surrogateescape"))
             try:
                 os.chmod(path, 0o600)
             except Exception:
@@ -1335,7 +1336,11 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
                     "reinstall VYUK.")
             return None, "auth", f"{detail} ({_auth_detail(e)})"
         if _is_unreachable_refresh_error(e):
-            return None, "unreachable", _auth_detail(e)
+            return None, "unreachable", (
+                "VYUK could not reach Google to renew the "
+                "sign-in. Check this PC's internet connection "
+                "and try again. Your sign-in has not been "
+                "removed.")
         return None, "auth", _auth_detail(e)
     if creds is None:
         _log_credential_failure(ValueError("stored sign-in read as empty"))

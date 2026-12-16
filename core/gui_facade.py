@@ -252,6 +252,8 @@ _EXPORTS = {
     # UI Phase 1 (2026-11-24): the Memory Projects & Context
     # section reads plans through here.
     "planner_plans": (".brain.planner_plans", None),
+    "plain_error_text": (".plain_errors", "plain_error_text"),
+    "plain_failure": (".plain_errors", "plain_failure"),
     "platform_permission_probe": (".platform_permission_probe", None),
     # Phase 10e (learning): the Memory page's Learned-workflows
     # card reads the playbook store through here (gui never
@@ -310,6 +312,7 @@ _EXPORTS = {
     "save_provider_key": (".config", "save_provider_key"),
     "save_session_summary": (".memory.session_summary", "save_session_summary"),
     "scheduled_agents": (".scheduled_agents", None),
+    "sanitize_error_text": (".plain_errors", "sanitize_error_text"),
     "scheduler": (".scheduler", "scheduler"),
     "screen_watch": (".desktop.screen_watch", None),
     "secrets_store": (".secrets_store", None),

@@ -308,7 +308,8 @@ def reset_document_store(db_path=None):
     orphans = []
     offset = 0
     while True:
-        batch = store.list_document_files(limit=100, offset=offset)
+        batch = store.list_document_files(
+            limit=100, offset=offset, include_protected=True)
         if not batch:
             break
         for entry in batch:
@@ -343,7 +344,8 @@ def list_documents(limit=10, offset=0, db_path=None):
         limit=limit, offset=offset)
         if not _is_protected(f.get("source", ""))]
     total_files = store.count_document_files()
-    states = store.list_file_states()
+    states = [s for s in store.list_file_states()
+              if not _is_protected(s.get("source", ""))]
     total_passages = sum(int(s["passages"]) for s in states)
     status = store.vector_index_status()
     return {"files": files, "total_files": total_files,
@@ -427,7 +429,8 @@ def document_memory_status(db_path=None):
     passages, vectors, model readiness, and the roots."""
     store = _store(db_path=db_path)
     status = store.vector_index_status()
-    states = store.list_file_states()
+    states = [s for s in store.list_file_states()
+              if not _is_protected(s.get("source", ""))]
     return {
         "files": store.count_document_files(),
         "passages": sum(int(s["passages"]) for s in states),

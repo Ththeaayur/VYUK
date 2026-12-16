@@ -140,6 +140,7 @@ REASONING_STRUCTURES: dict[str, dict] = {
 
 #: Audit trail of deliberate re-pins: (task_type, old_version, new_text).
 _REPIN_LOG: list[dict] = []
+_REPIN_LOG_MAX = 100
 
 
 def reasoning_structure(task_type: str) -> Optional[dict]:
@@ -165,6 +166,7 @@ def re_pin(task_type: str, new_prompt: str, new_structure: str = "") -> dict:
     }
     _REPIN_LOG.append({"task_type": task_type,
                        "old_prompt": old, "new_prompt": new_prompt})
+    del _REPIN_LOG[:-_REPIN_LOG_MAX]
     return {"pinned": True, "task_type": task_type,
             "repin_log_entries": len(_REPIN_LOG)}
 

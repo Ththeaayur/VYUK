@@ -69,6 +69,12 @@ def stem(token: str) -> str:
         if len(t) > len(suffix) + 2 and t.endswith(suffix):
             if suffix == "ies":
                 return t[: -len(suffix)] + "y"
+            if suffix == "es" and not (
+                    t.endswith("sses")
+                    or t[:-2].endswith(("x", "z", "ch", "sh"))):
+                continue
+            if suffix == "s" and t.endswith("ss"):
+                continue
             base = t[: -len(suffix)]
             if suffix in ("ing", "ed") and len(base) >= 2 \
                     and base[-1] == base[-2]:
@@ -79,6 +85,27 @@ def stem(token: str) -> str:
 
 def _stemmed(text: str) -> set[str]:
     return {stem(t) for t in _tokens(text)}
+
+
+QUERY_STOPWORDS = frozenset({
+    "a", "an", "the", "to", "use", "with", "my", "me", "please",
+    "can", "you", "i", "want", "need", "let", "do", "it", "is",
+    "for", "of", "on", "in", "at", "no", "such", "any", "some",
+    "what", "how", "when", "where", "are", "does", "and", "or",
+    "if", "then", "than", "this", "that", "its", "there", "here",
+    "not", "just", "only", "who", "why", "which", "was", "were",
+    "be", "been", "did", "could", "would", "should", "will",
+    "your", "yours", "mine", "these", "those", "but", "from",
+    "by", "about", "into", "am", "have", "has", "had", "get",
+    "show", "tell", "give", "check", "never", "dont",
+})
+
+STOPWORD_STEMS = frozenset(stem(w) for w in QUERY_STOPWORDS)
+
+
+def query_stems(query: str) -> set[str]:
+    return {stem(t) for t in _tokens(query)
+            if t not in QUERY_STOPWORDS}
 
 
 #: Natural phrasing -> tool vocabulary. Applied to the QUERY
@@ -202,7 +229,9 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "capture the external monitor",
                         "screenshot the other display",
                         "second monitor screenshot"),
-    "launch_application": ("open an app", "start a program", "run an application"),
+    "launch_application": ("open an app", "start a program", "run an application",
+                           "open notepad", "open chrome", "open calculator",
+                           "open spotify", "open discord"),
     "close_application": ("shut the app", "kill the program", "quit",
                           "close chrome", "shut down chrome",
                           "close the app"),
@@ -267,7 +296,9 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                       "forget the lesson about",
                       "unlearn that lesson"),
     "set_brightness": ("dim the screen", "brighter display"),
-    "web_search": ("google this", "look it up online", "search the internet"),
+    "web_search": ("google this", "look it up online",
+                   "search the internet", "book a table",
+                   "restaurant booking", "reserve a table"),
     "open_url": ("visit a website", "go to a page", "open a link"),
     "remember_user_fact": ("remember this", "don't forget", "save this fact"),
     "recall_memories": ("what do you remember", "what do you know about me"),
@@ -280,8 +311,11 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                      "translate the text", "translate it to"),
     "window_control": ("move the window", "move this window",
                        "move window", "maximize", "minimize"),
-    "get_active_window": ("what app is open", "current window"),
-    "type_text": ("type this out", "write these words", "keyboard input"),
+    "get_active_window": ("what app is open", "current window",
+                          "which app is in front",
+                          "foreground app", "focused window"),
+    "type_text": ("type this out", "write these words",
+                  "keyboard input", "type text"),
     "press_hotkey": ("keyboard shortcut", "key combination"),
     "mouse_control": ("move the mouse", "click"),
     "get_system_info": ("computer specs", "how is my pc", "system status"),
@@ -307,7 +341,9 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "get_todays_schedule": ("my day today", "meetings today", "agenda",
                             "what's my schedule today",
                             "my schedule today",
-                            "show me my calendar"),
+                            "show me my calendar",
+                            "check my calendar",
+                            "my calendar today"),
     # Round-3 fix Q6: the briefing tool owns the morning-briefing
     # ask ("give me my morning briefing", "what's on today") — the
     # bare schedule ask ("my day today") stays with
@@ -335,7 +371,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     # lists, goals and voice memos — ROUTE-01 precedent, one row
     # each.
     "notes": ("take a note", "show me my notes", "read my notes",
-              "what did I note down"),
+              "what did I note down", "note down", "jot down",
+              "take notes"),
     "wishlist": ("my wishlist", "what's on my wishlist",
                  "add that to my wishlist"),
     "watchlist": ("my watchlist", "what should I watch",
@@ -348,17 +385,23 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                          "transcribe my voice memo",
                          "transcribe this recording"),
     "transcribe_video": ("transcribe this video", "transcribe the video"),
-    "get_unread_email": ("new mail", "unread messages", "check my inbox"),
+    "get_unread_email": ("new mail", "unread messages",
+                         "check my inbox", "my messages",
+                         "new messages", "emailed me", "messages"),
     "get_email_triage": ("what needs a reply", "which emails need a reply",
                          "triage my inbox", "summarize my emails",
                          "summarise my inbox", "what's urgent in my mail"),
     "save_email_draft": ("save an email draft", "save that as a draft",
                          "draft that email", "save a draft reply"),
     "search_email": ("find an email", "look through my mail"),
-    "find_files": ("locate a file", "search my documents"),
+    "find_files": ("locate a file", "search my documents",
+                   "find my document", "locate a document",
+                   "find my resume"),
     "file_control": ("delete a file", "move a file", "rename",
                      "create a file", "make an app"),
-    "quick_math": ("calculate", "what is the sum", "arithmetic"),
+    "quick_math": ("calculate", "what is the sum", "arithmetic",
+                   "multiply", "square root", "divided by",
+                   "add up numbers", "times", "plus", "minus"),
     # v5.52 (item 5): "search youtube for …" is a browser-driving
     # request (open the site, use its search) — web_search kept
     # outranking browser_control for it, which is how the model
@@ -370,7 +413,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "watch a video on youtube"),
     "speak_text": ("say this aloud", "read this out"),
     "create_plan": ("make a plan", "plan my day", "steps to"),
-    "run_routine": ("run my routine", "do the routine"),
+    "run_routine": ("run my routine", "do the routine",
+                    "replay my routine", "replay a routine"),
     "list_routines": ("list my routines", "show my routines",
                       "what routines do i have"),
     # Round-3 fix #4 (T12): the plan runner — named distinctly
@@ -447,7 +491,9 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "make a shortcut", "create a shortcut"),
     "social_send": ("send a whatsapp message",
                     "whatsapp message", "message on whatsapp",
-                    "send whatsapp", "whatsapp chat"),
+                    "send whatsapp", "whatsapp chat",
+                    "whatsapp him", "whatsapp her",
+                    "whatsapp someone"),
     "send_email": ("reply to that email", "reply to an email",
                    "send a reply", "answer that email",
                    "email reply"),
@@ -470,6 +516,48 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                           "make a spreadsheet",
                           "excel spreadsheet",
                           "spreadsheet file", "xlsx file"),
+    "expense_log": ("track expenses", "log an expense",
+                    "how much have i spent", "spending this month",
+                    "expense total", "my expenses"),
+    "security_status": ("is my pc secure", "security posture",
+                        "antivirus status", "defender status",
+                        "am i protected", "firewall status"),
+    "recent_files": ("recent files", "recently opened files",
+                     "my downloads", "files i opened recently",
+                     "downloads"),
+    "whats_pending": ("what is pending", "what should i do next",
+                      "anything waiting", "pending items",
+                      "waiting reminders"),
+    "backup_files": ("back up my files", "back up my documents",
+                     "backup my files", "make a backup"),
+    "browser_read": ("read the current page", "read this page",
+                     "what does this page say", "page text"),
+    "countdown": ("count down", "countdown timer",
+                  "count down from"),
+    "folder_size": ("how big is this folder", "folder size",
+                    "size of my downloads folder",
+                    "space this folder takes"),
+    "find_duplicates": ("duplicate files", "find duplicates",
+                        "duplicated files"),
+    "download_file": ("download the report", "download a file",
+                      "download that file"),
+    "ask_my_notes": ("search my notes", "what do my notes say",
+                     "find in my notes", "ask my notes"),
+    "cancel_timer": ("stop the timer", "cancel the alarm",
+                     "cancel my reminder"),
+    "stopwatch": ("start a stopwatch", "time this",
+                  "stopwatch lap"),
+    "pomodoro": ("pomodoro session", "focus rounds",
+                 "pomodoro timer"),
+    "random_choice": ("flip a coin", "pick at random",
+                      "choose randomly"),
+    "clean_temp_files": ("clean up", "clean my pc",
+                         "temp files", "junk files",
+                         "clear temp"),
+    "search_file_contents": ("files containing",
+                             "search inside files",
+                             "search file contents",
+                             "grep my files"),
     "use_toolbox": ("find a tool",),
 }
 
@@ -499,11 +587,27 @@ def _keyword_token_sets(registry: Any):
         if name == "use_toolbox":
             continue
         syn_text = " ".join(TOOL_SYNONYMS.get(name, ()))
+        name_stems = frozenset(
+            _stemmed(name.replace("_", " ")) - STOPWORD_STEMS)
+        syn_phrases = tuple(
+            frozenset(query_stems(phrase))
+            for phrase in TOOL_SYNONYMS.get(name, ())
+            if len(query_stems(phrase)) >= 2
+            or len(_tokens(phrase)) == 1
+            or (phrase.split()[:1]
+                and phrase.split()[0].lower()
+                in ("what", "how", "when", "where", "who")
+                and not query_stems(phrase) <= name_stems))
         rows.append((
             name,
-            frozenset(_stemmed(name.replace("_", " "))),
-            frozenset(_stemmed(syn_text)) if syn_text else frozenset(),
-            frozenset(_stemmed(decl.get("description", ""))),
+            name_stems,
+            frozenset(_stemmed(syn_text) - STOPWORD_STEMS)
+            if syn_text else frozenset(),
+            frozenset(_stemmed(decl.get("description", ""))
+                      - STOPWORD_STEMS),
+            syn_phrases,
+            frozenset(" ".join(_tokens(phrase))
+                      for phrase in TOOL_SYNONYMS.get(name, ())),
         ))
     rows = tuple(rows)
     _KEYWORD_TOKEN_CACHE["entry"] = (fingerprint, rows)
@@ -512,13 +616,20 @@ def _keyword_token_sets(registry: Any):
 
 def keyword_scores(registry: Any, query: str) -> dict[str, int]:
     """B6(a) scores for every tool with a non-zero score:
-    stemmed + synonym-expanded token overlap. Exact tool-name
-    match wins outright; name tokens weigh 12, synonym-phrase
-    tokens 8, description tokens 2 (the pre-B6 weights)."""
+    stemmed token overlap with stopwords dropped. Exact
+    tool-name match wins outright; a typed token weighs name
+    12, synonym-phrase 8, description 2, and a token that
+    only arrived through WORD_SYNONYMS expansion weighs half
+    (6/4/1), matching skill_search: the expansion is a guess
+    and must never outrank the word the user typed."""
     q_raw = _tokens(query)
     if not q_raw:
         return {}
-    q = _expand(_stemmed(query))
+    core = query_stems(query)
+    exact_name = (query or "").strip().lower()
+    if not core and not exact_name:
+        return {}
+    expanded = (_expand(core) - core) - STOPWORD_STEMS
     # Audit fix Batch 2 (ROUTE-01): the negative-pair table
     # (below) fires BEFORE scoring, so a known confusable
     # tool is pushed to the bottom of this ranking instead of
@@ -526,16 +637,24 @@ def keyword_scores(registry: Any, query: str) -> dict[str, int]:
     # document conversion to unit_convert). An exact-name
     # query is exempt: naming a tool is intent, not confusion.
     forbidden, _reasons = _negative_forbidden(query)
-    exact_name = (query or "").strip().lower()
     scores: dict[str, int] = {}
-    for name, name_stems, syn_stems, desc_stems in _keyword_token_sets(registry):
+    for name, name_stems, syn_stems, desc_stems, syn_phrases, exact_phrases \
+            in _keyword_token_sets(registry):
         score = 0
         if exact_name == name:
             score += 100
-        score += 12 * len(q & name_stems)
+        score += 12 * len(core & name_stems)
+        score += 6 * len(expanded & name_stems)
         if syn_stems:
-            score += 8 * len(q & syn_stems)
-        score += 2 * len(q & desc_stems)
+            score += 8 * len(core & syn_stems)
+            score += 4 * len(expanded & syn_stems)
+            matched = sum(1 for phrase in syn_phrases
+                          if phrase <= core)
+            score += 8 * min(matched, 2)
+            if " ".join(q_raw) in exact_phrases:
+                score += 12
+        score += 2 * len(core & desc_stems)
+        score += len(expanded & desc_stems)
         if name in forbidden and exact_name != name:
             score -= NEGATIVE_PAIR_PENALTY
         if score:
@@ -612,7 +731,10 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "id": "whatsapp-vs-email",
         "groups": (("whatsapp",),),
         "forbidden": ("send_email", "save_email_draft",
-                      "get_email_triage"),
+                      "get_email_triage", "get_unread_email",
+                      "search_email", "snooze_email",
+                      "download_email_attachment",
+                      "inbox_zero_assist", "unsubscribe_finder"),
         "reason": "a WhatsApp message is not an email",
         "unsupported": None,
     },
@@ -624,6 +746,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "reason": "typing text is not translating it",
         "unsupported": None,
         "exclude_phrases": ("morse",),
+        "exclude_groups": (("type", "typing"),),
     },
     {
         "id": "document-conversion-vs-unit",
@@ -662,6 +785,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "groups": (("record",), ("screen", "video", "display")),
         "forbidden": ("take_screenshot", "screenshot_region",
                       "capture_window", "ocr_screen"),
+        "exclude_groups": (("audio", "voice", "microphone", "mic"),),
         "reason": "a still screenshot is not a video recording",
         "unsupported": ("No tool in the catalogue records video of "
                         "the screen. take_screenshot captures one "
@@ -683,6 +807,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                     ("webpage", "website")),
         "phrases": ("web page",),
         "forbidden": ("open_path",),
+        "exclude_groups": (("file", "folder", "document", "pdf"),),
         "reason": "opening a local file/folder is not reading a web page",
         "unsupported": None,
     },
@@ -692,6 +817,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "forbidden": ("audio_fade", "audio_trim",
                       "audio_speed_change", "record_audio",
                       "list_audio_devices", "voice_memos"),
+        "exclude_groups": (("record",),),
         "reason": ("editing, recording or listing audio is not "
                    "transcribing it"),
         "unsupported": None,
@@ -846,7 +972,57 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                    "playing one"),
         "unsupported": None,
     },
+    {
+        "id": "arithmetic-vs-clock",
+        "groups": (("times", "plus", "minus", "divided",
+                    "multiply", "multiplied"),
+                   ("0", "1", "2", "3", "4", "5", "6", "7", "8",
+                    "9")),
+        "forbidden": ("get_current_time_date", "world_clock",
+                      "set_timer", "cancel_timer",
+                      "timezone_convert", "date_calculator"),
+        "reason": "an arithmetic expression is not a clock question",
+        "unsupported": None,
+    },
+    {
+        "id": "memory-question-vs-remember-fact",
+        "groups": (("what",), ("remember",)),
+        "forbidden": ("remember_user_fact", "remember_today",
+                      "remember_person", "remember_promise",
+                      "remember_connection"),
+        "reason": "asking what is remembered is recall, not storing",
+        "unsupported": None,
+    },
+    {
+        "id": "email-read-vs-reply-negated",
+        "groups": (("email", "mail"),),
+        "phrases": ("do not reply", "dont reply", "not reply",
+                    "no reply"),
+        "require_phrase": True,
+        "forbidden": ("send_email", "save_email_draft"),
+        "reason": "a negated reply is not a reply",
+        "unsupported": None,
+    },
 )
+
+
+def negative_entry_fires(entry: dict[str, Any], query: str) -> bool:
+    raw = (query or "").lower()
+    words = _tokens(query)
+    if any(p in raw for p in entry.get("exclude_phrases", ())):
+        return False
+    if any(w.startswith(prefix) for w in words
+           for group in entry.get("exclude_groups", ())
+           for prefix in group):
+        return False
+    groups = entry.get("groups", ())
+    groups_hit = all(
+        any(w.startswith(prefix) for w in words for prefix in group)
+        for group in groups)
+    phrase_hit = any(p in raw for p in entry.get("phrases", ()))
+    if entry.get("require_phrase"):
+        return groups_hit and phrase_hit
+    return groups_hit or phrase_hit
 
 
 def _negative_forbidden(query: str) -> tuple[set[str], list[str]]:
@@ -859,19 +1035,10 @@ def _negative_forbidden(query: str) -> tuple[set[str], list[str]]:
     registry access, no model, no I/O — safe for the rig to
     call on every gold case.
     """
-    raw = (query or "").lower()
-    words = _tokens(query)
     forbidden: set[str] = set()
     reasons: list[str] = []
     for entry in NEGATIVE_PAIRS:
-        if any(p in raw for p in entry.get("exclude_phrases", ())):
-            continue
-        groups = entry.get("groups", ())
-        groups_hit = all(
-            any(w.startswith(prefix) for w in words for prefix in group)
-            for group in groups)
-        phrase_hit = any(p in raw for p in entry.get("phrases", ()))
-        if groups_hit or phrase_hit:
+        if negative_entry_fires(entry, query):
             forbidden.update(entry["forbidden"])
             reasons.append(entry["id"])
     return forbidden, reasons

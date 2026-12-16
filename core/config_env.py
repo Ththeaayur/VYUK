@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import time
 from pathlib import Path
 
 from core.config_spec import (
@@ -123,6 +125,7 @@ def is_keyring_migrated_marker(value) -> bool:
 # of a post-import load_env_file() call or from the hook at the
 # bottom of core/config.py once the singleton exists.
 _PENDING_SECRET_MIGRATION: dict[str, str] = {}
+_ENV_LOCK = threading.RLock()
 
 # Unknown .env keys recorded by the last load_env_file() call
 # (GAPS-21, C-V8): [{kind, env_key, reason}]. Only the key is
@@ -400,7 +403,17 @@ def _validate_env_pair(key: str, value: str) -> None:
                 ".env values must be single-line")
 
 
-def _write_env(updates: dict[str, str]):
+def _replace_with_lock_retry(source, target) -> None:
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(source, target)
+
+
+def _write_env_impl(updates: dict[str, str]):
     """Applies `updates` to .env ATOMICALLY (v5.22, brain audit 2 #6).
 
     The old pattern truncated .env and wrote it back in place: a
@@ -473,7 +486,8 @@ def _write_env(updates: dict[str, str]):
     # 0600 after the replace, best-effort on both.
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.close(fd)
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
             f.flush()
             try:
@@ -486,11 +500,11 @@ def _write_env(updates: dict[str, str]):
         except OSError:
             pass
         raise
-    os.replace(tmp_path, env_path)
+    _replace_with_lock_retry(tmp_path, env_path)
     _chmod_0600(env_path)
 
 
-def _remove_env_keys(keys) -> list[str]:
+def _remove_env_keys_impl(keys) -> list[str]:
     """Removes `keys` from .env ATOMICALLY (Phase 18 §4d, D-DEL-1).
 
     The same tmp + fsync + os.replace discipline as _write_env:
@@ -530,7 +544,8 @@ def _remove_env_keys(keys) -> list[str]:
         pass
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.close(fd)
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
             f.flush()
             try:
@@ -543,7 +558,7 @@ def _remove_env_keys(keys) -> list[str]:
         except OSError:
             pass
         raise
-    os.replace(tmp_path, env_path)
+    _replace_with_lock_retry(tmp_path, env_path)
     _chmod_0600(env_path)
     return removed
 
@@ -604,3 +619,13 @@ def _read_env_file_dict() -> dict[str, str]:
         if k and k not in out:
             out[k] = _strip_one_quote_pair(val)
     return out
+
+
+def _write_env(updates: dict[str, str]):
+    with _ENV_LOCK:
+        return _write_env_impl(updates)
+
+
+def _remove_env_keys(keys) -> list[str]:
+    with _ENV_LOCK:
+        return _remove_env_keys_impl(keys)

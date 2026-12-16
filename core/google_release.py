@@ -28,6 +28,8 @@ import json
 import os
 from pathlib import Path
 
+from . import store_base
+
 GOOGLE_RELEASE_STATE = "testing"
 GOOGLE_RELEASE_STATES = ("testing", "published", "closed")
 
@@ -78,9 +80,8 @@ def _read_marker() -> dict:
 
 def _write_marker(marker: dict) -> None:
     try:
-        path = _marker_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(marker), encoding="utf-8")
+        store_base.save_json_store(
+            _marker_path(), marker, expect=dict)
     except Exception:  # noqa: BLE001 — the notice never breaks auth
         pass
 

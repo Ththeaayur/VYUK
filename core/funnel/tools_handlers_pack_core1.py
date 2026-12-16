@@ -472,11 +472,11 @@ class CorePacksMixin:
             # per-folder _nova_trash — they move to VYUK's central
             # trash root, recorded in its manifest, and can be
             # restored via control.restore_from_trash.
-            description="Real file management: list a folder, find files by glob pattern, copy/move/rename files, create folders, create a file with content - including code: use this to write a program, script, app or game file, then run it with run_command, get file info, or delete (moves to VYUK's central trash, recorded in the trash manifest and restorable, requires confirm). For reading a file's text, read_file; for searching inside files, search_file_contents.",
+            description="Real file management: list a folder, find files by glob pattern, copy/move/rename files, create folders, create a file with content - including code: use this to write a program, script, app or game file, then run it with run_command, get file info, delete (moves to VYUK's central trash for 30 days, requires confirm), or restore trashed files by their original paths again. Reading: read_file; searching inside all files: search_file_contents.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "info"], "description": "File operation to perform"},
+                    "action": {"type": "string", "enum": ["list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "restore", "info"], "description": "File operation"},
                     "path": {"type": "string", "description": "Source file or folder path"},
                     "destination": {"type": "string", "description": "Destination path for copy/move/rename"},
                     "pattern": {"type": "string", "description": "Glob pattern for find (e.g. '*.pdf')"},

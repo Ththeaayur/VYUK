@@ -391,6 +391,8 @@ _live_procs_lock = threading.Lock()
 
 _kill_listener_registered = False
 
+_kill_generation = 0
+
 
 def _proc_running(proc) -> bool:
     """True when `proc` is still running (poll() says so). A
@@ -401,14 +403,18 @@ def _proc_running(proc) -> bool:
         return False
 
 
-def _register_live_proc(proc) -> None:
+def _register_live_proc(proc, generation=None) -> bool:
     """Register one spawned proc, pruning dead entries first,
-    and (on the first registration) wire kill-on-trip."""
+    and (on the first registration) wire kill-on-trip. Returns
+    True when a kill-all landed while the proc was spawning, so
+    the caller kills it instead of letting it survive the trip."""
     with _live_procs_lock:
         for dead in [p for p in _live_procs if not _proc_running(p)]:
             _live_procs.discard(dead)
         _live_procs.add(proc)
+        tripped = generation is not None and generation != _kill_generation
     _ensure_kill_on_trip_registered()
+    return tripped
 
 
 def _unregister_live_proc(proc) -> None:
@@ -451,6 +457,9 @@ def kill_all_live_processes(reason: str = "") -> int:
     is tree-killed directly. Returns how many processes/jobs
     were killed. Never raises: a trip must not be blockable by
     its own cleanup."""
+    global _kill_generation
+    with _live_procs_lock:
+        _kill_generation += 1
     killed = 0
     # Jobs first, via cancel_background_job (defined below —
     # resolved at call time). Snapshot the ids under the jobs
@@ -555,6 +564,8 @@ def _spawn_shell(command: str, cwd: str | None = None,
         kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
+    with _live_procs_lock:
+        generation = _kill_generation
     proc = subprocess.Popen(
         command, shell=True, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
@@ -563,7 +574,8 @@ def _spawn_shell(command: str, cwd: str | None = None,
     # v5.46 (programme item 5, A3): register EVERY spawned proc
     # in the live-process registry, so a failsafe trip can kill
     # it (see the registry section above _kill_process_tree).
-    _register_live_proc(proc)
+    if _register_live_proc(proc, generation):
+        _kill_process_tree(proc)
     return proc
 
 
@@ -715,6 +727,8 @@ _jobs: dict[str, "_CommandJob"] = {}
 
 _jobs_order: list[str] = []
 
+_jobs_reserved = 0
+
 
 _job_seq = itertools.count(1)
 
@@ -790,9 +804,10 @@ def start_background_command(command: str, confirm: bool = False,
     verdict, message = _trust_decision(command, confirm)
     if verdict != "run":
         return str(message)
+    global _jobs_reserved
     job_id = f"job-{next(_job_seq)}"
     with _jobs_lock:
-        if len(_jobs) >= _JOB_LIMIT:
+        if len(_jobs) + _jobs_reserved >= _JOB_LIMIT:
             evictable = [j for j in _jobs_order if _jobs[j].done]
             if not evictable:
                 return (
@@ -804,14 +819,18 @@ def start_background_command(command: str, confirm: bool = False,
             oldest = evictable[0]
             del _jobs[oldest]
             _jobs_order.remove(oldest)
+        _jobs_reserved += 1
     try:
         proc = _spawn_shell(
             _rewrite_bundled_python(command), cwd=cwd,
             merge_stderr=True)
     except Exception as e:  # noqa: BLE001
+        with _jobs_lock:
+            _jobs_reserved -= 1
         return f"Could not run command: {e}"
     job = _CommandJob(job_id, command, proc)
     with _jobs_lock:
+        _jobs_reserved -= 1
         _jobs[job_id] = job
         _jobs_order.append(job_id)
     threading.Thread(target=_job_reader, args=(job,),
@@ -890,7 +909,11 @@ def cancel_background_job(job_id: str) -> str:
         return (f"Background job {job.id} already finished with "
                 f"exit code {job.exit_code} — nothing to cancel.")
     _kill_process_tree(job.proc)
-    job.finished.wait(5)
+    if not job.finished.wait(5):
+        return (f"Cancel sent to background job {job.id} "
+                f"({job.command}), but it has not finished yet - "
+                "its process tree was told to die and the job is "
+                "still being held. Poll it to see when it lands.")
     return (f"Cancelled background job {job.id} ({job.command}) — "
             "its process tree was killed.")
 

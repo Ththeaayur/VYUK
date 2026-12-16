@@ -662,8 +662,8 @@ def download_file(url: str, destination: str = "",
     # destination (checked before any bytes are fetched).
     if dest.exists() and not overwrite:
         return (f"Refused: {dest} already exists — the download "
-                "would overwrite it. Pick a different destination, "
-                "or say yes to confirm replacing it in VYUK's window.")
+                "would overwrite it. Pick a different destination; "
+                "this tool never replaces an existing file.")
     from ..reach import metadata_url_refusal
     from ..senses_wifi import (_build_sniff_opener,
                               _GuardedRedirectHandler,

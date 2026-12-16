@@ -2,6 +2,7 @@
 
 import os
 from .. import config_spec
+from .. import store_base
 import shutil
 import threading
 from pathlib import Path
@@ -263,8 +264,8 @@ def _maybe_daily_purge() -> None:
         if time.time() - last < 86400.0:
             return
         try:
-            stamp_file.write_text(
-                time.strftime("%Y-%m-%dT%H:%M:%S%z"), encoding="utf-8")
+            store_base.atomic_write(
+                stamp_file, time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         except OSError:
             pass
         purge_central_trash()
@@ -498,13 +499,19 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
     and refusal returns stay plain strings, exactly as before.
     """
     action = (action or "").strip().lower()
-    valid = ("list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "info")
+    valid = ("list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "restore", "info")
     if action not in valid:
         return f"Unknown file action: '{action}'. Use one of: {', '.join(valid)}."
     if path is None or str(path) == "":
         return "File control needs a path."
     src = Path(str(path)).expanduser()
     try:
+        if action == "restore":
+            result = restore_from_trash(str(path))
+            if result.startswith("Restored ") and src.exists():
+                return _outcome.verified(
+                    result, "restored path exists: %s" % src)
+            return _outcome.failed(result, "trash restore refused")
         if action == "list":
             if not src.exists():
                 return f"Path not found: {src}"

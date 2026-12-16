@@ -148,8 +148,6 @@ def crash_dialog_text(signature: dict | None, *,
     if not signature:
         return ("No crash recorded — VYUK shut down cleanly last "
                 "time.")
-    exc_type, location = _split_signature(
-        signature.get("signature") or "")
     when = str(signature.get("generated_at") or "").replace("T", " ")
     count = int(signature.get("unseen_count") or 1)
     if count > 1:
@@ -157,17 +155,12 @@ def crash_dialog_text(signature: dict | None, *,
                 "the latest was ")
     else:
         head = "VYUK crashed last time — "
-    if exc_type and location:
-        what = f"a {exc_type} in {location}"
-    elif exc_type:
-        what = f"a {exc_type}"
-    else:
-        what = "an error"
-    body = f"{head}{what}"
+    body = f"{head}an internal error"
     if when:
         body += f", at {when}"
-    body += (". Nothing you said or did was recorded — only the "
-             "error type and where in VYUK's own code it happened.")
+    body += (". Nothing you said or did was recorded. The "
+             "report preview below shows exactly what would be "
+             "sent if you choose Send.")
     if first_run:
         body += (" You can send the crash report to help fix it, "
                  "start fresh and set up from the beginning, or "

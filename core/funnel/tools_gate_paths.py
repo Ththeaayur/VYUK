@@ -375,7 +375,8 @@ _BROWSER_STORE_FILES = frozenset({
 # facts — and anything ever pasted into them); activity.log is her
 # own activity log, which names every path and command she touched.
 _PROTECTED_BASENAMES = frozenset({
-    "google_token.json", "assistant.db", "activity.log",
+    "google_token.json", "gemini_token.json", ".vyuk_secret_key",
+    "assistant.db", "activity.log",
     # SSH private keys by name, anywhere (previously only a key
     # inside a .ssh directory was caught).
     "id_rsa", "id_ed25519",
@@ -469,12 +470,12 @@ def _is_protected_path(raw: Any) -> bool:
     if not lower:
         return False
     base = lower[-1]
-    # v5.47 (programme item 9): secret files by exact basename or
-    # suffix, wherever they sit (see _PROTECTED_BASENAMES /
-    # _PROTECTED_SUFFIXES above for the per-name rationale).
-    if base in _PROTECTED_BASENAMES:
-        return True
-    if base.endswith(_PROTECTED_SUFFIXES):
+    if any(part in _PROTECTED_BASENAMES
+           or part.endswith(_PROTECTED_SUFFIXES)
+           or part.startswith("credentials")
+           or part == ".env" or part.startswith(".env.")
+           or part.endswith(".env")
+           for part in lower):
         return True
     # v5.47 (programme item 9): credential config files judged as
     # a (parent directory, basename) component pair — Docker's and

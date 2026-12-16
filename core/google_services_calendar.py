@@ -222,6 +222,28 @@ def _calendar_trailer(report: dict) -> str:
     return trailer
 
 
+def _local_day_window(now=None):
+    """(start, end) aware datetimes bounding the local calendar
+    day containing `now`: local midnight to next local
+    midnight in the real local zone, so a DST transition day
+    is 23 or 25 hours — never a fixed 24-hour span that drops
+    the fall-back day's last hour or pulls in an hour of
+    tomorrow on spring-forward."""
+    from .daily_helpers import local_zoneinfo
+
+    zone = local_zoneinfo()
+    moment = now or datetime.datetime.now(zone)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    local = moment.astimezone(zone)
+    start = datetime.datetime.combine(local.date(), datetime.time.min,
+                                      tzinfo=zone)
+    end = datetime.datetime.combine(
+        local.date() + datetime.timedelta(days=1),
+        datetime.time.min, tzinfo=zone)
+    return start, end
+
+
 def todays_schedule_data() -> dict:
     """Today's schedule as structured data — for the deterministic
     morning-briefing tool (round-3 fix Q6). Returns
@@ -237,8 +259,7 @@ def todays_schedule_data() -> dict:
     if svc is None:
         return {"ok": False, "error": failure}
     now = datetime.datetime.now().astimezone()
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + datetime.timedelta(days=1)
+    start, end = _local_day_window(now)
     try:
         items, report = _fetch_events_paged(svc, start, end)
     except Exception as e:  # noqa: BLE001
@@ -274,8 +295,7 @@ def todays_schedule(for_person=None) -> str:
     if svc is None:
         return failure
     now = datetime.datetime.now().astimezone()
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + datetime.timedelta(days=1)
+    start, end = _local_day_window(now)
     try:
         items, report = _fetch_events_paged(svc, start, end)
     except Exception as e:  # noqa: BLE001

@@ -39,12 +39,11 @@ worded that way in every result:
     and the main window subscribes to it, calling
     ``_apply_appearance()`` — a chat-set theme applies at once,
     not on the next build (GAPS-28 change bus, G-V3).
-  orb / earcons / suggestions: the window consumes these when it
-    BUILDS (gui/window_shell __init__: _apply_appearance +
-    _apply_saved_settings; the earcons engine is constructed from
-    sounds_enabled there). There is no change bus for them — so
-    the honest words are "saved; the window picks it up when it
-    next builds (restart)".
+  orb / earcons / suggestions: the same change bus — the window
+    applies orb_style to the visualizer + mini orb, sounds_enabled
+    to the earcons engine, and suggestions/enabled through
+    _apply_suggestion_settings, all live (round 9 AK: these used
+    to claim restart while the GUI toggles applied live).
 
 HARD EXCLUSIONS (the prompt-injection firewall for
 self-modification): nothing security-shaped is settable here —
@@ -84,6 +83,12 @@ _APPEARANCE_KEYS = frozenset({
     "appearance/density",
     "appearance/custom_hex",
     "appearance/follow_windows",
+})
+
+_LIVE_KEYS = _APPEARANCE_KEYS | frozenset({
+    "orb_style",
+    "sounds_enabled",
+    "suggestions/enabled",
 })
 
 #: Orb styles — the roster gui/window_settings.py builds its
@@ -217,8 +222,7 @@ SETTINGS: dict[str, tuple[str, str]] = {
     "theme": ("Theme (her colours)",
               "the window applies it at once — no restart needed"),
     "orb": ("Orb style",
-            "the window picks it up when it next builds — "
-            "restart VYUK to see it"),
+            "the window applies it at once — no restart needed"),
     "live_voice": ("Live voice (cloud brain)",
                    "it applies on your next Live connect"),
     "local_voice": ("On-device voice (Kokoro)",
@@ -229,11 +233,9 @@ SETTINGS: dict[str, tuple[str, str]] = {
                  "cloud brains; her home voice follows to the "
                  "language's curated voice"),
     "earcons": ("Interface sounds (earcons)",
-                "the window picks it up when it next builds — "
-                "restart VYUK to hear the change"),
+                "it applies at once — no restart needed"),
     "suggestions": ("Suggestion chips",
-                    "the window picks it up when it next builds — "
-                    "restart VYUK to see it"),
+                    "it applies at once — no restart needed"),
     "tts_loudness": ("TTS loudness standard",
                      "it applies from the next thing she says"),
     "voice_auto_switch": ("Automatic voice switching",
@@ -416,7 +418,7 @@ def _qs_set(key: str, value) -> None:
     a setter fail, so the emit is guarded and swallowed.
     """
     qsettings_set(key, value, settings=_qsettings())
-    if key in _APPEARANCE_KEYS:
+    if key in _LIVE_KEYS:
         try:
             get_state_bus().emit(SettingsChanged(key=key, value=value))
         except Exception:  # noqa: BLE001 — cosmetic channel only
@@ -694,18 +696,23 @@ def _words_to_number(text: str) -> float | None:
     if not words or any(w not in _NUMBER_WORDS and w != "hundred"
                         for w in words):
         return None
-    total = 0.0
-    current = 0.0
-    for word in words:
-        if word == "hundred":
-            if current == 0:
-                return None
-            current *= 100
-            total += current
-            current = 0.0
-        else:
-            current += _NUMBER_WORDS[word]
-    return total + current
+    if "hundred" in words:
+        at = words.index("hundred")
+        head, tail = words[:at], words[at + 1:]
+        if len(head) != 1 or not 1 <= _NUMBER_WORDS[head[0]] <= 9:
+            return None
+        rest = _words_to_number(" ".join(tail)) if tail else 0.0
+        if rest is None or rest >= 100:
+            return None
+        return _NUMBER_WORDS[head[0]] * 100.0 + rest
+    if len(words) == 1:
+        return float(_NUMBER_WORDS[words[0]])
+    if len(words) == 2:
+        tens, unit = (_NUMBER_WORDS[words[0]],
+                      _NUMBER_WORDS[words[1]])
+        if tens >= 20 and tens % 10 == 0 and 1 <= unit <= 9:
+            return float(tens + unit)
+    return None
 
 
 def parse_dollars(value: str) -> float | None:
@@ -716,14 +723,15 @@ def parse_dollars(value: str) -> float | None:
     (so "no cap" / "remove it" never parses as $0 — the caller
     handles removal separately)."""
     text = (value or "").strip().lower()
-    text = text.replace("$", " ").replace(",", " ")
+    text = text.replace("$", " ")
     text = re.sub(r"\b(dollars?|usd|bucks?)\b", " ", text).strip()
     if not text:
         return None
-    try:
-        return float(text)
-    except ValueError:
-        pass
+    from .number_parse import parse_number
+
+    amount = parse_number(text)
+    if amount is not None:
+        return amount
     return _words_to_number(text)
 
 

@@ -15,6 +15,7 @@ from typing import Any
 
 # B37 INTENTIONAL: embeddings blends the keyword ranking, so it imports
 # keyword_scores + tool_search_text from the tokens module (same objects).
+from .. import store_base
 from .toolbox_tokens import keyword_scores, tool_search_text
 
 
@@ -83,6 +84,7 @@ _failed_probe_sig: tuple | None = None
 _download_state: dict = {"status": "idle", "error": ""}
 _download_thread: threading.Thread | None = None
 _download_lock = threading.Lock()
+_embedder_lock = threading.RLock()
 
 
 def _embedding_files_signature() -> tuple:
@@ -98,7 +100,7 @@ def _embedding_files_signature() -> tuple:
     return tuple(sig)
 
 
-def _clear_embedder_latch() -> None:
+def _clear_embedder_latch_impl() -> None:
     """Forget a failed probe, so the next get_embedder() re-probes
     the files on disk. Called when ensure_embedding_model()
     succeeds and when the file signature changes."""
@@ -200,7 +202,8 @@ def embedding_download_status() -> dict:
     """The one-time background model download's state, for the
     Doctor / Memory page: {status, error}. Never raises."""
     try:
-        return dict(_download_state)
+        with _download_lock:
+            return dict(_download_state)
     except Exception:  # noqa: BLE001 — status is advisory
         return {"status": "idle", "error": ""}
 
@@ -361,7 +364,7 @@ class OnnxEmbedder:
         return results
 
 
-def get_embedder():
+def _get_embedder_impl():
     """The process-wide embedder, or None when unavailable
     (the gate: any failure degrades silently, once — per file
     state, not per process: 10e R3 re-probes when the files
@@ -398,7 +401,7 @@ def get_embedder():
         return None
 
 
-def set_embedder(embedder) -> None:
+def _set_embedder_impl(embedder) -> None:
     """Injection seam for tests/evals: install a fake (or real)
     embedder; pass None to clear it and restore the on-disk
     behaviour (get_embedder re-probes the model files)."""
@@ -448,10 +451,8 @@ def _tool_embedding_vectors(registry: Any, embedder) -> dict[str, list[float]]:
     try:
         import json as _json
 
-        EMBEDDING_DIR.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(_json.dumps(
-            {"fingerprint": fingerprint, "vectors": out}),
-            encoding="utf-8")
+        store_base.atomic_write(cache_path, _json.dumps(
+            {"fingerprint": fingerprint, "vectors": out}))
     except Exception:  # noqa: BLE001
         pass
     return out
@@ -528,3 +529,18 @@ def ranking_scores(registry: Any, query: str) -> dict[str, float]:
         n: kw.get(n, 0) + 100.0 * max(0.0, cos.get(n, 0.0))
         for n in names
     }
+
+
+def _clear_embedder_latch() -> None:
+    with _embedder_lock:
+        _clear_embedder_latch_impl()
+
+
+def get_embedder():
+    with _embedder_lock:
+        return _get_embedder_impl()
+
+
+def set_embedder(embedder) -> None:
+    with _embedder_lock:
+        _set_embedder_impl(embedder)

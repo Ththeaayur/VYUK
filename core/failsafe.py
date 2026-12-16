@@ -76,6 +76,7 @@ _stop_event = threading.Event()
 # can never resurrect a stuck old monitor alongside the new
 # one (the same clear-then-spawn race as the mic watchdog).
 _gen = 0
+_trip_gen = 0
 _trip_kind = ""
 _auto_recoveries = 0
 _last_auto_recovery = ""
@@ -214,10 +215,10 @@ def start(timeout_s: float | None = None, poll_s: float | None = None) -> None:
 def stop() -> None:
     """Stop the watchdog thread. Does not clear a trip."""
     global _thread, _gen
-    _gen += 1
-    _stop_event.set()
     with _lock:
+        _gen += 1
         thread, _thread = _thread, None
+    _stop_event.set()
     if thread is not None and thread.is_alive():
         thread.join(timeout=2.0)
 
@@ -269,6 +270,7 @@ def reset() -> bool:
     it (callers that ignore the return keep working)."""
     global _tripped, _trip_reason, _last_beat, _rearm_warning
     global _trip_kind, _healthy_since, _auto_recoveries, _last_auto_recovery
+    global _trip_gen
     try:
         flag_path = _stop_flag_path or _default_stop_flag_path()
         flag_present = flag_path.exists()
@@ -280,6 +282,7 @@ def reset() -> bool:
         log.warning("failsafe re-arm refused: %s", REARM_FLAG_WARNING)
         return False
     with _lock:
+        _trip_gen += 1
         _tripped = False
         _trip_reason = ""
         _trip_kind = ""
@@ -387,7 +390,7 @@ def _is_lock_key(key) -> bool:
 # ---------------------------------------------------------------------------
 
 _pressed_lock = threading.Lock()
-_pressed: dict = {}  # (kind, ident) -> (kind, ident, obj)
+_pressed: dict = {}
 
 
 def input_ident(obj) -> str:
@@ -421,9 +424,18 @@ def note_input_pressed(kind, ident, obj=None) -> None:
     successful press. Never raises."""
     try:
         key = (str(kind), str(ident))
+        with _lock:
+            gen = _trip_gen
         with _pressed_lock:
-            _pressed[key] = (key[0], key[1],
-                             obj if obj is not None else ident)
+            entry = _pressed.get(key)
+            if entry is None:
+                _pressed[key] = [key[0], key[1],
+                                 obj if obj is not None else ident,
+                                 1, gen]
+            else:
+                entry[2] = obj if obj is not None else ident
+                entry[3] += 1
+                entry[4] = gen
     except Exception:  # noqa: BLE001 — tracking must never break input
         pass
 
@@ -434,7 +446,11 @@ def note_input_released(kind, ident) -> None:
     by a later trip. Never raises."""
     try:
         with _pressed_lock:
-            _pressed.pop((str(kind), str(ident)), None)
+            entry = _pressed.get((str(kind), str(ident)))
+            if entry is not None:
+                entry[3] -= 1
+                if entry[3] <= 0:
+                    _pressed.pop((str(kind), str(ident)), None)
     except Exception:  # noqa: BLE001
         pass
 
@@ -456,7 +472,7 @@ def clear_pressed_registry() -> None:
         pass
 
 
-def _release_inputs() -> list:
+def _release_inputs(max_gen=None) -> list:
     """Release ONLY the inputs the registry says VYUK is holding
     (v5.48, programme item 26 — see the registry section above
     for the legacy-contract-change reason). Returns the list of
@@ -478,8 +494,11 @@ def _release_inputs() -> list:
     """
     global _mouse, _keyboard, _last_release_failures
     with _pressed_lock:
-        entries = list(_pressed.values())
-        _pressed.clear()
+        entries = [tuple(entry[:3]) for entry in _pressed.values()
+                   if max_gen is None or entry[4] <= max_gen]
+        for key in [key for key, entry in _pressed.items()
+                    if max_gen is None or entry[4] <= max_gen]:
+            _pressed.pop(key, None)
     if not entries:
         with _lock:
             _last_release_failures = []
@@ -586,21 +605,32 @@ def _resolve_release_button(obj):
     return None
 
 
-def _trip(reason: str, kind: str = "manual") -> None:
+def _trip(reason: str, kind: str = "manual", gen=None) -> None:
     """Trip the watchdog: set the flag, release input, notify. Idempotent."""
     global _tripped, _trip_reason, _trip_kind, _healthy_since
     with _lock:
+        if gen is not None and gen != _gen:
+            return
         if _tripped:
             return
         _tripped = True
         _trip_reason = reason
         _trip_kind = kind
         _healthy_since = None
+        trip_gen = _trip_gen
         callback = _trip_callback
         listeners = list(_trip_listeners)
+    try:
+        from . import session_epoch as _epoch
+
+        _epoch.bump_epoch("failsafe trip")
+    except Exception:  # noqa: BLE001
+        pass
     log.warning("failsafe TRIPPED: %s — releasing held input", reason)
-    _release_inputs()
-    if callback is not None:
+    _release_inputs(max_gen=trip_gen)
+    with _lock:
+        current = trip_gen == _trip_gen
+    if callback is not None and current:
         try:
             callback(reason)
         except Exception:  # noqa: BLE001 — a broken callback must not block the trip
@@ -610,6 +640,9 @@ def _trip(reason: str, kind: str = "manual") -> None:
     # like the callback above, so one broken listener can
     # neither block the trip nor starve the rest.
     for listener in listeners:
+        with _lock:
+            if trip_gen != _trip_gen:
+                break
         try:
             listener(reason)
         except Exception:  # noqa: BLE001 — a broken listener must not block the trip
@@ -619,7 +652,10 @@ def _trip(reason: str, kind: str = "manual") -> None:
     # The emit sits last and never raises, so it cannot disturb
     # the trip itself; _trip stays idempotent (a second trip is
     # a no-op above, so no duplicate event).
-    emit_failsafe(reason)
+    with _lock:
+        current = trip_gen == _trip_gen
+    if current:
+        emit_failsafe(reason)
 
 
 def trip_now(reason: str = "manual trip", kind: str = "manual") -> None:
@@ -629,11 +665,12 @@ def trip_now(reason: str = "manual trip", kind: str = "manual") -> None:
 
 def _auto_recover() -> None:
     global _tripped, _trip_reason, _trip_kind, _healthy_since
-    global _auto_recoveries, _last_auto_recovery
+    global _auto_recoveries, _last_auto_recovery, _trip_gen
     with _lock:
         if not _tripped or _trip_kind != "heartbeat":
             return
         reason = _trip_reason
+        _trip_gen += 1
         _tripped = False
         _trip_reason = ""
         _trip_kind = ""
@@ -700,14 +737,14 @@ def _monitor_loop(gen=None) -> None:
         try:
             flag_path = _stop_flag_path or _default_stop_flag_path()
             if flag_path.exists():
-                _trip(f"stop flag file present ({flag_path})", kind="flag")
+                _trip(f"stop flag file present ({flag_path})", kind="flag", gen=gen)
             else:
                 with _lock:
                     last = _last_beat
                     timeout = _timeout_s
                 if last is not None and (_now() - last) > timeout:
                     _trip(f"no heartbeat for over {timeout:.1f}s — the app may be hung",
-                          kind="heartbeat")
+                          kind="heartbeat", gen=gen)
             recover = False
             with _lock:
                 if (_tripped and _trip_kind == "heartbeat"
@@ -723,7 +760,7 @@ def _monitor_loop(gen=None) -> None:
                         _healthy_since = None
                 else:
                     _healthy_since = None
-            if recover:
+            if recover and (gen is None or gen == _gen):
                 _auto_recover()
         except Exception:  # noqa: BLE001 — the watchdog must never die quietly
             log.debug("failsafe monitor iteration failed", exc_info=True)

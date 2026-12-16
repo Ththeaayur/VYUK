@@ -44,6 +44,8 @@ import re
 import time
 import uuid
 
+from . import store_base
+
 GATED_R4G = {
     "sandbox_hyperv_availability": (
         "GATED: UNKNOWN — the owner's Windows edition is unknown, "
@@ -440,8 +442,8 @@ class MatrixBook:
         entry = {"row": row_id, "result": result, "source": source,
                  "note": note, "at": time.time()}
         rows.append(entry)
-        with open(self.book_path, "w", encoding="utf-8") as handle:
-            json.dump(rows, handle)
+        store_base.save_json_store(
+            self.book_path, rows, expect=list)
         return {"recorded": True, "entry": entry}
 
     def owner_rows(self) -> list:

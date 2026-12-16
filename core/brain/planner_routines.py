@@ -7,6 +7,7 @@
 import datetime
 import json
 import re
+import threading
 import time
 from .planner_storage import (
     MAX_ROUTINE_ACTIONS,
@@ -109,6 +110,44 @@ def _find_routine(routines: list, name) -> dict | None:
             return r
     return None
 
+
+
+_ROUTINE_RUN_LOCK = threading.Lock()
+_ROUTINE_RUNNING = {}
+
+
+def claim_routine_run(name):
+    key = str(name or "").strip().lower()
+    if not key:
+        return None
+    owner = threading.get_ident()
+    with _ROUTINE_RUN_LOCK:
+        current = _ROUTINE_RUNNING.get(key)
+        if current is not None and current[0] != owner:
+            return False
+        if current is None:
+            _ROUTINE_RUNNING[key] = [owner, 1]
+        else:
+            current[1] += 1
+        return key
+
+
+def release_routine_run(key) -> None:
+    if not key:
+        return
+    owner = threading.get_ident()
+    with _ROUTINE_RUN_LOCK:
+        current = _ROUTINE_RUNNING.get(key)
+        if current is None or current[0] != owner:
+            return
+        current[1] -= 1
+        if current[1] <= 0:
+            del _ROUTINE_RUNNING[key]
+
+
+def routine_already_running_text(name) -> str:
+    return (f"Routine '{name}' is already running - the second run "
+            "was not started, so its steps do not run twice at once.")
 
 
 def get_routines() -> list:
@@ -465,6 +504,17 @@ def list_routines() -> str:
 
 
 def run_routine_as_task(name: str, verify_expect=None) -> str:
+    claim = claim_routine_run(name)
+    if claim is False:
+        return routine_already_running_text(name)
+    try:
+        return _run_routine_as_task_claimed(
+            name, verify_expect=verify_expect)
+    finally:
+        release_routine_run(claim)
+
+
+def _run_routine_as_task_claimed(name: str, verify_expect=None) -> str:
     """Run a saved routine as a coordinator task (Fix 9).
 
     THE GAP (proved from the tree): the voice path's
@@ -769,6 +819,19 @@ def note_routine_replay(name, *, task_id, verified, playbook=None,
 
 def run_routine(name: str, verify_expect=None, cancel_token=None,
                 plan_approval=None):
+    claim = claim_routine_run(name)
+    if claim is False:
+        return routine_already_running_text(name)
+    try:
+        return _run_routine_claimed(
+            name, verify_expect=verify_expect,
+            cancel_token=cancel_token, plan_approval=plan_approval)
+    finally:
+        release_routine_run(claim)
+
+
+def _run_routine_claimed(name: str, verify_expect=None,
+                         cancel_token=None, plan_approval=None):
     """Run a saved routine, step by step, through tools.execute().
 
     SAFETY: steps go through the same registry + trust layer as any

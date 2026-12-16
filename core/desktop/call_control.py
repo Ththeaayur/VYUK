@@ -629,7 +629,7 @@ class _MicCapture:
         import collections
         import threading
 
-        self._buf = collections.deque()
+        self._buf = collections.deque(maxlen=250)
         self._cond = threading.Condition()
 
         def _cb(indata, frames, time_info, status):  # noqa: ARG001

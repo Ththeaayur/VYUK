@@ -179,8 +179,7 @@ class TimestampedLog:
 
     def record(self, kind, payload):
         entry = {"ts": time.time(), "kind": kind, "payload": payload}
-        with open(self.path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry) + "\n")
+        store_base.append_line(self.path, json.dumps(entry))
         return entry
 
     def entries(self):
@@ -190,8 +189,12 @@ class TimestampedLog:
         with open(self.path, "r", encoding="utf-8") as handle:
             for line in handle:
                 line = line.strip()
-                if line:
+                if not line:
+                    continue
+                try:
                     out.append(json.loads(line))
+                except ValueError:
+                    continue
         return out
 
 

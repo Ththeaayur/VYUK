@@ -534,9 +534,12 @@ def clear_layout_cache() -> None:
 
 def _set_prefetch_state(key, status, reason) -> None:
     with _LAYOUT_CACHE_LOCK:
+        _prefetch_state.pop(key, None)
         _prefetch_state[key] = {"status": status,
                                 "reason": str(reason or ""),
                                 "at": time.monotonic()}
+        while len(_prefetch_state) > _LAYOUT_CACHE_MAX:
+            _prefetch_state.pop(next(iter(_prefetch_state)))
 
 
 def prefetch_layout(window_title: str = "", *, snapshot_fn=None) -> dict:

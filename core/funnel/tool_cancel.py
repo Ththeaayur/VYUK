@@ -166,7 +166,8 @@ def ensure_trip_cancels_live_calls() -> None:
 
 def register_live_call(token: "CancellationToken | None",
                        tool: str,
-                       thread: "threading.Thread | None" = None) -> int:
+                       thread: "threading.Thread | None" = None,
+                       cancel_if_tripped: bool = True) -> int:
     """Register one in-flight call's token. Returns a handle (0
     when there is no token to register). The trip listener is
     installed on the first registration. Never raises."""
@@ -183,6 +184,14 @@ def register_live_call(token: "CancellationToken | None",
                 "tool": str(tool),
                 "thread": thread,
             }
+        if cancel_if_tripped:
+            try:
+                from .. import failsafe as _failsafe
+
+                if _failsafe.tripped():
+                    token.cancel(reason="stop")
+            except Exception:
+                pass
         return handle
     except Exception:  # noqa: BLE001 — registration never breaks
         return 0  # a dispatch

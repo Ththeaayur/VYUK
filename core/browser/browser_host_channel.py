@@ -230,6 +230,9 @@ class BrowserHostChannel:
         self.token = None
         self.started_at = None
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
+        self._stopped = False
+        self._dispatched_acts = []
         self._cond = threading.Condition(self._lock)
         self._commands = []
         self._goal = None
@@ -277,7 +280,13 @@ class BrowserHostChannel:
         """Bind 127.0.0.1, write the rendezvous file with a fresh
         token, serve on the named daemon thread. Returns
         ``(True, "listening on 127.0.0.1:<port>")`` or ``(False, reason
-        naming the port range)``."""
+        naming the port range)``. Serialised against stop() by
+        the lifecycle lock, so a restart can never interleave
+        with a stop still draining."""
+        with self._lifecycle_lock:
+            return self._start_locked()
+
+    def _start_locked(self):
         with self._lock:
             if self.server is not None:
                 return True, f"already listening on 127.0.0.1:{self.port}"
@@ -318,6 +327,10 @@ class BrowserHostChannel:
             self.token = token
             self.started_at = time.time()
             self._commands = []
+            self._results = {}
+            self._latest_observation = None
+            self._dispatched_acts = []
+            self._stopped = False
             thread.start()
             self._write_rendezvous()
             return True, f"listening on 127.0.0.1:{bound_port}"
@@ -332,7 +345,15 @@ class BrowserHostChannel:
         its wake alarm and disconnects) before the server closes,
         the goal record is cleared so a later start never inherits
         a stale goal, and the handshake is cleared so the probe
-        reports the route dead at once."""
+        reports the route dead at once. Every waiter (act result,
+        observation, /events long-poll) is woken once the drain
+        window closes, and queueing is refused from then on, so
+        no waiter sleeps out its full timeout on a dead channel
+        and no stale command dispatches after a restart."""
+        with self._lifecycle_lock:
+            self._stop_locked()
+
+    def _stop_locked(self):
         with self._cond:
             server, thread = self.server, self.thread
             goal_was_live = self._goal is not None
@@ -361,6 +382,12 @@ class BrowserHostChannel:
                 self._commands = []
             if drained:
                 time.sleep(0.05)
+        with self._cond:
+            self._stopped = True
+            self._commands = []
+            self._cond.notify_all()
+            self._results_cond.notify_all()
+            self._observation_cond.notify_all()
         if server is not None:
             try:
                 server.shutdown()
@@ -392,21 +419,56 @@ class BrowserHostChannel:
 
     # -- in-process API (main process / tests) ------------------------
     def queue_command(self, cmd):
-        """Queue a command for the host's next GET /events poll."""
+        """Queue a command for the host's next GET /events poll.
+        Returns False when the channel is stopped: a command
+        queued on a dead channel would otherwise dispatch stale
+        after a later restart."""
         with self._cond:
+            if self._stopped:
+                return False
             self._commands.append(cmd)
             self._cond.notify_all()
+            return True
 
     def queue_act_command(self, cmd):
         """Queue an act command and return its command_id (minted
-        when absent). The answer arrives via ``POST /act-result``
-        and is waited on with :meth:`wait_for_act_result`."""
+        when absent), or False when the channel is stopped. The
+        answer arrives via ``POST /act-result`` and is waited on
+        with :meth:`wait_for_act_result`."""
         import secrets as _secrets
         cmd = dict(cmd or {})
         command_id = str(cmd.get("command_id") or _secrets.token_hex(8))
         cmd["command_id"] = command_id
-        self.queue_command(cmd)
+        if not self.queue_command(cmd):
+            return False
         return command_id
+
+    def cancel_act_command(self, command_id):
+        """Withdraw a queued act command before dispatch. True
+        when the act was never handed to the host (still queued,
+        or already drained), so nothing was done; False when the
+        host already took it, so it may still be carried out."""
+        with self._cond:
+            key = str(command_id)
+            for index, cmd in enumerate(self._commands):
+                if isinstance(cmd, dict) and cmd.get("kind") == "act" \
+                        and str(cmd.get("command_id")) == key:
+                    del self._commands[index]
+                    return True
+            return key not in self._dispatched_acts
+
+    def cancel_observe_command(self, pass_id):
+        """Withdraw a queued observe command before dispatch.
+        True when it was still queued and is now removed."""
+        with self._cond:
+            for index, cmd in enumerate(self._commands):
+                if isinstance(cmd, dict) \
+                        and cmd.get("kind") == "observe" \
+                        and str(cmd.get("observation_pass_id")) \
+                        == str(pass_id):
+                    del self._commands[index]
+                    return True
+            return False
 
     def store_act_result(self, command_id, result):
         """Store an act answer for its waiter (popped on read).
@@ -425,7 +487,8 @@ class BrowserHostChannel:
 
     def wait_for_act_result(self, command_id, timeout=30.0):
         """Wait up to ``timeout`` seconds for the act answer with
-        this command_id; the result dict, or None on timeout."""
+        this command_id; the result dict, or None on timeout or
+        when the channel stops first."""
         deadline = time.monotonic() + max(0.0, float(timeout))
         with self._results_cond:
             while True:
@@ -433,6 +496,8 @@ class BrowserHostChannel:
                 if key in self._results:
                     _when, result = self._results.pop(key)
                     return result
+                if self._stopped:
+                    return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
@@ -455,8 +520,9 @@ class BrowserHostChannel:
     def wait_for_observation(self, pass_id=None, timeout=30.0):
         """Wait up to ``timeout`` seconds for an observation (with
         ``observation_pass_id == pass_id`` when given); the
-        observation dict, or None on timeout. A newer stored
-        observation that already matches returns at once."""
+        observation dict, or None on timeout or when the channel
+        stops first. A newer stored observation that already
+        matches returns at once."""
         deadline = time.monotonic() + max(0.0, float(timeout))
         with self._observation_cond:
             while True:
@@ -465,6 +531,8 @@ class BrowserHostChannel:
                     if pass_id is None or str(
                             obs.get("observation_pass_id") or "") == str(pass_id):
                         return dict(obs)
+                if self._stopped:
+                    return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
@@ -545,7 +613,16 @@ class BrowserHostChannel:
         with self._cond:
             while True:
                 if self._commands:
-                    return self._commands.pop(0)
+                    cmd = self._commands.pop(0)
+                    if isinstance(cmd, dict) \
+                            and cmd.get("kind") == "act" \
+                            and cmd.get("command_id") is not None:
+                        self._dispatched_acts.append(
+                            str(cmd["command_id"]))
+                        del self._dispatched_acts[:-1024]
+                    return cmd
+                if self._stopped:
+                    return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None

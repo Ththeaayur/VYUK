@@ -3,6 +3,7 @@ import datetime
 import re
 from xml.sax.saxutils import escape as _xml_escape
 # INTENTIONAL (skills split B21): shared store plumbing lives in daily_helpers; record_money_event resolves these by bare name.
+from .daily_helpers import STORE_LOCK as _STORE_LOCK
 from .daily_helpers import _load_json, _save_json_atomic
 
 # ===========================================================================
@@ -52,13 +53,14 @@ def record_money_event(store_path, event: dict) -> dict:
     for key, value in (event or {}).items():
         stored[str(key)] = redact_pnr_for_record(value) if isinstance(value, str) else value
     stored["recorded_at"] = datetime.datetime.now().isoformat(timespec="seconds")
-    data = _load_json(store_path)
-    records = data.get("money_records") or []
-    if not isinstance(records, list):
-        records = []
-    records.append(stored)
-    data["money_records"] = records
-    _save_json_atomic(store_path, data)
+    with _STORE_LOCK:
+        data = _load_json(store_path)
+        records = data.get("money_records") or []
+        if not isinstance(records, list):
+            records = []
+        records.append(stored)
+        data["money_records"] = records
+        _save_json_atomic(store_path, data)
     return stored
 
 

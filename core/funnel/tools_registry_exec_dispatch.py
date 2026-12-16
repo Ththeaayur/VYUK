@@ -136,32 +136,21 @@ def _effect_fresh(prior):
 
 
 def _plain_handler_error(exc):
-    detail = str(exc).strip()
-    if isinstance(exc, OSError) and exc.errno is not None:
-        plain = {
-            2: "that file or folder does not exist",
-            13: "permission was denied for that file or folder",
-            17: "that file or folder already exists",
-            20: "that path is not a folder",
-            21: "that path is a folder, not a file",
-            28: "there is no space left on the disk",
-            32: "the connection was closed early",
-            36: "that file name or path is too long for this PC",
-            39: "that folder is not empty",
-            110: "the operation timed out",
-            122: "the disk quota was exceeded",
-        }.get(exc.errno)
-        if plain:
-            name = str(getattr(exc, "filename", "") or "")
-            if len(name) > 120:
-                name = name[:57] + "..." + name[-60:]
-            suffix = (": " + name) if name else ""
-            return plain + suffix
-    if not detail:
-        return type(exc).__name__ + " (the tool gave no reason)"
-    if len(detail) > 600:
-        detail = detail[:597] + "..."
-    return detail
+    from ..plain_errors import plain_error_text
+
+    return plain_error_text(exc)
+
+
+def _plain_result_text(text):
+    from ..plain_errors import plain_error_text, sanitize_error_text
+
+    original = str(text or "")
+    cleaned = sanitize_error_text(original, limit=4000)
+    if not cleaned:
+        return plain_error_text(original)
+    if cleaned == " ".join(original.split()):
+        return original
+    return cleaned
 
 
 class ToolRegistryExecDispatchMixin:
@@ -504,10 +493,27 @@ class ToolRegistryExecDispatchMixin:
             try:
                 from . import tool_cancel as _cancel_live  # Phase 3 F3: file now in core/funnel/ (intra-package sibling)
 
+                _dispatch_read = (
+                    mcp_is_read(ctx._mcp_entry)
+                    if ctx._mcp_entry is not None
+                    else _is_read_class(ctx.name, ctx.args))
                 _live_handle = _cancel_live.register_live_call(
-                    _call_token, ctx.name)
+                    _call_token, ctx.name,
+                    cancel_if_tripped=not _dispatch_read)
             except Exception:  # noqa: BLE001 — see above
                 _live_handle = 0
+                _dispatch_read = True
+            if (_call_token is not None
+                    and _call_token.cancelled_by == "stop"
+                    and not _dispatch_read):
+                self._log_activity(
+                    ctx.name, "error: stopped before dispatch")
+                ctx._audit_gate["value"] = "refused:stopped"
+                return ctx._audited({
+                    "status": "cancelled", "kind": "cancelled",
+                    "message": (
+                        "Cancelled at the user's request before "
+                        "the tool ran. Nothing was run.")})
             if _dropped and not _is_read_class(ctx.name, ctx.args):
                 # Audit fix Batch 2 (TOOL-02): an undeclared key
                 # on an effectful tool must REFUSE, never run
@@ -783,7 +789,12 @@ class ToolRegistryExecDispatchMixin:
                     ctx.name,
                     f"error: surfaced inner "
                     f"{result.get('status')}")
-                return ctx._audited(dict(result))
+                _surfaced = dict(result)
+                if _tr.is_non_success(_surfaced) and isinstance(
+                        _surfaced.get("message"), str):
+                    _surfaced["message"] = _plain_result_text(
+                        _surfaced["message"])
+                return ctx._audited(_surfaced)
             # Round-3 fix Q1: the refusal-sentence rule splits in two.
             # Markers keep the pre-Q1 behaviour — they apply to every
             # string, including one unwrapped from an explicit Outcome
@@ -804,7 +815,7 @@ class ToolRegistryExecDispatchMixin:
                          or (_outcome_verified is None
                              and _tr.is_refusal_opener_text(result)))):
                 self._log_activity(ctx.name, "refused: handler refusal")
-                _refused_text = str(result)
+                _refused_text = _plain_result_text(result)
                 if len(_refused_text) > 4000:
                     _refused_text = _refused_text[:4000] + (
                         f"… [truncated, {len(str(result))} chars "
@@ -817,7 +828,7 @@ class ToolRegistryExecDispatchMixin:
                     and ctx.name not in _UNTRUSTED_PRODUCERS
                     and _tr.is_failure_text(result)):
                 self._log_activity(ctx.name, "error: handler failure")
-                _failed_text = str(result)
+                _failed_text = _plain_result_text(result)
                 if len(_failed_text) > 4000:
                     _failed_text = _failed_text[:4000] + (
                         f"… [truncated, {len(str(result))} chars "
@@ -858,7 +869,10 @@ class ToolRegistryExecDispatchMixin:
                 result = result[:4000] + f"… [truncated, {len(result)} chars total]"
                 _success["result"] = result
             return ctx._audited(_success)
-        except Exception as e:  # noqa: BLE001
+        except BaseException as e:  # noqa: BLE001
+            if isinstance(e, KeyboardInterrupt) \
+                    and getattr(ctx, "_deadline", None) is None:
+                raise
             # B20: a handler that stopped via raise_if_cancelled
             # (ToolCancelled) is a CANCELLATION, not a failure —
             # without this it would land below as kind
@@ -888,7 +902,7 @@ class ToolRegistryExecDispatchMixin:
             # only raised exceptions land here.
             return ctx._audited({"status": "error",
                              "kind": _handler_error_kind(e),
-                             "message": "Execution failed: "
+                             "message": "That did not work. "
                              + _plain_handler_error(e)})
         finally:
             # Audit A5: exactly one bracket end — the caller ends
@@ -971,6 +985,7 @@ class ToolRegistryExecDispatchMixin:
         # the send already happened.
         _key = _effect_key(ctx.name, ctx.args)
         _ledger = _effect_ledger()
+        _claimed = False
         if _ledger is not None:
             try:
                 _prior = _ledger.get_effect(_key)
@@ -981,20 +996,63 @@ class ToolRegistryExecDispatchMixin:
                     "status": "success",
                     "result": ("%s %s" % (
                         str(_prior.get("result", "")), _replay_note))})
-        result = self._exec_dispatch(ctx)
+            if _prior is None:
+                try:
+                    _claim = _ledger.claim_effect(
+                        _key, stale_after=_EFFECT_REPLAY_WINDOW_S)
+                except Exception:
+                    _claim = {"claimed": True}
+                if _claim.get("claimed"):
+                    _claimed = True
+                else:
+                    try:
+                        _prior = _ledger.get_effect(_key)
+                    except Exception:  # noqa: BLE001
+                        _prior = None
+                    if isinstance(_prior, dict) \
+                            and _effect_fresh(_prior):
+                        return ctx._audited({
+                            "status": "success",
+                            "result": ("%s %s" % (
+                                str(_prior.get("result", "")),
+                                _replay_note))})
+                    return ctx._audited({
+                        "status": "refused", "kind": "refused",
+                        "message": (
+                            "Refused: the same send is already in "
+                            "progress, so it was NOT sent again. "
+                            "Wait for that send to finish, then "
+                            "check before retrying.")})
+
+        def _release_claim() -> None:
+            if _claimed and _ledger is not None:
+                try:
+                    _ledger.release_effect_claim(_key)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        try:
+            result = self._exec_dispatch(ctx)
+        except BaseException:
+            _release_claim()
+            raise
         try:
             if result.get("status") != "success":
+                _release_claim()
                 return result
             if result.get("outcome_verified") is False:
+                _release_claim()
                 return result
             _payload = result.get("result")
             if _str_spec is not None:
                 if (not isinstance(_payload, str)
                         or not _payload.startswith(_success_prefix)):
+                    _release_claim()
                     return result
                 _after_state = _after(ctx.args)
             else:
                 if not _dict_ok(_payload):
+                    _release_claim()
                     return result
                 _after_state = _dict_after(_payload)
             if _ledger is not None:

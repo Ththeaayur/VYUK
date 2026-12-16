@@ -183,6 +183,9 @@ class ToolHandlersDataServicesMixin:
                             "e.g. '17:30', or with am/pm, e.g. '5:30 pm'.")
                 hour, minute = int(m.group(1)), int(m.group(2))
                 suffix = (m.group(3) or "").lower()
+                if suffix and not 1 <= hour <= 12:
+                    return (f"'{at}' isn't a time of day — with "
+                            "am/pm the hour runs 1–12.")
                 if suffix == "pm" and hour < 12:
                     hour += 12
                 elif suffix == "am" and hour == 12:
@@ -207,6 +210,12 @@ class ToolHandlersDataServicesMixin:
             # label is unique per reminder — two reminders in
             # the same second used to share a label and the
             # scheduler overwrote the first.
+            if isinstance(minutes, bool) or (
+                    isinstance(minutes, float)
+                    and not minutes.is_integer()):
+                return (f"'{minutes}' isn't a number of minutes — "
+                        "give a whole number, 1 to 10080 (a week). "
+                        "Nothing was set.")
             try:
                 minutes = int(minutes)
             except (TypeError, ValueError):
@@ -827,14 +836,19 @@ class ToolHandlersDataServicesMixin:
         gate class is set only after a successful registration.
         """
         from .pack_registration import _record_pack_failure
+        previous = set(getattr(self, "_plugin_tool_names", ()) or ())
         try:
             from ..plugin_loader import discover_plugins  # Phase 3 F3: file now in core/funnel/; import climbs one more level
-            snapshot = set(self._tools.keys())
+            snapshot = set(self._tools.keys()) - previous
             discovered = discover_plugins(existing_names=snapshot)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] Error discovering plugins: {e}")
             _record_pack_failure("load_plugins", "plugins", e)
             return
+        for old_name in previous:
+            self._tools.pop(old_name, None)
+            _PLUGIN_GATE_CLASS.pop(old_name, None)
+        registered = set()
         for p in discovered:
             name = p.get("name")
             try:
@@ -846,12 +860,14 @@ class ToolHandlersDataServicesMixin:
                         "plugin entry has no usable name/handler")
                 self.register(name=name, description=desc, parameters=params, handler=handler)
                 _PLUGIN_GATE_CLASS[name] = p.get("_gate_class") or "gated"
+                registered.add(name)
                 print(f"[Tools] Plugin tool registered: {name}")
             except Exception as e:  # noqa: BLE001 — one bad plugin
                 print(f"[Tools] Error loading plugin "
                       f"{name or p.get('_source') or '?'}: {e}")
                 _record_pack_failure(
                     "load_plugins", str(name or "unknown-plugin"), e)
+        self._plugin_tool_names = registered
 
 
 def write_file_bytes(filepath: str, content: str,

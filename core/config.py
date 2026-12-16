@@ -304,11 +304,17 @@ def _ensure_writable(target: Path) -> None:
     so probe with a real create+unlink. Never fall back to the
     bundle or /tmp.
     """
-    probe = target / ".vyuk_write_probe"
     try:
-        with open(probe, "w", encoding="utf-8") as fh:
-            fh.write("ok")
-        probe.unlink()
+        fd, probe_name = tempfile.mkstemp(
+            prefix=".vyuk_write_probe.", dir=str(target))
+        try:
+            os.write(fd, b"ok")
+        finally:
+            os.close(fd)
+        try:
+            Path(probe_name).unlink()
+        except OSError:
+            pass
     except OSError as exc:
         raise RuntimeError(
             f"VYUK cannot write its data directory {target}: {exc}"

@@ -60,6 +60,8 @@ from __future__ import annotations
 import json
 import os
 import time
+
+from . import store_base
 from pathlib import Path
 from core.funnel.tools_registry_core import _funnel_only_fn
 
@@ -111,11 +113,9 @@ def _write_client_id(client_id: str) -> bool:
     """Store the client ID, then re-read it: the write is only claimed
     when the re-read finds exactly what was written (A4-filestat)."""
     try:
-        _DATA_DIR.mkdir(parents=True, exist_ok=True)
-        _CLIENT_ID_FILE.write_text(
-            json.dumps({"client_id": client_id}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        store_base.save_json_store(
+            _CLIENT_ID_FILE, {"client_id": client_id},
+            expect=dict, indent=2)
     except OSError:
         return False
     return _read_client_id() == client_id

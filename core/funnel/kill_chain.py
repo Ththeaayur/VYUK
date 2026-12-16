@@ -66,6 +66,7 @@ Stdlib only. No new dependency.
 
 import json
 import os
+import tempfile
 from .guard_state import FailsafeState
 import threading
 import time
@@ -159,19 +160,28 @@ def _cache_key_locked():
     return (str(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
-def _cached_state_locked():
-    """(lenient state dict, strict error or None). Callers hold
-    _lock. The lenient state is rung 0 for a missing OR corrupt
-    file (the old _read_state behaviour); the strict error is
-    set for a corrupt/unreadable file so _strict_rung can still
-    raise instead of silently reading as rung 0."""
-    key = _cache_key_locked()
-    if key is not None and key == _cache["key"]:
-        return dict(_cache["state"]), _cache["strict_error"]
+def _cached_state():
+    """(lenient state dict, strict error or None).
+
+    The file read happens outside _lock, so a slow disk cannot
+    stall every gate consult behind one reader; the cache is
+    keyed on the file identity statted before the read, and a
+    file replaced mid-read simply misses the cache on the next
+    stat and is read again. The lenient state is rung 0 for a
+    missing OR corrupt file (the old _read_state behaviour);
+    the strict error is set for a corrupt/unreadable file so
+    _strict_rung can still raise instead of silently reading
+    as rung 0."""
+    with _lock:
+        path = state_path()
+        key = _cache_key_locked()
+        if key is not None and key == _cache["key"] \
+                and _cache["state"] is not None:
+            return dict(_cache["state"]), _cache["strict_error"]
     state = {"rung": 0, "reason": "", "set_at": ""}
     err = None
     try:
-        raw = json.loads(state_path().read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("rung"), int):
             state = {"rung": max(0, min(5, raw["rung"])),
                      "reason": str(raw.get("reason") or ""),
@@ -179,14 +189,18 @@ def _cached_state_locked():
         else:
             err = "kill-chain state malformed: rung is not an int"
     except FileNotFoundError:
-        pass  # missing file reads as rung 0 (fresh install)
+        pass
     except Exception as exc:  # noqa: BLE001 — corrupt state
         err = (f"kill-chain state unreadable: "
                f"{type(exc).__name__}")
     if key is not None:
-        _cache["key"] = key
-        _cache["state"] = dict(state)
-        _cache["strict_error"] = err
+        with _lock:
+            if key == _cache["key"] and _cache["state"] is not None:
+                return dict(_cache["state"]), _cache["strict_error"]
+            if _cache_key_locked() == key:
+                _cache["key"] = key
+                _cache["state"] = dict(state)
+                _cache["strict_error"] = err
     return dict(state), err
 
 
@@ -219,21 +233,100 @@ def reset_configuration() -> None:
 
 
 def _read_state() -> dict:
-    # GAPS-24 (K-V6): the cached reader — one stat per consult,
-    # one read only when the file's identity moved.
-    with _lock:
-        return _cached_state_locked()[0]
+    return _cached_state()[0]
+
+
+def _write_state_tmp(state: dict) -> Path:
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", dir=str(path.parent))
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        tmp.write_text(json.dumps(state, sort_keys=True),
+                       encoding="utf-8")
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return tmp
 
 
 def _write_state(state: dict) -> None:
-    path = state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
-    # GAPS-24 (K-V6): the file was replaced (new inode) — drop
-    # the cache so the next consult re-reads. Called under _lock.
-    _cache_invalidate_locked()
+    tmp = _write_state_tmp(state)
+    with _lock:
+        tmp.replace(state_path())
+        _cache_invalidate_locked()
+
+
+def _transition(rung: int, reason: str, action: str) -> dict:
+    for _attempt in range(10):
+        st = _read_state()
+        old = st["rung"]
+        if action == "escalate" and rung <= old:
+            return {**status_locked(st), "changed": False}
+        if action == "lower" and rung >= old:
+            return {**status_locked(st), "changed": False}
+        if reason:
+            new_reason = reason
+        elif action == "escalate":
+            new_reason = RUNG_REASONS[rung]
+        elif rung:
+            new_reason = RUNG_REASONS[rung]
+        else:
+            new_reason = ("Kill-chain cleared by the user — "
+                          "normal operation resumes.")
+        new = {"rung": rung, "reason": new_reason,
+               "set_at": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                       time.gmtime())}
+        tmp = _write_state_tmp(new)
+        committed = False
+        settled = None
+        with _lock:
+            key = _cache_key_locked()
+            if key is not None and key == _cache["key"] \
+                    and _cache["state"] is not None:
+                current = dict(_cache["state"])
+                if action == "escalate" and rung <= current["rung"]:
+                    settled = current
+                elif action == "lower" and rung >= current["rung"]:
+                    settled = current
+                else:
+                    tmp.replace(state_path())
+                    _cache_invalidate_locked()
+                    old = current["rung"]
+                    committed = True
+        if committed:
+            _log_transition(old, rung, new_reason, action)
+            return {**status(), "changed": True}
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        if settled is not None:
+            return {**status_locked(settled), "changed": False}
+        _cached_state()
+    st = _read_state()
+    old = st["rung"]
+    if action == "escalate" and rung <= old:
+        return {**status_locked(st), "changed": False}
+    if action == "lower" and rung >= old:
+        return {**status_locked(st), "changed": False}
+    if reason:
+        new_reason = reason
+    elif rung:
+        new_reason = RUNG_REASONS[rung]
+    else:
+        new_reason = ("Kill-chain cleared by the user — "
+                      "normal operation resumes.")
+    _write_state({"rung": rung, "reason": new_reason,
+                  "set_at": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                          time.gmtime())})
+    _log_transition(old, rung, new_reason, action)
+    return {**status(), "changed": True}
 
 
 def _log_transition(old: int, new: int, reason: str, action: str) -> None:
@@ -261,29 +354,17 @@ def _log_transition(old: int, new: int, reason: str, action: str) -> None:
 
 def current_rung() -> int:
     """The currently set rung (0 when nothing is frozen)."""
-    with _lock:
-        # GAPS-24 (K-V6): the locked reader — _read_state()
-        # would re-take _lock and deadlock here.
-        return _cached_state_locked()[0]["rung"]
+    return _cached_state()[0]["rung"]
 
 
 def status() -> dict:
     """{rung, name, reason, set_at, stopped, tools_frozen,
     egress_frozen, brain_frozen, safe_mode} — the whole rung
-    state in one dict for surfaces (Wave 9) to render."""
-    st = _read_state()
-    rung = st["rung"]
-    return {
-        "rung": rung,
-        "name": RUNG_NAMES[rung],
-        "reason": st["reason"] or RUNG_REASONS[rung],
-        "set_at": st["set_at"],
-        "stopped": is_stopped(),
-        "tools_frozen": tools_frozen(),
-        "egress_frozen": egress_frozen(),
-        "brain_frozen": brain_frozen(),
-        "safe_mode": rung >= RUNG_SAFE_MODE,
-    }
+    state in one dict for surfaces (Wave 9) to render. Every
+    field derives from one state snapshot, so a transition
+    landing mid-call can never tear the dict into fields from
+    two different rungs."""
+    return status_locked(_read_state())
 
 
 def reason_for(rung: int) -> str:
@@ -301,18 +382,7 @@ def escalate(rung: int, reason: str = "") -> dict:
     """
     if rung < 1 or rung > 5:
         raise ValueError(f"rung must be 1–5, got {rung!r}")
-    with _lock:
-        st = _cached_state_locked()[0]
-        old = st["rung"]
-        if rung <= old:
-            return {**status_locked(st), "changed": False}
-        new_reason = reason or RUNG_REASONS[rung]
-        new = {"rung": rung, "reason": new_reason,
-               "set_at": time.strftime("%Y-%m-%dT%H:%M:%S",
-                                       time.gmtime())}
-        _write_state(new)
-    _log_transition(old, rung, new_reason, "escalate")
-    return {**status(), "changed": True}
+    return _transition(rung, reason, "escalate")
 
 
 def lower(rung: int, reason: str = "") -> dict:
@@ -322,20 +392,7 @@ def lower(rung: int, reason: str = "") -> dict:
     is not an escalation here; use escalate() for that."""
     if rung < 0 or rung > 5:
         raise ValueError(f"rung must be 0–5, got {rung!r}")
-    with _lock:
-        st = _cached_state_locked()[0]
-        old = st["rung"]
-        if rung >= old:
-            return {**status_locked(st), "changed": False}
-        new_reason = reason or (RUNG_REASONS[rung] if rung else
-                                "Kill-chain cleared by the user — "
-                                "normal operation resumes.")
-        new = {"rung": rung, "reason": new_reason,
-               "set_at": time.strftime("%Y-%m-%dT%H:%M:%S",
-                                       time.gmtime())}
-        _write_state(new)
-    _log_transition(old, rung, new_reason, "lower")
-    return {**status(), "changed": True}
+    return _transition(rung, reason, "lower")
 
 
 def clear(reason: str = "") -> dict:
@@ -437,8 +494,7 @@ def _strict_rung() -> int:
     as before (the cache stores the error, it never downgrades
     it to rung 0), and a file fixed externally is picked up on
     the next stat."""
-    with _lock:
-        state, err = _cached_state_locked()
+    state, err = _cached_state()
     if err is not None:
         raise _KillChainUnavailable(err)
     return state["rung"]

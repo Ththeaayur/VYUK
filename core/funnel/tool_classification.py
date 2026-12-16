@@ -1870,6 +1870,12 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
     drift apart unnoticed. The money / plugin / taint /
     provenance-lock overlays are NOT here: they stay in
     _needs_confirmation, on top of classify_call."""
+    if name == "mouse_settings":
+        action = str((args or {}).get("action", "") or "get").strip().lower()
+        return action != "get"
+    if name == "grocery_list":
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action not in ("add", "show", "remove")
     if name == "use_toolbox":
         action = str((args or {}).get("action", "")).strip().lower()
         return action not in ("find", "describe", "call")
@@ -2570,24 +2576,43 @@ def risk_compensation(tool: str, args: dict[str, Any] | None,
     compensations exist, and one is never guessed: a wrong
     compensation is worse than none, because Phase 14's undo
     would run it. manual_steps carries the reversibility
-    sentence for the tier: T3 never reverses (it left the
-    machine); T2 names the undo where one exists (a delete
-    goes to the Recycle Bin) and says plainly where it does
-    not. Per-tool undo sentences are Phase 14's job (undo owns
-    the per-tool reversal knowledge); the ladder records only
-    the tier-level reversibility verdict, at execution time, so
-    a wrong yes stays survivable. T0/T1 return empty — no
-    journal compensation is recorded for a call that never
-    asks."""
+    sentence for the tier: T3 never reverses automatically
+    (it left the machine); T2 names the undo where one exists
+    (a file write restores its previous content, a delete goes
+    to VYUK's central trash) and says plainly where it does
+    not. The sentence must never deny an undo that exists or
+    name a restore location the delete does not use — round
+    10 found both. T0/T1 return empty — no journal
+    compensation is recorded for a call that never asks."""
     if tier == "T3":
+        if tool in ("create_calendar_event",
+                    "cancel_calendar_event",
+                    "reschedule_calendar_event",
+                    "update_calendar_event"):
+            return ([], ["No automatic undo exists for this "
+                         "calendar change — edit or cancel the "
+                         "event to reverse it."])
         return ([], ["This left the machine — it can't be unsent, "
                      "and there is no automatic undo for it."])
     if tier == "T2":
+        if tool == "write_file":
+            return ([], ["Undo can restore the file's previous "
+                         "content."])
+        if tool in ("extension_register", "extension_approve",
+                    "extension_enable", "extension_disable"):
+            return ([], ["Undo can restore the extension's "
+                         "previous state."])
         if tool == "file_control" and str(
                 (args or {}).get("action", "")).strip().lower() \
                 == "delete":
-            return ([], ["Deleted files go to the Recycle Bin — "
-                         "restore them from there."])
+            return ([], ["Deleted files go to VYUK's central "
+                         "trash for 30 days — restore them with "
+                         "file_control action 'restore'."])
+        if tool == "file_control" and str(
+                (args or {}).get("action", "")).strip().lower() \
+                == "restore":
+            return ([], ["Restoring never overwrites an "
+                         "existing file."])
         return ([], ["No automatic undo exists for this action "
                      "yet — inspect what it changed and reverse "
                      "it by hand."])

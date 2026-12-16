@@ -42,7 +42,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -58,6 +61,7 @@ BURST_WINDOW_S = 600               # many distinct recipients, minutes
 BURST_DISTINCT_RECIPIENTS = 8      # at/above this in the window: pause
 RAISE_TTL_S = 24 * 3600            # a raised limit lasts one day
 _COUNTERS_FILE = "abuse_guard_counters.json"
+_COUNTERS_LOCK = threading.RLock()
 
 # D3 — the harassment pattern list. Small, explicit, reviewable — not
 # a hidden classifier, not a cloud moderation call (nothing leaves
@@ -115,9 +119,19 @@ def _load(path: Path) -> dict:
 
 def _save(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", dir=str(path.parent))
+    try:
+        os.close(fd)
+        with open(tmp_name, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, sort_keys=True))
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _prune(data: dict, now: float) -> None:
@@ -169,7 +183,7 @@ def check_secret_readout(text: str) -> str | None:
     return None
 
 
-def check_outbound(kind: str, recipient: str, text: str = "",
+def _check_outbound_impl(kind: str, recipient: str, text: str = "",
                    *, now: float | None = None,
                    path: Path | None = None,
                    re_confirm_duplicate: bool = False) -> dict:
@@ -265,7 +279,7 @@ def check_outbound(kind: str, recipient: str, text: str = "",
     return {"allowed": True, "reason": "", "needs_reconfirm": False}
 
 
-def record_outbound(kind: str, recipient: str, text: str = "",
+def _record_outbound_impl(kind: str, recipient: str, text: str = "",
                     *, now: float | None = None,
                     path: Path | None = None) -> None:
     """Record a completed send/call so the counters (and the next
@@ -281,7 +295,7 @@ def record_outbound(kind: str, recipient: str, text: str = "",
     _save(path, data)
 
 
-def raise_limit(kind: str, recipient: str, extra: int,
+def _raise_limit_impl(kind: str, recipient: str, extra: int,
                 *, now: float | None = None,
                 path: Path | None = None) -> dict:
     """D5: the owner may RAISE (never remove) a limit for a named
@@ -298,7 +312,7 @@ def raise_limit(kind: str, recipient: str, extra: int,
     return {"raised": True, "extra": extra, "until": now + RAISE_TTL_S}
 
 
-def counts_for(recipient: str, *, now: float | None = None,
+def _counts_for_impl(recipient: str, *, now: float | None = None,
                path: Path | None = None) -> dict:
     """The owner-reviewable view: per-recipient counts + refusals."""
     now = time.time() if now is None else now
@@ -326,3 +340,33 @@ def counts_for(recipient: str, *, now: float | None = None,
 
 def _text_hash(text: str) -> str:
     return hashlib.sha256((text or "").strip().encode()).hexdigest()[:16]
+
+
+def check_outbound(kind: str, recipient: str, text: str = "",
+                   *, now: float | None = None,
+                   path: Path | None = None,
+                   re_confirm_duplicate: bool = False) -> dict:
+    with _COUNTERS_LOCK:
+        return _check_outbound_impl(
+            kind, recipient, text, now=now, path=path,
+            re_confirm_duplicate=re_confirm_duplicate)
+
+
+def record_outbound(kind: str, recipient: str, text: str = "",
+                    *, now: float | None = None,
+                    path: Path | None = None) -> None:
+    with _COUNTERS_LOCK:
+        _record_outbound_impl(kind, recipient, text, now=now, path=path)
+
+
+def raise_limit(kind: str, recipient: str, extra: int,
+                *, now: float | None = None,
+                path: Path | None = None) -> dict:
+    with _COUNTERS_LOCK:
+        return _raise_limit_impl(kind, recipient, extra, now=now, path=path)
+
+
+def counts_for(recipient: str, *, now: float | None = None,
+               path: Path | None = None) -> dict:
+    with _COUNTERS_LOCK:
+        return _counts_for_impl(recipient, now=now, path=path)

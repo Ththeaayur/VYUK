@@ -72,6 +72,7 @@ import time
 from functools import wraps
 from pathlib import Path
 
+from . import store_base
 from .config import DATA_DIR
 from .skills_plus_apps_files import _FIND_EXPLICIT_MAX_DEPTH, _FIND_SKIP_DIRS
 
@@ -220,9 +221,8 @@ def _load_roots() -> list[str]:
 
 
 def _save_roots(roots: list[str]) -> None:
-    _roots_path().write_text(
-        json.dumps(sorted(set(roots)), indent=2), encoding="utf-8"
-    )
+    store_base.save_json_store(
+        _roots_path(), sorted(set(roots)), expect=list, indent=2)
 
 
 def _delete_indexed_paths(predicate: str, params: tuple) -> int:
@@ -349,23 +349,21 @@ def _coerce_bool(value) -> bool:
 
 
 def _fts5_query(query: str) -> str | None:
-    """A quoted AND of the query's words, safe for FTS5 MATCH.
+    """The strict FTS5 MATCH for a natural query, or None when
+    it has no searchable words. One builder for every search
+    surface lives in core/memory/knowledge.py: stopwords
+    dropped, morphological variants grouped, operators in the
+    user's text quoted as data."""
+    from .memory.knowledge import _fts_queries
 
-    Each word is double-quoted so FTS5 operators inside the user's
-    text (quotes, parens, *, ^) are data, never syntax. Words with
-    no letters or digits are dropped; nothing usable left means
-    there is no query to run.
-    """
-    terms: list[str] = []
-    for word in (query or "").split():
-        cleaned = "".join(
-            ch for ch in word if ch.isalnum() or ch in ("_", "-")
-        )
-        if cleaned:
-            terms.append('"' + cleaned.replace('"', "") + '"')
-    if not terms:
-        return None
-    return " AND ".join(terms)
+    strict, _partial = _fts_queries(query)
+    return strict
+
+
+def _fts5_queries(query: str):
+    from .memory.knowledge import _fts_queries
+
+    return _fts_queries(query)
 
 
 def _format_when(ts: float) -> str:
@@ -739,7 +737,13 @@ def index_files(folders: str = "", rebuild: bool = False,
 
 
 def search_indexed_files(query: str = "", limit: int = 10) -> str:
-    """Ranked search over the indexed files (FTS5 bm25, best first)."""
+    """Ranked search over the indexed files (FTS5 bm25, best
+    first, filename weighted over content). Strict all-terms
+    matches first, partial matches fill and are disclosed.
+    Protected files never appear and are never counted back
+    to the caller, so a query cannot probe their contents.
+    Hits whose file vanished are left out and counted; hits
+    whose file changed since indexing are flagged stale."""
     needle = (query or "").strip()
     if not needle:
         return ("Tell me what text to look for, e.g. "
@@ -748,8 +752,8 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         return ("I can't search the index on this machine — this "
                 "Python's SQLite has no FTS5. The live scan "
                 "(search_file_contents) still works.")
-    match = _fts5_query(needle)
-    if match is None:
+    strict, partial = _fts5_queries(needle)
+    if strict is None:
         return ("That query has no searchable words in it — give me a "
                 "word or two from the file you're looking for.")
     db_path = _index_db_path()
@@ -761,63 +765,91 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         cap = max(1, min(int(limit), 50))
     except (TypeError, ValueError):
         cap = 10
+    lines: list[str] = []
+    dead = 0
+    stale = 0
+    partial_count = 0
+    seen: set[str] = set()
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        total = sum(
+            1 for (path,) in conn.execute(
+                "SELECT path FROM files").fetchall()
+            if not _is_protected(path))
         if total == 0:
             return ("Nothing is indexed yet — index a folder first with "
                     "index_files, or use search_file_contents for a live "
                     "scan of a folder.")
-        rows = conn.execute(
-            "SELECT f.path, bm25(files_fts) AS rank, "
-            "snippet(files_fts, 1, '', '', ' … ', 24) AS snip "
-            "FROM files_fts JOIN files f ON f.id = files_fts.rowid "
-            "WHERE files_fts MATCH ? ORDER BY rank LIMIT ?",
-            (match, cap + 10),
-        ).fetchall()
+        for match, is_partial in ((strict, False), (partial, True)):
+            if match is None or len(lines) >= cap:
+                continue
+            offset = 0
+            while len(lines) < cap and offset < 1000:
+                batch_size = max(cap * 2, 20)
+                rows = conn.execute(
+                    "SELECT f.path, f.mtime, f.size, "
+                    "bm25(files_fts, 10.0, 1.0) AS rank, "
+                    "snippet(files_fts, 1, '', '', ' … ', 24) AS snip "
+                    "FROM files_fts JOIN files f "
+                    "ON f.id = files_fts.rowid "
+                    "WHERE files_fts MATCH ? ORDER BY rank "
+                    "LIMIT ? OFFSET ?",
+                    (match, batch_size, offset),
+                ).fetchall()
+                if not rows:
+                    break
+                offset += len(rows)
+                for path, mtime, size, _rank, snip in rows:
+                    if path in seen:
+                        continue
+                    seen.add(path)
+                    if _is_protected(path):
+                        continue
+                    try:
+                        stat = Path(path).stat()
+                    except OSError:
+                        dead += 1
+                        continue
+                    if stat.st_mtime != mtime or stat.st_size != size:
+                        stale += 1
+                    snippet = " ".join((snip or "").split())
+                    lines.append(
+                        f"{path} — {snippet}" if snippet else path)
+                    if is_partial:
+                        partial_count += 1
+                    if len(lines) >= cap:
+                        break
+                if len(rows) < batch_size:
+                    break
     except sqlite3.DatabaseError:
         return ("The index query failed — the index may be from an "
                 "older build. Rebuild it with index_files and "
                 "rebuild=true.")
     finally:
         conn.close()
-    if not rows:
-        return (f"No indexed file mentions '{needle}'. The index holds "
-                f"{total} file(s) — try different words, or refresh it "
-                "with index_files.")
-    lines: list[str] = []
-    dead = 0
-    protected = 0
-    for path, _rank, snip in rows:
-        if _is_protected(path):
-            protected += 1
-            continue
-        if not Path(path).exists():
-            dead += 1
-            continue
-        snippet = " ".join((snip or "").split())
-        lines.append(f"{path} — {snippet}" if snippet else path)
-        if len(lines) >= cap:
-            break
     if not lines:
-        if protected and not dead:
-            return (f"No indexed file mentions '{needle}' outside "
-                    "protected files, which are never shown - "
-                    "refresh the index with index_files to drop "
-                    "them from it.")
-        return (f"The index mentions '{needle}' but every hit is a file "
-                "that no longer exists — refresh the index with "
-                "index_files and try again.")
+        if dead:
+            return (f"The index mentions '{needle}' but every hit is a "
+                    "file that no longer exists — refresh the index "
+                    "with index_files and try again.")
+        return (f"No indexed file mentions '{needle}'. The index holds "
+                f"{total} file(s) and protected files are never "
+                "searched — try different words, or refresh it "
+                "with index_files.")
     head = (f"Found {len(lines)} indexed file(s) mentioning '{needle}' "
-            "(best match first):")
+            "(best match first; protected files are never shown):")
+    if partial_count:
+        head += (f" {partial_count} of these match only some of "
+                 "the words.")
     if dead:
         head += (f" {dead} indexed hit(s) were files that no longer "
                  "exist and were left out — re-run index_files to "
                  "refresh.")
-    if protected:
-        head += (f" {protected} protected hit(s) were left out "
-                 "and are never shown.")
+    if stale:
+        head += (f" {stale} hit(s) changed on disk since indexing, "
+                 "so their snippets may be out of date — re-run "
+                 "index_files to refresh.")
     return head + "\n" + "\n".join(
         f"{i + 1}. {line}" for i, line in enumerate(lines)
     )
@@ -829,9 +861,12 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
     index, shared with Phase 15 item 4 (one index, one search).
     Files whose mtime falls in [start, end] (dates), newest
     first; with ``query`` words, FTS5 ranks the in-range files
-    by content. Returns [{name, path, mtime_date}] — paths and
-    dates only, never content. An empty index or an unreadable
-    database returns []. Never raises."""
+    by content, strict matches first and partial matches
+    filling. Returns [{name, path, mtime_date}] — paths and
+    dates only, never content. Protected files and files that
+    no longer exist never appear and never consume a slot.
+    An empty index or an unreadable database returns [].
+    Never raises."""
     from datetime import datetime as _dt
 
     try:
@@ -847,48 +882,74 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
     db_path = _index_db_path()
     if not db_path.exists():
         return []
-    match = None
+    strict = partial = None
     if (query or "").strip():
         if not fts5_available():
             return []
-        match = _fts5_query(query)
-        if match is None:
+        strict, partial = _fts5_queries(query)
+        if strict is None:
             return []
+    out: list[dict] = []
+    seen: set[str] = set()
     try:
         conn = _connect()
         try:
             _ensure_schema(conn)
-            if match is not None:
-                rows = conn.execute(
-                    "SELECT f.path, f.name, f.mtime "
-                    "FROM files_fts JOIN files f "
-                    "ON f.id = files_fts.rowid "
-                    "WHERE files_fts MATCH ? AND f.mtime >= ? "
-                    "AND f.mtime < ? ORDER BY bm25(files_fts) "
-                    "LIMIT ?",
-                    (match, lo, hi, cap),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT path, name, mtime FROM files "
-                    "WHERE mtime >= ? AND mtime < ? "
-                    "ORDER BY mtime DESC LIMIT ?",
-                    (lo, hi, cap),
-                ).fetchall()
+            lanes = [(strict, True), (partial, True)] \
+                if strict is not None else [(None, False)]
+            for match, is_fts in lanes:
+                if match is None and is_fts:
+                    continue
+                offset = 0
+                while len(out) < cap and offset < 1000:
+                    batch_size = max(cap * 2, 20)
+                    if is_fts:
+                        rows = conn.execute(
+                            "SELECT f.path, f.name, f.mtime "
+                            "FROM files_fts JOIN files f "
+                            "ON f.id = files_fts.rowid "
+                            "WHERE files_fts MATCH ? "
+                            "AND f.mtime >= ? AND f.mtime < ? "
+                            "ORDER BY bm25(files_fts, 10.0, 1.0) "
+                            "LIMIT ? OFFSET ?",
+                            (match, lo, hi, batch_size, offset),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT path, name, mtime FROM files "
+                            "WHERE mtime >= ? AND mtime < ? "
+                            "ORDER BY mtime DESC LIMIT ? OFFSET ?",
+                            (lo, hi, batch_size, offset),
+                        ).fetchall()
+                    if not rows:
+                        break
+                    offset += len(rows)
+                    for path, name, mtime in rows:
+                        if path in seen:
+                            continue
+                        seen.add(path)
+                        if _is_protected(path):
+                            continue
+                        if not Path(path).exists():
+                            continue
+                        try:
+                            stamp = _dt.fromtimestamp(float(mtime))
+                        except (TypeError, ValueError, OSError,
+                                OverflowError):
+                            continue
+                        out.append({
+                            "name": str(name), "path": str(path),
+                            "mtime_date": stamp.date().isoformat()})
+                        if len(out) >= cap:
+                            break
+                    if len(rows) < batch_size:
+                        break
+                if len(out) >= cap:
+                    break
         finally:
             conn.close()
     except sqlite3.Error:
         return []
-    out: list[dict] = []
-    for path, name, mtime in rows:
-        if _is_protected(path):
-            continue
-        try:
-            stamp = _dt.fromtimestamp(float(mtime))
-        except (TypeError, ValueError, OSError, OverflowError):
-            continue
-        out.append({"name": str(name), "path": str(path),
-                    "mtime_date": stamp.date().isoformat()})
     return out
 
 
@@ -913,7 +974,10 @@ def disk_index_status() -> str:
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        total = sum(
+            1 for (path,) in conn.execute(
+                "SELECT path FROM files").fetchall()
+            if not _is_protected(path))
         last = conn.execute(
             "SELECT MAX(indexed_at) FROM files"
         ).fetchone()[0]
@@ -1004,6 +1068,7 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
             conn.execute("DELETE FROM photos")
             conn.commit()
         new = updated = unchanged = no_date = unreadable = 0
+        skipped_link = 0
         seen: set[str] = set()
         for base in good:
             for path in sorted(base.rglob("*")):
@@ -1012,6 +1077,9 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                 if path.suffix.lower() not in _PHOTO_EXTS:
                     continue
                 if _is_protected(path):
+                    continue
+                if path.is_symlink():
+                    skipped_link += 1
                     continue
                 seen.add(str(path))
                 try:
@@ -1105,6 +1173,9 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                      "(searchable by filename/folder only)")
     if unreadable:
         parts.append(f"{unreadable} unreadable")
+    if skipped_link:
+        parts.append(f"{skipped_link} linked photo(s) skipped "
+                     "(never followed outside the chosen folders)")
     if bad:
         parts.append("not found: " + ", ".join(bad))
     return "; ".join(parts) + "."
@@ -1129,6 +1200,64 @@ def _photo_dict(row):
         "mtime": row[7], "size": row[8],
         "caption_status": row[9] or "none",
     }
+
+
+def _photo_visible_counts(conn):
+    """(total, no_date, captioned) over visible photos only:
+    protected rows are excluded from every count a search or
+    status line reports."""
+    captioned_paths = {
+        row[0] for row in conn.execute(
+            "SELECT photo_path FROM photo_captions").fetchall()}
+    total = 0
+    no_date = 0
+    captioned = 0
+    for path, taken_at in conn.execute(
+            "SELECT path, taken_at FROM photos").fetchall():
+        if _is_protected(path):
+            continue
+        total += 1
+        if taken_at is None:
+            no_date += 1
+        if path in captioned_paths:
+            captioned += 1
+    return total, no_date, captioned
+
+
+def _photo_rows(conn, select, where, params, order, cap,
+                order_params=()):
+    """Photo rows until `cap` visible results: protected and
+    vanished photos are skipped inside the fetch and never
+    consume a slot. Returns (rows, stale_dropped)."""
+    rows = []
+    stale = 0
+    offset = 0
+    while len(rows) < cap and offset < 1000:
+        batch_size = max(cap * 2, 20)
+        batch = conn.execute(
+            select + where + order + " LIMIT ? OFFSET ?",
+            tuple(params) + tuple(order_params)
+            + (batch_size, offset)).fetchall()
+        if not batch:
+            break
+        offset += len(batch)
+        for row in batch:
+            if _is_protected(row[0]):
+                continue
+            if not Path(row[0]).exists():
+                stale += 1
+                continue
+            rows.append(row)
+            if len(rows) >= cap:
+                break
+        if len(batch) < batch_size:
+            break
+    return rows, stale
+
+
+_PHOTO_SELECT = (
+    "SELECT path, name, taken_at, taken_source, gps_lat, "
+    "gps_lon, location, mtime, size, caption_status FROM photos ")
 
 
 @_serialize_index_operation
@@ -1157,25 +1286,26 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
         return {"results": [], "checked": 0, "roots": roots,
                 "no_exif_date": 0, "available": False,
                 "reason": "the date window could not be read"}
+    hint = str(name_hint or "").strip().lower()
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-        no_date = conn.execute(
-            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
-        ).fetchone()[0]
+        total, no_date, _captioned = _photo_visible_counts(conn)
         mid = (start_ts + end_ts) / 2.0
-        rows = conn.execute(
-            "SELECT path, name, taken_at, taken_source, gps_lat, "
-            "gps_lon, location, mtime, size, caption_status FROM photos "
+        from .memory.knowledge import _escape_like
+
+        rows, stale = _photo_rows(
+            conn, _PHOTO_SELECT,
             "WHERE taken_at IS NOT NULL AND taken_at >= ? AND "
-            "taken_at <= ? ORDER BY ABS(taken_at - ?) LIMIT ?",
-            (start_ts, end_ts, mid, max(1, min(int(limit), 50))),
-        ).fetchall()
+            "taken_at <= ? ",
+            (start_ts, end_ts),
+            "ORDER BY (LOWER(name) LIKE ? ESCAPE '\\') DESC, "
+            "ABS(taken_at - ?)",
+            max(1, min(int(limit), 50)),
+            order_params=("%" + _escape_like(hint) + "%", mid))
     finally:
         conn.close()
     results = []
-    hint = str(name_hint or "").strip().lower()
     for row in rows:
         photo = _photo_dict(row)
         taken = photo["taken_at"]
@@ -1190,7 +1320,8 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
         photo["why_it_matched"] = why
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
-            "no_exif_date": no_date, "available": True, "reason": ""}
+            "no_exif_date": no_date, "available": True, "reason": "",
+            "stale_dropped": stale}
 
 
 @_serialize_index_operation
@@ -1229,22 +1360,16 @@ def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-        no_date = conn.execute(
-            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
-        ).fetchone()[0]
+        total, no_date, _captioned = _photo_visible_counts(conn)
         placeholders = ",".join("?" for _ in candidates)
-        # NOTE: the query is built by concatenation, not % formatting
-        # — strftime('%m-%d', ...) contains %m, which % formatting
-        # would try to interpolate.
-        rows = conn.execute(
-            "SELECT path, name, taken_at, taken_source, gps_lat, "
-            "gps_lon, location, mtime, size, caption_status FROM photos "
+        rows, stale = _photo_rows(
+            conn, _PHOTO_SELECT,
             "WHERE taken_at IS NOT NULL AND "
-            "strftime('%m-%d', taken_at, 'unixepoch') IN (" + placeholders + ") "
-            "ORDER BY taken_at DESC LIMIT ?",
-            tuple(sorted(candidates)) + (max(1, min(int(limit), 50)),),
-        ).fetchall()
+            "strftime('%m-%d', taken_at, 'unixepoch') IN ("
+            + placeholders + ") ",
+            tuple(sorted(candidates)),
+            "ORDER BY taken_at DESC",
+            max(1, min(int(limit), 50)))
     finally:
         conn.close()
     results = []
@@ -1263,7 +1388,8 @@ def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
             "no_exif_date": no_date, "available": True, "reason": "",
-            "birthday": (month, day), "window_days": window}
+            "birthday": (month, day), "window_days": window,
+            "stale_dropped": stale}
 
 
 @_serialize_index_operation
@@ -1286,32 +1412,48 @@ def search_photos_by_name(pattern, *, limit=10):
         return {"results": [], "checked": 0, "roots": roots,
                 "no_exif_date": 0, "available": False,
                 "reason": "give a word from the photo's name"}
+    from .memory.knowledge import _escape_like, _query_terms
+
+    terms = _query_terms(needle) or [needle]
+    clauses = []
+    params = []
+    for term in terms:
+        clauses.append(
+            "(LOWER(name) LIKE ? ESCAPE '\\' "
+            "OR LOWER(path) LIKE ? ESCAPE '\\')")
+        pattern = "%" + _escape_like(term) + "%"
+        params.extend([pattern, pattern])
+    name_score = " + ".join(
+        "(LOWER(name) LIKE ? ESCAPE '\\')" for _term in terms)
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-        no_date = conn.execute(
-            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
-        ).fetchone()[0]
-        rows = conn.execute(
-            "SELECT path, name, taken_at, taken_source, gps_lat, "
-            "gps_lon, location, mtime, size, caption_status FROM photos "
-            "WHERE LOWER(name) LIKE ? OR LOWER(path) LIKE ? LIMIT ?",
-            ("%" + needle + "%", "%" + needle + "%",
-             max(1, min(int(limit), 50))),
-        ).fetchall()
+        total, no_date, _captioned = _photo_visible_counts(conn)
+        rows, stale = _photo_rows(
+            conn, _PHOTO_SELECT,
+            "WHERE " + " AND ".join(clauses) + " ",
+            tuple(params),
+            "ORDER BY (" + name_score + ") DESC, "
+            "taken_at IS NULL, taken_at DESC",
+            max(1, min(int(limit), 50)),
+            order_params=tuple(
+                "%" + _escape_like(term) + "%" for term in terms))
     finally:
         conn.close()
     results = []
     for row in rows:
         photo = _photo_dict(row)
-        photo["why_it_matched"] = "filename contains %r" % needle
+        if all(term in photo["name"].lower() for term in terms):
+            photo["why_it_matched"] = "filename contains %r" % needle
+        else:
+            photo["why_it_matched"] = "folder path contains %r" % needle
         if photo["taken_at"] is not None:
             photo["why_it_matched"] += ("; taken %s"
                                         % photo["taken_at"].strftime("%d %B %Y"))
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
-            "no_exif_date": no_date, "available": True, "reason": ""}
+            "no_exif_date": no_date, "available": True, "reason": "",
+            "stale_dropped": stale}
 
 
 # ---------------------------------------------------------------------------
@@ -1361,7 +1503,7 @@ def store_photo_caption(photo_path: str, caption: str,
     caption is empty — a caption for a photo VYUK never indexed
     is not stored."""
     caption = str(caption or "").strip()
-    if not caption:
+    if not caption or _is_protected(photo_path):
         return False
     db_path = _index_db_path()
     if not db_path.exists():
@@ -1411,23 +1553,28 @@ def search_photos_by_caption(query, *, limit=10):
         return {"results": [], "checked": 0, "roots": roots,
                 "no_exif_date": 0, "available": False,
                 "reason": "give a word from the photo's caption"}
+    from .memory.knowledge import _escape_like, _query_terms
+
+    terms = _query_terms(needle) or [needle]
+    clauses = []
+    params = []
+    for term in terms:
+        clauses.append("LOWER(c.caption) LIKE ? ESCAPE '\\'")
+        params.append("%" + _escape_like(term) + "%")
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-        captioned = conn.execute(
-            "SELECT COUNT(*) FROM photo_captions").fetchone()[0]
-        no_date = conn.execute(
-            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
-        ).fetchone()[0]
-        rows = conn.execute(
+        total, no_date, captioned = _photo_visible_counts(conn)
+        rows, stale = _photo_rows(
+            conn,
             "SELECT p.path, p.name, p.taken_at, p.taken_source, "
             "p.gps_lat, p.gps_lon, p.location, p.mtime, p.size, "
             "p.caption_status, c.caption FROM photos p "
-            "JOIN photo_captions c ON c.photo_path = p.path "
-            "WHERE LOWER(c.caption) LIKE ? LIMIT ?",
-            ("%" + needle + "%", max(1, min(int(limit), 50))),
-        ).fetchall()
+            "JOIN photo_captions c ON c.photo_path = p.path ",
+            "WHERE " + " AND ".join(clauses) + " ",
+            tuple(params),
+            "ORDER BY p.taken_at IS NULL, p.taken_at DESC",
+            max(1, min(int(limit), 50)))
     finally:
         conn.close()
     results = []
@@ -1447,7 +1594,8 @@ def search_photos_by_caption(query, *, limit=10):
                   "photos' first, then search again")
     return {"results": results, "checked": total, "roots": roots,
             "no_exif_date": no_date, "available": True,
-            "reason": reason, "captioned": captioned}
+            "reason": reason, "captioned": captioned,
+            "stale_dropped": stale}
 
 
 @_serialize_index_operation
@@ -1485,6 +1633,9 @@ def caption_photos(folders: str = "", limit: int = 10) -> str:
         return "Every indexed photo already has a caption."
     captioned = pending = unreadable = 0
     for path, _mtime, _size in rows:
+        if _is_protected(path):
+            pending += 1
+            continue
         try:
             image_bytes = Path(str(path)).expanduser().read_bytes()
         except OSError:
@@ -1528,6 +1679,8 @@ def caption_photos(folders: str = "", limit: int = 10) -> str:
 
 
 def _stored_caption(photo_path: str) -> str:
+    if _is_protected(photo_path):
+        return ""
     """The stored caption for one photo, or '' — the helper the
     unchanged-file fast path in caption_photos uses. Never raises."""
     try:
@@ -1602,12 +1755,8 @@ def photo_index_status() -> str:
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-        dated = conn.execute(
-            "SELECT COUNT(*) FROM photos WHERE taken_at IS NOT NULL"
-        ).fetchone()[0]
-        captioned = conn.execute(
-            "SELECT COUNT(*) FROM photo_captions").fetchone()[0]
+        total, no_date, captioned = _photo_visible_counts(conn)
+        dated = total - no_date
     finally:
         conn.close()
     line = (f"Photo index: {total} photo(s) across {len(roots)} folder(s), "

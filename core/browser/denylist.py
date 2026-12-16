@@ -25,11 +25,14 @@ in this module.
 import json
 import os
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
 _VERSION = 1
 _FILENAME = "browser_denylist.json"
+_LOCK = threading.RLock()
 
 
 def _app_data_dir() -> Path:
@@ -117,9 +120,19 @@ def _write_file(domains: list) -> None:
     path = denylist_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": _VERSION, "domains": sorted(domains)}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", dir=str(path.parent))
+    try:
+        os.close(fd)
+        with open(tmp_name, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def load_denylist() -> list:
@@ -132,7 +145,7 @@ def list_domains() -> list:
     return load_denylist()
 
 
-def add_domain(domain: str) -> list:
+def _add_domain_impl(domain: str) -> list:
     """Add a domain (exact + subdomains). Returns the updated list.
 
     Raises :class:`ValueError` on an empty/unusable domain.
@@ -147,7 +160,7 @@ def add_domain(domain: str) -> list:
     return sorted(domains)
 
 
-def remove_domain(domain: str) -> list:
+def _remove_domain_impl(domain: str) -> list:
     """Remove a domain (no-op when absent). Returns the updated list."""
     norm = _normalise_domain(domain)
     domains = [d for d in load_denylist() if d != norm]
@@ -177,3 +190,13 @@ def origin_denied(origin: str) -> bool:
     is denylisted. A denied-origin frame's content is refused by name,
     never silently skipped — the caller reports the refusal."""
     return is_denied_url(origin)
+
+
+def add_domain(domain: str) -> list:
+    with _LOCK:
+        return _add_domain_impl(domain)
+
+
+def remove_domain(domain: str) -> list:
+    with _LOCK:
+        return _remove_domain_impl(domain)

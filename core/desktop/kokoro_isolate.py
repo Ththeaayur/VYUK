@@ -138,6 +138,7 @@ _MAX_LINE_BYTES = 256 * 1024 * 1024
 # stderr is drained, never left to fill the pipe: the last lines
 # ride in failure reasons so a dead child can explain itself.
 _MAX_STDERR_LINES = 50
+_MAX_RESPONSES = 4
 _STDERR_LINE_CAP = 65536
 
 SPEED_MIN = 0.0  # exclusive
@@ -212,22 +213,27 @@ class _LineReader(threading.Thread):
         self._stream = stream
         self._out = out_queue
 
+    def _offer(self, item) -> bool:
+        try:
+            self._out.put_nowait(item)
+            return True
+        except queue.Full:
+            return False
+
     def run(self):
         try:
             while True:
                 line = self._stream.readline(_MAX_LINE_BYTES)
                 if line == "":
-                    self._out.put(None)
+                    self._offer(None)
                     return
                 if len(line) >= _MAX_LINE_BYTES and not line.endswith("\n"):
-                    self._out.put(_OVERSIZE)
+                    self._offer(_OVERSIZE)
                     return
-                self._out.put(line)
+                if not self._offer(line):
+                    return
         except Exception:  # noqa: BLE001 — a dead stream ends the reader
-            try:
-                self._out.put(None)
-            except Exception:  # noqa: BLE001
-                pass
+            self._offer(None)
 
 
 class _StderrDrain(threading.Thread):
@@ -235,10 +241,11 @@ class _StderrDrain(threading.Thread):
     block on a full stderr pipe, and a dead child can explain
     itself in the failure reason."""
 
-    def __init__(self, stream, lines: collections.deque):
+    def __init__(self, stream, lines: collections.deque, lock=None):
         super().__init__(daemon=True)
         self._stream = stream
         self._lines = lines
+        self._lock = lock
 
     def run(self):
         try:
@@ -246,7 +253,11 @@ class _StderrDrain(threading.Thread):
                 line = self._stream.readline(_STDERR_LINE_CAP)
                 if line == "":
                     return
-                self._lines.append(line.rstrip("\n"))
+                if self._lock is None:
+                    self._lines.append(line.rstrip("\n"))
+                else:
+                    with self._lock:
+                        self._lines.append(line.rstrip("\n"))
         except Exception:  # noqa: BLE001 — a dead stream ends the drain
             pass
 
@@ -289,9 +300,12 @@ class KokoroChild:
         self._spawn_timeout_s = float(spawn_timeout_s)
         self._extra_args = tuple(extra_args)
         self._proc = None
-        self._responses: queue.Queue = queue.Queue()
+        self._responses: queue.Queue = queue.Queue(maxsize=_MAX_RESPONSES)
         self._stderr_lines: collections.deque = collections.deque(
             maxlen=_MAX_STDERR_LINES)
+        self._stderr_lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._generation = 0
         self._atexit_registered = False
         # D-18: one child, one conversation at a time — two
         # threads calling synthesize on this instance must not
@@ -303,8 +317,15 @@ class KokoroChild:
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def _kill(self) -> None:
-        proc, self._proc = self._proc, None
+    def _claim_proc(self, proc=None):
+        with self._lifecycle_lock:
+            if proc is not None and self._proc is not proc:
+                return None
+            claimed = self._proc
+            self._proc = None
+            return claimed
+
+    def _terminate(self, proc) -> None:
         if proc is None:
             return
         try:
@@ -320,16 +341,23 @@ class KokoroChild:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _kill(self, proc=None) -> None:
+        self._terminate(self._claim_proc(proc))
+
     def _spawn(self) -> None:
         if self.is_alive:
             return
+        with self._lifecycle_lock:
+            generation = self._generation
         self._kill()  # clear a dead proc, if any
         # Fresh queues per spawn: a dead child's reader may still
         # post its EOF sentinel to the old queue — it must never be
         # read as this child's ping reply. (A stale None here made
         # the second spawn after a reset fail its ping.)
-        self._responses = queue.Queue()
+        self._responses = queue.Queue(maxsize=_MAX_RESPONSES)
         self._stderr_lines = collections.deque(maxlen=_MAX_STDERR_LINES)
+        responses = self._responses
+        stderr_lines = self._stderr_lines
         kwargs: dict = {
             "stdin": subprocess.PIPE,
             "stdout": subprocess.PIPE,
@@ -354,9 +382,16 @@ class KokoroChild:
             raise _ChildFailed(
                 f"could not spawn the Kokoro child ({self._python} "
                 f"{self._script}): {e}") from e
-        self._proc = proc
-        _LineReader(proc.stdout, self._responses).start()
-        _StderrDrain(proc.stderr, self._stderr_lines).start()
+        with self._lifecycle_lock:
+            stale = generation != self._generation
+            if not stale:
+                self._proc = proc
+        if stale:
+            self._terminate(proc)
+            raise _ChildFailed(
+                "the Kokoro child was closed while it was spawning")
+        _LineReader(proc.stdout, responses).start()
+        _StderrDrain(proc.stderr, stderr_lines, self._stderr_lock).start()
         if not self._atexit_registered:
             atexit.register(self.close)
             self._atexit_registered = True
@@ -366,26 +401,26 @@ class KokoroChild:
                 {"command": "ping",
                  "protocol": PROTOCOL_VERSION}) + "\n")
             proc.stdin.flush()
-            line = self._responses.get(timeout=self._spawn_timeout_s)
+            line = responses.get(timeout=self._spawn_timeout_s)
         except Exception as e:  # noqa: BLE001
-            self._kill()
+            self._kill(proc)
             raise _ChildFailed(
                 "the Kokoro child did not answer its ping "
                 f"({type(e).__name__}: {e})") from e
         if line is None or line is _OVERSIZE:
-            self._kill()
+            self._kill(proc)
             raise _ChildFailed(
                 "the Kokoro child died or misbehaved during its ping")
         try:
             reply = json.loads(line)
         except Exception as e:  # noqa: BLE001
-            self._kill()
+            self._kill(proc)
             raise _ChildFailed(
                 f"the Kokoro child answered its ping with bad JSON: {e}"
             ) from e
         if not isinstance(reply, dict) or not reply.get("ok") \
                 or reply.get("command") != "ping":
-            self._kill()
+            self._kill(proc)
             raise _ChildFailed(
                 "the Kokoro child answered its ping with an unexpected "
                 f"reply: {line.strip()[:200]}")
@@ -394,13 +429,17 @@ class KokoroChild:
         """Kill the child (if any). The next synthesize spawns
         fresh — this IS the reset; there is no in-child state to
         clear any other way."""
+        with self._lifecycle_lock:
+            self._generation += 1
         self._kill()
 
     def close(self) -> None:
         """Kill the child (if any), idempotent. Closing stdin is
         the polite death — the child reads EOF and exits — but a
         wedged child is killed, never waited on forever."""
-        proc = self._proc
+        with self._lifecycle_lock:
+            self._generation += 1
+        proc = self._claim_proc()
         if proc is None:
             return
         try:
@@ -415,7 +454,7 @@ class KokoroChild:
                     pass
         except Exception:  # noqa: BLE001
             pass
-        self._kill()
+        self._terminate(proc)
 
     def __enter__(self):
         return self
@@ -473,11 +512,13 @@ class KokoroChild:
         except _ChildFailed as e:
             return {"ok": False, "reason": str(e)}
         proc = self._proc
+        responses = self._responses
+        stderr_lines = self._stderr_lines
         if proc is None or proc.poll() is not None:
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": "the Kokoro child died before the request "
-                              f"was sent ({self._stderr_tail()})"}
+                              f"was sent ({self._stderr_tail(stderr_lines)})"}
         try:
             proc.stdin.write(json.dumps({
                 "text": request["text"],
@@ -489,39 +530,39 @@ class KokoroChild:
                 "protocol": PROTOCOL_VERSION}) + "\n")
             proc.stdin.flush()
         except Exception as e:  # noqa: BLE001 — a dead pipe is a dead child
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": f"could not send to the Kokoro child "
                               f"({type(e).__name__}: {e}) — the child was "
                               "killed; no in-process fallback"}
         try:
-            line = self._responses.get(timeout=self._timeout_s)
+            line = responses.get(timeout=self._timeout_s)
         except queue.Empty:
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": (f"the Kokoro child did not answer within "
                                f"{self._timeout_s:.0f} s (killed; no "
                                "in-process fallback)")}
         if line is None:
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": ("the Kokoro child died while rendering "
-                               f"({self._stderr_tail()}) — killed; no "
+                               f"({self._stderr_tail(stderr_lines)}) — killed; no "
                                "in-process fallback")}
         if line is _OVERSIZE:
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": "the Kokoro child answered with an over-long "
                               "line (killed; no in-process fallback)"}
         try:
             reply = json.loads(line)
         except Exception as e:  # noqa: BLE001
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": f"the Kokoro child answered with bad JSON "
                               f"({e}) — killed; no in-process fallback"}
         if not isinstance(reply, dict) or "ok" not in reply:
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": "the Kokoro child answered with a malformed "
                               "reply — killed; no in-process fallback"}
@@ -530,7 +571,7 @@ class KokoroChild:
             # never survives into the next call.
             reason = str(reply.get("reason") or "the Kokoro child refused "
                          "the render without a reason")
-            self._kill()
+            self._kill(proc)
             return {"ok": False, "reason": reason}
         try:
             import numpy as np  # noqa: PLC0415 — decode only, lazy
@@ -543,12 +584,21 @@ class KokoroChild:
                     f"PCM length {len(raw)} does not match {count} samples")
             samples = np.frombuffer(raw, dtype=np.float32).copy()
         except Exception as e:  # noqa: BLE001 — a bad payload is a failure
-            self._kill()
+            self._kill(proc)
             return {"ok": False,
                     "reason": f"the Kokoro child returned an unusable "
                               f"render ({e}) — killed; no in-process fallback"}
         return {"ok": True, "rate": rate, "samples": samples}
 
-    def _stderr_tail(self) -> str:
-        tail = " | ".join(self._stderr_lines)
+    def _stderr_tail(self, lines=None) -> str:
+        source = self._stderr_lines if lines is None else lines
+        snapshot = []
+        for _attempt in range(3):
+            try:
+                with self._stderr_lock:
+                    snapshot = list(source)
+                break
+            except RuntimeError:
+                snapshot = []
+        tail = " | ".join(snapshot)
         return f"child stderr: {tail[-500:]}" if tail else "no child stderr"

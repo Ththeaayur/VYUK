@@ -10,12 +10,18 @@ subsequent calls' receipt records automatically.
 Rules (all fail-closed, all load-bearing — do not soften):
 
 * TASK-SCOPED. Threading lives exactly one task: ``begin_task``
-  starts it (clearing any previous task's context), ``end_task``
-  ends it (clearing everything). With no active task threading
+  starts it in the caller's context (a fresh, empty context for
+  that task), ``end_task`` ends it (clearing everything). Two
+  tasks running concurrently each carry their own context, so
+  neither can note into, resolve from, or end the other's. A
+  production arriving without a task context (a funnel handler
+  on a worker thread, whose contextvars start fresh) threads
+  only when exactly ONE task is active; with several active the
+  owner is unknowable and the note is dropped rather than
+  guessed into the wrong task. With no active task threading
   is INERT: productions are dropped, receipts carry no threaded
   pair. A handle minted in a previous task can therefore never
-  thread into a new one — the new task's ``begin_task`` already
-  cleared it. The coordinator's ``run_task`` begins/ends around
+  thread into a new one. The coordinator's ``run_task`` begins/ends around
   the whole run (including failure, cancellation, and pause —
   a resumed task re-begins, so implicit threading restarts
   while explicitly declared step handles survive via the step).
@@ -72,6 +78,7 @@ Tools outside the map likewise get no injection; their declared
 step handle is ignored, never guessed into an arg.
 """
 
+import contextvars
 import threading
 import uuid
 
@@ -118,9 +125,22 @@ _EXPLICIT_STAMP_KEYS = (
 )
 
 _lock = threading.Lock()
-_task_token = None
-_handle_id = None
-_snapshot_slice = None
+_active_states = []
+_current_state = contextvars.ContextVar(
+    "vyuk_s7_threading_state", default=None)
+
+
+def _is_active_locked(state):
+    return any(item is state for item in _active_states)
+
+
+def _resolved_state_locked():
+    state = _current_state.get()
+    if state is not None and _is_active_locked(state):
+        return state
+    if len(_active_states) == 1:
+        return _active_states[0]
+    return None
 
 
 def _slice(snapshot):
@@ -164,31 +184,51 @@ def _stale_reason(stored_slice, current_snapshot):
 
 
 def begin_task(token=None):
-    """Start task-scoped threading, clearing any previous task.
+    """Start task-scoped threading in the caller's context.
 
     Returns the task token (the given one, or a fresh id).
     """
-    global _task_token, _handle_id, _snapshot_slice
     with _lock:
-        _task_token = str(token) if token else uuid.uuid4().hex
-        _handle_id = None
-        _snapshot_slice = None
-        return _task_token
+        previous = _current_state.get()
+        if not _is_active_locked(previous):
+            previous = None
+        state = {
+            "token": str(token) if token else uuid.uuid4().hex,
+            "handle_id": None,
+            "snapshot_slice": None,
+            "previous": previous,
+        }
+        _active_states.append(state)
+    _current_state.set(state)
+    return state["token"]
 
 
 def end_task():
-    """End task-scoped threading, clearing token and pair."""
-    global _task_token, _handle_id, _snapshot_slice
+    """End the caller's task-scoped threading, clearing its pair.
+
+    A context with no task of its own ends the single active
+    task when there is exactly one; with several active it
+    ends none, because which one it meant is unknowable."""
     with _lock:
-        _task_token = None
-        _handle_id = None
-        _snapshot_slice = None
+        state = _resolved_state_locked()
+        if state is None:
+            return
+        _active_states[:] = [
+            item for item in _active_states if item is not state]
+        state["handle_id"] = None
+        state["snapshot_slice"] = None
+        previous = state.get("previous")
+        if not _is_active_locked(previous):
+            previous = None
+    if _current_state.get() is state:
+        _current_state.set(previous)
 
 
 def current_task():
     """Active task token, or None when threading is inert."""
     with _lock:
-        return _task_token
+        state = _resolved_state_locked()
+        return state["token"] if state is not None else None
 
 
 def clear_context():
@@ -197,19 +237,20 @@ def clear_context():
     For callers that reset receipt state mid-task; the task
     itself stays active, so later productions thread again.
     """
-    global _handle_id, _snapshot_slice
     with _lock:
-        _handle_id = None
-        _snapshot_slice = None
+        state = _resolved_state_locked()
+        if state is not None:
+            state["handle_id"] = None
+            state["snapshot_slice"] = None
 
 
-def _clear_if_handle(handle):
+def _clear_if_handle(state, handle):
     """Drop the pair only if it still names this handle."""
-    global _handle_id, _snapshot_slice
     with _lock:
-        if _handle_id == handle:
-            _handle_id = None
-            _snapshot_slice = None
+        if _is_active_locked(state) \
+                and state["handle_id"] == handle:
+            state["handle_id"] = None
+            state["snapshot_slice"] = None
 
 
 def note_produced(handle_id, snapshot=None, stamp=None):
@@ -224,13 +265,13 @@ def note_produced(handle_id, snapshot=None, stamp=None):
     the SAME handle keeps the stored stamp (never downgrades
     evidence about a handle it did not re-observe).
     """
-    global _handle_id, _snapshot_slice
     if not isinstance(handle_id, str) or not handle_id.strip():
         return
     with _lock:
-        if _task_token is None:
+        state = _resolved_state_locked()
+        if state is None:
             return
-        if handle_id == _handle_id and snapshot is None \
+        if handle_id == state["handle_id"] and snapshot is None \
                 and stamp is None:
             return
         if isinstance(snapshot, dict):
@@ -244,8 +285,8 @@ def note_produced(handle_id, snapshot=None, stamp=None):
             }
         else:
             new_slice = None
-        _handle_id = handle_id
-        _snapshot_slice = new_slice
+        state["handle_id"] = handle_id
+        state["snapshot_slice"] = new_slice
 
 
 def threaded():
@@ -262,12 +303,13 @@ def threaded():
     _stale_reason applies it.)
     """
     with _lock:
-        if _task_token is None:
+        state = _resolved_state_locked()
+        if state is None:
             return None, None
-        stored = _snapshot_slice
-        handle = _handle_id
+        stored = state["snapshot_slice"]
+        handle = state["handle_id"]
     if _stale_reason(stored, None) is not None:
-        _clear_if_handle(handle)
+        _clear_if_handle(state, handle)
         return None, None
     stamp = (stored or {}).get("stamp")
     return handle, stamp
@@ -291,15 +333,16 @@ def resolve_for_call(explicit_handle=None, explicit_stamp=None,
     if exp_handle is not None:
         return exp_handle, exp_stamp
     with _lock:
-        if _task_token is None:
+        state = _resolved_state_locked()
+        if state is None:
             return None, exp_stamp
-        handle = _handle_id
-        stored = _snapshot_slice
+        handle = state["handle_id"]
+        stored = state["snapshot_slice"]
     if handle is None:
         return None, exp_stamp
     reason = _stale_reason(stored, current_snapshot)
     if reason is not None:
-        _clear_if_handle(handle)
+        _clear_if_handle(state, handle)
         return None, exp_stamp
     stamp = (stored or {}).get("stamp")
     return handle, stamp

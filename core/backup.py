@@ -99,6 +99,9 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
+
+from . import store_base
+from .plain_errors import plain_error_text
 from datetime import datetime, timezone
 
 from .sqlite_utils import sqlite_file_uri
@@ -134,6 +137,20 @@ COVERAGE_FILES: tuple[tuple[str, str], ...] = (
     ("disk_index.sqlite3", "disk_index.sqlite3"),
     ("disk_index_roots.json", "disk_index_roots.json"),
     (SCHEDULE_FILENAME, SCHEDULE_FILENAME),
+    ("permission_grants.json", "permission_grants.json"),
+    ("permission_folders.json", "permission_folders.json"),
+    ("confirm_allowlist.json", "confirm_allowlist.json"),
+    ("confirm_allowlist_paused.json", "confirm_allowlist_paused.json"),
+    ("always_allow_events.jsonl", "always_allow_events.jsonl"),
+    ("browser_site_grants.json", "browser_site_grants.json"),
+    ("browser_denylist.json", "browser_denylist.json"),
+    ("vision_exclusions.json", "vision_exclusions.json"),
+    ("scheduler_reminders.json", "scheduler_reminders.json"),
+    ("people_graph.json", "people_graph.json"),
+    ("profiles.json", "profiles.json"),
+    ("snippets.json", "snippets.json"),
+    ("routine_templates.json", "routine_templates.json"),
+    ("anticipation_routines.json", "anticipation_routines.json"),
 )
 # The stores the loss check reports on, in voice order: the
 # covered stores first, then the deliberately-uncovered ones the
@@ -148,6 +165,12 @@ _LOSS_CHECK_STORES: tuple[tuple[str, str], ...] = (
     ("watches.json", "watches"),
     ("disk_index.sqlite3", "file index"),
     ("senses_timeline.jsonl", "senses log"),
+    ("permission_grants.json", "permission grants"),
+    ("confirm_allowlist.json", "always-allow list"),
+    ("scheduler_reminders.json", "reminders"),
+    ("people_graph.json", "people and contacts"),
+    ("profiles.json", "profiles"),
+    ("snippets.json", "snippets"),
 )
 # Retention reconciliation (Phase 16 §6c D7): automatic pruning
 # under the disclosed 8-bundle / 512 MB policy is retention, not
@@ -156,7 +179,7 @@ _LOSS_CHECK_STORES: tuple[tuple[str, str], ...] = (
 # status sentence states it once, so the user sees it, not buried.
 RETENTION_NOTE = (
     "I keep the last 8 bundles (512 MB); the newest is never pruned.")
-APP_VERSION = "5.64.1"  # recorded in manifests; not a version bump
+from .version import VERSION as APP_VERSION
 
 # Loophole batch 3 (#10, L-23): the backup is ENCRYPTED.
 # A bundle is `VYUKBK1` + salt + nonce + HMAC-CTR ciphertext +
@@ -361,33 +384,44 @@ def _safe_relpath(base: str, path: str) -> str:
     return rel
 
 
-def _collect_memories(data_dir: str) -> dict[str, bytes]:
-    """Byte-for-byte map of bundle name -> content for data/memories/."""
+def _collect_memories(data_dir: str) -> tuple[dict[str, bytes], list[str]]:
     memories_dir = os.path.join(data_dir, "memories")
     out: dict[str, bytes] = {}
+    unreadable: list[str] = []
     if not os.path.isdir(memories_dir):
-        return out
-    for root, _dirs, files in os.walk(memories_dir):
+        return out, unreadable
+    for root, dirs, files in os.walk(memories_dir):
+        dirs[:] = [d for d in dirs
+                   if not os.path.islink(os.path.join(root, d))]
         for name in sorted(files):
             if not name.endswith(".md"):
                 continue
             full = os.path.join(root, name)
+            if os.path.islink(full):
+                unreadable.append(name)
+                continue
             rel = _safe_relpath(memories_dir, full)
             if not rel:
                 continue
-            with open(full, "rb") as fh:
-                out[MEMORIES_PREFIX + rel.replace(os.sep, "/")] = fh.read()
-    return out
+            try:
+                with open(full, "rb") as fh:
+                    out[MEMORIES_PREFIX + rel.replace(os.sep, "/")] = fh.read()
+            except OSError:
+                unreadable.append(rel.replace(os.sep, "/"))
+    return out, unreadable
 
 
-def _collect_milestones(data_dir: str) -> tuple[bytes, int]:
-    """(verbatim valid lines, count of skipped malformed lines)."""
+def _collect_milestones(data_dir: str) -> tuple[bytes, int, str | None]:
     path = os.path.join(data_dir, "milestones.jsonl")
-    if not os.path.isfile(path):
-        return b"", 0
+    if not os.path.isfile(path) or os.path.islink(path):
+        return b"", 0, None
     good: list[str] = []
     skipped = 0
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    try:
+        fh = open(path, "r", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return b"", 0, plain_error_text(exc)
+    with fh:
         for line in fh:
             stripped = line.strip()
             if not stripped:
@@ -402,7 +436,7 @@ def _collect_milestones(data_dir: str) -> tuple[bytes, int]:
             else:
                 skipped += 1
     blob = ("\n".join(good) + "\n").encode("utf-8") if good else b""
-    return blob, skipped
+    return blob, skipped, None
 
 
 def _collect_assistant_db(data_dir: str
@@ -466,6 +500,77 @@ def _collect_assistant_db(data_dir: str
                 pass
 
 
+def _snapshot_sqlite(path: str) -> bytes:
+    fd, tmp = tempfile.mkstemp(prefix="vyuk-coverage-db-",
+                               suffix=".sqlite3")
+    os.close(fd)
+    try:
+        src = sqlite3.connect(
+            sqlite_file_uri(path, "mode=ro"), uri=True, timeout=5.0)
+        try:
+            dst = sqlite3.connect(tmp, timeout=5.0)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        with open(tmp, "rb") as fh:
+            return fh.read()
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _sqlite_blob_ok(blob: bytes) -> bool:
+    if not blob:
+        return True
+    if not blob.startswith(b"SQLite format 3\x00"):
+        return False
+    fd, tmp = tempfile.mkstemp(prefix="vyuk-verify-db-",
+                               suffix=".sqlite3")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(blob)
+        conn = sqlite3.connect(
+            sqlite_file_uri(tmp, "mode=ro"), uri=True, timeout=5.0)
+        try:
+            row = conn.execute("PRAGMA quick_check").fetchone()
+        finally:
+            conn.close()
+        return bool(row) and row[0] == "ok"
+    except Exception:
+        return False
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _section_shape_error(name: str, blob: bytes) -> str | None:
+    if name == SETTINGS_NAME:
+        try:
+            value = json.loads(blob.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return f"{name}: not valid JSON"
+        if not isinstance(value, dict):
+            return f"{name}: not a JSON object"
+        return None
+    if name == ASSISTANT_DB_NAME or name.endswith((".sqlite3", ".db")):
+        if not _sqlite_blob_ok(blob):
+            return f"{name}: not a readable database"
+        return None
+    if name.endswith(".json"):
+        try:
+            json.loads(blob.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return f"{name}: not valid JSON"
+    return None
+
+
 def create_backup(data_dir: str, settings: dict, out_path: str,
                   passphrase: str | None = None,
                   backup_kind: str = "scheduled") -> dict:
@@ -498,14 +603,25 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
     """
     if not passphrase:
         raise ValueError(_NO_PASSPHRASE_MSG)
+    _data_abs = os.path.abspath(str(data_dir))
+    _out_abs = os.path.abspath(str(out_path))
+    _backups_abs = os.path.join(_data_abs, "backups")
+    if (_out_abs == _data_abs
+            or _out_abs.startswith(_data_abs + os.sep)) and not (
+            _out_abs.startswith(_backups_abs + os.sep)):
+        raise ValueError(
+            "Export refused: the bundle cannot overwrite your live "
+            "data folder - choose a destination outside it, or in "
+            "its backups folder.")
     try:
         settings_blob = json.dumps(
             settings, indent=2, sort_keys=True).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ValueError(
             f"settings are not JSON-serialisable: {exc}") from exc
-    milestones_blob, milestones_skipped = _collect_milestones(data_dir)
-    memories = _collect_memories(data_dir)
+    milestones_blob, milestones_skipped, milestones_error = (
+        _collect_milestones(data_dir))
+    memories, memories_unreadable = _collect_memories(data_dir)
     assistant_blob, assistant_error, transcripts_stripped = (
         _collect_assistant_db(data_dir))
     entries: dict[str, bytes] = {SETTINGS_NAME: settings_blob}
@@ -520,14 +636,24 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
     # never invented.
     coverage_files: list[str] = []
     coverage_missing: list[str] = []
+    coverage_unreadable: list[str] = []
     for entry_name, rel_path in COVERAGE_FILES:
         path = os.path.join(str(data_dir), rel_path)
-        try:
-            with open(path, "rb") as fh:
-                entries[entry_name] = fh.read()
-            coverage_files.append(entry_name)
-        except OSError:
+        if not os.path.exists(path):
             coverage_missing.append(entry_name)
+            continue
+        if not os.path.isfile(path) or os.path.islink(path):
+            coverage_unreadable.append(entry_name)
+            continue
+        try:
+            if entry_name.endswith((".sqlite3", ".db")):
+                entries[entry_name] = _snapshot_sqlite(path)
+            else:
+                with open(path, "rb") as fh:
+                    entries[entry_name] = fh.read()
+            coverage_files.append(entry_name)
+        except Exception:
+            coverage_unreadable.append(entry_name)
     manifest = {
         "format": BUNDLE_FORMAT_ENCRYPTED,
         "created_at": _utcnow(),
@@ -551,8 +677,8 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
         zf.writestr(MANIFEST_NAME, manifest_blob)
         for name in sorted(entries):
             zf.writestr(name, entries[name])
-    with open(out_path, "wb") as fh:
-        fh.write(encrypt_backup_blob(inner.getvalue(), passphrase))
+    store_base.atomic_write(
+        out_path, encrypt_backup_blob(inner.getvalue(), passphrase))
     return {
         "bundle": out_path,
         "format": BUNDLE_FORMAT_ENCRYPTED,
@@ -567,6 +693,9 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
         "assistant_db_error": assistant_error,
         "coverage_files": coverage_files,
         "coverage_missing": coverage_missing,
+        "coverage_unreadable": coverage_unreadable,
+        "memories_unreadable": memories_unreadable,
+        "milestones_error": milestones_error,
         "size_bytes": os.path.getsize(out_path),
     }
 
@@ -598,7 +727,11 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
         result["failed"] = [f"bundle-unreadable: {exc}"]
         return result
     with zf:
-        names = set(zf.namelist())
+        name_list = zf.namelist()
+        names = set(name_list)
+        if len(name_list) != len(names):
+            result["failed"] = ["bundle has duplicate entries"]
+            return result
         if MANIFEST_NAME not in names:
             result["failed"] = ["manifest-missing"]
             return result
@@ -606,6 +739,9 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
             manifest = json.loads(zf.read(MANIFEST_NAME).decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
             result["failed"] = [f"manifest-unreadable: {exc}"]
+            return result
+        if not isinstance(manifest, dict):
+            result["failed"] = ["manifest-not-an-object"]
             return result
         result["manifest"] = manifest
         # Phase 18 §5e: both bundle formats verify here. The
@@ -625,7 +761,9 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 f"!= {BUNDLE_FORMAT_ENCRYPTED!r} or "
                 f"{BUNDLE_FORMAT!r}")
         hashes = manifest.get("hashes") or {}
-        if not isinstance(hashes, dict):
+        if not isinstance(hashes, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in hashes.items()):
             result["failed"] = ["manifest-hashes-not-a-mapping"]
             return result
         for name in sorted(names):
@@ -638,14 +776,26 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 result["missing"].append(name)
                 continue
             try:
-                actual = _sha256(zf.read(name))
-            except (KeyError, OSError) as exc:
+                blob = zf.read(name)
+            except Exception as exc:
                 result["failed"].append(f"{name}: unreadable: {exc}")
                 continue
-            if actual != hashes[name]:
+            if _sha256(blob) != hashes[name]:
                 result["failed"].append(f"{name}: hash-mismatch")
-    result["ok"] = not result["failed"]
+                continue
+            shape_error = _section_shape_error(name, blob)
+            if shape_error:
+                result["failed"].append(shape_error)
+    result["ok"] = not result["failed"] and not result["missing"]
     return result
+
+
+def _drop_sqlite_sidecars(dest: str) -> None:
+    for suffix in ("-wal", "-shm"):
+        try:
+            os.unlink(dest + suffix)
+        except OSError:
+            pass
 
 
 def restore_bundle(bundle_path: str, target_data_dir: str,
@@ -686,6 +836,10 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
         report["failed"] = check["failed"]
         return report
     fatal = [f for f in check["failed"]]
+    if check["missing"]:
+        fatal = fatal + [
+            f"{name}: listed in the manifest but missing from "
+            "the bundle" for name in check["missing"]]
     if fatal:
         report["failed"] = fatal
         report["extra"] = check["extra"]
@@ -693,12 +847,13 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
         return report
     report["extra"] = check["extra"]
     report["missing"] = check["missing"]
+    manifest_names = set((manifest.get("hashes") or {}).keys())
     inner, error = _read_bundle_zip(bundle_path, passphrase)
     if error is not None:
         report["failed"] = [error]
         return report
     with zipfile.ZipFile(io.BytesIO(inner)) as zf:
-        names = set(zf.namelist())
+        names = set(zf.namelist()) & manifest_names
         if SETTINGS_NAME in names:
             try:
                 settings = json.loads(
@@ -738,9 +893,7 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
                 report["failed"].append(f"{name}: escapes memories dir")
                 continue
             try:
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with open(dest, "wb") as fh:
-                    fh.write(zf.read(name))
+                store_base.atomic_write(dest, zf.read(name))
             except OSError as exc:
                 report["failed"].append(f"{name}: {exc}")
             else:
@@ -755,11 +908,10 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
                 if os.path.isfile(dest):
                     stamp = _utcnow().replace(":", "").replace("-", "")
                     backup = dest + ".pre-restore-" + stamp
-                    with open(dest, "rb") as src, open(backup, "wb") as dst:
-                        dst.write(src.read())
+                    with open(dest, "rb") as src:
+                        store_base.atomic_write(backup, src.read())
                     report["milestones_backup"] = backup
-                with open(dest, "wb") as fh:
-                    fh.write(blob)
+                store_base.atomic_write(dest, blob)
                 report["milestone_lines"] = (
                     len(blob.decode("utf-8").splitlines()) if blob else 0)
             except OSError as exc:
@@ -776,11 +928,11 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
                 if os.path.isfile(dest):
                     stamp = _utcnow().replace(":", "").replace("-", "")
                     backup = dest + ".pre-restore-" + stamp
-                    with open(dest, "rb") as src, open(backup, "wb") as dst:
-                        dst.write(src.read())
+                    with open(dest, "rb") as src:
+                        store_base.atomic_write(backup, src.read())
                     report["assistant_db_backup"] = backup
-                with open(dest, "wb") as fh:
-                    fh.write(blob)
+                store_base.atomic_write(dest, blob)
+                _drop_sqlite_sidecars(dest)
             except OSError as exc:
                 report["failed"].append(f"{ASSISTANT_DB_NAME}: {exc}")
             else:
@@ -808,11 +960,12 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
                 if os.path.isfile(dest):
                     stamp = _utcnow().replace(":", "").replace("-", "")
                     backup = dest + ".pre-restore-" + stamp
-                    with open(dest, "rb") as src, open(backup, "wb") as dst:
-                        dst.write(src.read())
+                    with open(dest, "rb") as src:
+                        store_base.atomic_write(backup, src.read())
                     report["coverage_backups"][entry_name] = backup
-                with open(dest, "wb") as fh:
-                    fh.write(blob)
+                store_base.atomic_write(dest, blob)
+                if entry_name.endswith((".sqlite3", ".db")):
+                    _drop_sqlite_sidecars(dest)
             except OSError as exc:
                 report["failed"].append(f"{entry_name}: {exc}")
             else:
@@ -906,6 +1059,17 @@ def _newest_bundle(data_dir: str) -> str | None:
     return max(cands, key=lambda p: os.path.getmtime(p))
 
 
+def _verify_failure_reason(check: dict) -> str:
+    failed = check.get("failed") or []
+    if failed:
+        return str(failed[0])
+    missing = check.get("missing") or []
+    if missing:
+        return ("the bundle is incomplete - %s listed in its "
+                "manifest but missing" % ", ".join(sorted(missing)[:3]))
+    return "verification failed"
+
+
 def export_my_data(destination=None, *, data_dir=None,
                    qsettings_get=None) -> dict:
     """Write one manual export bundle; return the create report
@@ -949,16 +1113,36 @@ def export_my_data(destination=None, *, data_dir=None,
             os.unlink(out_path)
         except OSError:
             pass
-        failed = check.get("failed") or ["verification failed"]
         raise ValueError(
             "Export failed: the bundle did not verify after "
-            "writing (%s) — nothing was kept." % failed[0])
+            "writing (%s) — nothing was kept."
+            % _verify_failure_reason(check))
     report["sentence"] = (
         "Exported your data to %s — %d settings, %d memory files, "
-        "%d milestone lines. It does not include your Google "
-        "sign-in or your keys — you sign in again on a new PC."
+        "%d milestone lines, %d data files (routines, reminders, "
+        "grants, people, profiles and the rest). It does not "
+        "include your Google sign-in, your keys, or which skills "
+        "and plugins you trust — you sign in again on a new PC."
         % (os.path.basename(out_path), report["settings_keys"],
-           report["memory_files"], report["milestone_lines"]))
+           report["memory_files"], report["milestone_lines"],
+           len(report.get("coverage_files") or [])))
+    _left_out = []
+    if report.get("coverage_unreadable"):
+        _left_out.append(
+            "could not read " + ", ".join(
+                sorted(report["coverage_unreadable"])))
+    if report.get("memories_unreadable"):
+        _left_out.append(
+            "could not read memory files " + ", ".join(
+                sorted(report["memories_unreadable"])))
+    if report.get("milestones_error"):
+        _left_out.append("could not read milestones")
+    if report.get("assistant_db_error") not in (None, "absent"):
+        _left_out.append("could not snapshot the assistant database")
+    if _left_out:
+        report["sentence"] += (
+            " Left out, because the files were locked or "
+            "unreadable: " + "; ".join(_left_out) + ".")
     return report
 
 
@@ -1006,10 +1190,10 @@ def import_my_data(bundle_path=None, *, data_dir=None,
                 "folder — export first, or name the bundle file.")
     check = verify_bundle(bundle, passphrase=passphrase)
     if not check["ok"]:
-        failed = check.get("failed") or ["verification failed"]
         raise ValueError(
             "Import refused: that bundle failed verification "
-            "(%s) — nothing was changed." % failed[0])
+            "(%s) — nothing was changed."
+            % _verify_failure_reason(check))
     try:
         snapshot = snapshot_data_dir(data_dir)
     except Exception as exc:  # noqa: BLE001 — no way back: refuse
@@ -1025,11 +1209,22 @@ def import_my_data(bundle_path=None, *, data_dir=None,
         config_save_fn=_save_env, qsettings_set=qsettings_set)
     report["settings_applied"] = applied["applied"]
     report["settings_skipped"] = applied["skipped"]
+    _files_restored = (
+        int(report.get("memory_files") or 0)
+        + len(report.get("coverage_restored") or [])
+        + len([a for a in report.get("applied", [])
+               if a not in ("memories/", "coverage/")]))
     sentence = (
         "Imported your data from %s — %d files restored, %d "
         "settings applied."
-        % (os.path.basename(bundle), len(report.get("applied", [])),
+        % (os.path.basename(bundle), _files_restored,
            len(applied["applied"])))
+    if report.get("extra"):
+        sentence += (
+            " %d entries in the bundle were not in its manifest "
+            "and were ignored (%s)."
+            % (len(report["extra"]),
+               ", ".join(sorted(report["extra"])[:3])))
     if report.get("failed"):
         sentence += (
             " %d parts failed (%s) — your previous data is kept at "
@@ -1284,10 +1479,9 @@ def load_schedule_record(data_dir: str) -> dict:
 
 def save_schedule_record(data_dir: str, record: dict) -> str:
     """Persist the scheduler record; returns the path written."""
-    os.makedirs(data_dir, exist_ok=True)
     path = os.path.join(data_dir, SCHEDULE_FILENAME)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(record, fh, indent=2, sort_keys=True)
+    store_base.save_json_store(
+        path, record, expect=dict, indent=2, sort_keys=True)
     return path
 
 
@@ -1461,8 +1655,7 @@ def loss_check(data_dir: str | None = None) -> dict:
             check = verify_bundle(newest, passphrase=passphrase)
             report["bundle_verified"] = bool(check.get("ok"))
             if not check.get("ok"):
-                failed = check.get("failed") or ["verification failed"]
-                report["bundle_failure"] = str(failed[0])
+                report["bundle_failure"] = _verify_failure_reason(check)
     bits: list[str] = []
     if report["bundle_verified"]:
         bits.append("your last backup (%s) is verified"

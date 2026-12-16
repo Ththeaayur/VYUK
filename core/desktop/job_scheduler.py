@@ -542,7 +542,7 @@ def _build_sqlite_job_store(BaseJobStore):
                 finally:
                     conn.close()
 
-        def shutdown(self):
+        def _shutdown_impl(self):
             pass  # connections are per-operation; nothing to close
 
         def __repr__(self):
@@ -836,6 +836,7 @@ class _RealBackend:
         store = aps["SQLiteJobStore"](str(store_path))
         self._aps = aps
         self._store = store
+        self._state_lock = threading.Lock()
         self._sched = aps["BackgroundScheduler"](
             jobstores={"default": store},
             job_defaults={"coalesce": True, "max_instances": 1,
@@ -882,7 +883,7 @@ class _RealBackend:
         return [_JobView.from_aps_job(j)
                 for j in self._store.get_all_jobs()]
 
-    def start(self):
+    def _start_impl(self):
         """Start firing. STATE_RUNNING -> no-op; STATE_PAUSED ->
         resume(); STATE_STOPPED -> start the scheduler thread.
         (APScheduler's executor pool does NOT survive a
@@ -891,10 +892,11 @@ class _RealBackend:
         only shutdown() destroys the engine, and it is final.)"""
         from apscheduler.schedulers.base import STATE_PAUSED, STATE_STOPPED
 
-        if self._sched.state == STATE_STOPPED:
-            self._sched.start()
-        elif self._sched.state == STATE_PAUSED:
-            self._sched.resume()
+        with self._state_lock:
+            if self._sched.state == STATE_STOPPED:
+                self._sched.start()
+            elif self._sched.state == STATE_PAUSED:
+                self._sched.resume()
 
     def pause(self):
         """Stop firing, keep the engine: pause job processing. The
@@ -902,8 +904,9 @@ class _RealBackend:
         the store throughout."""
         from apscheduler.schedulers.base import STATE_RUNNING
 
-        if self._sched.state == STATE_RUNNING:
-            self._sched.pause()
+        with self._state_lock:
+            if self._sched.state == STATE_RUNNING:
+                self._sched.pause()
 
     def shutdown(self):
         """Full teardown: shut the scheduler (and its executor pool)
@@ -953,9 +956,14 @@ class JobScheduler:
             lambda: datetime.datetime.now(datetime.timezone.utc))
         self._listener_registered = False
         self._started = False
+        self._backend_lock = threading.RLock()
 
     # -- internals ------------------------------------------------------
     def _ensure_backend(self):
+        with self._backend_lock:
+            return self._ensure_backend_locked()
+
+    def _ensure_backend_locked(self):
         if self._backend is None:
             self._backend = _RealBackend(self._store_path)
             # Register the miss/error listener HERE, before the backend
@@ -1210,7 +1218,7 @@ class JobScheduler:
         return {"ok": True, "missed": _read_missed(self._store_path)}
 
     # -- public API: lifecycle -------------------------------------------
-    def start(self):
+    def _start_impl(self):
         """Start firing. Idempotent. The engine also starts lazily on
         the first schedule (so a scheduled job is persisted
         immediately); start() is the explicit entry. Jobs missed
@@ -1225,7 +1233,7 @@ class JobScheduler:
         self._started = True
         return {"ok": True, "running": True}
 
-    def stop(self):
+    def _stop_impl(self):
         """Stop firing (pause). Idempotent. Jobs stay in the store
         and survive the stop (and the restart). The engine thread
         stays alive but idle — APScheduler's executor pool does NOT
@@ -1239,7 +1247,7 @@ class JobScheduler:
         self._started = False
         return {"ok": True, "running": False}
 
-    def shutdown(self):
+    def _shutdown_impl(self):
         """Full teardown of the engine. FINAL for this object: a
         scheduler shut down this way cannot be started again, so
         after this call build a new JobScheduler on the same store
@@ -1255,6 +1263,18 @@ class JobScheduler:
         self._started = False
         self._listener_registered = False
         return {"ok": True, "running": False}
+
+    def start(self):
+        with self._backend_lock:
+            return self._start_impl()
+
+    def stop(self):
+        with self._backend_lock:
+            return self._stop_impl()
+
+    def shutdown(self):
+        with self._backend_lock:
+            return self._shutdown_impl()
 
     def is_running(self):
         if self._backend is None:
@@ -1293,14 +1313,17 @@ class JobScheduler:
 _DEFAULT = None
 _BACKEND_OVERRIDE = None
 _STORE_PATH_OVERRIDE = None
+_ENGINE_LOCK = threading.Lock()
 
 
 def _default_engine():
     global _DEFAULT
-    if _DEFAULT is None:
-        _DEFAULT = JobScheduler(
-            store_path=_STORE_PATH_OVERRIDE, backend=_BACKEND_OVERRIDE)
-    return _DEFAULT
+    with _ENGINE_LOCK:
+        if _DEFAULT is None:
+            _DEFAULT = JobScheduler(
+                store_path=_STORE_PATH_OVERRIDE,
+                backend=_BACKEND_OVERRIDE)
+        return _DEFAULT
 
 
 def engine_available():
@@ -1339,8 +1362,9 @@ def set_backend(backend):
     engine uses. Resets the default engine so the next call builds
     a fresh one on the new backend."""
     global _DEFAULT, _BACKEND_OVERRIDE
-    _BACKEND_OVERRIDE = backend
-    _DEFAULT = None
+    with _ENGINE_LOCK:
+        _BACKEND_OVERRIDE = backend
+        _DEFAULT = None
     return {"ok": True}
 
 
@@ -1348,8 +1372,9 @@ def reset_backend():
     """Undo set_backend(): the default engine builds the real
     APScheduler backend again on next use."""
     global _DEFAULT, _BACKEND_OVERRIDE
-    _BACKEND_OVERRIDE = None
-    _DEFAULT = None
+    with _ENGINE_LOCK:
+        _BACKEND_OVERRIDE = None
+        _DEFAULT = None
     return {"ok": True}
 
 
@@ -1358,8 +1383,9 @@ def set_store_path(path):
     temp file in tests, so they never touch data/). Resets the
     default engine."""
     global _DEFAULT, _STORE_PATH_OVERRIDE
-    _STORE_PATH_OVERRIDE = Path(path) if path is not None else None
-    _DEFAULT = None
+    with _ENGINE_LOCK:
+        _STORE_PATH_OVERRIDE = Path(path) if path is not None else None
+        _DEFAULT = None
     return {"ok": True}
 
 

@@ -137,6 +137,55 @@ _UNTRUSTED_PRODUCERS: dict[str, str] = {
     "qr_decode_image": "image file",
     "read_clipboard": "clipboard",
     "download_email_attachment": "email attachment",
+    "knowledge_search": "file",
+    "semantic_search_knowledge": "file",
+    "search_documents": "file",
+    "list_documents": "file",
+    "ask_my_notes": "file",
+    "use_my_notes": "file",
+    "notes": "file",
+    "quiz_me_on_notes": "file",
+    "make_flashcards_from_notes": "file",
+    "summarise_youtube_video": "web page",
+    "curl_cffi_read": "web page",
+    "research": "web page",
+    "deep_research": "web page",
+    "research_writeup": "web page",
+    "page_change_summary": "web page",
+    "tab_census": "web page",
+    "reading_list": "web page",
+    "transcribe_audio": "file",
+    "transcribe_video": "file",
+    "summarise_meeting_recording": "file",
+    "list_contacts": "contacts",
+    "contact_card": "contacts",
+    "vcard_import": "contacts",
+    "scan_wifi_networks": "device names",
+    "saved_wifi_networks": "device names",
+    "bluetooth_devices": "device names",
+    "iot_device_state": "device names",
+    "phone_notifications": "phone notifications",
+    "read_selection_aloud": "screen text",
+    "system_event_log": "event log",
+    "registry_read": "file",
+    "ebook_library": "filenames",
+    "document_vault": "filenames",
+    "list_snippets": "file",
+    "check_watched_folders": "filenames",
+    "open_shared_doc": "file",
+    "list_installed_apps": "filenames",
+    "top_processes": "filenames",
+    "list_services": "filenames",
+    "list_startup_programs": "filenames",
+    "list_drivers": "filenames",
+    "list_users": "filenames",
+    "list_network_shares": "filenames",
+    "access_window_describe": "window controls",
+    "describe_camera_view": "screen description",
+    "describe_remote_screen": "screen description",
+    "ask_timeline": "screen text",
+    "timeline_recap": "screen text",
+    "get_activity_log": "event log",
 }
 
 
@@ -156,8 +205,9 @@ def _wrap_producer_result(name: str, result: Any) -> Any:
         return result
     try:
         return injection.wrap_untrusted(source, result)
-    except Exception:  # noqa: BLE001 — wrapping must never break
-        return result  # a tool result
+    except Exception:  # noqa: BLE001
+        return ("The tool returned external content that could not "
+                "be screened, so it was withheld.")
 
 
 def wrap_mcp_content(server: str, text: str) -> str:
@@ -189,5 +239,6 @@ def wrap_mcp_content(server: str, text: str) -> str:
         return text
     try:
         return injection.wrap_untrusted(f"mcp:{server}", text)
-    except Exception:  # noqa: BLE001 — wrapping must never break
-        return text  # a tool result
+    except Exception:  # noqa: BLE001
+        return ("The MCP server returned content that could not "
+                "be screened, so it was withheld.")

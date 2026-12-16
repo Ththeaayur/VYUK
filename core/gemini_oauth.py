@@ -473,8 +473,9 @@ def build_oauth_client(client_factory=None):
             return factory(kind, value), None
         except Exception as exc:  # noqa: BLE001 — unusable sign-in
             return None, (
-                "refused: the Google sign-in could not be used "
-                "(%s). Nothing was sent." % type(exc).__name__)
+                "refused: the Google sign-in could not be "
+                "used. Nothing was sent. Sign in again, then "
+                "try again.")
     if kind == "oauth_expired":
         return None, sign_in_expired_refusal()
     if kind == "oauth_unreachable":
@@ -507,7 +508,8 @@ def validate_token(model=None) -> tuple[bool, str, str]:
         from google import genai  # noqa: F401 — presence check only
     except ImportError:
         return (False, "library",
-                "The Google library (google-genai) isn't installed in this build.")
+                "Part of VYUK needed for the cloud brain is "
+                "missing. Reinstall VYUK, then test again.")
     try:
         client = build_bearer_client()
         info = client.models.get(model=model)
@@ -516,9 +518,10 @@ def validate_token(model=None) -> tuple[bool, str, str]:
             GEMINI_TOKEN_FILENAME, GEMINI_SCOPES)
         if _state == "unreachable":
             return (False, "network",
-                    "Couldn't reach Google to renew the sign-in - "
-                    "check this PC's internet connection and try "
-                    "again. Your sign-in has not been removed.")
+                    "VYUK could not reach Google to renew the "
+                    "sign-in. Check this PC's internet "
+                    "connection and try again. Your sign-in "
+                    "has not been removed.")
         if not _creds:
             from .google_release import testing_expiry_sentence
 
@@ -534,6 +537,8 @@ def validate_token(model=None) -> tuple[bool, str, str]:
     live = live_support_from_model(info)
     if live == "not_supported":
         return (False, "model",
-                f"Model '{model}' doesn't support live voice "
-                "(no bidiGenerateContent).")
-    return (True, "ok", f"Model '{model}' is available.")
+                "That voice option does not support live "
+                "voice. Pick another voice option, or sign "
+                "in again.")
+    return (True, "ok", "Sign-in works. Live voice is "
+            "available.")

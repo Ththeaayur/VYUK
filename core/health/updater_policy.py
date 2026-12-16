@@ -7,6 +7,7 @@ import secrets
 from pathlib import Path
 
 from .. import power_policy  # Phase 3 H1: target stays flat in core/
+from .. import store_base
 from .updater_paths import _data_dir, _quarantine_state_file, _read_state_text
 
 
@@ -65,7 +66,7 @@ def install_id(data_dir: Path | None = None) -> str:
         root.mkdir(parents=True, exist_ok=True)
         if corrupt and not _quarantine_state_file(path):
             return fresh
-        path.write_text(fresh, encoding="utf-8")
+        store_base.atomic_write(path, fresh)
     except Exception:
         pass
     return fresh
@@ -140,11 +141,11 @@ def set_internal_install(on: bool,
                                   "and could not be set aside"}
         if on:
             from datetime import datetime, timezone
-            path.write_text(json.dumps(
+            store_base.atomic_write(path, json.dumps(
                 {"internal": True,
                  "marked_at": datetime.now(timezone.utc).isoformat(
                      timespec="seconds")},
-                sort_keys=True), encoding="utf-8")
+                sort_keys=True))
         else:
             try:
                 path.unlink()
@@ -186,9 +187,9 @@ def set_cohort_opt_in(cohort: str, on: bool,
         current.discard(cohort)
     try:
         root.mkdir(parents=True, exist_ok=True)
-        (root / _COHORTS_NAME).write_text(
-            json.dumps({"cohorts": sorted(current)}, sort_keys=True),
-            encoding="utf-8")
+        store_base.atomic_write(
+            root / _COHORTS_NAME,
+            json.dumps({"cohorts": sorted(current)}, sort_keys=True))
     except Exception as exc:  # noqa: BLE001 — unwritable: say so
         return {"ok": False, "reason": f"could not save: {exc}"}
     return {"ok": True, "cohorts": sorted(current)}

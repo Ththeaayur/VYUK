@@ -15,9 +15,11 @@ from typing import Any
 
 # B37 INTENTIONAL: cross-family names imported from the tokens module
 # (same objects); find-decl/activity names resolve locally in this module.
-from .toolbox_tokens import (CORE_TOOL_PRIORITY, NEGATIVE_PAIRS, _expand,
+from .toolbox_tokens import (CORE_TOOL_PRIORITY, NEGATIVE_PAIRS,
+                             STOPWORD_STEMS, _expand,
                              _negative_forbidden, _stemmed, _tokens,
-                             core_tool_names)
+                             core_tool_names, negative_entry_fires,
+                             query_stems)
 
 
 
@@ -119,20 +121,11 @@ def _unsupported_task_message(query: str) -> str | None:
     unsupported task, so it returns None and _find still
     lists the ranked tools (browser_read above open_path).
     """
-    raw = (query or "").lower()
-    words = _tokens(query)
     for entry in NEGATIVE_PAIRS:
         message = entry.get("unsupported")
         if not message:
             continue
-        if any(p in raw for p in entry.get("exclude_phrases", ())):
-            continue
-        groups = entry.get("groups", ())
-        groups_hit = all(
-            any(w.startswith(prefix) for w in words for prefix in group)
-            for group in groups)
-        phrase_hit = any(p in raw for p in entry.get("phrases", ()))
-        if groups_hit or phrase_hit:
+        if negative_entry_fires(entry, query):
             if entry.get("id") == "lights-actuation-vs-pc-power" \
                     and _hub_configured():
                 continue
@@ -679,15 +672,22 @@ def _mcp_scores(query: str, bus: Any) -> dict[str, float]:
     q_raw = _tokens(query)
     if not q_raw:
         return {}
-    q = _expand(_stemmed(query))
+    core = query_stems(query)
+    expanded = (_expand(core) - core) - STOPWORD_STEMS
     scores: dict[str, float] = {}
     for entry in bus.list_tools():
         composed = entry["composed"]
         score = 0
         if (query or "").strip().lower() == composed:
             score += 100
-        score += 12 * len(q & _stemmed(entry["tool"].replace("_", " ")))
-        score += 2 * len(q & _stemmed(entry.get("description", "")))
+        name_stems = _stemmed(entry["tool"].replace("_", " ")) \
+            - STOPWORD_STEMS
+        desc_stems = _stemmed(entry.get("description", "")) \
+            - STOPWORD_STEMS
+        score += 12 * len(core & name_stems)
+        score += 6 * len(expanded & name_stems)
+        score += 2 * len(core & desc_stems)
+        score += len(expanded & desc_stems)
         if score:
             scores[composed] = float(score)
     return scores

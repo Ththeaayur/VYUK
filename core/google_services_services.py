@@ -84,17 +84,24 @@ def _failure_message(state: str, detail: str, thing: str) -> str:
         return _LIBS_MISSING
     if state == "auth":
         return _AUTH_EXPIRED
+    from .plain_errors import sanitize_error_text
+
+    clean = sanitize_error_text(detail, limit=160)
+    suffix = f" {clean}." if clean and clean[-1] not in ".!?" else (
+        f" {clean}" if clean else "")
     if state == "unreachable":
         return (
-            f"Google is connected, but VYUK couldn't reach Google "
-            f"to renew the sign-in and read {thing} just now "
-            f"({detail}). Your sign-in has not been removed - "
-            "check this PC's internet connection and try again."
+            f"Google is connected, but VYUK could not reach "
+            f"Google to renew the sign-in and read {thing} "
+            f"just now.{suffix} Your sign-in has not been "
+            "removed. Check this PC's internet connection "
+            "and try again."
         )
     if state == "api":
         return (
-            f"Google is connected, but VYUK couldn't reach {thing} "
-            f"just now ({detail}). Try again in a moment."
+            f"Google is connected, but VYUK could not reach "
+            f"{thing} just now.{suffix} Try again in a "
+            "moment."
         )
     return NOT_CONNECTED
 

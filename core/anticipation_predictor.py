@@ -72,7 +72,10 @@ class NextActionPredictor:
             self._pending_prediction = None
         if self._history:
             self._transitions[self._history[-1]][action] += 1
+            while len(self._transitions) > 4096:
+                self._transitions.pop(next(iter(self._transitions)))
         self._history.append(action)
+        del self._history[:-512]
 
     def observe_event(self, event) -> None:
         """Observe an ActivityEvent (its app token is the action).

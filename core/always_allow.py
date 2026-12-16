@@ -56,6 +56,8 @@ import re
 import uuid
 from datetime import datetime, timezone
 
+from . import store_base
+
 # Terms version accepted by every grant this build records.
 # A future build that changes what a row covers bumps this
 # and drops the rows whose kind no longer passes (§4.6).
@@ -327,13 +329,11 @@ def record_event(*, subject: str, action: str, how: str,
     a failed receipt never fails the grant itself."""
     try:
         path = _events_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
         event = {"event_id": uuid.uuid4().hex[:12],
                  "subject": str(subject), "action": str(action),
                  "how": str(how), "terms_version": int(terms_version),
                  "at": _now_iso()}
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(event) + "\n")
+        store_base.append_line(path, json.dumps(event))
         return True
     except Exception:  # noqa: BLE001 — receipt never blocks
         return False

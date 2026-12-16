@@ -435,9 +435,12 @@ class BrainSessionStatusMixin:
         if _lock is not None:
             with _lock:
                 self._stop_requested = True
+                self._stop_gen = int(
+                    getattr(self, "_stop_gen", 0)) + 1
                 _inner = self._inner
         else:
             self._stop_requested = True
+            self._stop_gen = int(getattr(self, "_stop_gen", 0)) + 1
             _inner = self._inner
         _bump_epoch("brain stop")  # v5.48 (programme item 20)
         if _inner is not None:
