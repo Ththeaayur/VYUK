@@ -162,6 +162,12 @@ _BIND_NETWORKS = _RFC1918_NETWORKS + (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("198.18.0.0/15"),
 )
+_CLIENT_NETWORKS = _BIND_NETWORKS + (
+    ipaddress.ip_network("127.0.0.0/8"),
+)
+_MAX_CONNECTIONS = 32
+_MAX_TOKEN_IP_CHANGES = 8
+_LIST_ENTRIES_MAX = 2000
 _SCREEN_MIN_INTERVAL_S = 0.5
 _MAX_BODY_BYTES = 64 * 1024
 _TYPE_MAX_CHARS = 2000
@@ -344,14 +350,40 @@ async function getClip(){const r=await api('/api/clipboard');if(r.ok)document.ge
 async function setClip(){const r=await api('/api/clipboard',{text:document.getElementById('clip').value});say(r.ok?'Clipboard set.':'Failed: '+(r.data.error||r.status));}
 async function listFiles(path){
   const r=await api('/api/files?path='+encodeURIComponent(path||''));
-  if(!r.ok){document.getElementById('files').textContent='Files unavailable.';return;}
-  const d=r.data;let h='';
-  if(d.parent!==null)h+='<button onclick="listFiles('+JSON.stringify(d.parent)+')">.. up</button>';
-  for(const e of d.entries){
-    if(e.kind==='dir')h+='<div><button onclick="listFiles('+JSON.stringify(e.path)+')">📁 '+e.name+'</button></div>';
-    else h+='<div><a style="color:#35d6ff" href="/api/files/download?path='+encodeURIComponent(e.path)+'">'+e.name+'</a> ('+e.size+' B)</div>';
+  const box=document.getElementById('files');
+  box.textContent='';
+  if(!r.ok){box.textContent='Files unavailable.';return;}
+  const d=r.data;
+  if(d.parent!==null){
+    const up=document.createElement('button');
+    up.textContent='.. up';
+    up.onclick=function(){listFiles(d.parent);};
+    box.appendChild(up);
   }
-  document.getElementById('files').innerHTML=h||'(empty)';
+  for(const e of d.entries){
+    const row=document.createElement('div');
+    if(e.kind==='dir'){
+      const b=document.createElement('button');
+      b.textContent='📁 '+e.name;
+      b.onclick=function(){listFiles(e.path);};
+      row.appendChild(b);
+    }else{
+      const a=document.createElement('a');
+      a.style.color='#35d6ff';
+      a.href='/api/files/download?path='+encodeURIComponent(e.path);
+      a.textContent=e.name;
+      row.appendChild(a);
+      row.appendChild(document.createTextNode(' ('+e.size+' B)'));
+    }
+    box.appendChild(row);
+  }
+  if(!d.entries.length)box.textContent='(empty)';
+  if(d.truncated){
+    const note=document.createElement('div');
+    note.className='small';
+    note.textContent='Showing the first '+d.entries.length+' entries.';
+    box.appendChild(note);
+  }
 }
 async function uploadFile(){
   const el=document.getElementById('upfile');
@@ -561,13 +593,19 @@ class _CompanionSession:
                 return "not_running", None, ()
             if self.pin_expired():
                 return "expired", None, ()
-            if not secrets.compare_digest(pin, self.pin):
+            well_formed = (
+                isinstance(pin, str) and len(pin) == _PIN_LENGTH
+                and pin.isascii() and pin.isdigit())
+            if not well_formed or not secrets.compare_digest(
+                    pin.encode("ascii"), self.pin.encode("ascii")):
                 rotated = self._record_pin_failure(ip)
                 if rotated:
                     return "rotated", None, (self.url, self.pin,
                                              self.qr_path)
                 return "wrong", None, ()
-            return "paired", self.issue_token(ip), ()
+            token = self.issue_token(ip)
+            self._mint_pin()
+            return "paired", token, (self.url, self.pin, self.qr_path)
 
     def valid_token(self, token: str | None,
                     ip: str | None = None) -> bool:
@@ -584,6 +622,10 @@ class _CompanionSession:
             if ip and entry.get("ip") and entry["ip"] != ip:
                 if now - float(entry.get("last_seen") or 0) \
                         < _TOKEN_REBIND_SILENCE_S:
+                    return False
+                if int(entry.get("ip_changes") or 0) \
+                        >= _MAX_TOKEN_IP_CHANGES:
+                    del self.tokens[token]
                     return False
                 entry["ip"] = ip
                 entry["ip_changes"] = \
@@ -683,6 +725,12 @@ class _CompanionSession:
                         f"files_root {str(files_root)!r} is not a folder "
                         "that exists — file sharing stays off. Give an "
                         "existing folder, or leave files_root empty.")
+                if _is_protected(root.resolve()):
+                    return False, (
+                        "That folder holds credentials or private "
+                        "keys, so the companion will not share it. "
+                        "Give an ordinary folder, or leave "
+                        "files_root empty.")
             # Screen consent, once, at start (durable denial +
             # denylist + capture policy). A denial turns the screen
             # OFF for the session; the rest still works.
@@ -701,17 +749,12 @@ class _CompanionSession:
             qr_note = ""
             session = self
 
-            class _Server(ThreadingHTTPServer):
-                # Bind is the constructor's server_address (the LAN
-                # address + candidate port) — never 0.0.0.0.
-                daemon_threads = True
-                allow_reuse_address = True
-
             server = None
             bound_port = chosen
             for candidate in range(chosen, _PORT_SCAN_END + 1):
                 try:
-                    server = _Server((address, candidate), _CompanionHandler)
+                    server = _CompanionHTTPServer(
+                        (address, candidate), _CompanionHandler)
                     bound_port = candidate
                     break
                 except OSError:
@@ -781,8 +824,8 @@ class _CompanionSession:
                 ("The pairing PIN and QR code are shown in the "
                  "pairing dialog on this laptop screen - read the "
                  "PIN there and enter it on the phone. The PIN "
-                 "changes every start, expires after 15 minutes, "
-                 "and is never shown here."
+                 "changes every start and after each pairing, "
+                 "expires after 15 minutes, and is never shown here."
                  if shown else
                  "The pairing PIN is only shown in the pairing "
                  "dialog on this laptop screen, and no VYUK "
@@ -933,8 +976,8 @@ class _CompanionSession:
                          "the QR code in the pairing dialog on this "
                          "laptop screen), then enter the PIN shown "
                          "in that dialog. The PIN changes every "
-                         "start, expires after 15 minutes, and is "
-                         "never shown here."
+                         "start and after each pairing, expires "
+                         "after 15 minutes, and is never shown here."
                          if shown else
                          "No VYUK window is listening to show the "
                          "pairing dialog, so the PIN cannot be "
@@ -951,10 +994,6 @@ class _CompanionSession:
             if not self.screen_on:
                 return None, (f"Screen sharing is off: {self.screen_reason or 'not enabled'}")
             generation = self._generation
-            now = time.time()
-            if (self.last_frame is not None
-                    and now - self.last_frame_at < _SCREEN_MIN_INTERVAL_S):
-                return self.last_frame, None
         try:
             from . import capture_guard as _cg
 
@@ -963,7 +1002,17 @@ class _CompanionSession:
             return None, ("Screen sharing is paused: the "
                           "sensitive-window check could not run.")
         if block:
+            with self._lock:
+                self.last_frame = None
+                self.last_frame_at = 0.0
             return None, str(block)
+        with self._lock:
+            if generation != self._generation or not self.screen_on:
+                return None, "Screen sharing is off: the companion stopped."
+            now = time.time()
+            if (self.last_frame is not None
+                    and now - self.last_frame_at < _SCREEN_MIN_INTERVAL_S):
+                return self.last_frame, None
         try:
             from .desktop import control_system as _cs
 
@@ -1072,10 +1121,69 @@ def _parse_multipart_file(body: bytes, boundary: str):
         filename = match.group(1) if match else None
         if data.endswith(b"\r\n"):
             data = data[:-2]
-        if data.endswith(b"--"):
-            data = data[:-2]
         return filename, data
     return None, None
+
+
+def _is_protected(path) -> bool:
+    try:
+        from .funnel.tools_gate_paths import _is_protected_path
+
+        return bool(_is_protected_path(str(path)))
+    except Exception:
+        return True
+
+
+def _client_allowed(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) \
+            and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return any(address in net for net in _CLIENT_NETWORKS)
+
+
+def _finite_number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+class _CompanionHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, *args, **kwargs):
+        self._slots = threading.BoundedSemaphore(_MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 def _audit(name: str, status: str) -> None:
@@ -1097,6 +1205,15 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     server_version = "VYUK"
     sys_version = ""
     timeout = 30
+    _body_consumed = False
+
+    def _close_if_body_unread(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 1
+        if length > 0 and not getattr(self, "_body_consumed", False):
+            self.close_connection = True
 
     def send_error(self, code, message=None, explain=None):
         self.close_connection = True
@@ -1116,6 +1233,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     do_OPTIONS = _method_refused
 
     def _request_refusal(self):
+        if not _client_allowed(self._client_ip()):
+            return "The companion only answers on the local network."
         lengths = self.headers.get_all("Content-Length") or []
         if len(lengths) > 1 or self.headers.get("Transfer-Encoding"):
             return "Malformed request headers."
@@ -1187,6 +1306,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             return None
         if length == 0:
             return None
+        self._body_consumed = True
         try:
             raw = self.rfile.read(length)
             parsed = json.loads(raw.decode("utf-8"))
@@ -1195,7 +1315,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         return parsed if isinstance(parsed, dict) else None
 
     def _client_ip(self) -> str:
-        return str(self.client_address[0]) if self.client_address else "?"
+        address = getattr(self, "client_address", None)
+        return str(address[0]) if address else "?"
 
     def _session_token(self) -> str | None:
         cookie = SimpleCookie(self.headers.get("Cookie") or "")
@@ -1217,6 +1338,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     # -- routing ------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
         _request_guard.check = None
+        self._body_consumed = False
         try:
             refusal = self._request_refusal()
             if refusal:
@@ -1243,12 +1365,17 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             pass
         except Exception as e:  # noqa: BLE001 — never leak a stack
             try:
-                self._send_json({"error": f"Companion error: {e}"}, 500)
+                self._send_json(
+                    {"error": "Companion error. "
+                              + plain_error_text(e)}, 500)
             except Exception:  # noqa: BLE001
                 pass
+        finally:
+            self._close_if_body_unread()
 
     def do_POST(self) -> None:  # noqa: N802
         _request_guard.check = None
+        self._body_consumed = False
         try:
             refusal = self._request_refusal()
             if refusal:
@@ -1281,16 +1408,21 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             pass
         except Exception as e:  # noqa: BLE001
             try:
-                self._send_json({"error": f"Companion error: {e}"}, 500)
+                self._send_json(
+                    {"error": "Companion error. "
+                              + plain_error_text(e)}, 500)
             except Exception:  # noqa: BLE001
                 pass
+        finally:
+            self._close_if_body_unread()
 
     # -- endpoints ----------------------------------------------------
     def _post_pair(self) -> None:
         session = self.session
         ip = self._client_ip()
         body = self._read_json()
-        pin = str((body or {}).get("pin") or "").strip()
+        raw_pin = (body or {}).get("pin")
+        pin = raw_pin.strip() if isinstance(raw_pin, str) else ""
         outcome, token, snapshot = session.attempt_pair(ip, pin)
         if outcome == "locked":
             self.close_connection = True
@@ -1317,6 +1449,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         if outcome == "wrong":
             self._send_json({"error": "Wrong PIN."}, 401)
             return
+        if snapshot:
+            _show_pairing_on_laptop(snapshot[0], snapshot[1], snapshot[2])
         headers = {
             "Set-Cookie": (
                 f"{_COOKIE_NAME}={token}; HttpOnly; Path=/; "
@@ -1397,10 +1531,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             self._send_json({"error": f"Unknown touch action: {action!r}."}, 400)
             return
         amount = 3
-        try:
-            amount = max(1, min(int(body.get("amount") or 3), 20))
-        except (TypeError, ValueError):
-            amount = 3
+        raw_amount = _finite_number(body.get("amount", 3))
+        if raw_amount is not None:
+            amount = max(1, min(int(raw_amount), 20))
         if action == "scroll":
             payload, status = _funnel_call(
                 "mouse_control", {"action": "scroll", "amount": amount})
@@ -1408,24 +1541,26 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             return
         if "dx" in body or "dy" in body:
             # Touchpad: relative move from the real cursor position.
+            raw_dx = _finite_number(body.get("dx", 0))
+            raw_dy = _finite_number(body.get("dy", 0))
+            if raw_dx is None or raw_dy is None:
+                self._send_json({"error": "dx/dy must be numbers."}, 400)
+                return
+            dx = max(-10000, min(int(raw_dx), 10000))
+            dy = max(-10000, min(int(raw_dy), 10000))
             try:
                 from .desktop import cursor_input as _ci
 
                 pos = _ci._read_cursor_position()
             except Exception as e:  # noqa: BLE001
                 self._send_json(
-                    {"error": f"Could not read the cursor position: {e}"}, 503)
+                    {"error": "Could not read the cursor position. "
+                              + plain_error_text(e)}, 503)
                 return
             if pos is None:
                 self._send_json(
                     {"error": "Could not read the cursor position on "
                               "this system."}, 503)
-                return
-            try:
-                dx = int(body.get("dx") or 0)
-                dy = int(body.get("dy") or 0)
-            except (TypeError, ValueError):
-                self._send_json({"error": "dx/dy must be numbers."}, 400)
                 return
             size = self._screen_size()
             if size is None:
@@ -1441,17 +1576,16 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             self._send_json(payload, status)
             return
         # Absolute tap: fractions of the screen.
+        fx = _finite_number(body.get("fx", 0.5))
+        fy = _finite_number(body.get("fy", 0.5))
+        if fx is None or fy is None:
+            self._send_json({"error": "fx/fy must be numbers 0..1."}, 400)
+            return
         size = self._screen_size()
         if size is None:
             self._send_json(
                 {"error": "Screen size is unknown — the screen could not "
                           "be read, so a tap has nowhere to land."}, 503)
-            return
-        try:
-            fx = float(body.get("fx", 0.5))
-            fy = float(body.get("fy", 0.5))
-        except (TypeError, ValueError):
-            self._send_json({"error": "fx/fy must be numbers 0..1."}, 400)
             return
         fx = max(0.0, min(fx, 1.0))
         fy = max(0.0, min(fy, 1.0))
@@ -1493,11 +1627,11 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             return
         body = self._read_json() or {}
         if "percent" in body:
-            try:
-                percent = int(body.get("percent"))
-            except (TypeError, ValueError):
+            raw_percent = _finite_number(body.get("percent"))
+            if raw_percent is None:
                 self._send_json({"error": "percent must be a number 0..100."}, 400)
                 return
+            percent = max(0, min(int(raw_percent), 100))
             payload, status = _funnel_call(
                 "set_volume_level", {"percent": percent})
             self._send_json(payload, status)
@@ -1552,6 +1686,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             candidate.relative_to(root.resolve())
         except (ValueError, OSError):
             return None, "That path escapes the shared folder — refused."
+        if candidate != root.resolve() and _is_protected(candidate):
+            return None, ("That path holds credentials or private "
+                          "keys — refused.")
         return candidate, None
 
     def _list_files(self) -> None:
@@ -1571,12 +1708,19 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         root = self.session.files_root
         assert root is not None
         entries = []
+        truncated = False
         try:
             for child in sorted(path.iterdir(), key=lambda p: p.name.lower()):
                 try:
                     if child.is_symlink():
                         continue
-                    child.resolve().relative_to(root.resolve())
+                    resolved_child = child.resolve()
+                    resolved_child.relative_to(root.resolve())
+                    if _is_protected(resolved_child):
+                        continue
+                    if len(entries) >= _LIST_ENTRIES_MAX:
+                        truncated = True
+                        break
                     entries.append({
                         "name": child.name,
                         "kind": "dir" if child.is_dir() else "file",
@@ -1586,7 +1730,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     continue
         except OSError as e:
-            self._send_json({"error": f"Could not list the folder: {e}"}, 500)
+            self._send_json(
+                {"error": "Could not list the folder. "
+                          + plain_error_text(e)}, 500)
             return
         parent = None
         resolved_root = root.resolve()
@@ -1597,7 +1743,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         # owner's explicit per-start files_root grant.
         _audit("companion_files",
                f"listed {rel or '/'} ({len(entries)} entries)")
-        self._send_json({"path": rel, "parent": parent, "entries": entries})
+        self._send_json({"path": rel, "parent": parent,
+                         "entries": entries, "truncated": truncated})
 
     def _download_file(self) -> None:
         if self._require_session() is None:
@@ -1616,7 +1763,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         try:
             size = path.stat().st_size
         except OSError as e:
-            self._send_json({"error": f"Could not read the file: {e}"}, 500)
+            self._send_json(
+                {"error": "Could not read the file. "
+                          + plain_error_text(e)}, 500)
             return
         if size > _FILE_DOWNLOAD_MAX_BYTES:
             self._send_json(
@@ -1624,10 +1773,19 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                           f"{_FILE_DOWNLOAD_MAX_BYTES}."}, 403)
             return
         try:
-            data = path.read_bytes()
+            with open(path, "rb") as handle:
+                data = handle.read(_FILE_DOWNLOAD_MAX_BYTES + 1)
         except OSError as e:
-            self._send_json({"error": f"Could not read the file: {e}"}, 500)
+            self._send_json(
+                {"error": "Could not read the file. "
+                          + plain_error_text(e)}, 500)
             return
+        if len(data) > _FILE_DOWNLOAD_MAX_BYTES:
+            self._send_json(
+                {"error": "That file grew past the download cap "
+                          f"of {_FILE_DOWNLOAD_MAX_BYTES} bytes."}, 403)
+            return
+        size = len(data)
         _audit("companion_files", f"downloaded {rel} ({size} bytes)")
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
@@ -1677,9 +1835,11 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 {"error": f"That upload is too large — the cap is "
                           f"{_FILE_UPLOAD_MAX_BYTES} bytes."}, 403)
             return
+        self._body_consumed = True
         body = self.rfile.read(
             min(length, _FILE_UPLOAD_MAX_BYTES + 1))
         if len(body) > _FILE_UPLOAD_MAX_BYTES:
+            self.close_connection = True
             self._send_json(
                 {"error": f"That file is over the "
                           f"{_FILE_UPLOAD_MAX_BYTES}-byte upload cap."},

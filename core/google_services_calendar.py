@@ -735,6 +735,15 @@ def create_event(title: str = "", start: str = "", end: str = "",
         # a silent solo event in place of the invited one.
         from . import tool_outcome as _outcome  # R1b: seam wiring
         return _outcome.failed(attendees_error, "bad attendees")
+    if emails:
+        from .privacy_copy import message_with_disclosure
+        description = message_with_disclosure(description or "")
+        from . import abuse_guard as _ag
+        reason, _note = _ag.gate_outbound_message(
+            emails, title, description)
+        if reason is not None:
+            from . import tool_outcome as _outcome
+            return _outcome.failed(reason, "abuse guardrail")
     svc, failure = _write_service_or_failure(
         "calendar", "your calendar", CALENDAR_EVENTS_SCOPE,
         "adding events")
@@ -774,6 +783,12 @@ def create_event(title: str = "", start: str = "", end: str = "",
         return _outcome.failed(
             f"Couldn't create that event just now ({_short(e)}).",
             "create failed")
+    if emails:
+        from . import abuse_guard as _ag
+        try:
+            _ag.record_outbound_message(emails, title, description)
+        except Exception:
+            pass
     # Phase 18 §1 (D-LED-1): the event left the machine — one
     # ledger entry. The purpose names the approval, never the
     # title or times.

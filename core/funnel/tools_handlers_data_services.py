@@ -41,14 +41,31 @@ class ToolHandlersDataServicesMixin:
             import urllib.parse
             import urllib.request
 
+            from ..senses_wifi import (captive_portal_line,
+                                       looks_like_captive_portal,
+                                       read_capped_deadline)
+
+            def _get_json(url):
+                with urllib.request.urlopen(url, timeout=6) as r:
+                    content_type = r.headers.get(
+                        "Content-Type", "") if getattr(
+                            r, "headers", None) else ""
+                    body = read_capped_deadline(r, 512 * 1024, 12.0)
+                if looks_like_captive_portal(body, content_type):
+                    raise ConnectionError(
+                        captive_portal_line("The weather"))
+                data = json.loads(body.decode("utf-8", "replace"))
+                if not isinstance(data, dict):
+                    raise ValueError("weather answer was not data")
+                return data
+
             # First geocode the location
             if location:
                 geo_url = (
                     f"https://geocoding-api.open-meteo.com/v1/search?name="
                     f"{urllib.parse.quote_plus(location)}&count=1&language=en&format=json"
                 )
-                with urllib.request.urlopen(geo_url, timeout=6) as r:
-                    geo = json.loads(r.read().decode())
+                geo = _get_json(geo_url)
                 results = geo.get("results", [])
                 if not results:
                     return f"Could not find location: {location}"
@@ -62,8 +79,7 @@ class ToolHandlersDataServicesMixin:
                 # coordinate refuses instead of silently
                 # reporting weather for (0, 0) in the Gulf of
                 # Guinea.
-                with urllib.request.urlopen("https://ipapi.co/json/", timeout=6) as r:
-                    geo = json.loads(r.read().decode())
+                geo = _get_json("https://ipapi.co/json/")
                 from .. import record_family as _rf
 
                 _rf.record_egress_quiet(
@@ -92,8 +108,7 @@ class ToolHandlersDataServicesMixin:
                 f"{hourly_part}"
                 f"&temperature_unit={temp_unit}&wind_speed_unit={wind_unit}&forecast_days=1"
             )
-            with urllib.request.urlopen(wx_url, timeout=6) as r:
-                wx = json.loads(r.read().decode())
+            wx = _get_json(wx_url)
 
             cur = wx.get("current", {})
             temp = cur.get("temperature_2m", "?")
@@ -123,7 +138,12 @@ class ToolHandlersDataServicesMixin:
                 result += self._hourly_block(wx, cur, temp_suffix)
             return result
         except Exception as e:  # noqa: BLE001
-            return f"Weather fetch failed: {e}"
+            from ..plain_errors import plain_error_text
+
+            if isinstance(e, ConnectionError) and (
+                    "Wi-Fi sign-in" in str(e)):
+                return str(e)
+            return "Weather fetch failed. " + plain_error_text(e)
 
     @staticmethod
     def _hourly_block(wx: dict, cur: dict, temp_suffix: str) -> str:
@@ -256,13 +276,14 @@ class ToolHandlersDataServicesMixin:
             if shown is not None:
                 return (f"Clipboard holds a secret-looking value "
                         f"({len(text)} characters, masked): {shown}")
-            scrubbed = _scrub_text(text)
-            if scrubbed != text:
+            head = text[:2000]
+            scrubbed = _scrub_text(head)
+            if scrubbed != head:
                 shown_text = scrubbed
                 if len(shown_text) > 600:
                     shown_text = (
                         f"{shown_text[:600]}\n… "
-                        f"[{len(shown_text) - 600} more characters "
+                        f"[{len(text) - 600} more characters "
                         "not shown]")
                 return (f"Clipboard content ({len(text)} chars, "
                         f"a secret-shaped part masked): {shown_text}")

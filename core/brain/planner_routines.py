@@ -114,9 +114,12 @@ def _find_routine(routines: list, name) -> dict | None:
 
 _ROUTINE_RUN_LOCK = threading.Lock()
 _ROUTINE_RUNNING = {}
+_ROUTINE_DEPTH = {}
+_ROUTINE_REFUSAL = {}
+MAX_ROUTINE_CHAIN_DEPTH = 4
 
 
-def claim_routine_run(name):
+def claim_routine_run(name, reenter=False):
     key = str(name or "").strip().lower()
     if not key:
         return None
@@ -124,11 +127,19 @@ def claim_routine_run(name):
     with _ROUTINE_RUN_LOCK:
         current = _ROUTINE_RUNNING.get(key)
         if current is not None and current[0] != owner:
+            _ROUTINE_REFUSAL[owner] = "already_running"
             return False
-        if current is None:
-            _ROUTINE_RUNNING[key] = [owner, 1]
-        else:
+        if current is not None:
+            if not reenter:
+                _ROUTINE_REFUSAL[owner] = "already_running"
+                return False
             current[1] += 1
+            return key
+        if _ROUTINE_DEPTH.get(owner, 0) >= MAX_ROUTINE_CHAIN_DEPTH:
+            _ROUTINE_REFUSAL[owner] = "chain_too_deep"
+            return False
+        _ROUTINE_RUNNING[key] = [owner, 1]
+        _ROUTINE_DEPTH[owner] = _ROUTINE_DEPTH.get(owner, 0) + 1
         return key
 
 
@@ -143,11 +154,28 @@ def release_routine_run(key) -> None:
         current[1] -= 1
         if current[1] <= 0:
             del _ROUTINE_RUNNING[key]
+            depth = _ROUTINE_DEPTH.get(owner, 0) - 1
+            if depth > 0:
+                _ROUTINE_DEPTH[owner] = depth
+            else:
+                _ROUTINE_DEPTH.pop(owner, None)
 
 
 def routine_already_running_text(name) -> str:
     return (f"Routine '{name}' is already running - the second run "
             "was not started, so its steps do not run twice at once.")
+
+
+def routine_claim_refusal_text(name) -> str:
+    owner = threading.get_ident()
+    with _ROUTINE_RUN_LOCK:
+        reason = _ROUTINE_REFUSAL.pop(owner, "already_running")
+    if reason == "chain_too_deep":
+        return (f"Routine '{name}' was not started: routines are "
+                f"already chained {MAX_ROUTINE_CHAIN_DEPTH} deep, and "
+                "a deeper chain is refused so routines cannot loop "
+                "through each other.")
+    return routine_already_running_text(name)
 
 
 def get_routines() -> list:
@@ -506,7 +534,7 @@ def list_routines() -> str:
 def run_routine_as_task(name: str, verify_expect=None) -> str:
     claim = claim_routine_run(name)
     if claim is False:
-        return routine_already_running_text(name)
+        return routine_claim_refusal_text(name)
     try:
         return _run_routine_as_task_claimed(
             name, verify_expect=verify_expect)
@@ -644,7 +672,8 @@ def _run_routine_as_task_claimed(name: str, verify_expect=None) -> str:
             # here, or the string concatenation below would
             # break on a dict.
             _legacy = run_routine(name, verify_expect=verify_expect,
-                                  plan_approval=_legacy_plan)
+                                  plan_approval=_legacy_plan,
+                                  _reenter=True)
             if isinstance(_legacy, dict):
                 _legacy = str(_legacy.get("message", "") or
                               _legacy.get("status", "cancelled"))
@@ -818,10 +847,10 @@ def note_routine_replay(name, *, task_id, verified, playbook=None,
 
 
 def run_routine(name: str, verify_expect=None, cancel_token=None,
-                plan_approval=None):
-    claim = claim_routine_run(name)
+                plan_approval=None, _reenter=False):
+    claim = claim_routine_run(name, reenter=_reenter)
     if claim is False:
-        return routine_already_running_text(name)
+        return routine_claim_refusal_text(name)
     try:
         return _run_routine_claimed(
             name, verify_expect=verify_expect,
@@ -941,7 +970,9 @@ def _run_routine_claimed(name: str, verify_expect=None,
         tool = action.get("tool", "")
         args = action.get("args", {}) or {}
         label = f"Step {i + 1}/{len(actions)}: {tool}"
-        if tool == "run_routine":
+        if tool == "run_routine" or (
+                tool == "scheduled_agents"
+                and str(args.get("action", "")).strip() == "run_routine"):
             lines.append(f"  ✗ {label} — halted: routines cannot run other routines.")
             lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
             return "\n".join(lines)
@@ -1144,12 +1175,38 @@ def _run_routine_claimed(name: str, verify_expect=None,
     # v5.49 (programme item 32): when steps were skipped/jumped the
     # historic "all completed" line would lie — report the honest
     # tally instead. The no-skip path keeps the original line.
-    skipped_lines = sum(1 for l in lines if l.strip().startswith("–"))
-    if skipped_lines:
-        done_lines = sum(1 for l in lines if l.strip().startswith("✓"))
-        lines.append(f"Routine '{routine.get('name')}' finished: {done_lines} action(s) completed, {skipped_lines} skipped, of {len(actions)}.")
-    else:
+    completed_steps = set()
+    skipped_steps = set()
+    attempted_steps = set()
+    failed_attempts = 0
+    for line in lines:
+        match = re.match(r"\s*(\S) Step (\d+)/", line)
+        if not match:
+            continue
+        mark, number = match.group(1), int(match.group(2))
+        attempted_steps.add(number)
+        if mark == "✓":
+            completed_steps.add(number)
+        elif mark == "–":
+            skipped_steps.add(number)
+        elif mark in ("↪", "✗", "↻"):
+            failed_attempts += 1
+    skipped_steps -= completed_steps
+    not_run = len(actions) - len(attempted_steps)
+    if (len(completed_steps) == len(actions) and not skipped_steps
+            and not failed_attempts and not not_run):
         lines.append(f"Routine '{routine.get('name')}' finished: all {len(actions)} action(s) completed.")
+    else:
+        parts = [f"{len(completed_steps)} of {len(actions)} action(s) completed"]
+        if skipped_steps:
+            parts.append(f"{len(skipped_steps)} skipped")
+        if failed_attempts:
+            parts.append(f"{failed_attempts} failed attempt(s)")
+        if not_run:
+            parts.append(f"{not_run} did not run")
+        lines.append(
+            f"Routine '{routine.get('name')}' finished: "
+            + ", ".join(parts) + ".")
     return "\n".join(lines)
 
 def delete_routine(name: str) -> str:
@@ -1174,6 +1231,11 @@ def delete_routine(name: str) -> str:
     routines.remove(routine)
     if not _save_list(_ROUTINES_PATH, routines):
         return "Could not delete the routine: failed to write data/routines.json."
+    try:
+        from .routine_scheduler import forget_routine_state
+        forget_routine_state(routine.get("name"))
+    except Exception:  # noqa: BLE001 — state cleanup never breaks delete
+        pass
     result = f"Routine '{routine.get('name')}' deleted."
     qnote = take_quarantine_notice(_ROUTINES_PATH)
     return f"{result}\n{qnote}" if qnote else result

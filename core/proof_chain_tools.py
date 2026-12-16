@@ -58,13 +58,40 @@ def _error(message: str) -> str:
     return message
 
 
+def _stop_check(cancel_token):
+    def check():
+        if cancel_token is not None and getattr(
+                cancel_token, "cancelled", False):
+            return True
+        try:
+            from .funnel.kill_chain import is_stopped
+            return bool(is_stopped())
+        except Exception:
+            return False
+    return check
+
+
+def _chain_report(result: dict) -> str:
+    names = [str(entry.get("detail") or entry.get("name") or "")
+             for entry in result.get("step_results") or []]
+    done = [name for name in names if name]
+    latency = result.get("latency_ms")
+    parts = []
+    if done:
+        parts.append("steps run: " + "; ".join(done))
+    if isinstance(latency, (int, float)):
+        parts.append(f"chain latency {latency:.0f} ms")
+    return " (" + "; ".join(parts) + ")" if parts else ""
+
+
 # ---------------------------------------------------------------------------
 # W-09 — research_writeup
 # ---------------------------------------------------------------------------
 
 def research_writeup_handler(topic: str = "", sources=None,
                              claims=None, output_path: str = "",
-                             job_folder: str = "") -> str:
+                             job_folder: str = "",
+                             cancel_token=None) -> str:
     """Research X and write it up — the write-up's ``[Sn]`` markers
     come from the citation ledger, never hand-typed."""
     if not (topic or "").strip():
@@ -72,21 +99,27 @@ def research_writeup_handler(topic: str = "", sources=None,
     if not (output_path or "").strip():
         return _error("I need somewhere to write the write-up — "
                       "name the output file.")
-    result = pc.run_proof_chain("research", {
-        "topic": topic, "sources": sources or [],
-        "claims": claims or [], "output_path": output_path,
-        "job_folder": job_folder or "research",
-    })
+    try:
+        result = pc.run_proof_chain("research", {
+            "topic": topic, "sources": sources or [],
+            "claims": claims or [], "output_path": output_path,
+            "job_folder": job_folder or "research",
+        }, stop_check=_stop_check(cancel_token))
+    except ValueError as exc:
+        return _error(str(exc))
     if result["status"] != "completed":
         return _error(
-            "I stopped the write-up: " + (result["reason"] or
-                                          "the chain halted"))
+            "I stopped the write-up after "
+            f"{result['steps_completed']} steps: "
+            + (result["reason"] or "the chain halted")
+            + _chain_report(result))
     ledger = result["state"].get("ledger") or {}
     return (
         f"Wrote the write-up to {output_path} — "
         f"{ledger.get('claim_count', 0)} claims, "
         f"{len(ledger.get('source_ids', []))} sources, every [Sn] "
-        "marker traced to the ledger and re-read from the file.")
+        "marker traced to the ledger and re-read from the file."
+        + _chain_report(result))
 
 
 # ---------------------------------------------------------------------------
@@ -102,16 +135,32 @@ def write_spreadsheet_handler(path: str = "", months=None,
         return _error("I need somewhere to write the spreadsheet - "
                       "name the .xlsx file.")
     suffix = Path(str(path).strip()).suffix.lower()
-    if suffix not in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+    if suffix != ".xlsx":
         return _error(
-            "I can only write a spreadsheet as .xlsx, .xlsm, "
-            ".xltx or .xltm - %s is not a spreadsheet file "
-            "name I can write, so nothing was written."
+            "I can only write a spreadsheet as .xlsx - %s is not a "
+            "spreadsheet file name I can write, so nothing was "
+            "written. A macro or template name (.xlsm/.xltx) would "
+            "hold the wrong package type and Excel would refuse it."
             % (suffix or "a name with no extension"))
+    stem = Path(str(path).strip()).stem
+    if stem.upper() in ("CON", "PRN", "AUX", "NUL") or (
+            len(stem) == 4 and stem[:3].upper() in ("COM", "LPT")
+            and stem[3].isdigit()):
+        return _error(
+            "%s is a reserved Windows device name - name the "
+            "spreadsheet something else, so nothing was written."
+            % stem)
+    if Path(str(path).strip()).is_dir():
+        return _error("that path is a folder, not a file name - "
+                      "nothing was written.")
     try:
         months = list(months or [])
-        income = [float(v) for v in (income or [])]
-        outgoings = [float(v) for v in (outgoings or [])]
+        raw_income = list(income or [])
+        raw_outgoings = list(outgoings or [])
+        if any(isinstance(v, bool) for v in raw_income + raw_outgoings):
+            raise ValueError("boolean")
+        income = [float(v) for v in raw_income]
+        outgoings = [float(v) for v in raw_outgoings]
     except (TypeError, ValueError):
         return _error("the months, income and outgoings must be "
                       "numbers I can read")
@@ -177,7 +226,8 @@ def fix_failing_test_handler(action: str = "reproduce", test: str = "",
                              repo_path: str = "", test_file: str = "",
                              suspect_files=None, before_failures=None,
                              fixed_path: str = "",
-                             fixed_content: str = "") -> str:
+                             fixed_content: str = "",
+                             cancel_token=None) -> str:
     """Fix the failing test in this repo — reproduce-first, minimal
     diff, neighbour suite compared, reported.
 
@@ -193,22 +243,28 @@ def fix_failing_test_handler(action: str = "reproduce", test: str = "",
             return _error("to run the fix chain I need the file the "
                           "fix goes into (fixed_path) and the fixed "
                           "content.")
-        result = pc.run_proof_chain("bugfix", {
-            "test": test, "repo_path": repo_path,
-            "test_file": test_file or "",
-            "suspect_files": suspect_files or [],
-            "fixed_path": fixed_path,
-            "fixed_content": fixed_content or "",
-        })
+        try:
+            result = pc.run_proof_chain("bugfix", {
+                "test": test, "repo_path": repo_path,
+                "test_file": test_file or "",
+                "suspect_files": suspect_files or [],
+                "fixed_path": fixed_path,
+                "fixed_content": fixed_content or "",
+            }, stop_check=_stop_check(cancel_token))
+        except ValueError as exc:
+            return _error(str(exc))
         if result["status"] != "completed":
             return _error(
-                "I stopped the fix chain: " + (result["reason"] or
-                                               "the chain halted"))
+                "I stopped the fix chain after "
+                f"{result['steps_completed']} steps: "
+                + (result["reason"] or "the chain halted")
+                + _chain_report(result))
         verification = result["state"].get("verification") or {}
         return (
             f"Fixed {test}: reproduced first, applied the fix, "
             "verified it — the diff stayed minimal and the "
-            "neighbour suite shows no new failures.")
+            "neighbour suite shows no new failures."
+            + _chain_report(result))
     if verb == "reproduce":
         outcome = pc.reproduce_test(test, repo_path,
                                     test_file or None)
@@ -328,35 +384,40 @@ _CHAIN_BLURBS = {
 
 
 def run_proof_chain_handler(chain: str = "", inputs=None,
-                            work_dir: str = "") -> str:
+                            work_dir: str = "",
+                            cancel_token=None) -> str:
     """Run one of the four non-game proof chains end to end —
     Fusion, video edit, DAW track, or PC migration — as a
     live_chain turn: every step verified before the next runs,
     a failed step halts honestly, three failed fixes and the
     chain asks you instead of looping forever."""
     chain_id = (chain or "").strip()
-    if chain_id not in pc.CHAIN_PROFILES:
+    if chain_id not in _CHAIN_BLURBS:
         return _error(
             f"unknown chain {chain_id!r} — the chains are: "
-            + ", ".join(sorted(pc.CHAIN_PROFILES)))
+            + ", ".join(sorted(_CHAIN_BLURBS)))
     if not isinstance(inputs, dict):
         return _error("a chain needs its inputs as a dict")
     state_inputs = dict(inputs)
     if work_dir:
         state_inputs.setdefault("work_dir", work_dir)
     try:
-        result = pc.run_proof_chain(chain_id, state_inputs)
+        result = pc.run_proof_chain(
+            chain_id, state_inputs,
+            stop_check=_stop_check(cancel_token))
     except ValueError as exc:
         return _error(str(exc))
     if result["status"] != "completed":
         return _error(
             f"The {_CHAIN_BLURBS.get(chain_id, chain_id)} chain "
             f"stopped after {result['steps_completed']} steps: "
-            + (result["reason"] or "the chain halted"))
+            + (result["reason"] or "the chain halted")
+            + _chain_report(result))
     return (
         f"The {_CHAIN_BLURBS.get(chain_id, chain_id)} chain ran end "
         f"to end — {result['steps_completed']} steps, every step "
-        "verified before the next ran.")
+        "verified before the next ran."
+        + _chain_report(result))
 
 
 # ---------------------------------------------------------------------------

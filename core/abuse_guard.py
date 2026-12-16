@@ -366,6 +366,79 @@ def raise_limit(kind: str, recipient: str, extra: int,
         return _raise_limit_impl(kind, recipient, extra, now=now, path=path)
 
 
+RECONFIRM_PENDING_TTL_S = 600
+
+
+def _reconfirm_key(kind: str, recipient: str, text: str) -> str:
+    return f"{kind}:{_recipient_key(recipient)}:{_text_hash(text)}"
+
+
+def note_reconfirm_pending(kind: str, recipient: str, text: str,
+                           *, now: float | None = None,
+                           path: Path | None = None) -> None:
+    """Remember that a duplicate/burst re-confirm was asked, so a
+    deliberate repeat call inside the TTL counts as the owner's
+    re-confirmation instead of refusing forever."""
+    now = time.time() if now is None else now
+    path = counters_path() if path is None else path
+    with _COUNTERS_LOCK:
+        data = _load(path)
+        pending = data.setdefault("reconfirm_pending", {})
+        for key in [k for k, v in pending.items()
+                    if now - float(v or 0) > RECONFIRM_PENDING_TTL_S]:
+            pending.pop(key, None)
+        pending[_reconfirm_key(kind, recipient, text)] = now
+        _save(path, data)
+
+
+def consume_reconfirm_pending(kind: str, recipient: str, text: str,
+                              *, now: float | None = None,
+                              path: Path | None = None) -> bool:
+    """True (once) when a matching re-confirm was asked inside the
+    TTL; the pending note is consumed either way it matches."""
+    now = time.time() if now is None else now
+    path = counters_path() if path is None else path
+    with _COUNTERS_LOCK:
+        data = _load(path)
+        pending = data.get("reconfirm_pending") or {}
+        asked = pending.pop(_reconfirm_key(kind, recipient, text),
+                            None)
+        if asked is None:
+            return False
+        data["reconfirm_pending"] = pending
+        _save(path, data)
+        return now - float(asked or 0) <= RECONFIRM_PENDING_TTL_S
+
+
+
+def gate_outbound_message(recipients, subject, body):
+    """(refusal_reason_or_None, reconfirm_note) for one outbound
+    message to every recipient: content rules, rate limits and
+    duplicate/burst re-confirm, with a pending re-confirm from
+    an earlier identical call consumed as confirmation."""
+    text = (str(subject or "") + "\n" + str(body or "")).strip()
+    notes = []
+    for addr in recipients:
+        gate = check_outbound("message", addr, text)
+        if not gate["allowed"]:
+            return gate["reason"], ""
+        if gate.get("needs_reconfirm"):
+            if consume_reconfirm_pending("message", addr, text):
+                continue
+            note_reconfirm_pending("message", addr, text)
+            notes.append(gate.get("reconfirm_note", ""))
+    if notes:
+        return (notes[0] + " Ask the owner, then send the same "
+                "message again to re-confirm it."), notes[0]
+    return None, ""
+
+
+def record_outbound_message(recipients, subject, body) -> None:
+    text = (str(subject or "") + "\n" + str(body or "")).strip()
+    for addr in recipients:
+        record_outbound("message", addr, text)
+
+
 def counts_for(recipient: str, *, now: float | None = None,
                path: Path | None = None) -> dict:
     with _COUNTERS_LOCK:

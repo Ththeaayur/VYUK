@@ -1281,9 +1281,40 @@ def _is_ambiguous_send_error(exc) -> bool:
         "connection aborted", "eof occurred", "broken pipe"))
 
 
+
+def _email_recipients(to: str, cc: str) -> list:
+    addresses = []
+    for value in (to, cc):
+        for piece in str(value or "").split(","):
+            _display, addr = parseaddr(piece.strip())
+            if addr and addr not in addresses:
+                addresses.append(addr)
+    return addresses
+
+
+def _email_abuse_gate(recipients, subject, body):
+    from . import abuse_guard as _ag
+    from . import tool_outcome as _outcome
+    reason, note = _ag.gate_outbound_message(
+        recipients, subject, body)
+    if reason is None:
+        return None, ""
+    kind = "needs reconfirm" if note else "abuse guardrail"
+    return _outcome.failed(reason, kind), note
+
+
+def _email_record_outbound(recipients, subject, body) -> None:
+    try:
+        from . import abuse_guard as _ag
+        _ag.record_outbound_message(recipients, subject, body)
+    except Exception:
+        pass
+
+
 def send_email(to: str = "", subject: str = "", body: str = "",
                thread_id: str = "", in_reply_to: str = "",
-               attachments=None, cc: str = "") -> str:
+               attachments=None, cc: str = "",
+               owner_typed: bool = False) -> str:
     """Sends an email through the user's Gmail (v5.2 — one of the
     two write tools).
 
@@ -1315,6 +1346,13 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     if header_error is not None:
         from . import tool_outcome as _outcome
         return _outcome.failed(header_error, "bad email header")
+    from .privacy_copy import message_with_disclosure
+    body = message_with_disclosure(body)
+    recipients = _email_recipients(to, cc)
+    if not owner_typed:
+        refusal, _note = _email_abuse_gate(recipients, subject, body)
+        if refusal is not None:
+            return refusal
     attach_paths = []
     if attachments is not None:
         if isinstance(attachments, str):
@@ -1327,6 +1365,14 @@ def send_email(to: str = "", subject: str = "", body: str = "",
             if not isinstance(item, str) or not item.strip():
                 return "each attachment must be a file path."
             path = _Path(item.strip())
+            from .funnel.tools_gate_paths import _is_protected_path
+            if _is_protected_path(str(path)):
+                from . import tool_outcome as _outcome
+                return _outcome.failed(
+                    "I won't attach %s — that is a protected "
+                    "credential or key file, and emailing it "
+                    "would hand the secret to the recipient."
+                    % path.name, "protected attachment")
             if not path.is_file():
                 return ("could not attach %s — no such file."
                         % item.strip())
@@ -1396,6 +1442,8 @@ def send_email(to: str = "", subject: str = "", body: str = "",
             return _outcome.failed(
                 _scope_missing_message("sending"), "scope missing")
         if _is_ambiguous_send_error(e):
+            if not owner_typed:
+                _email_record_outbound(recipients, subject, body)
             return _outcome.unverified(
                 "The connection dropped while sending, so that "
                 "email may have been sent - check your Sent "
@@ -1418,6 +1466,8 @@ def send_email(to: str = "", subject: str = "", body: str = "",
             bytes_band=_pc.egress_bytes_band(len(body)))
     except Exception:  # noqa: BLE001 — ledger never breaks a send
         pass
+    if not owner_typed:
+        _email_record_outbound(recipients, subject, body)
     mid = (sent or {}).get("id") or ""
     result = f"Email sent to {to} — '{subject or '(no subject)'}'"
     if mid:
@@ -1453,6 +1503,8 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
     if header_error is not None:
         from . import tool_outcome as _outcome
         return _outcome.failed(header_error, "bad email header")
+    from .privacy_copy import message_with_disclosure
+    body = message_with_disclosure(body)
     svc, failure = _write_service_or_failure(
         "gmail", "your mail", GMAIL_COMPOSE_SCOPE, "saving a draft")
     if svc is None:

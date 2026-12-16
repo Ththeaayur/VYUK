@@ -921,19 +921,46 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
         # the human approves the EXACT text that will land in the
         # focused app (a shell, when these gate), never a preview.
         return {"text": str(args.get("text", ""))}
-    if name == "send_email":
-        return {
+    if name in ("send_email", "save_email_draft"):
+        from ..privacy_copy import message_with_disclosure
+        view = {
             "to": args.get("to", ""),
             "subject": args.get("subject", ""),
-            "body": args.get("body", ""),
+            "body": message_with_disclosure(
+                str(args.get("body", "") or "")),
         }
+        if str(args.get("cc", "") or "").strip():
+            view["cc"] = args.get("cc", "")
+        attachments = args.get("attachments") or []
+        if isinstance(attachments, str):
+            attachments = [attachments]
+        if attachments:
+            shown = []
+            for item in attachments:
+                name_only = os.path.basename(str(item))
+                try:
+                    size = os.path.getsize(str(item))
+                    shown.append("%s (%d bytes)" % (name_only, size))
+                except OSError:
+                    shown.append(name_only)
+            view["attachments"] = shown
+        return view
     if name == "create_calendar_event":
-        return {
+        view = {
             "title": args.get("title", ""),
             "start": args.get("start", ""),
             "end": args.get("end", ""),
             "location": args.get("location", ""),
         }
+        attendees = args.get("attendees") or []
+        if attendees:
+            from ..privacy_copy import message_with_disclosure
+            view["attendees"] = attendees
+            view["description"] = message_with_disclosure(
+                str(args.get("description", "") or ""))
+        elif str(args.get("description", "") or "").strip():
+            view["description"] = args.get("description", "")
+        return view
     if name == "cancel_calendar_event":
         # Stage 0 features batch 2 (Group E): the popup names
         # the event (and the day) so the human knows what is

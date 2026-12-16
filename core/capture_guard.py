@@ -125,6 +125,7 @@ DEFAULT_DENYLIST_PROCESSES = frozenset({
     "dashlane", "nordpass", "roboform", "authy",
     "enpass", "keeper", "protonpass", "proton pass",
     "sticky password", "true key",
+    "logonui", "lockapp", "credentialuibroker",
     # personal finance / banking companions
     "quicken", "moneydance", "gnucash",
 })

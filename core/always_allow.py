@@ -290,10 +290,9 @@ def _events_path() -> pathlib.Path:
     legacy = (pathlib.Path(__file__).resolve().parent.parent
               / "data" / _EVENTS_FILE)
     try:
-        from .config import DATA_DIR, merge_legacy_lines
+        from .profiles import profile_store_path
 
-        return merge_legacy_lines(
-            pathlib.Path(DATA_DIR) / _EVENTS_FILE, legacy)
+        return profile_store_path(_EVENTS_FILE, legacy, merge=True)
     except Exception:
         return legacy
 

@@ -1266,7 +1266,18 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
            if _rects_overlap(vbox, (int(o["x"]), int(o["y"]),
                                     int(o["x"]) + int(o["width"]),
                                     int(o["y"]) + int(o["height"])))]
-    if len(hit) == 1:
+    if bbox is not None and not hit:
+        return _fail(
+            f"Region {vbox} is not on any monitor - it sits in "
+            "the gap between displays, so there are no pixels "
+            "to capture there.",
+            backend=name, region=vbox)
+    contained = len(hit) == 1 and (
+        int(hit[0]["x"]) <= vbox[0]
+        and int(hit[0]["y"]) <= vbox[1]
+        and vbox[2] <= int(hit[0]["x"]) + int(hit[0]["width"])
+        and vbox[3] <= int(hit[0]["y"]) + int(hit[0]["height"]))
+    if contained:
         out = hit[0]
         monitor = int(out["index"])
         region = (vbox[0] - int(out["x"]), vbox[1] - int(out["y"]),

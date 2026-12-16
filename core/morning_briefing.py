@@ -309,9 +309,9 @@ def _data_dir():
     (~/Library/Application Support/VYUK/data on macOS), the tree
     data/ dir in dev — never a tree-relative path on a frozen Mac."""
     try:
-        from .config import DATA_DIR as _DATA_DIR
+        from .profiles import effective_data_dir
 
-        return _Path(_DATA_DIR)
+        return _Path(effective_data_dir())
     except Exception:  # noqa: BLE001 — config import must not break the briefing
         return _Path(__file__).resolve().parent.parent / "data"
 

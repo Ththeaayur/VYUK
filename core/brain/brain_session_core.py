@@ -197,6 +197,14 @@ def _pacific_today(now: datetime | None = None) -> str:
     (PST) — wrong by an hour at the PDT boundary, never by
     a day except in that hour, and documented as such."""
     moment = now
+    if moment is not None and moment.tzinfo is not None:
+        try:
+            zone = _ZoneInfo("America/Los_Angeles") \
+                if _ZoneInfo is not None else timezone(
+                    timedelta(hours=-8))
+        except Exception:  # noqa: BLE001
+            zone = timezone(timedelta(hours=-8))
+        moment = moment.astimezone(zone)
     if moment is None:
         if _ZoneInfo is not None:
             try:
@@ -344,8 +352,16 @@ def _write_quota_blocked_day_locked(day, state_path, provider):
         if path is None:
             return False
         if provider is None:
-            store_base.save_json_store(
-                path, {"day": day}, expect=dict)
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                raw = {}
+            if not isinstance(raw, dict):
+                raw = {}
+            old_day = raw.get("day")
+            if not isinstance(old_day, str) or day > old_day:
+                raw["day"] = day
+            store_base.save_json_store(path, raw, expect=dict)
             return True
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -765,6 +781,15 @@ class BrainSessionCoreMixin:
 
         return LiteLiveSession()
 
+    def _companion_cloud_allowed(self) -> bool:
+        if getattr(self, "_frozen_override", False):
+            return False
+        if getattr(self, "_engine", None) == "local":
+            return False
+        if getattr(self, "_requested_provider", None) == "local":
+            return False
+        return True
+
     def _start_companion(self) -> None:
         """Start the companion-session holder alongside the primary.
 
@@ -775,6 +800,8 @@ class BrainSessionCoreMixin:
         restarts; its stop() (from BrainSession.stop()) resets it
         so a later start rebuilds the legs.
         """
+        if not self._companion_cloud_allowed():
+            return
         try:
             from . import companion_sessions as _cs
         except Exception:  # noqa: BLE001 — no holder, no pair
@@ -794,6 +821,8 @@ class BrainSessionCoreMixin:
         are real and ready, else None. The TurnCoordinator
         construction site reads this; a None pair means the
         second-opinion check stays OFF. Never raises."""
+        if not self._companion_cloud_allowed():
+            return None
         try:
             holder = getattr(self, "_companion_holder", None)
             if holder is None:
@@ -805,6 +834,8 @@ class BrainSessionCoreMixin:
     def companion_missing_legs(self):
         """Which companion legs are missing, as plain words ([] when
         the pair is ready). Never raises."""
+        if not self._companion_cloud_allowed():
+            return ["cloud second opinion off on the on-device brain"]
         try:
             holder = getattr(self, "_companion_holder", None)
             if holder is None:
@@ -1335,11 +1366,12 @@ class BrainSessionCoreMixin:
                     "setting, so the on-device brain is serving.")
                 engine = Engine.LOCAL
         except Exception:  # noqa: BLE001 — fail closed, see above
-            self._frozen_override = True
-            self._fallback_reason = (
-                "The kill-chain state could not be read, so the "
-                "brain was treated as frozen — the on-device brain "
-                "answered instead.")
+            if engine is not Engine.LOCAL:
+                self._frozen_override = True
+                self._fallback_reason = (
+                    "The kill-chain state could not be read, so the "
+                    "brain was treated as frozen — the on-device brain "
+                    "answered instead.")
             engine = Engine.LOCAL
         # GAPS-22 (B-V10): pre-flight — a cloud engine that
         # cannot serve (no key) is discovered here, before any

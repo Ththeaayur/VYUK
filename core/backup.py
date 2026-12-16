@@ -1085,7 +1085,9 @@ def export_my_data(destination=None, *, data_dir=None,
     The passphrase is the stored one — never an argument, never
     spoken. A missing passphrase refuses with a plain sentence.
     """
-    from .config import DATA_DIR as _DD
+    from .profiles import effective_data_dir as _effective
+
+    _DD = _effective()
     from .config import config as _cfg
     from .w10_wiring import BACKUP_DIRNAME, collect_portability_settings
 
@@ -1168,7 +1170,9 @@ def import_my_data(bundle_path=None, *, data_dir=None,
     restore); a failed apply is reported in the report, never
     hidden, with the snapshot named as the way back.
     """
-    from .config import DATA_DIR as _DD
+    from .profiles import effective_data_dir as _effective
+
+    _DD = _effective()
     from .config import save_env_setting as _save_env
     from .w10_wiring import apply_portability_settings
 
@@ -1572,7 +1576,9 @@ def backup_status_sentence(data_dir: str | None = None) -> str:
     design (a weekly backup that announces itself is noise); a
     failed run is NOT quiet: the failure is named here and stays
     in get_status() until a run succeeds. Never raises."""
-    from .config import DATA_DIR as _DD
+    from .profiles import effective_data_dir as _effective
+
+    _DD = _effective()
 
     data_dir = str(data_dir or _DD)
     try:
@@ -1622,7 +1628,9 @@ def loss_check(data_dir: str | None = None) -> dict:
     cover — uncovered stores are named as uncovered (R-16-5: the
     bundle holds VYUK's data, not the user's documents). Never
     raises; a check that cannot run says why."""
-    from .config import DATA_DIR as _DD
+    from .profiles import effective_data_dir as _effective
+
+    _DD = _effective()
 
     data_dir = str(data_dir or _DD)
     report: dict = {"present": [], "missing": [], "bundle": None,

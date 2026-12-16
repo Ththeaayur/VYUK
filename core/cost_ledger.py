@@ -440,7 +440,8 @@ CREATE TABLE IF NOT EXISTS turns (
     rate_in_per_m REAL,
     rate_out_per_m REAL,
     rate_source TEXT NOT NULL,
-    cost_usd REAL
+    cost_usd REAL,
+    provider TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_turns_day_brain ON turns(day, brain);
 CREATE INDEX IF NOT EXISTS idx_turns_month_brain ON turns(month, brain);
@@ -506,6 +507,40 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 4))
 
 
+def _clean_count(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 2**62 else None
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0 \
+                or value != int(value) or value > 2**62:
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit() and len(text) <= 18:
+            return int(text)
+    return None
+
+
+def _clean_money(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(amount) or amount < 0:
+        return None
+    return amount
+
+
+def _valid_cap(value: Any) -> float | None:
+    amount = _clean_money(value)
+    return amount if amount is not None and amount > 0 else None
+
+
 def _get(obj: Any, *names: str) -> Any:
     """One field off a dict or an object (SDK shapes vary)."""
     for name in names:
@@ -551,14 +586,8 @@ def extract_usage(usage: Any) -> tuple[int | None, int | None, str]:
         # A total alone cannot be split honestly: keep both
         # counts NULL and let the caller estimate from text.
         return None, None, "estimated"
-    try:
-        prompt_i = int(prompt) if prompt is not None else None
-    except (TypeError, ValueError):
-        prompt_i = None
-    try:
-        completion_i = int(completion) if completion is not None else None
-    except (TypeError, ValueError):
-        completion_i = None
+    prompt_i = _clean_count(prompt)
+    completion_i = _clean_count(completion)
     if prompt_i is None and completion_i is None:
         return None, None, "estimated"
     return prompt_i, completion_i, "exact"
@@ -587,7 +616,7 @@ def _env_cap(name: str) -> float | None:
         value = float(raw)
     except ValueError:
         return None
-    return value if value > 0 else None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def _env_request_budget() -> int | None:
@@ -623,15 +652,24 @@ class CostLedger:
             else _default_db_path()
         self._rates: dict[str, tuple[float, float]] = dict(DEFAULT_RATES)
         if rates:
-            self._rates.update(rates)
+            for _model, _pair in rates.items():
+                _rin = _clean_money(_pair[0])
+                _rout = _clean_money(_pair[1])
+                if _rin is None or _rout is None:
+                    raise ValueError(
+                        "rates must be finite and not negative")
+                self._rates[_model] = (_rin, _rout)
         self._rate_sources: dict[str, str] = {
             name: "default" for name in self._rates}
         if rates:
             for name in rates:
                 self._rate_sources[name] = "caller"
-        self.daily_cap_usd = daily_cap_usd
-        self.monthly_cap_usd = monthly_cap_usd
-        self.per_turn_cap_usd = per_turn_cap_usd
+        self.daily_cap_usd = self._checked_cap(
+            daily_cap_usd, "daily_cap_usd")
+        self.monthly_cap_usd = self._checked_cap(
+            monthly_cap_usd, "monthly_cap_usd")
+        self.per_turn_cap_usd = self._checked_cap(
+            per_turn_cap_usd, "per_turn_cap_usd")
         # Commercial Phase 4: daily cloud-request budget
         # (requests, not dollars — see the module-level note on
         # DEFAULT_DAILY_CLOUD_REQUESTS). Brain track Phase 2
@@ -642,10 +680,10 @@ class CostLedger:
         # saved a setting simply keeps the default.
         self._explicit_daily_cloud_request_budget = (
             None if daily_cloud_request_budget is None
-            else int(daily_cloud_request_budget))
+            else self._checked_budget(daily_cloud_request_budget))
         if daily_cloud_request_budget is not None:
-            self.daily_cloud_request_budget = int(
-                daily_cloud_request_budget)
+            self.daily_cloud_request_budget = (
+                self._explicit_daily_cloud_request_budget)
         else:
             self.daily_cloud_request_budget = (
                 _env_request_budget() or DEFAULT_DAILY_CLOUD_REQUESTS)
@@ -671,6 +709,34 @@ class CostLedger:
         except Exception:  # noqa: BLE001
             pass
 
+    @staticmethod
+    def _checked_cap(value: Any, name: str) -> float | None:
+        if value is None:
+            return None
+        cap = _valid_cap(value)
+        if cap is None:
+            raise ValueError(
+                "%s must be a positive finite number or None" % name)
+        return cap
+
+    @staticmethod
+    def _checked_budget(value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError(
+                "daily cloud cap must be a positive int")
+        try:
+            budget = int(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(
+                "daily cloud cap must be a positive int") from None
+        if isinstance(value, float) and (
+                not math.isfinite(value)
+                or float(value) != float(budget)):
+            raise ValueError("daily cloud cap must be a whole number")
+        if budget <= 0:
+            raise ValueError("daily cloud cap must be a positive int")
+        return budget
+
     @classmethod
     def from_env(cls, db_path: str | Path | None = None,
                  confirm_callback: Any = None) -> "CostLedger":
@@ -689,7 +755,11 @@ class CostLedger:
     def set_rate(self, model: str, rate_in_per_m: float,
                  rate_out_per_m: float) -> None:
         """Record a caller-supplied (price-sheet) rate for a model."""
-        self._rates[model] = (float(rate_in_per_m), float(rate_out_per_m))
+        rate_in = _clean_money(rate_in_per_m)
+        rate_out = _clean_money(rate_out_per_m)
+        if rate_in is None or rate_out is None:
+            raise ValueError("rates must be finite and not negative")
+        self._rates[model] = (rate_in, rate_out)
         self._rate_sources[model] = "caller"
 
     def rate_for(self, model: str, prompt_tokens: int | None = None,
@@ -736,6 +806,12 @@ class CostLedger:
                 conn.executescript(_SCHEMA)
                 conn.commit()
                 self._schema_ready = True
+            cols = {row[1] for row in conn.execute(
+                "PRAGMA table_info(turns)")}
+            if cols and "provider" not in cols:
+                conn.execute(
+                    "ALTER TABLE turns ADD COLUMN provider TEXT")
+                conn.commit()
         except Exception:
             conn.close()
             raise
@@ -792,7 +868,9 @@ class CostLedger:
                     rate_in_per_m: float | None = None,
                     rate_out_per_m: float | None = None,
                     rate_source: str = "unknown",
-                    ts: float | None = None) -> int:
+                    ts: float | None = None,
+                    provider: str | None = None,
+                    pool_reserved: bool = False) -> int:
         """Append one turn row; returns its id. No update or
         delete path exists (the triggers enforce it too).
 
@@ -811,19 +889,25 @@ class CostLedger:
             raise ValueError(f"unknown brain: {brain!r}")
         if measurement not in _MEASUREMENTS:
             raise ValueError(f"unknown measurement: {measurement!r}")
+        pid = str(provider or "").strip().lower() or None
+        model_name = str(model or "")
+        shared_pool = brain == "live" or (
+            brain == "cloud_text" and (
+                pid == "gemini" or (pid is None and (
+                    model_name.strip().lower() == "gemini"
+                    or model_name.strip().lower().startswith(
+                        "gemini-")))))
         try:
             from .private_mode import private_mode_on
         except Exception:  # noqa: BLE001 — unreadable: not private
             private_mode_on = None
         if private_mode_on is not None and private_mode_on():
-            if brain == "live":
-                self._note_pool_call("live", "gemini")
-            elif brain == "cloud_text" and str(
-                    model or "").strip().lower().startswith(
-                        "gemini"):
-                self._note_pool_call("cloud_text", "gemini")
+            if shared_pool and not pool_reserved:
+                self._note_pool_call(brain, "gemini")
             return 0
-        stamp = time.time() if ts is None else float(ts)
+        stamp = _clean_money(ts)
+        if stamp is None:
+            stamp = time.time()
         local = time.localtime(stamp)
         day = time.strftime("%Y-%m-%d", local)
         month = time.strftime("%Y-%m", local)
@@ -831,11 +915,21 @@ class CostLedger:
             cur = conn.execute(
                 "INSERT INTO turns (ts, day, month, brain, model,"
                 " prompt_tokens, completion_tokens, measurement,"
-                " rate_in_per_m, rate_out_per_m, rate_source, cost_usd)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (stamp, day, month, brain, model, prompt_tokens,
-                 completion_tokens, measurement, rate_in_per_m,
-                 rate_out_per_m, rate_source, cost_usd))
+                " rate_in_per_m, rate_out_per_m, rate_source, cost_usd,"
+                " provider)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (stamp, day, month, brain, model_name,
+                 _clean_count(prompt_tokens),
+                 _clean_count(completion_tokens), measurement,
+                 _clean_money(rate_in_per_m),
+                 _clean_money(rate_out_per_m), rate_source,
+                 _clean_money(cost_usd), pid))
+            if pool_reserved and shared_pool:
+                conn.execute(
+                    "UPDATE pool_calls SET n = MAX(n - 1, 0)"
+                    " WHERE day = ? AND provider = 'gemini'"
+                    " AND caller = 'cloud_text'",
+                    (_pacific_today(stamp),))
             conn.commit()
             return int(cur.lastrowid)
 
@@ -843,7 +937,8 @@ class CostLedger:
                           prompt_text: str = "",
                           completion_text: str = "",
                           provider: str | None = None,
-                          at: datetime | None = None) -> int:
+                          at: datetime | None = None,
+                          pool_reserved: bool = False) -> int:
         """Record a turn from a provider usage payload, or from
         text estimates when the provider gave no counts. The
         measurement label follows the payload, never the wish:
@@ -864,7 +959,7 @@ class CostLedger:
             return self.record_turn(
                 brain, model, prompt, completion, measurement,
                 cost_usd=0.0, rate_in_per_m=0.0, rate_out_per_m=0.0,
-                rate_source="local")
+                rate_source="local", provider=provider)
         rate_in, rate_out, source = self.rate_for(
             model, prompt_tokens=prompt, at=at)
         if source == "unknown" or prompt is None and completion is None:
@@ -875,7 +970,8 @@ class CostLedger:
         return self.record_turn(
             brain, model, prompt, completion, measurement,
             cost_usd=cost, rate_in_per_m=rate_in,
-            rate_out_per_m=rate_out, rate_source=source)
+            rate_out_per_m=rate_out, rate_source=source,
+            provider=provider, pool_reserved=pool_reserved)
 
     def record_live_turn(self, model: str, usage: Any = None) -> int:
         """A Live audio turn: exact only when the server sent
@@ -887,7 +983,8 @@ class CostLedger:
             return self.record_turn(
                 "live", model, None, None, "estimated",
                 cost_usd=None, rate_in_per_m=None,
-                rate_out_per_m=None, rate_source="unknown")
+                rate_out_per_m=None, rate_source="unknown",
+                provider="gemini")
         rate_in, rate_out, source = self.rate_for(model)
         cost = ((prompt or 0) * rate_in
                 + (completion or 0) * rate_out) / 1_000_000.0 \
@@ -895,7 +992,8 @@ class CostLedger:
         return self.record_turn(
             "live", model, prompt, completion, "exact",
             cost_usd=cost, rate_in_per_m=rate_in,
-            rate_out_per_m=rate_out, rate_source=source)
+            rate_out_per_m=rate_out, rate_source=source,
+            provider="gemini")
 
     # -- totals ---------------------------------------------------
 
@@ -1047,19 +1145,22 @@ class CostLedger:
         their provider's prefix read 0.0 here — they still count
         in the global spend_month(). The figure is an estimate
         for exactly that reason; the meter labels it so."""
-        prefixes = _PROVIDER_MODEL_PREFIXES.get(
-            str(provider or "").strip().lower())
+        pid = str(provider or "").strip().lower()
+        prefixes = _PROVIDER_MODEL_PREFIXES.get(pid)
         if not prefixes:
             return 0.0
         if month is None:
             month = time.strftime("%Y-%m", time.localtime())
-        clauses = " OR ".join("model LIKE ?" for _ in prefixes)
-        params = [month, *["".join((p, "%")) for p in prefixes]]
+        clauses = " OR ".join(
+            "lower(model) LIKE ?" for _ in prefixes)
+        params = [month, pid,
+                  *["".join((p, "%")) for p in prefixes]]
         with self._session_conn() as conn:
             row = conn.execute(
                 "SELECT COALESCE(SUM(cost_usd), 0) FROM turns"
                 " WHERE month = ? AND brain IN ('live', 'cloud_text')"
-                f" AND ({clauses})",
+                " AND (provider = ? OR (provider IS NULL"
+                f" AND ({clauses})))",
                 params).fetchone()
         return float(row[0])
 
@@ -1151,23 +1252,30 @@ class CostLedger:
         except Exception:  # noqa: BLE001 — a bad day counts 0
             return 0
         with self._session_conn() as conn:
-            try:
-                row = conn.execute(
-                    "SELECT COUNT(*) FROM turns"
-                    " WHERE ts >= ? AND ts < ? AND (brain = 'live'"
-                    " OR (brain = 'cloud_text'"
-                    " AND model LIKE 'gemini%'))",
-                    (start, end)).fetchone()
-                total = int(row[0])
-            except sqlite3.OperationalError:
-                total = 0
-            try:
-                row = conn.execute(
-                    "SELECT COALESCE(SUM(n), 0) FROM pool_calls"
-                    " WHERE day = ?", (day,)).fetchone()
-                total += int(row[0])
-            except sqlite3.OperationalError:
-                pass
+            return self._cloud_requests_on_conn(conn, day, start, end)
+
+    @staticmethod
+    def _cloud_requests_on_conn(conn, day, start, end) -> int:
+        total = 0
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM turns"
+                " WHERE ts >= ? AND ts < ? AND (brain = 'live'"
+                " OR (brain = 'cloud_text' AND (provider = 'gemini'"
+                " OR (provider IS NULL AND (lower(model) = 'gemini'"
+                " OR lower(model) LIKE 'gemini-%')))))",
+                (start, end)).fetchone()
+            total = int(row[0])
+        except sqlite3.OperationalError:
+            total = 0
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(n), 0) FROM pool_calls"
+                " WHERE day = ? AND provider = 'gemini'",
+                (day,)).fetchone()
+            total += int(row[0])
+        except sqlite3.OperationalError:
+            pass
         return total
 
     def cloud_request_status(self, day: str | None = None,
@@ -1212,7 +1320,7 @@ class CostLedger:
             return {"requests_today": 0,
                     "budget": DEFAULT_DAILY_CLOUD_REQUESTS,
                     "fraction": 0.0, "action": "ok", "warning": None}
-        fraction = (requests / budget) if budget > 0 else 0.0
+        fraction = (requests / budget) if budget > 0 else float("inf")
         # Brain track Phase 4 (4a-ii): the billing-mode flag,
         # read at call time (lazy import: this module must not
         # pull the brain package in at import time).
@@ -1292,24 +1400,69 @@ class CostLedger:
                        provider: str = "gemini",
                        now: Any = None,
                        count: bool = True) -> dict[str, Any]:
-        status = self.cloud_request_status(now=now)
-        if status.get("action") == "over":
-            from .brain.cloud_failure import cap_hit_message
-            return {"allowed": False, "caller": caller,
+        pid = str(provider or "gemini").strip().lower()
+        budget = self._checked_budget(
+            self.daily_cloud_request_budget)
+        if pid != "gemini":
+            return {"allowed": True, "caller": caller,
                     "provider": provider,
-                    "requests_today": status.get("requests_today"),
+                    "requests_today": self.cloud_requests_day(
+                        now=now),
+                    "budget": budget, "warning": None}
+        if not count:
+            status = self.cloud_request_status(now=now)
+            if status.get("action") == "over":
+                from .brain.cloud_failure import cap_hit_message
+                return {"allowed": False, "caller": caller,
+                        "provider": provider,
+                        "requests_today": status.get(
+                            "requests_today"),
+                        "budget": status.get("budget"),
+                        "warning": cap_hit_message(
+                            status.get("requests_today"),
+                            status.get("budget"))}
+            return {"allowed": True, "caller": caller,
+                    "provider": provider,
+                    "requests_today": int(
+                        status.get("requests_today") or 0),
                     "budget": status.get("budget"),
-                    "warning": cap_hit_message(
-                        status.get("requests_today"),
-                        status.get("budget"))}
-        if count:
-            self._note_pool_call(caller, provider, now=now)
+                    "warning": None}
+        day = _pacific_today(now)
+        start, end = _pacific_day_bounds(day)
+        with self._session_conn() as conn:
+            began = False
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+                began = True
+            try:
+                requests = self._cloud_requests_on_conn(
+                    conn, day, start, end)
+                if requests >= budget:
+                    if began:
+                        conn.rollback()
+                    from .brain.cloud_failure import cap_hit_message
+                    return {"allowed": False, "caller": caller,
+                            "provider": provider,
+                            "requests_today": requests,
+                            "budget": budget,
+                            "warning": cap_hit_message(
+                                requests, budget)}
+                conn.execute(
+                    "INSERT INTO pool_calls"
+                    " (day, provider, caller, n)"
+                    " VALUES (?, 'gemini', ?, 1)"
+                    " ON CONFLICT(day, provider, caller)"
+                    " DO UPDATE SET n = n + 1",
+                    (day, str(caller or "unknown").strip().lower()))
+                conn.commit()
+            except Exception:
+                if began and conn.in_transaction:
+                    conn.rollback()
+                raise
         return {"allowed": True, "caller": caller,
                 "provider": provider,
-                "requests_today": int(
-                    status.get("requests_today") or 0)
-                + (1 if count else 0),
-                "budget": status.get("budget"), "warning": None}
+                "requests_today": requests + 1,
+                "budget": budget, "warning": None}
 
     def recent_turns(self, limit=20) -> list[dict[str, Any]]:
         """The newest turns, newest-first, as plain dicts — the
@@ -1377,6 +1530,8 @@ class CostLedger:
         placeholder rate is visible as one. The prompt-token
         count drives the Phase 11 §3d rules (xAI/Haiku steps);
         DeepSeek peak/off-peak uses the call's moment (now)."""
+        prompt_tokens = _clean_count(prompt_tokens) or 0
+        completion_tokens = _clean_count(completion_tokens) or 0
         rate_in, rate_out, source = self.rate_for(
             model, prompt_tokens=prompt_tokens)
         cost = (prompt_tokens * rate_in
@@ -1409,6 +1564,22 @@ class CostLedger:
         caps configured this always allows — the default install
         is unchanged.
         """
+        for _name in ("daily_cap_usd", "monthly_cap_usd",
+                      "per_turn_cap_usd") if brain != "local" else ():
+            _raw = getattr(self, _name)
+            if _raw is not None and _valid_cap(_raw) is None:
+                return {
+                    "allowed": False, "action": "blocked",
+                    "degraded": True, "requires_confirm": False,
+                    "warning": ("Cost cap check: the %s setting is "
+                                "not a positive amount, so cloud "
+                                "spend is paused until it is fixed."
+                                % _name),
+                    "spend_today_usd": self.spend_day(),
+                    "spend_month_usd": self.spend_month(),
+                    "estimated_cost_usd": 0.0,
+                    "binding_cap_usd": None,
+                }
         with self._session_conn():
             if brain == "local":
                 return {
@@ -1568,7 +1739,8 @@ def record_cloud_text_usage(usage: Any, model: str,
             "cloud_text", model, usage, prompt_text, completion_text)
         ledger.close()
         return row_id
-    except Exception:  # noqa: BLE001 — ledger failure never breaks a turn
+    except Exception as exc:  # noqa: BLE001
+        note_record_failure("cloud_text", exc)
         return None
 
 
@@ -1581,7 +1753,8 @@ def record_live_usage(usage: Any, model: str,
         row_id = ledger.record_live_turn(model, usage)
         ledger.close()
         return row_id
-    except Exception:  # noqa: BLE001 — ledger failure never breaks a turn
+    except Exception as exc:  # noqa: BLE001
+        note_live_record_failure(exc)
         return None
 
 
@@ -1596,5 +1769,6 @@ def record_local_usage(usage: Any, model: str,
             "local", model, usage, prompt_text, completion_text)
         ledger.close()
         return row_id
-    except Exception:  # noqa: BLE001 — ledger failure never breaks a turn
+    except Exception as exc:  # noqa: BLE001
+        note_record_failure("local", exc)
         return None

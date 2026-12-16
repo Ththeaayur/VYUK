@@ -72,6 +72,20 @@ __all__ = [
 _VERIFY_KINDS = ("ok", "field_equals", "field_contains")
 
 
+def _result_detail(result):
+    parts = []
+    for key in ("reason", "error"):
+        value = result.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+    for key in ("problems", "mismatches", "missing"):
+        value = result.get(key)
+        if isinstance(value, (list, tuple)) and value:
+            parts.append("; ".join(str(item) for item in value))
+    detail = "; ".join(parts)
+    return detail[:600]
+
+
 def verify_result(spec, result):
     """Check one executor result against one verification spec.
 
@@ -87,7 +101,9 @@ def verify_result(spec, result):
     if kind == "ok":
         if result.get("ok"):
             return True, ""
-        return False, "the step did not report success"
+        detail = _result_detail(result)
+        return False, ("the step did not report success"
+                       + (f": {detail}" if detail else ""))
     field_name = spec.get("field")
     if not isinstance(field_name, str) or not field_name:
         return False, "the step's verification check names no field to check"
@@ -97,9 +113,11 @@ def verify_result(spec, result):
     if kind == "field_equals":
         if value == spec.get("value"):
             return True, ""
+        detail = _result_detail(result)
         return False, (
             f"the step's {field_name} was {value!r}, "
             f"not the expected {spec.get('value')!r}"
+            + (f": {detail}" if detail else "")
         )
     # field_contains
     substring = spec.get("substring")

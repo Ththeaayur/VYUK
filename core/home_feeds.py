@@ -110,10 +110,20 @@ def parse_news_rss(rss_text: str, limit: int = 5) -> list[dict]:
 # ------------------------------------------------------------------
 
 def _http_get(url: str, timeout: int = 10) -> str:
+    from .senses_wifi import (captive_portal_line,
+                              looks_like_captive_portal,
+                              read_capped_deadline)
+
     request = urllib.request.Request(
         url, headers={"User-Agent": _USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace")
+        content_type = resp.headers.get("Content-Type", "") \
+            if getattr(resp, "headers", None) else ""
+        body = read_capped_deadline(
+            resp, 1024 * 1024, max(10.0, float(timeout) * 2))
+    if looks_like_captive_portal(body, content_type):
+        raise ConnectionError(captive_portal_line("The feed"))
+    return body.decode("utf-8", "replace")
 
 
 def geocode_city(city: str, timeout: int = 10) -> dict:
@@ -138,7 +148,9 @@ def geocode_city(city: str, timeout: int = 10) -> dict:
         return {"ok": True, "lat": float(rows[0]["lat"]),
                 "lon": float(rows[0]["lon"])}
     except Exception as exc:  # noqa: BLE001 — any fetch failure
-        return {"ok": False, "error": str(exc)}
+        from .plain_errors import plain_error_text
+
+        return {"ok": False, "error": plain_error_text(exc)}
 
 
 def weather_for_city(city: str, lat=None, lon=None,
@@ -169,7 +181,9 @@ def weather_for_city(city: str, lat=None, lon=None,
             purpose="for the home weather")
         return parsed
     except Exception as exc:  # noqa: BLE001 — any fetch failure
-        return {"ok": False, "error": str(exc)}
+        from .plain_errors import plain_error_text
+
+        return {"ok": False, "error": plain_error_text(exc)}
 
 
 def fetch_news_headlines(limit: int = 5, timeout: int = 10) -> list[dict]:

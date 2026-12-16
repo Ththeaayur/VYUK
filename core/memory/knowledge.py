@@ -84,7 +84,9 @@ def knowledge_db_path(base=None):
         return os.path.join(override, KNOWLEDGE_FILENAME)
     if base is not None:
         return os.path.join(str(base), KNOWLEDGE_FILENAME)
-    return os.path.join(str(DATA_DIR), KNOWLEDGE_FILENAME)
+    from ..profiles import profile_store_path
+
+    return str(profile_store_path(KNOWLEDGE_FILENAME))
 
 
 def fts5_available():
@@ -1069,8 +1071,12 @@ class KnowledgeStore:
         try:
             from ..funnel import toolbox_embeddings as _te
 
-            model_ready = bool(_te.embedding_model_ready())
+            file_ready = bool(_te.embedding_model_ready())
+            runtime_ready = bool(_te.embedding_runtime_ready())
+            model_ready = file_ready and runtime_ready
         except Exception:  # noqa: BLE001 — no producer, not ready
+            file_ready = False
+            runtime_ready = False
             model_ready = False
         conn = self._connect()
         try:
@@ -1087,6 +1093,10 @@ class KnowledgeStore:
             "semantic_available": bool(model_ready and embedded > 0),
             "vector_available": sqlite_vec_available(),
             "reason": ("" if model_ready else
+                       "embedding model present but its runtime "
+                       "(onnxruntime) is unavailable; semantic "
+                       "search unavailable"
+                       if file_ready and not runtime_ready else
                        "embedding model absent (data/embeddings/); it downloads "
                        "once in the background on first index or "
                        "embed request — semantic search unavailable "

@@ -664,28 +664,44 @@ def download_file(url: str, destination: str = "",
         return (f"Refused: {dest} already exists — the download "
                 "would overwrite it. Pick a different destination; "
                 "this tool never replaces an existing file.")
-    from ..reach import metadata_url_refusal
-    from ..senses_wifi import (_build_sniff_opener,
-                              _GuardedRedirectHandler,
-                              _proxy_for_scheme)
-    refusal = metadata_url_refusal(
-        url, proxied=bool(_proxy_for_scheme(parsed.scheme)))
+    try:
+        from .. import power_policy as _power_policy
+
+        _policy = _power_policy.current_policy()
+        if not _power_policy.downloads_allowed(_policy):
+            _detail = str(_policy.get("reason") or "")
+            return ("Refused: downloads are paused on this "
+                    "connection"
+                    + (f" ({_detail})" if _detail else "")
+                    + ". Try again on an unmetered connection.")
+    except Exception:
+        pass
+    from ..senses_wifi import (_build_guarded_opener,
+                              _guarded_addresses, _stamp_target,
+                              captive_portal_line,
+                              looks_like_captive_portal)
+    refusal, addresses = _guarded_addresses(url, allow_private=True)
     if refusal:
         return f"Refused: {refusal}."
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})
+        _stamp_target(req, url, addresses)
         written = 0
-        opener = _build_sniff_opener((_GuardedRedirectHandler(
-            lambda target: metadata_url_refusal(
-                target,
-                proxied=bool(_proxy_for_scheme(
-                    urllib.parse.urlsplit(target).scheme.lower())))),))
+        opener = _build_guarded_opener(url=url, allow_private=True)
         with opener.open(req, timeout=30) as resp:
             length = resp.headers.get("Content-Length")
-            if length and int(length) > _MAX_DOWNLOAD_BYTES:
-                return (f"Refused: the file is {int(length)} bytes, over VYUK's 25 MB download cap. "
+            try:
+                length_value = int(length) if length else None
+            except (TypeError, ValueError):
+                length_value = None
+            if length_value is not None and length_value > _MAX_DOWNLOAD_BYTES:
+                return (f"Refused: the file is {length_value} bytes, over VYUK's 25 MB download cap. "
                         "I can open it in your browser to download it there, or fetch a smaller file.")
+            content_type = resp.headers.get("Content-Type", "") \
+                if getattr(resp, "headers", None) else ""
+            started = time.monotonic()
+            first_chunk = True
             tmp = dest.with_suffix(dest.suffix + ".part")
             with open(tmp, "wb") as fh:
                 while True:
@@ -702,9 +718,27 @@ def download_file(url: str, destination: str = "",
                             f"Download of {url} cancelled at the user's "
                             f"request after {written} bytes — the partial "
                             "download was deleted; nothing was saved.")
+                    if time.monotonic() - started > 240:
+                        fh.close()
+                        tmp.unlink(missing_ok=True)
+                        return ("Download failed: the file arrived "
+                                "too slowly and was stopped; "
+                                "nothing was saved.")
                     chunk = resp.read(64 * 1024)
                     if not chunk:
                         break
+                    if first_chunk:
+                        first_chunk = False
+                        if dest.suffix.lower() not in (
+                                ".html", ".htm", ".txt") and \
+                                looks_like_captive_portal(
+                                    chunk, content_type) or chunk.lstrip(
+                                        b" \xef\xbb\xbf\r\n\t").lower().startswith(
+                                            (b"<!doctype html", b"<html")):
+                            fh.close()
+                            tmp.unlink(missing_ok=True)
+                            return "Refused: " + captive_portal_line(
+                                "The file")
                     written += len(chunk)
                     if written > _MAX_DOWNLOAD_BYTES:
                         fh.close()
@@ -717,12 +751,7 @@ def download_file(url: str, destination: str = "",
             # the received bytes must match it. A truncated file is
             # an error and is NOT promoted to the destination (the
             # .part is kept and named, so nothing is silently lost).
-            expected = None
-            if length:
-                try:
-                    expected = int(length)
-                except (TypeError, ValueError):
-                    expected = None
+            expected = length_value
             if expected is not None and written != expected:
                 return (
                     f"Download failed: the connection closed early — got "
@@ -733,4 +762,6 @@ def download_file(url: str, destination: str = "",
             tmp.replace(dest)
         return f"Downloaded {url} -> {dest} ({written} bytes)."
     except Exception as e:  # noqa: BLE001
-        return f"Download failed: {e}"
+        from ..plain_errors import plain_error_text
+
+        return "Download failed. " + plain_error_text(e)

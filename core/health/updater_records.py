@@ -32,6 +32,7 @@ import json
 import os
 from pathlib import Path
 
+from ..version import canonical_version
 from .updater_paths import _data_dir, _log, _now_iso, _read_state_text
 
 _BAD_NAME = "update_bad_versions.json"
@@ -92,8 +93,10 @@ def is_version_bad(version: str | None,
     if not version:
         return False
     want_sha = str(sha256 or "").strip().lower() or None
+    want_version = canonical_version(version) or str(version)
     for entry in bad_versions():
-        if str(entry.get("version") or "") != str(version):
+        if (canonical_version(entry.get("version"))
+                or str(entry.get("version") or "")) != want_version:
             continue
         if want_sha is None:
             return True
@@ -112,10 +115,12 @@ def mark_version_bad(version: str, sha256: str | None = None, *,
     if not version:
         return None
     entries = [e for e in bad_versions()
-               if not (str(e.get("version") or "") == str(version)
+               if not ((canonical_version(e.get("version"))
+                        or str(e.get("version") or ""))
+                       == (canonical_version(version) or str(version))
                        and str(e.get("sha256") or "").strip().lower()
                        == str(sha256 or "").strip().lower())]
-    entry = {"version": str(version),
+    entry = {"version": canonical_version(version) or str(version),
              "sha256": str(sha256 or "").strip().lower() or None,
              "reason_code": reason_code
              if reason_code in ROLLBACK_REASONS else "would_not_start",
@@ -141,8 +146,10 @@ def clear_bad_version(version: str,
     want_sha = str(sha256 or "").strip().lower() or None
     kept = []
     removed = False
+    want_version = canonical_version(version) or str(version)
     for entry in bad_versions():
-        if str(entry.get("version") or "") != str(version):
+        if (canonical_version(entry.get("version"))
+                or str(entry.get("version") or "")) != want_version:
             kept.append(entry)
             continue
         if want_sha is not None and \

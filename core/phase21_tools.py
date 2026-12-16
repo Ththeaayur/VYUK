@@ -56,8 +56,10 @@ def _is_windows() -> bool:
 
 
 def _data_file(name: str) -> Path:
-    """A Phase 21 settings/state file under the shared DATA_DIR."""
-    return Path(_DATA_DIR) / name
+    """A Phase 21 settings/state file under the active profile."""
+    from .profiles import profile_store_path
+
+    return profile_store_path(name, base=_DATA_DIR)
 
 
 def _load_json_file(path: Path):
@@ -2559,7 +2561,9 @@ def _legacy_passphrase():
         return _PHASE21_INJECT["legacy_passphrase"]()
     from .backup import get_backup_passphrase
 
-    return get_backup_passphrase(str(_DATA_DIR))
+    from .profiles import effective_data_dir
+
+    return get_backup_passphrase(str(effective_data_dir()))
 
 
 def _legacy_fresh_record():
@@ -2799,8 +2803,10 @@ def legacy_record_handler(action: str = "", question: str = "",
     out_path.parent.mkdir(parents=True, exist_ok=True)
     passphrase = _legacy_passphrase()
     try:
+        from .profiles import effective_data_dir
+
         report = create_backup(
-            str(_DATA_DIR),
+            str(effective_data_dir()),
             {"kind": "legacy-test", "scope": scope,
              "beneficiary": beneficiary},
             str(out_path), passphrase=passphrase,

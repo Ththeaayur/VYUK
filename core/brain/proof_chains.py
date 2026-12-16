@@ -30,7 +30,10 @@ publish-to-website capability is built here.
 
 from __future__ import annotations
 
+import math
+import os
 import re
+import tempfile
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -160,6 +163,22 @@ def build_budget_model(months, income, outgoings) -> dict:
     """
     if not (len(months) == len(income) == len(outgoings)):
         raise ValueError("months/income/outgoings must be the same length")
+    if len(months) > 100000:
+        raise ValueError("at most 100000 months per spreadsheet")
+    for label in months:
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("every month label must be non-empty text")
+        if len(label) > 32767:
+            raise ValueError("a month label is longer than a "
+                             "spreadsheet cell can hold (32767 chars)")
+        if any(ord(ch) < 32 and ch not in "\t\n\r" or ord(ch) == 127
+               for ch in label):
+            raise ValueError("a month label contains control "
+                             "characters a spreadsheet cannot store")
+    for value in list(income) + list(outgoings):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            raise ValueError("income and outgoings must be finite numbers")
     n = len(months)
     return {
         "sheet": "Budget",
@@ -217,7 +236,8 @@ def write_workbook(path, model: dict) -> str:
                                  model["outgoings"])
     for i, (m, inc, out) in enumerate(zip(months, income, outgoings)):
         row = i + 2
-        ws.cell(row=row, column=1, value=m)
+        label_cell = ws.cell(row=row, column=1, value=m)
+        label_cell.data_type = "s"
         ws.cell(row=row, column=2, value=inc)
         ws.cell(row=row, column=3, value=out)
         if i == 0:
@@ -240,7 +260,20 @@ def write_workbook(path, model: dict) -> str:
     chart.add_data(data, titles_from_data=True)
     chart.set_categories(cats)
     ws.add_chart(chart, "F2")
-    wb.save(str(path))
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent),
+                                    prefix=".vyuk-sheet-", suffix=".tmp")
+    os.close(fd)
+    try:
+        wb.save(tmp_name)
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return str(path)
 
 
@@ -270,6 +303,11 @@ def verify_workbook(path, model: dict, computed: dict) -> list[str]:
         if got is None:
             problems.append(f"{name}: engine returned no value — the "
                             f"formula was never calculated")
+        elif isinstance(got, bool) \
+                or not isinstance(got, (int, float)) \
+                or not math.isfinite(float(got)):
+            problems.append(f"{name}: engine returned {got!r}, which "
+                            "is not a finite number")
         elif abs(float(got) - float(want)) > 0.005:
             problems.append(f"{name}: expected {want}, engine computed "
                             f"{got}")
@@ -305,8 +343,10 @@ def workbook_chart_series(path, sheet: str = "Budget") -> list[dict]:
                              getattr(s, "title", "") or ""),
                 "values": str(s.val.numRef.f) if s.val and s.val.numRef
                           else "",
-                "categories": str(s.cat.numRef.f)
-                              if s.cat and s.cat.numRef else "",
+                "categories": str(
+                    (s.cat.numRef.f if s.cat and s.cat.numRef else "")
+                    or (s.cat.strRef.f if s.cat and s.cat.strRef
+                        else "")),
             })
     return series
 
@@ -401,17 +441,32 @@ def amounts_agree(trail: dict) -> list[str]:
     problems = []
     if not trail["confirms"]:
         return ["no money confirm in the trail — the proof cannot pass"]
+
+    def cents(value):
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            return None
+        return int(round(float(value) * 100))
+
     confirmed = trail["confirms"][-1]["amount"]
-    if trail["pay_page_total"] is not None and \
-            float(trail["pay_page_total"]) != float(confirmed):
-        problems.append(
-            f"pay-page total {trail['pay_page_total']} != confirmed "
-            f"amount {confirmed} — HALT, do not proceed")
-    if trail["charged_amount"] is not None and \
-            float(trail["charged_amount"]) != float(confirmed):
-        problems.append(
-            f"charged amount {trail['charged_amount']} != confirmed "
-            f"amount {confirmed}")
+    confirmed_cents = cents(confirmed)
+    if confirmed_cents is None:
+        problems.append(f"confirmed amount {confirmed!r} is not a "
+                        "finite amount of money")
+    for label, value in (("pay-page total", trail["pay_page_total"]),
+                         ("charged amount", trail["charged_amount"])):
+        if value is None:
+            continue
+        value_cents = cents(value)
+        if value_cents is None:
+            problems.append(f"{label} {value!r} is not a finite "
+                            "amount of money")
+        elif confirmed_cents is not None \
+                and value_cents != confirmed_cents:
+            problems.append(
+                f"{label} {value} != confirmed amount {confirmed} "
+                "— HALT, do not proceed")
     if trail["charged_amount"] is not None and not trail["order_ref"]:
         problems.append("charged but no merchant confirmation reference "
                         "— never claim a booking without one")
@@ -491,6 +546,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import wave
 
 from .teach import live_chain, profile_builder
@@ -817,7 +873,23 @@ def verify_test_fix(test: str, repo_path, test_file=None,
     test_file = test_file or _derive_test_file(test, repo)
     _rc, diff_text = _run_capture(["git", "-C", str(repo), "diff"],
                                   repo)
-    offending = check_minimal_diff(diff_text, suspects)
+    _rc2, status_text = _run_capture(
+        ["git", "-C", str(repo), "status", "--porcelain",
+         "--untracked-files=all"], repo)
+    changed = set(diff_files(diff_text))
+    for line in (status_text or "").splitlines():
+        entry = line[3:].strip() if len(line) > 3 else ""
+        if " -> " in entry:
+            entry = entry.split(" -> ", 1)[1]
+        entry = entry.strip('"')
+        if entry and "__pycache__/" not in entry \
+                and not entry.endswith((".pyc", ".pyo")) \
+                and not entry.startswith(".pytest_cache/"):
+            changed.add(entry.replace("\\", "/"))
+    allowed = {str(item).replace("\\", "/").lstrip("./")
+               for item in suspects}
+    offending = sorted(name for name in changed
+                       if name.replace("\\", "/") not in allowed)
     if _pytest_available(interpreter):
         runner = "pytest"
         _rc, output = _run_capture(
@@ -845,7 +917,7 @@ def verify_test_fix(test: str, repo_path, test_file=None,
             "new_failures": comparison["new_failures"],
             "still_failing": comparison["still_failing"],
             "offending_files": offending,
-            "diff_files": diff_files(diff_text),
+            "diff_files": sorted(changed),
             "after_failures": sorted(after),
             "runner": runner,
             "reason": "" if ok else (
@@ -1268,6 +1340,14 @@ CHAIN_PROFILES = {
                       "verify": {"kind": "ok"},
                       "store_as": "write_project",
                       "detail": "write the LMMS project file"},
+             "next": "verify_daw_files"},
+            {"name": "verify_daw_files",
+             "step": {"read": "verify_daw_files", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "daw_files",
+                      "detail": "re-read the note plan and project "
+                                "file exactly as written"},
              "next": "render_backing"},
             {"name": "render_backing",
              "step": {"tool": "generate_beat",
@@ -1352,6 +1432,13 @@ CHAIN_PROFILES = {
                       "verify": {"kind": "ok"},
                       "store_as": "write_ledger",
                       "detail": "write the ledger JSON"},
+             "next": "verify_ledger"},
+            {"name": "verify_ledger",
+             "step": {"read": "verify_migration_ledger", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "ledger_check",
+                      "detail": "re-read the ledger JSON from disk"},
              "next": "report"},
             {"name": "report", "step": None},
         ],
@@ -1381,6 +1468,20 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
             return Path(str(path)).read_text(encoding="utf-8")
         except OSError as exc:
             return None
+
+    def _stale(path):
+        started = state.get("_chain_started_wall")
+        if not isinstance(started, (int, float)):
+            return False
+        try:
+            return Path(str(path)).stat().st_mtime < float(started)
+        except OSError:
+            return False
+
+    def _stale_reason(path, label):
+        return (f"the {label} at {path} predates this chain run, "
+                "so it is a stale artifact from an earlier run, "
+                "not proof this run produced it")
 
     def build_ledger(_args):
         try:
@@ -1414,7 +1515,18 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
                     "reason": f"the write-up at {path} cannot be read"}
         if ledger is None:
             return {"ok": False, "reason": "no ledger to verify against"}
+        if _stale(path):
+            return {"ok": False,
+                    "reason": _stale_reason(path, "write-up")}
+        expected = ("# " + (ledger.get("topic") or "Research") + "\n\n"
+                    + render_claims(ledger) + "\n\n"
+                    + render_sources_section(ledger))
         problems = []
+        if text.strip() != expected.strip():
+            problems.append(
+                "the write-up on disk is not the document the "
+                "ledger rendered (a claim, marker, or source was "
+                "altered or added after generation)")
         for src in ledger["sources"]:
             marker = f"[{src['id']}]"
             if marker not in text:
@@ -1426,16 +1538,20 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         return {"ok": not problems, "problems": problems}
 
     def read_log_exit(args):
-        text = _read_text(args.get("log_path") or args.get("log") or "")
+        log_path = args.get("log_path") or args.get("log") or ""
+        text = _read_text(log_path)
         if text is None:
             return {"ok": False,
                     "reason": "the log file cannot be read"}
-        match = re.search(r"VYUK_EXIT:(\d+)", text or "")
-        if not match:
+        if _stale(log_path):
+            return {"ok": False,
+                    "reason": _stale_reason(log_path, "run log")}
+        matches = re.findall(r"VYUK_EXIT:(-?\d+)", text or "")
+        if not matches:
             return {"ok": False,
                     "reason": "the run returned no exit code, so I "
                               "cannot tell whether it happened"}
-        return {"ok": True, "exit": int(match.group(1))}
+        return {"ok": True, "exit": int(matches[-1])}
 
     def read_text_file(args):
         text = _read_text(args.get("path") or "")
@@ -1458,6 +1574,9 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         except OSError:
             return {"ok": False,
                     "reason": f"no STL at {path}"}
+        if _stale(path):
+            return {"ok": False,
+                    "reason": _stale_reason(path, "STL")}
         from .teach import stl_bounds
         measured = stl_bounds(data)
         if not measured.get("ok"):
@@ -1480,6 +1599,10 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         if text is None:
             return {"ok": False,
                     "reason": f"no G-code at {args.get('path')}"}
+        if _stale(args.get("path") or ""):
+            return {"ok": False,
+                    "reason": _stale_reason(args.get("path"),
+                                            "G-code")}
         layers = sum(1 for line in text.splitlines()
                      if line.startswith("G1 Z"))
         return {"ok": layers > 0, "layers": layers,
@@ -1493,9 +1616,16 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
                 paths = json.loads(paths)
             except ValueError:
                 paths = [paths]
-        missing = [p for p in paths if not Path(str(p)).exists()]
+        if not isinstance(paths, list) or not paths:
+            return {"ok": False, "missing": [], "files": 0,
+                    "reason": "no clips were named to check"}
+        missing = [p for p in paths
+                   if not Path(str(p)).is_file()]
         return {"ok": not missing, "missing": missing,
-                "files": len(paths)}
+                "files": len(paths),
+                "reason": "" if not missing else
+                "these clips do not exist as files: "
+                + ", ".join(str(p) for p in missing)}
 
     def transcript_segments(_args):
         # W-80 (Wave 3d): the transcribe leg's bridge. A tool
@@ -1524,6 +1654,25 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
             return {"ok": False, "segments": [], "segments_json": "[]",
                     "count": 0,
                     "reason": "the transcript has no segments to cut from"}
+        for index, segment in enumerate(segments):
+            if not isinstance(segment, dict):
+                return {"ok": False, "segments": [],
+                        "segments_json": "[]", "count": 0,
+                        "reason": f"transcript segment {index} is "
+                                  "not a segment record"}
+            start = segment.get("start")
+            end = segment.get("end")
+            if isinstance(start, bool) or isinstance(end, bool) \
+                    or not isinstance(start, (int, float)) \
+                    or not isinstance(end, (int, float)) \
+                    or not math.isfinite(float(start)) \
+                    or not math.isfinite(float(end)) \
+                    or float(start) < 0 or float(end) <= float(start):
+                return {"ok": False, "segments": [],
+                        "segments_json": "[]", "count": 0,
+                        "reason": f"transcript segment {index} has "
+                                  f"impossible times {start!r} to "
+                                  f"{end!r}"}
         return {"ok": True, "segments": segments,
                 "segments_json": json.dumps(segments),
                 "count": len(segments)}
@@ -1537,18 +1686,49 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         except (OSError, ValueError) as exc:
             return {"ok": False,
                     "reason": f"the OTIO at {path} cannot be read: {exc}"}
+        if _stale(path):
+            return {"ok": False,
+                    "reason": _stale_reason(path, "OTIO timeline")}
+        if not isinstance(timeline, dict) \
+                or not isinstance(timeline.get("tracks"), list):
+            return {"ok": False,
+                    "reason": "the OTIO is not a timeline record "
+                              "with tracks"}
         clips = 0
         total_s = 0.0
+        problems = []
         for track in timeline.get("tracks", []):
+            if not isinstance(track, dict) \
+                    or not isinstance(track.get("children"), list):
+                problems.append("a timeline track is not a track "
+                                "record with children")
+                continue
             for child in track.get("children", []):
+                if not isinstance(child, dict):
+                    problems.append("a timeline child is not a "
+                                    "clip record")
+                    continue
                 clips += 1
-                dur = child.get("source_range", {}).get("duration_time",
-                                                        {})
+                source_range = child.get("source_range")
+                dur = source_range.get("duration_time") \
+                    if isinstance(source_range, dict) else None
+                if not isinstance(dur, dict):
+                    problems.append("a clip has no duration record")
+                    continue
                 value = dur.get("value", 0)
                 rate = dur.get("rate", 30) or 30
+                if isinstance(value, bool) or isinstance(rate, bool) \
+                        or not isinstance(value, (int, float)) \
+                        or not isinstance(rate, (int, float)) \
+                        or not math.isfinite(float(value)) \
+                        or not math.isfinite(float(rate)) \
+                        or float(value) <= 0 or float(rate) <= 0:
+                    problems.append(
+                        f"a clip has impossible duration {value!r} "
+                        f"at rate {rate!r}")
+                    continue
                 total_s += float(value) / float(rate)
         target = state.get("target_seconds")
-        problems = []
         if clips == 0:
             problems.append("the timeline has no clips")
         if target is not None:
@@ -1558,23 +1738,43 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
                         f"the timeline is {total_s:.1f} s, not "
                         f"{float(target):.1f} s")
             except (TypeError, ValueError):
-                pass
+                problems.append("the target duration is not a number")
         return {"ok": not problems, "clips": clips,
                 "total_seconds": round(total_s, 2),
                 "problems": problems}
 
     def verify_export(_args):
         path = Path(str(state.get("export_path") or ""))
-        if not path.exists():
+        if not path.is_file() or path.stat().st_size == 0:
             return {"ok": False,
-                    "reason": f"no export at {path}"}
+                    "reason": f"no non-empty export at {path}"}
+        if _stale(path):
+            return {"ok": False,
+                    "reason": _stale_reason(path, "export")}
         sidecar = state.get("export_duration_path")
         target = state.get("target_seconds")
+        if target is None:
+            otio = state.get("otio")
+            if isinstance(otio, dict):
+                target = otio.get("total_seconds")
+        if not sidecar:
+            return {"ok": False,
+                    "reason": "the export duration cannot be "
+                              "verified: no duration record was "
+                              "supplied for the target"}
         if sidecar and target is not None:
+            if _stale(sidecar):
+                return {"ok": False,
+                        "reason": _stale_reason(
+                            sidecar, "export duration record")}
             try:
                 got = float(Path(str(sidecar)).read_text(
                     encoding="utf-8").strip())
                 tolerance = float(state.get("target_tolerance_s", 5.0))
+                if not math.isfinite(got) or got <= 0:
+                    return {"ok": False,
+                            "reason": "the export duration record "
+                                      f"is {got!r}, not a duration"}
                 if abs(got - float(target)) > tolerance:
                     return {"ok": False, "duration_s": got,
                             "reason": f"the export is {got:.1f} s, not "
@@ -1585,7 +1785,9 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
                 return {"ok": False,
                         "reason": f"the export duration cannot be "
                                   f"read: {exc}"}
-        return {"ok": True, "path": str(path)}
+        return {"ok": False,
+                "reason": "the export duration cannot be verified: "
+                          "no target or timeline duration is known"}
 
     def compose_plan(_args):
         plan = state.get("plan")
@@ -1606,38 +1808,132 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
                 return {"ok": False,
                         "reason": f"note {i} is not a note record"}
             pitch = note.get("pitch")
-            if not isinstance(pitch, int) or not 0 <= pitch <= 127:
+            if isinstance(pitch, bool) \
+                    or not isinstance(pitch, int) \
+                    or not 0 <= pitch <= 127:
                 return {"ok": False,
                         "reason": f"note {i} has pitch {pitch!r} — "
-                                  "MIDI pitches run 0–127"}
+                                  "MIDI pitches run 0-127"}
             if note.get("layer") not in ("melody", "bass", "drums",
                                          "pad", "hat"):
                 return {"ok": False,
                         "reason": f"note {i} names unknown layer "
                                   f"{note.get('layer')!r}"}
+            for field_name, minimum in (("start", 0),
+                                        ("duration", 0)):
+                if field_name not in note:
+                    continue
+                value = note.get(field_name)
+                if isinstance(value, bool) \
+                        or not isinstance(value, (int, float)) \
+                        or not math.isfinite(float(value)) \
+                        or float(value) < minimum \
+                        or (field_name == "duration"
+                            and float(value) == 0):
+                    return {"ok": False,
+                            "reason": f"note {i} has impossible "
+                                      f"{field_name} {value!r}"}
+            velocity = note.get("velocity")
+            if velocity is not None and (
+                    isinstance(velocity, bool)
+                    or not isinstance(velocity, (int, float))
+                    or not 0 <= float(velocity) <= 127):
+                return {"ok": False,
+                        "reason": f"note {i} has velocity "
+                                  f"{velocity!r} outside 0-127"}
+        bpm = plan.get("bpm", 92)
+        if isinstance(bpm, bool) \
+                or not isinstance(bpm, (int, float)) \
+                or not math.isfinite(float(bpm)) \
+                or not 20 <= float(bpm) <= 400:
+            return {"ok": False,
+                    "reason": f"the note plan bpm {bpm!r} is not "
+                              "a tempo I can render"}
         return {"ok": True, "plan_json": json.dumps(plan),
-                "notes": len(notes), "bpm": plan.get("bpm", 92)}
+                "notes": len(notes), "bpm": bpm}
+
+    def verify_daw_files(_args):
+        work_dir = Path(str(state.get("work_dir") or ""))
+        plan_path = work_dir / "note_plan.json"
+        project_path = work_dir / "beat.mmp"
+        problems = []
+        plan_text = _read_text(plan_path)
+        if plan_text is None:
+            problems.append(f"the note plan at {plan_path} cannot "
+                            "be read")
+        elif _stale(plan_path):
+            problems.append(_stale_reason(plan_path, "note plan"))
+        else:
+            try:
+                written_plan = json.loads(plan_text)
+            except ValueError:
+                written_plan = None
+                problems.append("the note plan on disk is not JSON")
+            expected_plan = state.get("plan")
+            if isinstance(expected_plan, dict) \
+                    and "plan_json" in expected_plan:
+                try:
+                    expected_plan = json.loads(
+                        expected_plan["plan_json"])
+                except (ValueError, TypeError):
+                    expected_plan = None
+            if isinstance(expected_plan, str):
+                try:
+                    expected_plan = json.loads(expected_plan)
+                except ValueError:
+                    expected_plan = None
+            if written_plan is not None \
+                    and written_plan != expected_plan:
+                problems.append(
+                    "the note plan on disk is not the plan that "
+                    "was composed")
+        project_text = _read_text(project_path)
+        if project_text is None or not project_text.strip():
+            problems.append(f"the project file at {project_path} "
+                            "is missing or empty")
+        elif _stale(project_path):
+            problems.append(_stale_reason(project_path,
+                                          "project file"))
+        elif project_text != str(state.get("project_xml") or ""):
+            problems.append(
+                "the project file on disk is not the project "
+                "that was supplied")
+        return {"ok": not problems, "problems": problems}
 
     def verify_wav(_args):
         path = Path(str(state.get("output_wav") or ""))
-        if not path.exists():
+        if not path.is_file() or path.stat().st_size == 0:
             return {"ok": False,
-                    "reason": f"no WAV at {path}"}
+                    "reason": f"no non-empty WAV at {path}"}
+        if _stale(path):
+            return {"ok": False,
+                    "reason": _stale_reason(path, "WAV")}
         try:
             with wave.open(str(path), "rb") as wav:
                 frames = wav.getnframes()
                 rate = wav.getframerate()
+                width = wav.getsampwidth()
                 duration = frames / rate if rate else 0.0
                 raw = wav.readframes(frames)
         except (wave.Error, OSError) as exc:
             return {"ok": False,
                     "reason": f"the WAV cannot be read: {exc}"}
         peak = 0
-        if raw:
+        if raw and width == 1:
+            peak = max((abs(byte - 128) for byte in raw), default=0)
+        elif raw and width in (2, 4):
             import struct as _struct
-            count = len(raw) // 2
-            samples = _struct.unpack(f"<{count}h", raw[:count * 2])
+            code = "h" if width == 2 else "i"
+            count = len(raw) // width
+            samples = _struct.unpack(
+                f"<{count}{code}", raw[:count * width])
             peak = max((abs(s) for s in samples), default=0)
+        elif raw and width == 3:
+            peak = 0
+            for offset in range(0, len(raw) - 2, 3):
+                value = int.from_bytes(
+                    raw[offset:offset + 3], "little", signed=True)
+                peak = max(peak, abs(value))
         wanted = state.get("seconds")
         problems = []
         if peak == 0:
@@ -1680,25 +1976,60 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         if not old_root.is_dir():
             return {"ok": False,
                     "reason": f"no old PC root at {old_root}"}
-        if not folders:
+        if not isinstance(folders, list) or not folders:
             return {"ok": False,
                     "reason": "no folders were named to migrate"}
-        inventory = {}
-        total = 0
+        names = []
         for folder in folders:
-            base = old_root / str(folder)
-            if not base.is_dir():
+            name = str(folder).replace("\\", "/").strip("/")
+            parts = name.split("/") if name else []
+            if not name or name.startswith("/") or ":" in parts[0] \
+                    or any(part in ("", ".", "..") for part in parts):
                 return {"ok": False,
-                        "reason": f"no folder {folder} on the old PC"}
+                        "reason": f"folder {folder!r} is not a "
+                                  "relative folder inside the old PC"}
+            if name in names:
+                return {"ok": False,
+                        "reason": f"folder {name} was named twice"}
+            for other in names:
+                if name.startswith(other + "/") \
+                        or other.startswith(name + "/"):
+                    return {"ok": False,
+                            "reason": f"folders {other} and {name} "
+                                      "overlap, so files would be "
+                                      "copied twice"}
+            names.append(name)
+        inventory = {}
+        inventory_dirs = set()
+        total = 0
+        for name in names:
+            base = old_root / name
+            if base.is_symlink() or not base.is_dir():
+                return {"ok": False,
+                        "reason": f"no folder {name} on the old PC"}
+            inventory_dirs.add(name)
             for path in sorted(base.rglob("*")):
-                if path.is_file():
-                    rel = str(path.relative_to(old_root))
-                    inventory[rel] = _sha256_file(path)
+                rel = path.relative_to(old_root).as_posix()
+                if path.is_symlink():
+                    return {"ok": False,
+                            "reason": f"{rel} is a link; migration "
+                                      "will not guess whether to "
+                                      "copy the link or its target"}
+                if path.is_dir():
+                    inventory_dirs.add(rel)
+                elif path.is_file():
+                    try:
+                        inventory[rel] = _sha256_file(path)
+                    except OSError as exc:
+                        return {"ok": False,
+                                "reason": f"{rel} cannot be read "
+                                          f"for the inventory: {exc}"}
                     total += 1
         context["inventory"] = inventory
-        state["folder_list"] = [str(f) for f in folders]
+        context["inventory_dirs"] = inventory_dirs
+        state["folder_list"] = names
         state["folder_index"] = 0
-        return {"ok": True, "files": total, "folders": len(folders)}
+        return {"ok": True, "files": total, "folders": len(names)}
 
     def next_folder(_args):
         folders = state.get("folder_list") or []
@@ -1716,22 +2047,61 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
     def verify_folder(_args):
         folder = (state.get("folder") or {}).get("folder")
         inventory = context.get("inventory") or {}
+        inventory_dirs = context.get("inventory_dirs") or set()
         if not folder:
             return {"ok": False, "reason": "no folder was copied"}
+        folder = str(folder).replace("\\", "/").strip("/")
+        new_root = Path(str(state.get("new_root")))
+        destination = new_root / folder
         mismatches = []
+        if not destination.is_dir():
+            mismatches.append(f"{folder} is missing from the copy")
         count = 0
+        expected = {}
         for rel, digest in sorted(inventory.items()):
-            if not rel.startswith(str(folder) + "/") \
-                    and rel != str(folder):
+            rel_posix = str(rel).replace("\\", "/")
+            if not rel_posix.startswith(folder + "/") \
+                    and rel_posix != folder:
                 continue
             count += 1
-            copied = Path(str(state.get("new_root"))) / rel
-            if not copied.exists():
-                mismatches.append(f"{rel} is missing from the copy")
-            elif _sha256_file(copied) != digest:
-                mismatches.append(f"{rel} differs from the original")
+            expected[rel_posix] = digest
+            copied = new_root / rel_posix
+            if copied.is_symlink() or not copied.is_file():
+                mismatches.append(f"{rel_posix} is missing from "
+                                  "the copy")
+                continue
+            try:
+                copied_digest = _sha256_file(copied)
+            except OSError as exc:
+                mismatches.append(f"{rel_posix} cannot be read "
+                                  f"in the copy: {exc}")
+                continue
+            if copied_digest != digest:
+                mismatches.append(f"{rel_posix} differs from the "
+                                  "original")
+        for rel_dir in sorted(inventory_dirs):
+            rel_posix = str(rel_dir).replace("\\", "/")
+            if rel_posix == folder \
+                    or rel_posix.startswith(folder + "/"):
+                if not (new_root / rel_posix).is_dir():
+                    mismatches.append(
+                        f"folder {rel_posix} is missing from the copy")
+        if destination.is_dir():
+            for path in sorted(destination.rglob("*")):
+                if path.is_symlink():
+                    rel = path.relative_to(new_root).as_posix()
+                    mismatches.append(
+                        f"{rel} is a link in the copy, not a "
+                        "migrated file")
+                elif path.is_file():
+                    rel = path.relative_to(new_root).as_posix()
+                    if rel not in expected:
+                        mismatches.append(
+                            f"{rel} is in the copy but was not in "
+                            "the inventory (stale or extra file)")
         return {"ok": not mismatches, "files": count,
-                "mismatches": mismatches}
+                "mismatches": mismatches,
+                "reason": "; ".join(mismatches)}
 
     def build_migration_ledger(_args):
         inventory = context.get("inventory") or {}
@@ -1746,6 +2116,42 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         return {"ok": True, "ledger_json": json.dumps(ledger, indent=2),
                 "files": len(inventory)}
 
+    def verify_migration_ledger(_args):
+        path = (Path(str(state.get("new_root") or "")) / "migrations"
+                / f"{state.get('run_id', '')}.json")
+        text = _read_text(path)
+        if text is None:
+            return {"ok": False,
+                    "reason": f"the migration ledger at {path} "
+                              "cannot be read"}
+        if _stale(path):
+            return {"ok": False,
+                    "reason": _stale_reason(path, "migration ledger")}
+        try:
+            ledger = json.loads(text)
+        except ValueError:
+            return {"ok": False,
+                    "reason": "the migration ledger on disk is "
+                              "not JSON"}
+        inventory = context.get("inventory") or {}
+        problems = []
+        if not isinstance(ledger, dict):
+            problems.append("the migration ledger is not a record")
+        else:
+            if ledger.get("run_id") != state.get("run_id", ""):
+                problems.append("the ledger run id does not match")
+            if ledger.get("folders") != (state.get("folder_list")
+                                         or []):
+                problems.append("the ledger folders do not match "
+                                "the folders migrated")
+            if ledger.get("files") != len(inventory):
+                problems.append("the ledger file count does not "
+                                "match the inventory")
+            if ledger.get("verified") is not True:
+                problems.append("the ledger does not record "
+                                "verification")
+        return {"ok": not problems, "problems": problems}
+
     return {
         "build_ledger": build_ledger,
         "validate_ledger_read": validate_ledger_read,
@@ -1759,11 +2165,13 @@ def proof_chain_reads(state: dict, context: dict) -> dict:
         "verify_otio": verify_otio,
         "verify_export": verify_export,
         "compose_plan": compose_plan,
+        "verify_daw_files": verify_daw_files,
         "verify_wav": verify_wav,
         "build_inventory": build_inventory,
         "next_folder": next_folder,
         "verify_folder": verify_folder,
         "build_migration_ledger": build_migration_ledger,
+        "verify_migration_ledger": verify_migration_ledger,
     }
 
 
@@ -1821,20 +2229,137 @@ def _chain_executor(tool: str, args: dict) -> dict:
         return {"ok": False,
                 "reason": f"unknown fix_failing_test action {action!r}"}
     from ..w8_wiring_funnel import funnel_tool_executor
-    return funnel_tool_executor(tool, _coerce_args(tool, dict(args or {})))
+    outcome = funnel_tool_executor(
+        tool, _coerce_args(tool, dict(args or {})))
+    if tool == "run_command" and outcome.get("ok"):
+        text = str(outcome.get("result") or "")
+        exit_match = re.match(r"Exit code (-?\d+):", text)
+        if exit_match and int(exit_match.group(1)) != 0:
+            return {"ok": False, "result": text,
+                    "error": f"the command exited with code "
+                             f"{exit_match.group(1)}: "
+                             f"{text[:300]}"}
+        for prefix in ("Command timed out", "Could not run command",
+                       "No command given"):
+            if text.startswith(prefix):
+                return {"ok": False, "result": text,
+                        "error": text[:300]}
+    return outcome
+
+
+_CHAIN_REQUIRED = {
+    "research": ("topic", "sources", "claims", "output_path"),
+    "bugfix": ("test", "repo_path", "suspect_files", "fixed_path",
+               "fixed_content"),
+    "fusion": ("work_dir", "script_name", "script", "stl_name",
+               "spec_height_mm", "fusion_command", "fixed_script",
+               "slice_command", "gcode_name"),
+    "video_edit": ("work_dir", "resolve_import_command",
+                   "resolve_export_command", "export_path"),
+    "daw": ("work_dir", "plan", "project_xml", "style", "bpm",
+            "seconds", "output_wav", "lmms_command"),
+    "migration": ("old_root", "new_root", "folders", "run_id"),
+}
+
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _validate_chain_inputs(chain_id: str, state: dict) -> None:
+    missing = []
+    for key in _CHAIN_REQUIRED.get(chain_id, ()):
+        value = state.get(key)
+        if value is None or value == "" or value == []:
+            if key == "fixed_content" and value == "":
+                continue
+            missing.append(key)
+    if chain_id == "video_edit":
+        if state.get("transcribe_first"):
+            if not state.get("video_path"):
+                missing.append("video_path")
+        else:
+            for key in ("clip_paths", "keep_ranges", "job_dir",
+                        "timeline_name"):
+                if not state.get(key):
+                    missing.append(key)
+    if missing:
+        raise ValueError(
+            f"the {chain_id} chain is missing required inputs: "
+            + ", ".join(sorted(set(missing)))
+            + " - nothing was run")
+    for key in ("script_name", "stl_name", "gcode_name",
+                "timeline_name", "run_id"):
+        value = state.get(key)
+        if value is not None and not _SAFE_NAME_RE.match(str(value)):
+            raise ValueError(
+                f"the {chain_id} chain input {key}={value!r} is "
+                "not a plain file name - nothing was run")
+    for key in ("work_dir", "output_path", "repo_path", "fixed_path",
+                "old_root", "new_root", "export_path", "output_wav",
+                "job_dir", "video_path"):
+        value = state.get(key)
+        if isinstance(value, str) and re.search(
+                r"\{[A-Za-z_][A-Za-z0-9_.]*\}", value):
+            raise ValueError(
+                f"the {chain_id} chain input {key} still contains "
+                f"an unresolved placeholder: {value!r} - nothing "
+                "was run")
+    for key in ("spec_height_mm", "target_seconds", "bpm",
+                "seconds"):
+        value = state.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)) \
+                or float(value) <= 0:
+            raise ValueError(
+                f"the {chain_id} chain input {key}={value!r} is "
+                "not a positive number - nothing was run")
+    if chain_id == "bugfix":
+        suspects = state.get("suspect_files") or []
+        if isinstance(suspects, str):
+            try:
+                suspects = _as_list(suspects, "suspect_files")
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
+        fixed = str(state.get("fixed_path") or "").replace("\\", "/")
+        fixed_name = fixed.rsplit("/", 1)[-1]
+        if fixed_name.startswith("test_") \
+                or fixed_name.endswith("_test.py"):
+            raise ValueError(
+                "the bugfix chain fix may not edit a test file "
+                f"({fixed_name}) - nothing was run")
+        allowed = {str(item).replace("\\", "/").lstrip("./")
+                   for item in suspects}
+        repo = str(state.get("repo_path") or "").replace("\\", "/")
+        relative = fixed
+        if repo and fixed.startswith(repo.rstrip("/") + "/"):
+            relative = fixed[len(repo.rstrip("/")) + 1:]
+        if relative not in allowed and fixed_name not in {
+                item.rsplit("/", 1)[-1] for item in allowed}:
+            raise ValueError(
+                "the bugfix chain fixed_path is not one of the "
+                "suspect files - nothing was run")
+    if chain_id == "migration":
+        folders = state.get("folders")
+        if isinstance(folders, str):
+            try:
+                folders = json.loads(folders)
+            except ValueError:
+                folders = [folders]
+        if not isinstance(folders, list) or not folders:
+            raise ValueError(
+                "the migration chain needs a non-empty folders "
+                "list - nothing was run")
 
 
 def run_proof_chain(chain_id: str, inputs, *, executor=None,
-                    stop_check=None, max_steps: int = 100) -> dict:
+                    stop_check=None, max_steps=None) -> dict:
     """Run one production chain profile through ``live_chain``.
 
-    ``chain_id`` is one of ``research``, ``bugfix``, ``fusion``,
-    ``video_edit``, ``daw``, ``migration``; ``inputs`` is the
-    chain's input dict (topic/sources/claims, test/repo/fix,
-    work_dir + app commands, ...). Returns ``{"status",
-    "steps_completed", "reason", "step_results", "state"}`` — the
-    live_chain ReplayResult as a dict, plus the final state so the
-    caller can report what the chain actually produced.
+    Returns status, steps_completed, reason, step_results,
+    latency_ms, profile_log and final state. Required inputs are
+    validated before any step runs.
     """
     profile = CHAIN_PROFILES.get(chain_id)
     if profile is None:
@@ -1845,17 +2370,6 @@ def run_proof_chain(chain_id: str, inputs, *, executor=None,
         raise ValueError("a proof chain needs its inputs as a dict")
     state = dict(inputs)
     if chain_id == "video_edit":
-        # W-80 (Wave 3d): the transcribe-first branch. The
-        # profile branches on "transcribe_first", and a missing
-        # branch field HALTS the chain — so the field always
-        # exists here. Transcribe-first is the default when no
-        # keep_ranges were supplied (the brain has no transcript
-        # yet) and a video_path was; the keep_ranges leg keeps
-        # its 3a shape untouched. The transcribe leg also
-        # defaults clip_paths / job_dir / timeline_name, which
-        # the later phases read: silence-cut writes
-        # silence-cut.otio into the job dir, and verify_otio
-        # re-reads {job_dir}/{timeline_name}.otio.
         if "transcribe_first" not in state:
             state["transcribe_first"] = (
                 "keep_ranges" not in state
@@ -1867,8 +2381,20 @@ def run_proof_chain(chain_id: str, inputs, *, executor=None,
                 _first = Path(str(state["video_path"]))
                 state["job_dir"] = str(
                     _first.parent / ("vyuk-job-" + _first.stem))
-            if not state.get("timeline_name"):
-                state["timeline_name"] = "silence-cut"
+            state["timeline_name"] = "silence-cut"
+    _validate_chain_inputs(chain_id, state)
+    if max_steps is None:
+        if chain_id == "migration":
+            folders = state.get("folders") or []
+            if isinstance(folders, str):
+                try:
+                    folders = json.loads(folders)
+                except ValueError:
+                    folders = [folders]
+            max_steps = 20 + 3 * max(1, len(folders))
+        else:
+            max_steps = 100
+    state["_chain_started_wall"] = time.time()
     context: dict = {}
     reads = proof_chain_reads(state, context)
     tools = set()
@@ -1876,14 +2402,18 @@ def run_proof_chain(chain_id: str, inputs, *, executor=None,
         step = phase.get("step")
         if isinstance(step, dict) and isinstance(step.get("tool"), str):
             tools.add(step["tool"])
+    started = time.monotonic()
     result = live_chain(
         profile_builder(profile), executor or _chain_executor, state,
         reads=reads, available_tools=sorted(tools),
         stop_check=stop_check, max_steps=max_steps)
+    latency_ms = round((time.monotonic() - started) * 1000.0, 1)
     public_state = {k: v for k, v in state.items()
                     if not k.startswith("_")}
     return {"status": result.status,
             "steps_completed": result.steps_completed,
             "reason": result.reason,
             "step_results": result.step_results,
+            "latency_ms": latency_ms,
+            "profile_log": list(state.get("_profile_log") or []),
             "state": public_state}

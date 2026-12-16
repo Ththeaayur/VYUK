@@ -38,6 +38,8 @@ from .desktop_pilots import _is_windows  # INTENTIONAL (desktop split B7): _is_w
 # backend so Linux suites can exercise save/set/restore exactly.
 
 _CLIPBOARD_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB total snapshot cap
+_CLIPBOARD_MAX_FORMATS = 512
+_CLIPBOARD_PASTE_MAX_CHARS = 1000000
 _CF_UNICODETEXT = 13
 
 # Tier 5 B-L20: clipboard formats whose data is a GDI handle, not
@@ -95,9 +97,20 @@ def save_clipboard() -> ClipboardSnapshot | None:
     user's clipboard — losing it silently would be worse)."""
     if _clipboard_backend is not None:
         try:
-            formats = dict(_clipboard_backend.get("formats") or {})
-            total = sum(len(v) for v in formats.values())
-            return ClipboardSnapshot(formats, 0, total)
+            raw = _clipboard_backend.get("formats") or {}
+            formats = {}
+            skipped = 0
+            total = 0
+            for fmt, blob in list(raw.items())[:_CLIPBOARD_MAX_FORMATS]:
+                size = len(blob)
+                if total + size > _CLIPBOARD_MAX_BYTES:
+                    skipped += 1
+                    continue
+                formats[fmt] = blob
+                total += size
+            if len(raw) > _CLIPBOARD_MAX_FORMATS:
+                skipped += len(raw) - _CLIPBOARD_MAX_FORMATS
+            return ClipboardSnapshot(formats, skipped, total)
         except Exception:  # noqa: BLE001
             return None
     user32 = _win32_clipboard()
@@ -113,8 +126,12 @@ def save_clipboard() -> ClipboardSnapshot | None:
             formats = {}
             skipped = 0
             total = 0
+            seen_formats = set()
             fmt = user32.EnumClipboardFormats(0)
-            while fmt:
+            while fmt and len(seen_formats) < _CLIPBOARD_MAX_FORMATS:
+                if fmt in seen_formats:
+                    break
+                seen_formats.add(fmt)
                 # Tier 5 B-L20: GDI-handle formats are NOT global
                 # memory — GlobalSize/GlobalLock/string_at on them
                 # is meaningless. Skip them by format id (counted
@@ -133,17 +150,18 @@ def save_clipboard() -> ClipboardSnapshot | None:
                     continue
                 try:
                     size = kernel32.GlobalSize(handle)
-                    ptr = kernel32.GlobalLock(handle)
-                    if not ptr:
+                    if size is None or size < 0 or \
+                            total + size > _CLIPBOARD_MAX_BYTES:
                         skipped += 1
                     else:
-                        try:
-                            blob = ctypes.string_at(ptr, size)
-                        finally:
-                            kernel32.GlobalUnlock(handle)
-                        if total + len(blob) > _CLIPBOARD_MAX_BYTES:
+                        ptr = kernel32.GlobalLock(handle)
+                        if not ptr:
                             skipped += 1
                         else:
+                            try:
+                                blob = ctypes.string_at(ptr, size)
+                            finally:
+                                kernel32.GlobalUnlock(handle)
                             formats[fmt] = blob
                             total += len(blob)
                 except Exception:  # noqa: BLE001 — one bad format
@@ -254,27 +272,33 @@ def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
             # the flag is best-effort, but its failure is no
             # longer swallowed — the caller reports it honestly.
             excluded = False
-            try:
-                fmt = user32.RegisterClipboardFormatW(
-                    "CanIncludeInClipboardHistory")
-                if fmt:
-                    flag = ctypes.create_string_buffer(b"\x00\x00\x00\x00", 4)
+            for flag_name in ("CanIncludeInClipboardHistory",
+                              "CanUploadToCloudClipboard",
+                              "ExcludeClipboardContentFromMonitorProcessing"):
+                try:
+                    fmt = user32.RegisterClipboardFormatW(flag_name)
+                    if not fmt:
+                        continue
+                    flag = ctypes.create_string_buffer(
+                        b"\x00\x00\x00\x00", 4)
                     h2 = kernel32.GlobalAlloc(GMEM_MOVEABLE, 4)
-                    if h2:
-                        p2 = kernel32.GlobalLock(h2)
-                        if p2:
-                            try:
-                                ctypes.memmove(p2, flag, 4)
-                            finally:
-                                kernel32.GlobalUnlock(h2)
-                            if user32.SetClipboardData(fmt, h2):
-                                excluded = True
-                            else:
-                                kernel32.GlobalFree(h2)
-                        else:
-                            kernel32.GlobalFree(h2)
-            except Exception:  # noqa: BLE001 — exclusion is
-                pass  # best-effort; the paste itself already landed
+                    if not h2:
+                        continue
+                    p2 = kernel32.GlobalLock(h2)
+                    if not p2:
+                        kernel32.GlobalFree(h2)
+                        continue
+                    try:
+                        ctypes.memmove(p2, flag, 4)
+                    finally:
+                        kernel32.GlobalUnlock(h2)
+                    if user32.SetClipboardData(fmt, h2):
+                        if flag_name == "CanIncludeInClipboardHistory":
+                            excluded = True
+                    else:
+                        kernel32.GlobalFree(h2)
+                except Exception:  # noqa: BLE001
+                    pass
             return True, excluded
         finally:
             user32.CloseClipboard()
@@ -298,6 +322,12 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
     if text is None:
         text = ""
     text = str(text)
+    if len(text) > _CLIPBOARD_PASTE_MAX_CHARS:
+        return False, (
+            f"clipboard paste refused: {len(text)} characters is "
+            f"over the {_CLIPBOARD_PASTE_MAX_CHARS}-character paste "
+            "cap, so nothing was pasted and your clipboard is "
+            "unchanged.")
     if _clipboard_backend is None and not _is_windows():
         return False, ("clipboard paste isn't available on this PC "
                        "yet — it only works on Windows.")
@@ -307,6 +337,12 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
                        "could not be saved first, so pasting would risk "
                        "losing what you had copied.")
     saved_desc = snapshot.describe()
+    skipped_note = ""
+    if snapshot.skipped:
+        skipped_note = (
+            f" {snapshot.skipped} clipboard format(s) could not "
+            "be saved first (too large or not byte-copyable), so "
+            "that part of what you had copied may be lost.")
     pasted = False
     history_excluded = False
     try:
@@ -324,7 +360,7 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
         snapshot.clear()  # retention ends here, success or not
     if not pasted:
         note = ("the paste keystroke did not run; the clipboard was "
-                f"restored ({saved_desc}).")
+                f"restored ({saved_desc})." + skipped_note)
         if not restored:
             note = ("the paste keystroke did not run, and the clipboard "
                     "could NOT be restored — what you had copied before "
@@ -343,10 +379,11 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
                       f"not be set — the text may be in clipboard "
                       f"history; the previous clipboard was restored "
                       f"({saved_desc}); nothing of the old clipboard "
-                      "was kept.")
+                      "was kept." + skipped_note)
     return True, (f"pasted via the clipboard (history-excluded) and "
                   f"the previous clipboard was restored ({saved_desc}); "
-                  "nothing of the old clipboard was kept.")
+                  "nothing of the old clipboard was kept."
+                  + skipped_note)
 
 
 # ---------------------------------------------------------------------------

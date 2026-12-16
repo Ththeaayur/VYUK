@@ -362,6 +362,10 @@ def write_clipboard(text: str) -> str:
     if text is None:
         return "Nothing to copy: no text was given."
     text = str(text)
+    if len(text) > 1000000:
+        return (f"Nothing was copied: {len(text)} characters is "
+                "over the 1000000-character clipboard cap. "
+                "Copy it in smaller pieces or save it to a file.")
     try:
         import pyperclip
 
@@ -381,10 +385,20 @@ def write_clipboard(text: str) -> str:
             f"{len(text)}) — another app may have changed it, so the "
             "text was NOT copied."
         )
-    collapsed = " ".join(text.split())
+    collapsed = " ".join(text[:400].split())
+    try:
+        from ..confirm_gate import _looks_like_secret
+        from ..distribution_hardening import _scrub_text
+
+        secret_shaped = bool(_looks_like_secret(text[:400]))
+        collapsed = _scrub_text(collapsed)
+    except Exception:  # noqa: BLE001
+        secret_shaped = False
     preview = collapsed[:60]
-    if preview:
-        tail = "…" if len(collapsed) > 60 else ""
+    if preview and secret_shaped:
+        suffix = " (preview hidden — it looks like a secret)"
+    elif preview:
+        tail = "…" if len(collapsed) > 60 or len(text) > 400 else ""
         suffix = f": '{preview}{tail}'"
     else:
         suffix = ""

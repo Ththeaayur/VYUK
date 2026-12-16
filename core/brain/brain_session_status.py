@@ -99,7 +99,8 @@ class BrainSessionStatusMixin:
         effective = self._engine
         fallback_active = bool(
             self._fallback_reason is not None and effective == "local"
-            and requested in ("gemini", "groq"))
+            and requested in ("gemini", "groq", "openai", "claude",
+                              "xai", "mistral", "deepseek"))
         return {
             "requested": requested,
             "effective": effective,
@@ -146,7 +147,8 @@ class BrainSessionStatusMixin:
                 "voice": {"ok": False,
                           "detail": "no live session"},
             }
-        if provider in ("gemini", "groq"):
+        if provider in ("gemini", "groq", "openai", "claude",
+                        "xai", "mistral", "deepseek"):
             model = {"ok": True,
                      "detail": f"{provider} session is live"}
             voice = {"ok": True,
@@ -169,8 +171,12 @@ class BrainSessionStatusMixin:
             backend = str(getattr(inner, "_backend", "builtin") or
                           "builtin").strip().lower()
             if backend == "ollama":
-                model = {"ok": True,
-                         "detail": "Ollama session is live"}
+                if getattr(inner, "_ollama_model_missing", False):
+                    model = {"ok": False,
+                             "detail": "Ollama model is not downloaded yet"}
+                else:
+                    model = {"ok": True,
+                             "detail": "Ollama session is live"}
             elif getattr(inner, "_llama", None) is not None:
                 model = {"ok": True,
                          "detail": "on-device model is resident"}

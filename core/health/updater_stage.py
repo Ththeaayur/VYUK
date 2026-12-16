@@ -40,6 +40,13 @@ once extracted (measured source tree 66 MB vs 28 MB zip is
 conservative end). The exact preflight requires
 remaining-bytes + this allowance free."""
 
+_MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024 * 1024
+"""Hard cap on one update download. The app-code zip is tens of
+MB and even a frozen bundle is ~1 GB; a stream past 4 GiB is a
+broken or hostile server, not an update, and must not fill the
+disk. Refused by name, .part deleted (bytes past the cap can
+never become a valid update)."""
+
 _PROGRESS_LOG_MIN_INTERVAL_S = 1.0
 _PROGRESS_LOG_MIN_PCT = 5.0
 _PROGRESS_CALLBACK_MIN_INTERVAL_S = 0.25
@@ -220,6 +227,18 @@ def cancel_download() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _content_range_start(header) -> int | None:
+    """The start offset of a Content-Range header
+    ("bytes 100-199/200"), or None when absent/unparseable."""
+    if not isinstance(header, str):
+        return None
+    text = header.strip().lower()
+    if not text.startswith("bytes "):
+        return None
+    start = text[6:].split("-", 1)[0].strip()
+    return int(start) if start.isdigit() else None
+
+
 def _download_resumable(url: str, dest: Path, on_progress=None,
                         version: str | None = None) -> str | None:
     """Streams `url` to `dest` via a sibling ".part" file, following
@@ -306,15 +325,42 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
                 if have > 0 and status == 200:
                     have = 0  # server ignored the range: restart
                     downloaded = 0
+                if have > 0 and status == 206:
+                    range_start = _content_range_start(
+                        resp.headers.get("Content-Range"))
+                    if range_start is not None and \
+                            range_start != have:
+                        # The server resumed from a different
+                        # offset than the .part holds: appending
+                        # would splice two different byte ranges
+                        # into a corrupt file. Restart fresh once,
+                        # like the 416 path.
+                        if attempt == 0 and part.exists():
+                            part.unlink()
+                            continue
+                        _set_progress(state="error")
+                        _emit("error", force=True)
+                        return ("download failed: the server "
+                                "resumed from the wrong place")
                 mode = "ab" if (have > 0 and status == 206) else "wb"
                 length = resp.headers.get("Content-Length")
                 expected = None
                 if length is not None:
                     try:
-                        expected = have + int(length) \
-                            if mode == "ab" else int(length)
+                        parsed_length = int(length)
                     except ValueError:
-                        expected = None
+                        parsed_length = -1
+                    if parsed_length >= 0:
+                        expected = have + parsed_length \
+                            if mode == "ab" else parsed_length
+                if expected is not None and \
+                        expected > _MAX_DOWNLOAD_BYTES:
+                    part.unlink(missing_ok=True)
+                    _set_progress(state="error")
+                    _emit("error", force=True)
+                    return ("download refused: the update is "
+                            f"{_human_bytes(expected)}, larger than "
+                            "any real VYUK update")
                 total = expected
                 _set_progress(downloaded=downloaded, total=total)
                 # U-06 exact-size preflight, from the response's
@@ -345,6 +391,15 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
                         chunk = resp.read(1024 * 1024)
                         if not chunk:
                             break
+                        if downloaded + len(chunk) > \
+                                _MAX_DOWNLOAD_BYTES:
+                            fh.close()
+                            part.unlink(missing_ok=True)
+                            _set_progress(state="error")
+                            _emit("error", force=True)
+                            return ("download refused: the update "
+                                    "grew larger than any real "
+                                    "VYUK update")
                         fh.write(chunk)
                         downloaded += len(chunk)
                         _set_progress(downloaded=downloaded)

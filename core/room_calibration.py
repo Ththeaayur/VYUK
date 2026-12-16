@@ -99,12 +99,25 @@ CALIBRATION_PROMPTS = (
 DEFAULT_DEVICE_ID = "default"
 
 
+def _finite_clamped(value, default: float, low: float,
+                    high: float) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(low, min(high, number))
+
+
 def _percentile(values: list[float], pct: float) -> float | None:
     """Linear-interpolation percentile (pct in [0, 1]).
     Returns None for an empty list; never raises."""
     try:
         clean = sorted(float(v) for v in values
-                       if v is not None and float(v) == float(v)
+                       if v is not None and math.isfinite(float(v))
                        and float(v) >= 0)
     except (TypeError, ValueError):
         return None
@@ -143,7 +156,7 @@ def effective_wake_threshold(noise_floor_rms: float | None,
         base = float(config_floor_rms)
     except (TypeError, ValueError):
         base = 0.008
-    if not (base > 0):
+    if not math.isfinite(base) or not (base > 0):
         base = 0.008
     if noise_floor_rms is None:
         return base
@@ -151,7 +164,7 @@ def effective_wake_threshold(noise_floor_rms: float | None,
         floor = float(noise_floor_rms)
     except (TypeError, ValueError):
         return base
-    if not (floor >= 0):
+    if not math.isfinite(floor) or not (floor >= 0):
         return base
     return min(max(base, floor * WAKE_NOISE_MULTIPLIER),
                base * WAKE_CAP_FACTOR)
@@ -212,6 +225,23 @@ class RoomProfile:
         profile = cls()
         for key, value in clean.items():
             setattr(profile, key, value)
+        profile.gain_db = _finite_clamped(
+            profile.gain_db, 0.0, GAIN_MIN_DB, GAIN_MAX_DB)
+        profile.wake_threshold_rms = _finite_clamped(
+            profile.wake_threshold_rms, 0.008, 1e-6, 1.0)
+        for name in ("noise_floor_rms", "sweep_median_rms"):
+            value = getattr(profile, name)
+            if value is not None and (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(float(value))
+                    or float(value) < 0):
+                setattr(profile, name, None)
+        if profile.noise_floor_dbfs is not None and (
+                not isinstance(profile.noise_floor_dbfs, (int, float))
+                or isinstance(profile.noise_floor_dbfs, bool)
+                or not math.isfinite(float(profile.noise_floor_dbfs))):
+            profile.noise_floor_dbfs = None
         return profile
 
 

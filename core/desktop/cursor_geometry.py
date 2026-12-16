@@ -175,7 +175,7 @@ def _virtual_bounds():
         bounds = virtual_screen_bounds()
         if bounds is not None:
             return (int(bounds[0]), int(bounds[1]),
-                    int(bounds[2]), int(bounds[3]))
+                    int(bounds[2]) - 1, int(bounds[3]) - 1)
     except Exception:  # noqa: BLE001 — owner unavailable: size fallback below
         pass
     size = _screen_size()

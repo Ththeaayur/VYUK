@@ -174,9 +174,9 @@ def table_reliability(table: dict) -> float | None:
 def default_playbook_path() -> Path:
     """The store file in the app's data directory."""
     try:
-        from ..config import DATA_DIR as _DATA_DIR
+        from ..profiles import profile_store_path
 
-        return Path(_DATA_DIR) / _DEFAULT_FILENAME
+        return profile_store_path(_DEFAULT_FILENAME)
     except Exception:  # noqa: BLE001 — config import must not break the store
         return _fallback_data_dir() / _DEFAULT_FILENAME
 
@@ -184,9 +184,9 @@ def default_playbook_path() -> Path:
 def legacy_finance_path() -> Path:
     """The pre-Q10 finance-bullets file, if an older install wrote one."""
     try:
-        from ..config import DATA_DIR as _DATA_DIR
+        from ..profiles import profile_store_path
 
-        return Path(_DATA_DIR) / _LEGACY_FILENAME
+        return profile_store_path(_LEGACY_FILENAME)
     except Exception:  # noqa: BLE001 — config import must not break the store
         return _fallback_data_dir() / _LEGACY_FILENAME
 

@@ -43,6 +43,7 @@ from .planner_routines import (
     claim_routine_run,
     release_routine_run,
     routine_already_running_text,
+    routine_claim_refusal_text,
 )
 
 
@@ -167,7 +168,7 @@ def run_routine_checkpointed(name, *, store_dir=None, epoch="session",
     claim = claim_routine_run(name)
     if claim is False:
         return {"state": "refused",
-                "detail": routine_already_running_text(name)}
+                "detail": routine_claim_refusal_text(name)}
     try:
         return _run_routine_checkpointed_claimed(
             name, store_dir=store_dir, epoch=epoch,
@@ -195,6 +196,14 @@ def _run_routine_checkpointed_claimed(name, *, store_dir=None,
         return {"state": "refused", "detail":
                 f"No routine named '{name}'."}
     actions = routine.get("actions", [])[:MAX_ROUTINE_ACTIONS]
+    if any(isinstance(a, dict) and (a.get("when") is not None
+                                    or a.get("on_fail") is not None
+                                    or a.get("check") is not None)
+           for a in actions):
+        return {"state": "refused", "detail": (
+            f"Routine '{name}' has conditional steps (when/on_fail/"
+            "check), which the checkpointed runner does not evaluate; "
+            "run it with run_routine so its conditions are honoured.")}
     steps = [{"tool": a.get("tool", ""), "args": a.get("args", {}) or {},
               "expect": a.get("expect")}
              for a in actions]

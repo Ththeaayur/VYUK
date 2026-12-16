@@ -229,8 +229,15 @@ def _record_check(result: dict, when: datetime, *, manual: bool,
     cadence clock and the offer file (written only for
     ``"available"``, cleared for every other state)."""
     _write_last_check(result, when, manual=manual, data_dir=data_dir)
-    if isinstance(result, dict) and result.get("state") == "available":
+    state = result.get("state") if isinstance(result, dict) else None
+    if state == "available":
         _write_offer(result, when, data_dir=data_dir)
+    elif state in ("error", "untrusted"):
+        # A transient failure (offline morning, signature file
+        # published a moment after the manifest) says nothing
+        # about the last known offer: keep it. Only a check that
+        # actually read the feed can clear the offer.
+        pass
     else:
         _clear_offer(data_dir=data_dir)
 
@@ -256,10 +263,14 @@ def quiet_check_due(now: datetime | None = None,
     if checked_at > moment + timedelta(minutes=5):
         return True, "last check timestamp is in the future (clock moved)"
     age = moment - checked_at
-    if str(last.get("state") or "") == "error":
+    if str(last.get("state") or "") in ("error", "untrusted"):
+        # Untrusted retries on the error cadence: the common cause
+        # is publish order (manifest live, .sig a moment behind),
+        # not an attack, and a day of silence would hide a real
+        # update behind a transient.
         if age >= _ERROR_RETRY:
-            return True, "last check errored over an hour ago"
-        return False, "last check errored %s ago — retry in %s" % (
+            return True, "last check did not complete over an hour ago"
+        return False, "last check did not complete %s ago — retry in %s" % (
             _age_words(age), _age_words(_ERROR_RETRY - age))
     if age >= _QUIET_INTERVAL:
         return True, "last check was over a day ago"

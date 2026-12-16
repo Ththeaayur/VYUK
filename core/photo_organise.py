@@ -60,6 +60,7 @@ SAFETY (the move discipline):
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -105,18 +106,25 @@ def _parse_exif_datetime(value) -> datetime | None:
     """Parse an EXIF date string ("2015:01:01 12:34:56") or None."""
     if not value:
         return None
+    text = str(value).strip().strip("\x00").strip()
+    if len(text) > 64:
+        return None
     try:
-        return datetime.strptime(str(value).strip(), _EXIF_DATE_FORMAT)
+        parsed = datetime.strptime(text, _EXIF_DATE_FORMAT)
     except (ValueError, TypeError):
         return None
+    if not 1900 <= parsed.year <= 2200:
+        return None
+    return parsed
 
 
 def _rational_to_float(value) -> float | None:
     """An EXIF rational (Pillow IFDRational, int, or float) as a float."""
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, ZeroDivisionError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _dms_to_decimal(parts, ref: str) -> float | None:
@@ -128,10 +136,16 @@ def _dms_to_decimal(parts, ref: str) -> float | None:
     seconds = _rational_to_float(parts[2])
     if degrees is None or minutes is None or seconds is None:
         return None
+    if degrees < 0 or not 0 <= minutes < 60 or \
+            not 0 <= seconds < 60:
+        return None
+    ref_text = str(ref).strip().strip("\x00").strip().upper()
+    if ref_text not in ("N", "S", "E", "W"):
+        return None
     decimal = degrees + minutes / 60.0 + seconds / 3600.0
-    if str(ref).strip().upper() in ("S", "W"):
+    if ref_text in ("S", "W"):
         decimal = -decimal
-    return decimal
+    return decimal if math.isfinite(decimal) else None
 
 
 def _read_photo_date(image, path: Path) -> tuple[datetime | None, str]:
@@ -193,12 +207,17 @@ def _read_gps(image) -> tuple[float, float] | None:
     lon = _dms_to_decimal(gps.get(4), gps.get(3, "E"))
     if lat is None or lon is None:
         return None
+    if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return None
     return lat, lon
 
 
 def _coarse_location(lat: float, lon: float) -> str:
     """Coarse GPS bucket, e.g. "GPS-19.1N-72.9E" — rounded to 0.1
     degrees, so the folder names a neighbourhood, never a position."""
+    if not (math.isfinite(lat) and math.isfinite(lon)) or \
+            not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return _UNKNOWN_LOCATION
     step = _GPS_BUCKET_DEGREES
     lat_b = round(lat / step) * step
     lon_b = round(lon / step) * step
@@ -254,7 +273,8 @@ def _plan_moves(source: Path, dest: Path):
     for candidate in images:
         try:
             with Image.open(candidate) as image:
-                image.load()
+                if image.size[0] * image.size[1] <= 50000000:
+                    image.load()
                 taken, date_source = _read_photo_date(image, candidate)
                 gps = _read_gps(image)
         except Exception:  # noqa: BLE001

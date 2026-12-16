@@ -28,6 +28,8 @@ Windows to keep out of history is not announced either.
 """
 
 import ctypes
+import hashlib
+import os
 import sys
 import threading
 import time
@@ -98,23 +100,38 @@ def clipboard_excluded_from_history() -> bool | None:
     try:
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        fmt = user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory")
-        if not fmt:
-            return None
         if not user32.OpenClipboard(None):
             return None
         try:
-            handle = user32.GetClipboardData(fmt)
-            if not handle:
-                return False  # no flag present -> not excluded
-            ptr = kernel32.GlobalLock(handle)
-            if not ptr:
-                return None
-            try:
-                value = ctypes.c_uint32.from_address(ptr).value
-            finally:
-                kernel32.GlobalUnlock(handle)
-            return value == 0
+            unknown = False
+            for flag_name in (
+                    "ExcludeClipboardContentFromMonitorProcessing",
+                    "CanIncludeInClipboardHistory",
+                    "CanUploadToCloudClipboard"):
+                fmt = user32.RegisterClipboardFormatW(flag_name)
+                if not fmt:
+                    unknown = True
+                    continue
+                handle = user32.GetClipboardData(fmt)
+                if not handle:
+                    continue
+                if flag_name.endswith("MonitorProcessing"):
+                    return True
+                size = kernel32.GlobalSize(handle)
+                if not size or size < 4:
+                    unknown = True
+                    continue
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    unknown = True
+                    continue
+                try:
+                    value = ctypes.c_uint32.from_address(ptr).value
+                finally:
+                    kernel32.GlobalUnlock(handle)
+                if value == 0:
+                    return True
+            return None if unknown else False
         finally:
             user32.CloseClipboard()
     except Exception:  # noqa: BLE001 — guarded: unknown, never a crash
@@ -127,7 +144,8 @@ class ClipboardMonitor:
         self.debounce_seconds = debounce_seconds
         self._running = False
         self._thread = None
-        self._last_text = ""
+        self._last_digest = b""
+        self._digest_key = os.urandom(32)
         # Tier 5 B-L22: the last probe outcome — True when the last
         # distinct text probed EXCLUDED, so a later None (clipboard
         # busy / probe failed) can suppress instead of announcing.
@@ -160,11 +178,19 @@ class ClipboardMonitor:
         while self._running:
             try:
                 text = pyperclip.paste()
+                digest = b""
+                if text and isinstance(text, str):
+                    digest = hashlib.blake2b(
+                        text.encode("utf-8", "surrogatepass"),
+                        key=self._digest_key, digest_size=16).digest()
+                stripped_len = len(text.strip()) if (
+                    isinstance(text, str) and len(text) <= 1048576
+                ) else (len(text) if isinstance(text, str) else 0)
                 if (
                     text
                     and isinstance(text, str)
-                    and text != self._last_text
-                    and len(text.strip()) >= self.min_length
+                    and digest != self._last_digest
+                    and stripped_len >= self.min_length
                 ):
                     # v5.48 (programme item 23): history-excluded
                     # content is NOT announced — but _last_text
@@ -176,7 +202,7 @@ class ClipboardMonitor:
                     # means exclusion is decided once, at first
                     # sight. A genuinely NEW copy (different text)
                     # is probed and announced normally.
-                    self._last_text = text
+                    self._last_digest = digest
                     # Tier 5 B-L22: only `is True` suppressed, so a
                     # None probe (clipboard busy / probe failed)
                     # announced — failing open to announce. A None
@@ -195,7 +221,9 @@ class ClipboardMonitor:
                         pass  # unknown, previous poll proved exclusion
                     elif self.on_new_content:
                         self._last_excluded = False
-                        self.on_new_content(text.strip())
+                        self.on_new_content(
+                            text.strip() if len(text) <= 1048576
+                            else text)
             except Exception:  # noqa: BLE001, S110
                 pass
             time.sleep(self.debounce_seconds)

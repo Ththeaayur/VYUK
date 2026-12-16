@@ -154,9 +154,9 @@ def _data_file(name):
     legacy = (pathlib.Path(__file__).resolve().parent.parent
               / "data" / name)
     try:
-        from .config import DATA_DIR, adopt_legacy_file
+        from .profiles import profile_store_path
 
-        return adopt_legacy_file(pathlib.Path(DATA_DIR) / name, legacy)
+        return profile_store_path(name, legacy)
     except Exception:
         return legacy
 

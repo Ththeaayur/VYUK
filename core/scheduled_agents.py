@@ -122,6 +122,7 @@ from zoneinfo import ZoneInfo
 
 from . import audit_chain as _ledger
 from . import store_base
+from .plain_errors import plain_error_text
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1297,8 +1298,13 @@ def _run_folder_watch_job(job_id, manifest, registry, speak_fn=None):
 
 def _run_steps_job(job_id, manifest, payload, registry):
     """A steps job: run each step through the funnel, in order,
-    under the manifest. A step outside the manifest, or a step the
-    funnel refuses, stops the run — no later step runs."""
+    under the manifest, with the same conditional semantics as
+    planner.run_routine: a step's `when` probe runs first (probe
+    tool must be inside the manifest), a failed probe or action
+    follows `on_fail` (skip / halt / goto, jump-bounded), a result
+    `check` that fails is a failed step, and a refusal returned as
+    success text counts as refused, never done. A step outside
+    the manifest, or a nested routine dispatch, stops the run."""
     if "run_tool" not in manifest.get("side_effects", []):
         return _refuse_run(
             job_id, "manifest does not allow running tools", payload)
@@ -1306,46 +1312,134 @@ def _run_steps_job(job_id, manifest, payload, registry):
     steps = payload.get("steps") or []
     if not isinstance(steps, list) or not steps:
         return _refuse_run(job_id, "steps job has no steps", payload)
-    outcomes = []
-    for index, step in enumerate(steps):
+    from .brain.planner_plans import (
+        _runtime_on_fail, _runtime_when, check_result)
+    from .funnel.tool_result import is_refusal_text
+    outcomes = [{"tool": (step.get("tool") if isinstance(step, dict)
+                          else None),
+                 "outcome": "not_run", "reason": "",
+                 "duration_ms": None} for step in steps]
+    done_records = []
+
+    def _halt(index, tool, status, kind, reason, duration_ms=None):
+        outcomes[index] = {
+            "tool": tool,
+            "outcome": "refused" if status == "refused" else "failed",
+            "reason": reason, "duration_ms": duration_ms}
+        _record_run("scheduled_agent_run", {
+            "job_id": job_id, "kind": "steps", "ok": False,
+            "reason": "step %d (%s) %s: %s" % (
+                index, tool, outcomes[index]["outcome"], reason),
+            "step": index, "tool": tool,
+        })
+        return {"ok": False, "job_id": job_id, "kind": "steps",
+                "reason": "step %d (%s) %s: %s" % (
+                    index, tool, outcomes[index]["outcome"], reason),
+                "steps_run": len(done_records), "steps": done_records,
+                "outcomes": outcomes,
+                "halted_at": index,
+                "halted_step": {"tool": tool, "status": status,
+                                "kind": kind, "reason": reason,
+                                "duration_ms": duration_ms}}
+
+    jumps = 0
+    max_jumps = len(steps) * 3 + 10
+    index = 0
+    while index < len(steps):
+        step = steps[index]
         if not isinstance(step, dict) or not isinstance(step.get("tool"), str):
-            _record_run("scheduled_agent_run", {
-                "job_id": job_id, "kind": "steps", "ok": False,
-                "reason": "step %d is not a tool call" % index,
-                "step": index,
-            })
-            # RET-2: the halt carries the outcomes so far, where it
-            # stopped, and the halting step — the run report needs
-            # all three, and no earlier caller pinned the old shape
-            # (only "steps_run" is pinned, by
-            # test_scheduled_agents.py).
-            return {"ok": False, "job_id": job_id, "kind": "steps",
-                    "reason": "step %d is not a tool call" % index,
-                    "steps_run": index, "steps": outcomes,
-                    "halted_at": index,
-                    "halted_step": {"tool": None, "status": "failed",
-                                    "kind": "malformed",
-                                    "reason": "step %d is not a tool call"
-                                              % index,
-                                    "duration_ms": None}}
+            return _halt(index, None, "failed", "malformed",
+                         "step %d is not a tool call" % index)
         tool = step["tool"]
+        args = step.get("args") or {}
+        if tool in ("run_routine", "run_plan") or (
+                tool == "scheduled_agents"
+                and str(args.get("action", "")).strip() == "run_routine"):
+            return _halt(index, tool, "refused", "refused",
+                         "routines cannot run other routines")
         if tool not in allowed:
-            _record_run("scheduled_agent_run", {
-                "job_id": job_id, "kind": "steps", "ok": False,
-                "reason": "tool %r is outside the manifest" % tool,
-                "step": index, "tool": tool,
-            })
-            return {"ok": False, "job_id": job_id, "kind": "steps",
-                    "reason": "tool %r is outside the manifest — refused, "
-                              "not run" % tool,
-                    "steps_run": index, "steps": outcomes,
-                    "halted_at": index,
-                    "halted_step": {"tool": tool, "status": "refused",
-                                    "kind": "refused",
-                                    "reason": "tool %r is outside the "
-                                              "manifest — refused, not run"
-                                              % tool,
-                                    "duration_ms": None}}
+            return _halt(index, tool, "refused", "refused",
+                         "tool %r is outside the manifest — refused, "
+                         "not run" % tool)
+        on_fail, on_fail_error = _runtime_on_fail(step)
+        if on_fail_error:
+            return _halt(index, tool, "failed", "malformed",
+                         "the step's on_fail is invalid (%s)"
+                         % on_fail_error)
+        when, when_error = _runtime_when(step)
+        if when_error:
+            return _halt(index, tool, "failed", "malformed",
+                         "the step's 'when' is invalid (%s)" % when_error)
+        if when is not None:
+            probe_tool = when.get("tool", "")
+            if probe_tool in ("run_routine", "run_plan") or (
+                    probe_tool == "scheduled_agents"
+                    and str((when.get("args") or {}).get(
+                        "action", "")).strip() == "run_routine"):
+                passed_when = False
+                when_reason = ("the 'when' tool '%s' cannot nest "
+                               "plans/routines" % probe_tool)
+            elif probe_tool not in allowed:
+                passed_when = False
+                when_reason = ("the 'when' tool '%s' is outside the "
+                               "manifest" % probe_tool)
+            else:
+                try:
+                    probe = registry.execute(
+                        probe_tool, dict(when.get("args") or {}))
+                except Exception as exc:  # noqa: BLE001
+                    probe = {"status": "error", "kind": "exception",
+                             "message": plain_error_text(exc)}
+                if not isinstance(probe, dict) or \
+                        probe.get("status") != "success" or \
+                        is_refusal_text(str(probe.get("result", ""))):
+                    passed_when = False
+                    when_reason = (
+                        "the 'when' probe '%s' did not succeed (%s)"
+                        % (probe_tool,
+                           (probe.get("message") or probe.get("result")
+                            or probe.get("kind") or "refused")
+                           if isinstance(probe, dict) else "refused"))
+                else:
+                    check = {}
+                    if when.get("expect_contains"):
+                        check["contains"] = when["expect_contains"]
+                    if when.get("expect_status"):
+                        check["status"] = when["expect_status"]
+                    passed_when, when_reason = check_result(
+                        check or None, probe)
+                    if not passed_when:
+                        when_reason = (
+                            "the 'when' probe '%s' result check "
+                            "failed (%s)" % (probe_tool, when_reason))
+            if not passed_when:
+                decision = on_fail if on_fail is not None else "skip"
+                if decision == "skip":
+                    outcomes[index] = {
+                        "tool": tool, "outcome": "skipped",
+                        "reason": "'when' condition not met (%s)"
+                                  % when_reason,
+                        "duration_ms": None}
+                    index += 1
+                    continue
+                if decision == "halt":
+                    return _halt(index, tool, "failed", "when_not_met",
+                                 "'when' condition not met (%s)"
+                                 % when_reason)
+                jumps += 1
+                if jumps > max_jumps:
+                    return _halt(index, tool, "failed", "jump_limit",
+                                 "'when' condition not met and the "
+                                 "goto jump limit was reached — "
+                                 "refusing to loop")
+                outcomes[index] = {
+                    "tool": tool, "outcome": "skipped",
+                    "reason": "'when' condition not met (%s); jumped "
+                              "to step %d" % (when_reason,
+                                              decision["goto"]),
+                    "duration_ms": None}
+                index = decision["goto"] - 1
+                continue
         t0 = time.monotonic()
         try:
             result = registry.execute(tool, step.get("args", {}))
@@ -1353,40 +1447,68 @@ def _run_steps_job(job_id, manifest, payload, registry):
             result = {"status": "error", "kind": "exception",
                       "message": str(exc)}
         duration_ms = int(round((time.monotonic() - t0) * 1000))
+        failure = None
         if not isinstance(result, dict) or result.get("status") != "success":
             reason = ""
             if isinstance(result, dict):
                 reason = str(result.get("message") or result.get("kind")
                              or "funnel refused the step")
-            _record_run("scheduled_agent_run", {
-                "job_id": job_id, "kind": "steps", "ok": False,
-                "reason": "step %d (%s) refused: %s" % (index, tool, reason),
-                "step": index, "tool": tool,
-            })
-            return {"ok": False, "job_id": job_id, "kind": "steps",
-                    "reason": "step %d (%s) refused: %s" % (index, tool, reason),
-                    "steps_run": index, "steps": outcomes,
-                    "halted_at": index,
-                    "halted_step": {
-                        "tool": tool,
-                        # The step's own reason is the funnel's
-                        # words, bare — the job-level "reason" above
-                        # keeps the "step N (tool) refused: ..." form
-                        # the suite pins.
-                        "status": (result.get("status")
-                                   if isinstance(result, dict) else "error"),
-                        "kind": (result.get("kind")
-                                 if isinstance(result, dict) else "unknown"),
-                        "reason": reason,
-                        "duration_ms": duration_ms}}
-        outcomes.append({"tool": tool, "status": "success",
-                         "duration_ms": duration_ms})
+            kind = (result.get("kind")
+                    if isinstance(result, dict) else "unknown")
+            status = (result.get("status")
+                      if isinstance(result, dict) else "error")
+            if kind in ("refused", "not_confirmed", "confirm_refused"):
+                status = "refused"
+            failure = (status, kind, reason)
+        elif is_refusal_text(str(result.get("result", ""))):
+            failure = ("refused", "refused",
+                       str(result.get("result", "")))
+        else:
+            passed, reason = check_result(step.get("check"), result)
+            if not passed:
+                failure = ("failed", "check_failed",
+                           "result check failed (%s)" % reason)
+        if failure is not None:
+            status, kind, reason = failure
+            if on_fail == "skip":
+                outcomes[index] = {
+                    "tool": tool,
+                    "outcome": "skipped",
+                    "reason": "%s: %s" % (
+                        "refused" if status == "refused" else "failed",
+                        reason),
+                    "duration_ms": duration_ms}
+                index += 1
+                continue
+            if isinstance(on_fail, dict):
+                jumps += 1
+                if jumps > max_jumps:
+                    return _halt(index, tool, status, kind,
+                                 "%s (and the goto jump limit was "
+                                 "reached — refusing to loop)" % reason,
+                                 duration_ms)
+                outcomes[index] = {
+                    "tool": tool,
+                    "outcome": "refused" if status == "refused"
+                               else "failed",
+                    "reason": "%s; jumped to step %d" % (
+                        reason, on_fail["goto"]),
+                    "duration_ms": duration_ms}
+                index = on_fail["goto"] - 1
+                continue
+            return _halt(index, tool, status, kind, reason, duration_ms)
+        outcomes[index] = {"tool": tool, "outcome": "done",
+                           "reason": "", "duration_ms": duration_ms}
+        done_records.append({"tool": tool, "status": "success",
+                             "duration_ms": duration_ms})
+        index += 1
     _record_run("scheduled_agent_run", {
         "job_id": job_id, "kind": "steps", "ok": True,
-        "steps": len(outcomes),
+        "steps": len(done_records),
     })
     return {"ok": True, "job_id": job_id, "kind": "steps",
-            "steps": outcomes, "steps_run": len(outcomes)}
+            "steps": done_records, "outcomes": outcomes,
+            "steps_run": len(done_records)}
 
 
 # ---------------------------------------------------------------------------
@@ -2254,8 +2376,29 @@ def render_routine_steps_for_confirmation(steps):
             lines.append("%d. %s (args not an object: %r)"
                          % (index + 1, step["tool"], args))
             continue
-        lines.append("%d. %s %s" % (index + 1, step["tool"],
-                                    summarize_args(args, limit=1000)))
+        line = "%d. %s %s" % (index + 1, step["tool"],
+                              summarize_args(args, limit=1000))
+        when = step.get("when")
+        if isinstance(when, dict) and when.get("tool"):
+            line += " [only when %s succeeds" % when["tool"]
+            if when.get("expect_contains"):
+                line += " and its result contains %r" % (
+                    when["expect_contains"],)
+            line += "]"
+        on_fail = step.get("on_fail")
+        if on_fail == "skip":
+            line += " [on failure: skip]"
+        elif on_fail == "halt":
+            line += " [on failure: stop the routine]"
+        elif isinstance(on_fail, dict) and on_fail.get("goto"):
+            line += " [on failure: jump to step %s]" % on_fail["goto"]
+        check = step.get("check")
+        if isinstance(check, dict) and check:
+            line += " [result must match %s]" % (
+                ", ".join("%s=%r" % item for item in check.items()),)
+        if isinstance(step.get("expect"), str) and step["expect"].strip():
+            line += " [expected: %s]" % step["expect"].strip()
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -2269,7 +2412,14 @@ def _validate_routine_steps(steps, registry):
     if registry is None:
         from .funnel.tools_registry import tools as _tools
         registry = _tools
-    for index, step in enumerate(steps):
+    expanded = []
+    for step in steps:
+        expanded.append(step)
+        when = step.get("when") if isinstance(step, dict) else None
+        if isinstance(when, dict) and isinstance(when.get("tool"), str):
+            expanded.append({"tool": when["tool"],
+                             "args": when.get("args") or {}})
+    for index, step in enumerate(expanded):
         tool = step.get("tool")
         args = step.get("args") or {}
         if not isinstance(args, dict):
@@ -2313,7 +2463,7 @@ def _save_routine_action(name, steps, schedule, registry=None):
         return {"ok": False, "reason": result}
     replaces = " updated " in result
     record = next((r for r in _proutines.get_routines()
-                   if r.get("name") == clean), {})
+                   if str(r.get("name", "")).lower() == clean.lower()), {})
     return {"ok": True, "routine": clean, "steps": len(parsed),
             "schedule": record.get("schedule_text"),
             "replaces": replaces, "message": result}
@@ -2333,42 +2483,69 @@ def _routine_report(name, steps, result, elapsed_ms, manifest_note):
     ran = result.get("steps") or []
     halted_at = result.get("halted_at")
     halted = result.get("halted_step") or {}
-    outcomes = []
-    for index, step in enumerate(steps):
-        tool = step.get("tool")
-        if index < len(ran):
-            record = ran[index]
-            outcomes.append({"tool": tool, "outcome": "done",
-                             "reason": "",
-                             "duration_ms": record.get("duration_ms")})
-        elif halted_at is not None and index == halted_at:
-            kind = halted.get("kind") or ""
-            status = halted.get("status") or ""
-            refused = (status == "refused"
-                       or kind in ("refused", "not_confirmed",
-                                   "confirm_refused"))
-            outcomes.append({"tool": tool,
-                             "outcome": "refused" if refused else "failed",
-                             "reason": halted.get("reason") or "",
-                             "duration_ms": halted.get("duration_ms")})
-        else:
+    given = result.get("outcomes")
+    if isinstance(given, list) and len(given) == len(steps):
+        outcomes = []
+        for index, step in enumerate(steps):
+            record = given[index] if isinstance(given[index], dict) else {}
+            outcome = record.get("outcome") or "not_run"
             outcomes.append({
-                "tool": tool, "outcome": "not_run",
-                "reason": ("routine stopped at step %d" % (halted_at + 1))
-                          if halted_at is not None else "",
-                "duration_ms": None})
+                "tool": step.get("tool"), "outcome": outcome,
+                "reason": record.get("reason") or (
+                    ("routine stopped at step %d" % (halted_at + 1))
+                    if outcome == "not_run" and halted_at is not None
+                    else ""),
+                "duration_ms": record.get("duration_ms")})
+    else:
+        outcomes = []
+        for index, step in enumerate(steps):
+            tool = step.get("tool")
+            if index < len(ran):
+                record = ran[index]
+                outcomes.append({"tool": tool, "outcome": "done",
+                                 "reason": "",
+                                 "duration_ms": record.get("duration_ms")})
+            elif halted_at is not None and index == halted_at:
+                kind = halted.get("kind") or ""
+                status = halted.get("status") or ""
+                refused = (status == "refused"
+                           or kind in ("refused", "not_confirmed",
+                                       "confirm_refused"))
+                outcomes.append({"tool": tool,
+                                 "outcome": "refused" if refused else "failed",
+                                 "reason": halted.get("reason") or "",
+                                 "duration_ms": halted.get("duration_ms")})
+            else:
+                outcomes.append({
+                    "tool": tool, "outcome": "not_run",
+                    "reason": ("routine stopped at step %d" % (halted_at + 1))
+                              if halted_at is not None else "",
+                    "duration_ms": None})
     seconds = elapsed_ms / 1000.0
     count = len(steps)
     plural = "" if count == 1 else "s"
-    if result.get("ok"):
+    done_count = sum(1 for o in outcomes if o["outcome"] == "done")
+    skipped_count = sum(1 for o in outcomes if o["outcome"] == "skipped")
+    if result.get("ok") and done_count == count:
         summary = ("Routine '%s' ran %d step%s in %.1f seconds: all done."
                    % (name, count, plural, seconds))
+    elif result.get("ok"):
+        parts = ["%d done" % done_count]
+        if skipped_count:
+            parts.append("%d skipped" % skipped_count)
+        not_run_count = sum(
+            1 for o in outcomes if o["outcome"] == "not_run")
+        if not_run_count:
+            parts.append("%d did not run" % not_run_count)
+        summary = ("Routine '%s' finished %d step%s in %.1f seconds: %s."
+                   % (name, count, plural, seconds, ", ".join(parts)))
     elif halted_at is not None:
         halted_outcome = outcomes[halted_at]
-        remaining = count - halted_at - 1
+        remaining = sum(1 for o in outcomes if o["outcome"] == "not_run")
         summary = ("Routine '%s' ran %d of %d steps in %.1f seconds, then "
                    "stopped at step %d (%s): %s — %s."
-                   % (name, halted_at + 1, count, seconds, halted_at + 1,
+                   % (name, done_count + skipped_count + 1, count, seconds,
+                      halted_at + 1,
                       halted_outcome["tool"], halted_outcome["outcome"],
                       halted_outcome["reason"]))
         if remaining:
@@ -2379,7 +2556,8 @@ def _routine_report(name, steps, result, elapsed_ms, manifest_note):
                    % (name, result.get("reason") or "refused"))
     report = {"ok": bool(result.get("ok")), "routine": name,
               "steps": outcomes, "steps_total": count,
-              "steps_run": len(ran) + (1 if halted_at is not None else 0),
+              "steps_run": sum(
+                  1 for o in outcomes if o["outcome"] != "not_run"),
               "elapsed_ms": elapsed_ms, "halted_at": halted_at,
               "halt_reason": result.get("reason") if not result.get("ok") else None,
               "summary": summary}
@@ -2507,7 +2685,7 @@ def _run_routine_action(name, registry=None):
     claim = _proutines.claim_routine_run(name)
     if claim is False:
         return {"ok": False,
-                "reason": _proutines.routine_already_running_text(
+                "reason": _proutines.routine_claim_refusal_text(
                     str(name or "").strip())}
     try:
         return _run_routine_action_claimed(name, registry=registry)
@@ -2534,10 +2712,12 @@ def _run_routine_action_claimed(name, registry=None):
     if not clean:
         return {"ok": False, "reason": "run_routine needs a name"}
     routine = next((r for r in _proutines.get_routines()
-                    if r.get("name") == clean), None)
+                    if str(r.get("name", "")).lower() == clean.lower()),
+                   None)
     if routine is None:
         return {"ok": False,
                 "reason": "no routine named %r — save one first" % clean}
+    clean = str(routine.get("name") or clean)
     steps = routine.get("actions") or []
     if not steps:
         return {"ok": False,
@@ -2548,10 +2728,23 @@ def _run_routine_action_claimed(name, registry=None):
                 "reason": ("routine %r cannot run: %s — the routine has "
                            "changed since it was saved; save it again to "
                            "fix it" % (clean, reason))}
+    probes = [{"tool": step["when"]["tool"],
+               "args": step["when"].get("args") or {}}
+              for step in steps
+              if isinstance(step.get("when"), dict)
+              and isinstance(step["when"].get("tool"), str)]
+    ok, reason = _validate_routine_steps(probes, registry)
+    if not ok:
+        return {"ok": False,
+                "reason": ("routine %r cannot run: its 'when' probe "
+                           "is invalid: %s" % (clean, reason))}
     tools = []
     for step in steps:
         if step.get("tool") not in tools:
             tools.append(step.get("tool"))
+    for probe in probes:
+        if probe["tool"] not in tools:
+            tools.append(probe["tool"])
     job_id = _routine_job_id(clean)
     payload = {"job_id": job_id, "kind": "steps", "steps": steps}
     manifest = create_manifest(

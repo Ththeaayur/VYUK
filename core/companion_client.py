@@ -80,8 +80,11 @@ def _urllib_transport(method, url, body, headers):
             raw_headers = {}
             for key, value in resp.headers.items():
                 raw_headers.setdefault(key, value)
-            raw = resp.read(16 * 1024 * 1024 + 1)
-            if len(raw) > 16 * 1024 * 1024:
+            cap = (50 * 1024 * 1024
+                   if "/api/files/download" in url
+                   else 16 * 1024 * 1024)
+            raw = resp.read(cap + 1)
+            if len(raw) > cap:
                 raise CompanionError(
                     "The other PC sent more data than I can read.")
             return resp.status, raw_headers, raw
@@ -96,7 +99,11 @@ class CompanionClient:
 
     def __init__(self, host, port=None, transport=None):
         self.host = str(host or "").strip()
-        self.port = int(port) if port else _DEFAULT_PORT
+        try:
+            parsed_port = int(port) if port else _DEFAULT_PORT
+        except (TypeError, ValueError):
+            parsed_port = 0
+        self.port = parsed_port if 1 <= parsed_port <= 65535 else 0
         self._transport = transport or _urllib_transport
         self._token = None
 
@@ -113,6 +120,8 @@ class CompanionClient:
     def _check_lan(self):
         if not self.host:
             return False, "No target host given.", None
+        if not self.port:
+            return False, "That port is not usable.", None
         if any(ch in self.host for ch in "/@\\?# \t\r\n"):
             return False, "%r is not a plain host." % self.host, None
         try:
@@ -127,6 +136,8 @@ class CompanionClient:
             ipaddress.ip_network("10.0.0.0/8"),
             ipaddress.ip_network("172.16.0.0/12"),
             ipaddress.ip_network("192.168.0.0/16"),
+            ipaddress.ip_network("169.254.0.0/16"),
+            ipaddress.ip_network("198.18.0.0/15"),
             ipaddress.ip_network("127.0.0.0/8"),
             ipaddress.ip_network("::1/128"),
         )

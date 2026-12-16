@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import power_policy  # Phase 3 H1: target stays flat in core/
 from .. import store_base
+from ..version import canonical_version
 from .updater_paths import _data_dir, _quarantine_state_file, _read_state_text
 
 
@@ -218,8 +219,25 @@ def rollout_eligible(manifest: dict, install_id_value: str,
     version is never offered — internal included.
     """
     version = str(manifest.get("version") or "")
-    revoked_versions = manifest.get("revoked_versions") or []
-    if manifest.get("revoked") is True or version in revoked_versions:
+    revoked_versions = manifest.get("revoked_versions")
+    if revoked_versions is not None and (
+            not isinstance(revoked_versions, list) or any(
+                not isinstance(v, str) for v in revoked_versions)):
+        return {"eligible": False, "revoked": False, "malformed": True,
+                "reason": "update feed has unusable revoked_versions "
+                          f"({revoked_versions!r})",
+                "cohort": None, "rollout_pct": _rollout_pct(manifest)}
+    revoked_flag = manifest.get("revoked")
+    if revoked_flag is not None and not isinstance(revoked_flag, bool):
+        return {"eligible": False, "revoked": False, "malformed": True,
+                "reason": "update feed has an unusable revoked flag "
+                          f"({revoked_flag!r})",
+                "cohort": None, "rollout_pct": _rollout_pct(manifest)}
+    canonical = canonical_version(version)
+    revoked_set = {canonical_version(v)
+                   for v in (revoked_versions or [])}
+    if revoked_flag is True or (
+            canonical is not None and canonical in revoked_set):
         return {"eligible": False, "revoked": True,
                 "reason": f"version {version} was pulled back",
                 "cohort": None,
@@ -232,7 +250,8 @@ def rollout_eligible(manifest: dict, install_id_value: str,
                           f"({pct!r})",
                 "cohort": None, "rollout_pct": 100}
     cohorts = manifest.get("cohorts") or []
-    if not isinstance(cohorts, list):
+    if not isinstance(cohorts, list) or any(
+            not isinstance(c, str) for c in cohorts):
         return {"eligible": False, "revoked": False, "malformed": True,
                 "reason": "update feed has unusable cohorts "
                           f"({cohorts!r})",
@@ -265,6 +284,8 @@ def rollout_eligible(manifest: dict, install_id_value: str,
 
 def _rollout_pct(manifest: dict) -> int:
     pct = manifest.get("rollout_pct", 100)
+    if isinstance(pct, bool):
+        return 100
     return pct if isinstance(pct, int) and 0 <= pct <= 100 else 100
 
 

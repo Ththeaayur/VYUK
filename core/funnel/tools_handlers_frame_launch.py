@@ -372,6 +372,8 @@ def _clipboard_secret_shown(text: str):
     of 12–200 chars mixing letters with digits (or carrying
     a known key prefix) — ordinary words, sentences and
     pasted paragraphs never match."""
+    if len(text) > 200:
+        return None
     t = text.strip()
     if t != text or any(c.isspace() for c in t):
         return None

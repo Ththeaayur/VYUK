@@ -1166,16 +1166,31 @@ def write_clipboard_core(text: str,
         return _outcome.unverified(
             note + " (I couldn't read the clipboard back to "
             "confirm it stayed.)", evidence)
+    if len(current) + 1 + len(text) > 1000000:
+        return (f"Nothing was appended: the clipboard already "
+                f"holds {len(current)} characters and appending "
+                f"{len(text)} more would pass the "
+                "1000000-character clipboard cap.")
     combined = current + "\n" + text
     try:
         pyperclip.copy(combined)
     except Exception as e:  # noqa: BLE001
         return f"Could not write to the clipboard: {e}"
-    collapsed = " ".join(combined.split())
+    collapsed = " ".join(combined[:400].split())
+    try:
+        from ..confirm_gate import _looks_like_secret
+        from ..distribution_hardening import _scrub_text
+
+        if _looks_like_secret(combined[:400]):
+            collapsed = ""
+        else:
+            collapsed = _scrub_text(collapsed)
+    except Exception:  # noqa: BLE001
+        pass
     preview = collapsed[:60]
     suffix = ""
     if preview:
-        tail = "…" if len(collapsed) > 60 else ""
+        tail = "…" if len(collapsed) > 60 or len(combined) > 400 else ""
         suffix = f": '{preview}{tail}'"
     appended = (f"Appended {len(text)} character(s) to the "
                 f"clipboard — it now holds {len(combined)} "

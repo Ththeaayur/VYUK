@@ -72,8 +72,10 @@ with the numbers).
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import tempfile
 import time
 from datetime import date
 from pathlib import Path
@@ -177,22 +179,55 @@ _PAGE_H = 792.0
 _MARGIN = 54.0
 
 
+_WINANSI_EXTRA = {
+    "€": b"\x80", "‚": b"\x82", "ƒ": b"\x83", "„": b"\x84",
+    "…": b"\x85", "†": b"\x86", "‡": b"\x87", "ˆ": b"\x88",
+    "‰": b"\x89", "Š": b"\x8a", "‹": b"\x8b", "Œ": b"\x8c",
+    "Ž": b"\x8e", "‘": b"\x91", "’": b"\x92", "“": b"\x93",
+    "”": b"\x94", "•": b"\x95", "–": b"\x96", "—": b"\x97",
+    "˜": b"\x98", "™": b"\x99", "š": b"\x9a", "›": b"\x9b",
+    "œ": b"\x9c", "ž": b"\x9e", "Ÿ": b"\x9f", "₹": b"Rs.",
+}
+
+
+def _pdf_char_bytes(ch):
+    if ch in _WINANSI_EXTRA:
+        return _WINANSI_EXTRA[ch]
+    if ch in "\t\n\r":
+        return b" "
+    if ord(ch) < 32 or 127 <= ord(ch) <= 159:
+        return None
+    try:
+        return ch.encode("cp1252")
+    except UnicodeEncodeError:
+        return None
+
+
+def _pdf_replaced_chars(pages):
+    bad = []
+    for elements in pages:
+        for el in elements:
+            if el.get("type") != "text":
+                continue
+            for ch in str(el.get("text") or ""):
+                if _pdf_char_bytes(ch) is None and ch not in bad:
+                    bad.append(ch)
+    return bad
+
+
 def _pdf_escape(text):
-    """Escape a string for a PDF literal and encode it latin-1."""
     out = []
     for ch in str(text):
         if ch == "\\":
-            out.append("\\\\")
+            out.append(b"\\\\")
         elif ch == "(":
-            out.append("\\(")
+            out.append(b"\\(")
         elif ch == ")":
-            out.append("\\)")
-        elif ord(ch) < 32 or ord(ch) > 126:
-            # latin-1 printable range; anything else becomes '?'
-            out.append(ch if 32 <= ord(ch) <= 255 else "?")
+            out.append(b"\\)")
         else:
-            out.append(ch)
-    return "".join(out).encode("latin-1", "replace")
+            encoded = _pdf_char_bytes(ch)
+            out.append(encoded if encoded is not None else b"?")
+    return b"".join(out)
 
 
 def _pdf_content_stream(elements):
@@ -286,8 +321,21 @@ def _write_pdf(path, pages):
     out += (b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n"
             % (total, xref_pos))
     try:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_bytes(bytes(out))
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent),
+                                        prefix=".vyuk-invoice-",
+                                        suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(bytes(out))
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     except OSError as exc:
         raise _Refusal("could not write the PDF to %s (%s)" % (path, exc))
     return hashlib.sha256(bytes(out)).hexdigest(), len(pages)
@@ -667,6 +715,17 @@ _LAYOUT = {
 _DARK = (0.15, 0.15, 0.25)
 
 
+def _wrap_text(text, size, width):
+    import textwrap as _textwrap
+    chars = max(8, int(width / (0.52 * size)))
+    lines = []
+    for part in str(text or "").splitlines() or [""]:
+        lines.extend(_textwrap.wrap(
+            part, width=chars, break_long_words=True,
+            break_on_hyphens=False) or [""])
+    return lines
+
+
 def _layout_invoice(data, template, seller):
     """Lay out one invoice as a list of pages (each a list of draw
     elements). `data` is the dict from _read_erp_invoice (with the
@@ -701,16 +760,18 @@ def _layout_invoice(data, template, seller):
         y -= line_h + 4
     # Seller (left) and bill-to (right).
     if seller:
-        elements.append({"type": "text", "x": left, "y": y,
-                         "size": body, "text": seller.get("name") or "",
-                         "bold": True})
-        y -= line_h
+        for wrapped in _wrap_text(seller.get("name") or "", body, 240):
+            elements.append({"type": "text", "x": left, "y": y,
+                             "size": body, "text": wrapped,
+                             "bold": True})
+            y -= line_h
         for field in ("address", "email", "phone"):
             value = seller.get(field)
             if value:
-                elements.append({"type": "text", "x": left, "y": y,
-                                 "size": small, "text": value})
-                y -= line_h
+                for wrapped in _wrap_text(value, small, 240):
+                    elements.append({"type": "text", "x": left, "y": y,
+                                     "size": small, "text": wrapped})
+                    y -= line_h
         y -= 4
     cust = data["customer"]
     bill_lines = [cust["name"]]
@@ -727,9 +788,10 @@ def _layout_invoice(data, template, seller):
                      "size": small, "text": "BILL TO", "bold": True})
     by -= line_h
     for line in bill_lines:
-        elements.append({"type": "text", "x": right - 180, "y": by,
-                         "size": small, "text": line})
-        by -= line_h
+        for wrapped in _wrap_text(line, small, 180):
+            elements.append({"type": "text", "x": right - 180, "y": by,
+                             "size": small, "text": wrapped})
+            by -= line_h
     # Invoice meta.
     y = min(y, by) - line_h
     elements.append({"type": "text", "x": left, "y": y,
@@ -755,14 +817,22 @@ def _layout_invoice(data, template, seller):
     col_qty = right - 180
     col_unit = right - 110
     col_amt = right - 60
-    elements.append({"type": "text", "x": col_desc, "y": y,
-                     "size": small, "text": "Description", "bold": True})
-    elements.append({"type": "text", "x": col_qty, "y": y,
-                     "size": small, "text": "Qty", "bold": True})
-    elements.append({"type": "text", "x": col_unit, "y": y,
-                     "size": small, "text": "Unit", "bold": True})
-    elements.append({"type": "text", "x": col_amt, "y": y,
-                     "size": small, "text": "Amount", "bold": True})
+    def _right_x(text, size):
+        return right - len(text) * 0.52 * size
+
+    def _table_header(y_pos):
+        elements.append({"type": "text", "x": col_desc, "y": y_pos,
+                         "size": small, "text": "Description",
+                         "bold": True})
+        elements.append({"type": "text", "x": col_qty, "y": y_pos,
+                         "size": small, "text": "Qty", "bold": True})
+        elements.append({"type": "text", "x": col_unit, "y": y_pos,
+                         "size": small, "text": "Unit", "bold": True})
+        elements.append({"type": "text",
+                         "x": _right_x("Amount", small), "y": y_pos,
+                         "size": small, "text": "Amount", "bold": True})
+
+    _table_header(y)
     y -= 4
     elements.append({"type": "rule", "x1": left, "y1": y,
                      "x2": right, "y2": y, "width": lay["rule_w"]})
@@ -780,61 +850,72 @@ def _layout_invoice(data, template, seller):
         qty = line["quantity"]
         unit = line["unit_cents"]
         line_total = line["line_total"]
-        if y < _MARGIN + line_h * 6:
-            pages.append(elements)
-            elements = []
-            y = _PAGE_H - _MARGIN
+        desc_lines = _wrap_text(desc, small, col_qty - col_desc - 8)
+        for index, desc_line in enumerate(desc_lines):
+            if y < _MARGIN + line_h * 6:
+                pages.append(elements)
+                elements = []
+                y = _PAGE_H - _MARGIN
+                _table_header(y)
+                y -= line_h + 4
             elements.append({"type": "text", "x": col_desc, "y": y,
-                             "size": small, "text": "Description",
-                             "bold": True})
-            elements.append({"type": "text", "x": col_qty, "y": y,
-                             "size": small, "text": "Qty", "bold": True})
-            elements.append({"type": "text", "x": col_unit, "y": y,
-                             "size": small, "text": "Unit", "bold": True})
-            elements.append({"type": "text", "x": col_amt, "y": y,
-                             "size": small, "text": "Amount",
-                             "bold": True})
-            y -= line_h + 4
-        elements.append({"type": "text", "x": col_desc, "y": y,
-                         "size": small,
-                         "text": desc[:60]})
-        elements.append({"type": "text", "x": col_qty, "y": y,
-                         "size": small, "text": str(qty)})
-        elements.append({"type": "text", "x": col_unit, "y": y,
-                         "size": small, "text": _fmt_money(unit)})
-        elements.append({"type": "text", "x": col_amt, "y": y,
-                         "size": small,
-                         "text": _fmt_money(line_total)})
-        y -= line_h
+                             "size": small, "text": desc_line})
+            if index == 0:
+                elements.append({"type": "text", "x": col_qty, "y": y,
+                                 "size": small, "text": str(qty)})
+                unit_text = _fmt_money(unit)
+                elements.append({"type": "text",
+                                 "x": max(col_unit,
+                                          col_amt - 8
+                                          - len(unit_text)
+                                          * 0.52 * small),
+                                 "y": y, "size": small,
+                                 "text": unit_text})
+                amt_text = _fmt_money(line_total)
+                elements.append({"type": "text",
+                                 "x": _right_x(amt_text, small),
+                                 "y": y, "size": small,
+                                 "text": amt_text})
+            y -= line_h
     y -= 4
     elements.append({"type": "rule", "x1": left, "y1": y,
                      "x2": right, "y2": y, "width": lay["rule_w"]})
     y -= line_h
     elements.append({"type": "text", "x": col_unit, "y": y,
                      "size": body, "text": "Total", "bold": True})
-    elements.append({"type": "text", "x": col_amt, "y": y,
-                     "size": body,
-                     "text": _fmt_money(data["total_cents"]),
+    total_text = _fmt_money(data["total_cents"])
+    elements.append({"type": "text", "x": _right_x(total_text, body),
+                     "y": y, "size": body, "text": total_text,
                      "bold": True})
     y -= line_h
     elements.append({"type": "text", "x": col_unit, "y": y,
                      "size": small, "text": "Paid"})
-    elements.append({"type": "text", "x": col_amt, "y": y,
-                     "size": small,
-                     "text": _fmt_money(data["paid_cents"])})
+    paid_text = _fmt_money(data["paid_cents"])
+    elements.append({"type": "text", "x": _right_x(paid_text, small),
+                     "y": y, "size": small, "text": paid_text})
     y -= line_h
     elements.append({"type": "text", "x": col_unit, "y": y,
                      "size": small, "text": "Balance"})
-    elements.append({"type": "text", "x": col_amt, "y": y,
-                     "size": small,
-                     "text": _fmt_money(data["total_cents"]
-                                        - data["paid_cents"])})
+    balance_text = _fmt_money(data["total_cents"]
+                              - data["paid_cents"])
+    elements.append({"type": "text",
+                     "x": _right_x(balance_text, small),
+                     "y": y, "size": small, "text": balance_text})
     y -= line_h * 2
     if data.get("note"):
-        elements.append({"type": "text", "x": left, "y": y,
-                         "size": small,
-                         "text": "Note: %s" % data["note"][:120]})
-        y -= line_h
+        for wrapped in _wrap_text("Note: %s" % data["note"], small,
+                                  right - left):
+            if y < _MARGIN:
+                pages.append(elements)
+                elements = []
+                y = _PAGE_H - _MARGIN
+            elements.append({"type": "text", "x": left, "y": y,
+                             "size": small, "text": wrapped})
+            y -= line_h
+    if y < _MARGIN:
+        pages.append(elements)
+        elements = []
+        y = _PAGE_H - _MARGIN
     elements.append({"type": "text", "x": left, "y": y,
                      "size": small,
                      "text": ("No tax computed — this invoice's total"
@@ -945,14 +1026,22 @@ def _render_pdf(store, a):
     if row is None or row[1] != sha256 or ev != payload:
         raise _Refusal("the render write did not re-read — nothing"
                        " was claimed")
-    return rid, output, sha256, page_count, invoice_id
+    replaced = _pdf_replaced_chars(pages)
+    warning = ""
+    if replaced:
+        warning = (" Warning: %d character(s) the invoice font "
+                   "cannot draw (%s) show as '?' in the PDF - the "
+                   "stored invoice text is unchanged."
+                   % (len(replaced), "".join(replaced[:12])))
+    return rid, output, sha256, page_count, invoice_id, warning
 
 
 def _do_render(store, a):
-    rid, output, sha256, pages, invoice_id = _render_pdf(store, a)
-    return ("rendered invoice %s as %s (%d page%s, sha256 %s…)"
+    rid, output, sha256, pages, invoice_id, warning = _render_pdf(
+        store, a)
+    return ("rendered invoice %s as %s (%d page%s, sha256 %s…)%s"
             % (invoice_id, output, pages, "" if pages == 1 else "s",
-               sha256[:12]))
+               sha256[:12], warning))
 
 
 def _do_template(store, a):
@@ -1028,7 +1117,8 @@ def _do_send(store, a):
     to = _clean_str(a["to"], "to", limit=200)
     if not _EMAIL_RE.match(to):
         raise _Refusal("to must look like an email address")
-    rid, output, sha256, pages, invoice_id = _render_pdf(store, a)
+    rid, output, sha256, pages, invoice_id, warning = _render_pdf(
+        store, a)
     subject = a.get("subject")
     if subject is None:
         subject = "Invoice %s" % invoice_id
@@ -1077,8 +1167,8 @@ def _do_send(store, a):
         raise _Refusal("the send record did not re-read — the email"
                        " was sent but the record was not claimed;"
                        " check the ledger")
-    return ("sent invoice %s to %s with the PDF attached (%s)"
-            % (invoice_id, to, output))
+    return ("sent invoice %s to %s with the PDF attached (%s)%s"
+            % (invoice_id, to, output, warning))
 
 
 def _do_list(store, a):

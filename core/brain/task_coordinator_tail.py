@@ -131,6 +131,15 @@ def _companion_second_opinion_brains():
     _fill_second_opinion_brains.
     """
     try:
+        from ..config import config as _config
+        if str(getattr(_config, "brain_engine", "") or "").strip().lower() == "local":
+            return None
+        from ..funnel import kill_chain as _kc
+        if _kc.brain_frozen():
+            return None
+    except Exception:
+        return None
+    try:
         from . import companion_sessions as _cs
         pair = _cs.companion_pair()
         if pair is None:

@@ -192,6 +192,18 @@ def download_resumable(url: str, dest_path: str,
     caller-driven resume is not a retry layer: this function never
     re-attempts on its own.
     """
+    if str(url or "").lower().startswith(("http://", "https://")):
+        try:
+            from .. import power_policy as _power_policy
+
+            _policy = _power_policy.current_policy()
+            if not _power_policy.downloads_allowed(_policy):
+                return {"status": "error",
+                        "error": "downloads are paused on this "
+                                 "connection (metered)",
+                        "bytes_written": 0, "dest": dest_path}
+        except Exception:
+            pass
     directory = os.path.dirname(os.path.abspath(dest_path))
     if directory:
         os.makedirs(directory, exist_ok=True)
@@ -207,15 +219,40 @@ def download_resumable(url: str, dest_path: str,
             status = resp.status
             mode = "ab" if (status == 206 and existing > 0) else "wb"
             written = existing if mode == "ab" else 0
+            first_chunk = mode == "wb"
             with open(dest_path, mode) as out:
                 while True:
                     chunk = resp.read(1024 * 256)
                     if not chunk:
                         break
+                    if first_chunk:
+                        first_chunk = False
+                        from ..senses_wifi import (
+                            captive_portal_line,
+                            looks_like_captive_portal)
+
+                        content_type = resp.headers.get(
+                            "Content-Type", "") if getattr(
+                                resp, "headers", None) else ""
+                        if looks_like_captive_portal(
+                                chunk, content_type):
+                            out.close()
+                            try:
+                                os.remove(dest_path)
+                            except OSError:
+                                pass
+                            return {
+                                "status": "error",
+                                "error": captive_portal_line(
+                                    "The download"),
+                                "bytes_written": 0,
+                                "dest": dest_path}
                     out.write(chunk)
                     written += len(chunk)
     except Exception as exc:  # noqa: BLE001 — transport error is a verdict
-        return {"status": "error", "error": str(exc),
+        from ..plain_errors import plain_error_text
+
+        return {"status": "error", "error": plain_error_text(exc),
                 "bytes_written": written,
                 "dest": dest_path}
     from .. import record_family as _rf

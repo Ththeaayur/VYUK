@@ -113,9 +113,13 @@ def _iter_jpeg_segments(data):
             pos += 2
             continue
         length = struct.unpack(">H", data[pos + 2:pos + 4])[0]
+        if length < 2:
+            break
         payload_start = pos + 4
-        payload_end = pos + 2 + length
+        payload_end = min(len(data), pos + 2 + length)
         yield marker, payload_start, payload_end, pos
+        if pos + 2 + length > len(data):
+            break
         pos = payload_end
 
 
@@ -126,10 +130,12 @@ def _replace_or_insert_segment(data, match, new_payload):
     ``new_payload`` is the full segment payload (without marker/length).
     Returns new JPEG bytes.
     """
+    if len(new_payload) + 2 > 65535:
+        raise ValueError("segment payload too large for one JPEG segment")
     for marker, start, end, seg_start in _iter_jpeg_segments(data):
         if match(marker, data[start:end]):
-            seg_len = 2 + (end - seg_start - 2)
-            seg = b"\xff" + bytes([marker]) + struct.pack(">H", seg_len)
+            seg = b"\xff" + bytes([marker]) + struct.pack(
+                ">H", len(new_payload) + 2)
             seg += new_payload
             return data[:seg_start] + seg + data[end:]
     seg = b"\xff\xe1" + struct.pack(">H", len(new_payload) + 2) + new_payload
@@ -151,20 +157,34 @@ def read_exif(jpeg_bytes):
     for marker, start, end, _ in _iter_jpeg_segments(jpeg_bytes):
         if marker == 0xE1 and jpeg_bytes[start:end].startswith(_EXIF_HEADER):
             tiff = jpeg_bytes[start + len(_EXIF_HEADER):end]
-            if tiff[:2] != b"II":
-                raise ValueError("only little-endian TIFF is supported")
-            ifd_off = struct.unpack("<I", tiff[4:8])[0]
-            count = struct.unpack("<H", tiff[ifd_off:ifd_off + 2])[0]
+            if len(tiff) < 8 or tiff[:2] not in (b"II", b"MM"):
+                return out
+            endian = "<" if tiff[:2] == b"II" else ">"
+            if struct.unpack(endian + "H", tiff[2:4])[0] != 42:
+                return out
+            ifd_off = struct.unpack(endian + "I", tiff[4:8])[0]
+            if ifd_off + 2 > len(tiff):
+                return out
+            count = struct.unpack(
+                endian + "H", tiff[ifd_off:ifd_off + 2])[0]
+            if count > 512:
+                return out
             for i in range(count):
                 e = ifd_off + 2 + 12 * i
-                tag, typ, cnt, val = struct.unpack("<HHII", tiff[e:e + 12])
-                if typ != 2:
+                if e + 12 > len(tiff):
+                    break
+                tag, typ, cnt, val = struct.unpack(
+                    endian + "HHII", tiff[e:e + 12])
+                if typ != 2 or cnt > 65536:
                     continue
                 if cnt <= 4:
-                    raw = struct.pack("<I", val)[:cnt]
+                    raw = struct.pack(endian + "I", val)[:cnt]
                 else:
+                    if val + cnt > len(tiff):
+                        continue
                     raw = tiff[val:val + cnt]
-                text = raw.rstrip(b"\x00").decode("utf-8", "replace")
+                text = raw.split(b"\x00", 1)[0].decode(
+                    "utf-8", "replace")[:4096]
                 if tag == 0x8298:
                     out["copyright"] = text
                 elif tag == 0x013B:

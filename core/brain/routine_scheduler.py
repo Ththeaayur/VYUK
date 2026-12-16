@@ -43,11 +43,18 @@ except Exception:  # noqa: BLE001 — bare script / alternate package name
     except Exception:  # noqa: BLE001 — bare script / alternate package name
         _CONFIG_DATA_DIR = None
 
-_DATA_DIR = (
-    _CONFIG_DATA_DIR
-    if _CONFIG_DATA_DIR is not None
-    else Path(__file__).resolve().parent.parent.parent / "data"
-)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
+def _initial_data_dir():
+    if _CONFIG_DATA_DIR is None:
+        return Path(__file__).resolve().parent.parent.parent / "data"
+    try:
+        from ..profiles import effective_data_dir
+
+        return Path(effective_data_dir(_CONFIG_DATA_DIR))
+    except Exception:
+        return Path(_CONFIG_DATA_DIR)
+
+
+_DATA_DIR = _initial_data_dir()  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 _STATE_PATH = _DATA_DIR / "routine_state.json"
 _STATE_LOCK = threading.RLock()
 
@@ -104,6 +111,31 @@ def _parse_iso(value) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(str(value))
     except ValueError:
         return None
+
+
+def _state_key(name) -> str:
+    return str(name or "").strip().lower()
+
+
+def forget_routine_state(name) -> bool:
+    """Drop a routine's firing history (called when it is deleted,
+    so a later routine recreated under the same name is not
+    suppressed by its predecessor's last run). Never raises."""
+    key = _state_key(name)
+    if not key:
+        return False
+    try:
+        with _STATE_LOCK:
+            state = _load_state()
+            removed = [k for k in state if _state_key(k) == key]
+            if not removed:
+                return False
+            for k in removed:
+                del state[k]
+            _save_state(state)
+            return True
+    except Exception:  # noqa: BLE001 — deletion must not break on state
+        return False
 
 
 def _quarantine_state() -> Path | None:
@@ -226,8 +258,12 @@ class RoutineScheduler:
                         name = str(routine.get("name", "")).strip()
                         if not name:
                             continue
-                        if name in state:
-                            last_run = _parse_iso(state[name])
+                        key = _state_key(name)
+                        stored_key = next(
+                            (k for k in state if _state_key(k) == key),
+                            None)
+                        if stored_key is not None:
+                            last_run = _parse_iso(state[stored_key])
                             if last_run is None:
                                 # One bad timestamp must not block
                                 # every other routine this tick:
@@ -249,11 +285,21 @@ class RoutineScheduler:
                             continue
                         # Record BEFORE firing: if on_fire crashes the process,
                         # this slot still counts as fired and won't repeat.
-                        state[name] = now.isoformat(timespec="seconds")
+                        for stale in [k for k in state
+                                      if _state_key(k) == key and k != key]:
+                            del state[stale]
+                        state[key] = now.isoformat(timespec="seconds")
                         _save_state(state)
                         fired.append(name)
+                        payload = dict(routine)
+                        payload["_due_at"] = due.isoformat(
+                            timespec="seconds")
+                        payload["_fired_at"] = now.isoformat(
+                            timespec="seconds")
+                        payload["_late_seconds"] = max(
+                            0, int((now - due).total_seconds()))
                         try:
-                            self._on_fire(routine)
+                            self._on_fire(payload)
                         except Exception as e:  # noqa: BLE001
                             print(f"[RoutineScheduler] on_fire for routine '{name}' failed: {e}")
         except (OSError, RoutineStateError) as e:
@@ -308,7 +354,9 @@ class RoutineScheduler:
                 from voice_assistant.core.config import DATA_DIR as _DD
                 from voice_assistant.core.config import config as _cfg
             _settings = _w10.collect_portability_settings(_cfg)
-            _w10.backup_tick(now, str(_DD), _settings)
+            from ..profiles import effective_data_dir as _eff
+
+            _w10.backup_tick(now, str(_eff(_DD)), _settings)
         except Exception as e:  # noqa: BLE001 — a backup tick must not kill routine scheduling
             # GAPS-26 (S-V3): reported, never swallowed (see above).
             print(f"[RoutineScheduler] scheduled-backup tick failed: {e}")

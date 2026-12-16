@@ -128,6 +128,15 @@ def profile_dir(base, slug) -> Path:
     return profiles_dir(base) / str(slug)
 
 
+def owner_pin_dir(base) -> Path:
+    from .voice_pin import has_voice_pin
+
+    owner_root = profile_dir(base, OWNER_SLUG)
+    if has_voice_pin(str(owner_root)):
+        return owner_root
+    return Path(base)
+
+
 def profile_data_dir(base, slug) -> Path:
     """The per-profile DATA_DIR (the resolver's main entry)."""
     return profile_dir(base, slug)
@@ -158,6 +167,48 @@ def profile_token_path(base, slug) -> Path:
     return profile_dir(base, slug) / "gemini_token.json"
 
 
+PRIVATE_STORE_FILES = (
+    "assistant.db", "memories", "task_ledger.json",
+    "disk_index.sqlite3", "google_token.json", "gemini_token.json",
+    "permission_grants.json", "permission_folders.json",
+    "always_allow_events.jsonl", "confirm_allowlist.json",
+    "confirm_allowlist_paused.json", "scheduler_reminders.json",
+    "people_graph.json", "knowledge_v561.db", "routines.json",
+    "plans.json", "routine_state.json",
+    "anticipation_routines.json", "snippets.json", "playbooks.json",
+    "meeting_warnings.json", "activity.log",
+)
+
+SHARED_STORES = (
+    "profiles registry and audit log (data/profiles/)",
+    "app settings (.env and QSettings: voice, theme, brain choice, "
+    "provider keys) — machine-wide by design, the manifest gates "
+    "what a second person may do with them",
+    "the Chrome profile boundary (Chrome owns its profiles)",
+)
+
+
+def profile_store_path(name, legacy=None, *, merge=False, base=None) -> Path:
+    """One private store file under the active profile's root.
+
+    Legacy tree adoption (round-6 migration) runs only for the
+    owner: a guest session must never adopt the owner's loose
+    pre-profile file into the guest root."""
+    from .config import DATA_DIR
+
+    base = Path(base) if base is not None else Path(DATA_DIR)
+    target = effective_data_dir(base) / str(name)
+    if legacy is None or active_profile(base) != OWNER_SLUG:
+        return target
+    try:
+        from .config import adopt_legacy_file, merge_legacy_lines
+
+        adopt = merge_legacy_lines if merge else adopt_legacy_file
+        return adopt(target, Path(legacy))
+    except Exception:  # noqa: BLE001 — adoption is best-effort
+        return target
+
+
 def effective_data_dir(base=None) -> Path:
     """The data root the live path uses (Phase 15 fix-up, 15.5):
     the active profile's root when it exists, else the base data
@@ -180,6 +231,11 @@ def effective_data_dir(base=None) -> Path:
         root = Path(base) if base is not None else Path(DATA_DIR)
         registry = _load_registry(root)
         if not registry.get("profiles"):
+            recorded = _recorded_active(root)
+            if recorded and recorded != OWNER_SLUG:
+                recovered = profiles_dir(root) / RECOVERED_SLUG
+                recovered.mkdir(parents=True, exist_ok=True)
+                return recovered
             pdir = profiles_dir(root)
             try:
                 others = [d for d in pdir.iterdir()
@@ -226,11 +282,55 @@ def apply_active_profile(base=None) -> Path:
             disk_index.set_data_dir(root)
         except Exception:  # noqa: BLE001 — the index falls back
             pass  # to its module DATA_DIR; boot continues.
+        _repoint_constant_stores(root)
         note_process_start()
         return root
     except Exception:  # noqa: BLE001 — boot never blocks on profiles
         from .config import DATA_DIR
         return Path(base) if base is not None else Path(DATA_DIR)
+
+
+def _repoint_constant_stores(root) -> None:
+    """Stores that bound their path at import follow a switch.
+
+    Planner plans/routines, routine firing state and the
+    anticipation routine store keep module-level path constants
+    (tests patch them); a profile switch re-points every copy
+    so the previous person's routines never fire or save under
+    the new profile. Only already-imported modules are touched.
+    """
+    import sys
+
+    root = Path(root)
+    targets = (
+        ("core.brain.planner_storage",
+         {"_DATA_DIR": root, "_PLANS_PATH": root / "plans.json",
+          "_ROUTINES_PATH": root / "routines.json"}),
+        ("core.brain.planner",
+         {"_DATA_DIR": root, "_PLANS_PATH": root / "plans.json",
+          "_ROUTINES_PATH": root / "routines.json"}),
+        ("core.brain.planner_routines",
+         {"_ROUTINES_PATH": root / "routines.json"}),
+        ("core.brain.planner_plans",
+         {"_PLANS_PATH": root / "plans.json"}),
+        ("core.brain.planner_checkpoint",
+         {"_PLANS_PATH": root / "plans.json"}),
+        ("core.brain.routine_scheduler",
+         {"_DATA_DIR": root,
+          "_STATE_PATH": root / "routine_state.json"}),
+        ("core.w7_wiring_anticipation",
+         {"_ANTICIPATION_ROUTINES_PATH":
+          root / "anticipation_routines.json"}),
+    )
+    for module_name, values in targets:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        for attr, value in values.items():
+            try:
+                setattr(module, attr, value)
+            except Exception:  # noqa: BLE001 — boot never blocks
+                pass
 
 
 def _registry_path(base) -> Path:
@@ -276,6 +376,28 @@ def _load_registry(base) -> dict:
         clean[slug] = entry
     data["profiles"] = clean
     return data
+
+
+def _recorded_active(base):
+    try:
+        data = json.loads(_active_path(base).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get("active"), str):
+        return data["active"].strip() or None
+    return None
+
+
+def _registry_corrupt(base) -> bool:
+    path = _registry_path(base)
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not isinstance(data, dict) or not isinstance(
+        data.get("profiles"), dict)
 
 
 def _save_registry(base, registry) -> bool:
@@ -379,9 +501,7 @@ def active_profile(base) -> str:
     if slug == OWNER_SLUG:
         return slug
     if slug not in registry.get("profiles", {}):
-        if not registry.get("profiles"):
-            return slug
-        return fallback
+        return RECOVERED_SLUG
     return slug
 
 
@@ -517,7 +637,20 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     name = str(name or "").strip()
     if not name:
         return {"ok": False, "reason": "give the second person's name"}
+    if _registry_corrupt(base):
+        return {"ok": False,
+                "reason": "the profile registry is damaged, so I "
+                          "won't add anyone until it is repaired — "
+                          "nobody's data has been touched"}
     registry = _load_registry(base)
+    if (GUEST_SLUG not in registry.get("profiles", {})
+            and profile_dir(base, GUEST_SLUG).is_dir()
+            and any(profile_dir(base, GUEST_SLUG).iterdir())):
+        return {"ok": False,
+                "reason": "a previous second person's data is still "
+                          "on disk but not registered, so I won't "
+                          "hand it to a new person — remove or "
+                          "archive that folder first"}
     profiles = registry.setdefault("profiles", {})
     if OWNER_SLUG not in profiles:
         profiles[OWNER_SLUG] = {
@@ -534,7 +667,7 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     if GUEST_SLUG in profiles:
         return {"ok": False,
                 "reason": "a second profile already exists"}
-    owner_dir = profile_dir(base, OWNER_SLUG)
+    owner_dir = owner_pin_dir(base)
     if has_voice_pin(str(owner_dir)):
         if not check_voice_pin(str(owner_dir), owner_pin):
             _audit(base, "enrol_refused", OWNER_SLUG,
@@ -656,7 +789,9 @@ def switch_profile(base, slug, pin, *, now=None):
         return {"ok": False,
                 "reason": "switching is locked for 10 minutes after three "
                           "wrong PINs — try again later"}
-    if not check_voice_pin(str(profile_dir(base, target_slug)), pin):
+    pin_dir = (owner_pin_dir(base) if target_slug == OWNER_SLUG
+               else profile_dir(base, target_slug))
+    if not check_voice_pin(str(pin_dir), pin):
         attempts = int(profile.get("failed_attempts") or 0) + 1
         profile["failed_attempts"] = attempts
         if attempts >= LOCK_AFTER_WRONG:
@@ -900,7 +1035,7 @@ def grant_share(base, item_path, *, owner_pin, access="read"):
     profiles = registry.get("profiles", {})
     if GUEST_SLUG not in profiles:
         return {"ok": False, "reason": "there is no second profile to share with"}
-    if not check_voice_pin(str(profile_dir(base, OWNER_SLUG)), owner_pin):
+    if not check_voice_pin(str(owner_pin_dir(base)), owner_pin):
         return {"ok": False, "reason": "that is not the owner's PIN"}
     if access not in ("read", "read+write"):
         return {"ok": False, "reason": "access must be 'read' or 'read+write'"}
@@ -937,7 +1072,7 @@ def revoke_share(base, item_path, *, owner_pin, drop_index_rows_fn=None):
     profiles = registry.get("profiles", {})
     if GUEST_SLUG not in profiles:
         return {"ok": False, "reason": "there is no second profile"}
-    if not check_voice_pin(str(profile_dir(base, OWNER_SLUG)), owner_pin):
+    if not check_voice_pin(str(owner_pin_dir(base)), owner_pin):
         return {"ok": False, "reason": "that is not the owner's PIN"}
     item = str(item_path or "").strip()
     guest = profiles[GUEST_SLUG]
@@ -1199,13 +1334,22 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
     profiles = registry.get("profiles", {})
     if slug not in profiles:
         return {"ok": False, "reason": "there is no profile called %s" % slug}
-    if not check_voice_pin(str(profile_dir(base, OWNER_SLUG)), owner_pin):
+    if not check_voice_pin(str(owner_pin_dir(base)), owner_pin):
         return {"ok": False, "reason": "that is not the owner's PIN"}
     name = str(profiles[slug].get("name") or slug)
     guest_dir = profile_dir(base, slug)
     count = 0
     if guest_dir.exists():
         count = sum(1 for _ in guest_dir.rglob("*") if _.is_file())
+    was_active = active_profile(base) == slug
+    del profiles[slug]
+    if not _save_registry(base, registry):
+        return {"ok": False,
+                "reason": "the profile store could not be written, "
+                          "so nothing was removed"}
+    if was_active:
+        _set_active(base, OWNER_SLUG)
+    _SWITCHED_THIS_RUN.discard(slug)
     try:
         if delete_data:
             if guest_dir.exists():
@@ -1220,14 +1364,16 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
                 shutil.move(str(guest_dir), str(archive))
             disposition = "archived under the owner's control at %s" % archive
     except OSError as exc:
-        return {"ok": False, "reason": "removal failed: %s" % exc}
-    del profiles[slug]
-    if not _save_registry(base, registry):
+        _audit(base, "profile_removed_data_left", OWNER_SLUG,
+               "removed %s but data disposition failed: %s"
+               % (name, exc))
         return {"ok": False,
-                "reason": "the profile store could not be written"}
-    if active_profile(base) == slug:
-        _set_active(base, OWNER_SLUG)
-    _SWITCHED_THIS_RUN.discard(slug)
+                "reason": "%s's profile and PIN are removed, but "
+                          "their data could not be %s (%s) — it is "
+                          "still at %s and nobody can sign in to it"
+                          % (name,
+                             "deleted" if delete_data else "archived",
+                             exc, guest_dir)}
     _audit(base, "profile_removed", OWNER_SLUG,
            "removed %s (%s)" % (name, disposition))
     return {"ok": True, "disposition": disposition,

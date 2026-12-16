@@ -98,7 +98,8 @@ def _default_transport(url: str, cookies: list[dict[str, Any]],
         for cookie in cookies:
             session.cookies.set(cookie["name"], cookie["value"],
                                 domain=cookie.get("domain") or "")
-        response = session.get(url, timeout=timeout)
+        response = session.get(url, timeout=timeout,
+                               allow_redirects=False)
         return response.status_code, response.text
     finally:
         session.close()

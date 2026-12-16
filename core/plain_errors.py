@@ -1,5 +1,8 @@
 import json
 import re
+import socket
+import ssl
+import urllib.error
 
 _GENERIC = (
     "Something went wrong inside VYUK. Try again; if it keeps "
@@ -134,7 +137,15 @@ _TECHNICAL_MARKERS = (
     "connection reset",
     "broken pipe",
     "certificate verify failed",
+    "certificate_verify_failed",
     "ssl handshake",
+    "ssl:",
+    "tlsv1",
+    "wrong version number",
+    "eof occurred in violation",
+    "tunnel connection failed",
+    "proxy authentication required",
+    "urlopen error",
     "timed out after",
 )
 
@@ -245,8 +256,91 @@ def _with_name(line, filename):
     return first + " (" + name + "). " + rest if rest else line
 
 
+def _network_plain_line(exc):
+    seen = exc
+    for _ in range(4):
+        if isinstance(seen, urllib.error.HTTPError):
+            code = int(getattr(seen, "code", 0) or 0)
+            if code == 407:
+                return ("The network proxy would not let VYUK "
+                        "through without a sign-in. Check the "
+                        "proxy settings on this PC, then try again.")
+            if code == 429:
+                return ("That service asked VYUK to slow down. "
+                        "Wait a little while, then try again.")
+            if code >= 500:
+                return ("The service is having trouble right now. "
+                        "Try again in a little while.")
+            if code in (401, 403):
+                return ("That service refused the request. Check "
+                        "the sign-in or permission for it, then "
+                        "try again.")
+            if code == 404:
+                return ("That page or file could not be found. "
+                        "Check the address, then try again.")
+            return ("The service refused that request. Check the "
+                    "details, then try again.")
+        if isinstance(seen, urllib.error.URLError):
+            reason = getattr(seen, "reason", None)
+            if reason is None or reason is seen:
+                break
+            seen = reason
+            continue
+        break
+    text = str(seen or "").lower()
+    if isinstance(seen, ssl.SSLCertVerificationError) or (
+            "certificate" in text and (
+                "verify" in text or "expired" in text
+                or "self-signed" in text or "self signed" in text
+                or "hostname mismatch" in text
+                or "not valid for" in text)):
+        return ("VYUK could not trust that site's security "
+                "certificate, so it stopped. Check the PC date "
+                "and time and the site address; do not sign in "
+                "there until it checks out.")
+    if isinstance(seen, ssl.SSLError) or "ssl" in text or (
+            "tls" in text and "handshake" in text):
+        return ("The secure connection could not be set up. "
+                "Check the connection and the PC date and time, "
+                "then try again.")
+    if isinstance(seen, socket.gaierror) or (
+            "getaddrinfo" in text or "name resolution" in text
+            or "nodename nor servname" in text):
+        return ("VYUK could not find that address. Check the "
+                "spelling and the internet connection, then "
+                "try again.")
+    if "407" in text and "proxy" in text:
+        return ("The network proxy would not let VYUK through "
+                "without a sign-in. Check the proxy settings "
+                "on this PC, then try again.")
+    if "tunnel connection failed" in text:
+        return ("The network proxy could not open that "
+                "connection. Check the proxy settings on this "
+                "PC, then try again.")
+    if isinstance(seen, ConnectionRefusedError):
+        return ("That computer refused the connection. It may "
+                "be off or not accepting connections right now; "
+                "try again in a little while.")
+    if isinstance(seen, (TimeoutError, socket.timeout)) or (
+            "timed out" in text):
+        return ("That took too long and timed out. Check the "
+                "connection, then try again.")
+    if isinstance(seen, urllib.error.URLError):
+        return ("VYUK could not reach that. Check the "
+                "connection, then try again.")
+    return None
+
+
 def plain_error_text(exc, *, next_step=""):
-    if isinstance(exc, str):
+    network_line = None
+    if not isinstance(exc, str) and exc is not None:
+        try:
+            network_line = _network_plain_line(exc)
+        except Exception:
+            network_line = None
+    if network_line:
+        line = network_line
+    elif isinstance(exc, str):
         line = _sentence(exc) or _GENERIC
     elif isinstance(exc, OSError):
         line = _WINERROR_LINES.get(getattr(exc, "winerror", None))

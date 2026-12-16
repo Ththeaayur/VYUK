@@ -34,11 +34,18 @@ except Exception:  # noqa: BLE001 — bare script / alternate package name
     except Exception:  # noqa: BLE001 — bare script / alternate package name
         _CONFIG_DATA_DIR = None
 
-_DATA_DIR = (
-    _CONFIG_DATA_DIR
-    if _CONFIG_DATA_DIR is not None
-    else Path(__file__).resolve().parent.parent.parent / "data"
-)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
+def _initial_data_dir():
+    if _CONFIG_DATA_DIR is None:
+        return Path(__file__).resolve().parent.parent.parent / "data"
+    try:
+        from ..profiles import effective_data_dir
+
+        return Path(effective_data_dir(_CONFIG_DATA_DIR))
+    except Exception:
+        return Path(_CONFIG_DATA_DIR)
+
+
+_DATA_DIR = _initial_data_dir()  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 _PLANS_PATH = _DATA_DIR / "plans.json"
 _ROUTINES_PATH = _DATA_DIR / "routines.json"
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
-from ..version import VERSION, parse_version, version_newer
+from ..version import VERSION, canonical_version, parse_version, version_newer
 from .updater_paths import _CHECK_TIMEOUT_S, _DOWNLOAD_PAGE_URL, _frozen_windows, _log, _manual_install_message  # INTENTIONAL: shared helper/constant
 from .updater_policy import _policy_refusal  # INTENTIONAL: shared helper
 from .updater_transport import _configured_feed_url, _opener_for, _transport_error  # INTENTIONAL: shared helpers
@@ -79,12 +79,13 @@ def check(feed_url: str | None = None) -> dict:
         return {"state": "error",
                 "message": "update feed is not a JSON object",
                 "current_version": VERSION}
-    remote = manifest.get("version")
-    if parse_version(remote) is None:
+    remote = canonical_version(manifest.get("version"))
+    if remote is None:
         return {"state": "error",
                 "message": f"update feed has no usable version "
-                           f"({remote!r})",
+                           f"({manifest.get('version')!r})",
                 "current_version": VERSION}
+    manifest["version"] = remote
     # Phase 19 item 9 — staged rollout + pull-back. The rollout
     # fields live inside the signed bytes, so they were verified
     # above exactly like the URL. Two cases:
@@ -105,14 +106,21 @@ def check(feed_url: str | None = None) -> dict:
     if _decision.get("malformed"):
         return {"state": "error", "message": _decision["reason"],
                 "current_version": VERSION}
-    if _decision.get("revoked"):
-        # Pull-back: a staged-but-not-applied copy is discarded
-        # automatically at this check (proof C); an applied copy is
-        # offered the rollback (proof D) — the caller reads
-        # rollback_available() for the previous version.
+    if _decision.get("revoked") and (
+            version_newer(remote, VERSION)
+            or canonical_version(VERSION) == remote):
+        # Pull-back of the running build (rollback offer, proof D)
+        # or of a newer build (never offered; a staged copy OF
+        # THAT VERSION is discarded, proof C). A revoked version
+        # OLDER than the running build is history: it must not
+        # report "revoked" or discard an unrelated staged update.
         try:
+            from .updater_pending import _read_marker
             from .updater_rollback import discard_staged_update
-            discard_staged_update()
+            marker = _read_marker()
+            if marker is not None and canonical_version(
+                    marker.get("version")) == remote:
+                discard_staged_update()
         except Exception:  # noqa: BLE001 — discard never breaks check
             pass
         return {"state": "revoked",
@@ -158,6 +166,12 @@ def check(feed_url: str | None = None) -> dict:
         return {"state": "error",
                 "message": "update feed names no download URL",
                 "current_version": VERSION}
+    zip_refusal = _transport_error(zip_url.strip())
+    if zip_refusal is not None:
+        return {"state": "error",
+                "message": "update feed download URL is refused: "
+                           + zip_refusal,
+                "current_version": VERSION}
     if not isinstance(sha, str) or len(sha.strip()) != 64 or \
             any(c not in "0123456789abcdefABCDEF" for c in sha.strip()):
         return {"state": "error",
@@ -170,6 +184,15 @@ def check(feed_url: str | None = None) -> dict:
                 "message": f"update feed has an unusable min_version "
                            f"({min_version!r})",
                 "current_version": VERSION}
+    if min_version is not None and version_newer(min_version, remote):
+        return {"state": "error",
+                "message": "update feed min_version "
+                           f"({min_version!r}) is newer than the "
+                           f"update itself ({remote}) — no install "
+                           "could ever apply it",
+                "current_version": VERSION}
+    min_version = canonical_version(min_version) \
+        if min_version is not None else None
     applies = True
     if min_version is not None and version_newer(min_version, VERSION):
         # The running build is BELOW the minimum this update can be
@@ -181,7 +204,8 @@ def check(feed_url: str | None = None) -> dict:
         "version": remote,
         "url": zip_url.strip(),
         "sha256": sha.strip().lower(),
-        "notes": str(manifest.get("notes") or ""),
+        "notes": manifest["notes"][:4000]
+        if isinstance(manifest.get("notes"), str) else "",
         "min_version": min_version,
         "applies": applies,
         # Phase 19 item 9: why this install was offered the update.

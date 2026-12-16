@@ -157,6 +157,16 @@ def embedding_model_ready() -> bool:
     return True
 
 
+def embedding_runtime_ready() -> bool:
+    import importlib.util
+
+    try:
+        return (importlib.util.find_spec("onnxruntime") is not None
+                and importlib.util.find_spec("numpy") is not None)
+    except Exception:
+        return False
+
+
 def ensure_embedding_model(progress_cb=None) -> bool:
     """Downloads the embedding assets when missing, through
     local_assets.download_file (resumable). Returns readiness.

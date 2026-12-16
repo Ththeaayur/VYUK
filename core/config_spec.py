@@ -324,7 +324,7 @@ class ConfigSpec:
     barge_in_guard_ms: int = field(default=250, metadata={"env": "BARGE_IN_GUARD_MS", "range": (0, 10000)})
     barge_in_sustain_ms: int = field(default=150, metadata={"env": "BARGE_IN_SUSTAIN_MS", "range": (0, 10000)})
     listen_timeout_s: float = field(default=0.0, metadata={"env": "LISTEN_TIMEOUT_S", "range": (0, 3600)})
-    wake_sensitivity: float = field(default=1.0, metadata={"env": "WAKE_SENSITIVITY", "range": (0.1, 10)})
+    wake_sensitivity: float = field(default=1.0, metadata={"env": "WAKE_SENSITIVITY", "range": (0.25, 4)})
     wake_phrase_alt: str = field(default="", metadata={"env": "WAKE_PHRASE_ALT"})
     wake_partial_fire: bool = field(default=False, metadata={"env": "WAKE_PARTIAL_FIRE"})
     # Session-provenance lock (v5.48; loophole batch 4): default

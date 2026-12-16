@@ -182,10 +182,19 @@ def _default_db_path() -> Path:
 
 
 class MemoryStore:
+    @property
+    def db_path(self):
+        if self._explicit_db_path is not None:
+            return self._explicit_db_path
+        return str(_default_db_path())
+
+    @db_path.setter
+    def db_path(self, value):
+        self._explicit_db_path = None if value is None else str(value)
+
     def __init__(self, db_path=None):
-        if db_path is None:
-            db_path = _default_db_path()
-        self.db_path = str(db_path)
+        self._explicit_db_path = None if db_path is None else str(db_path)
+        self._initialised_db_path = None
         # Tier 6 A-8: an RLock, not a Lock — the corruption
         # recovery path (save_fact / _execute ->
         # _recover_from_corruption -> _init_db) re-enters the
@@ -596,6 +605,12 @@ class MemoryStore:
         return True
 
     def _execute_once(self, query: str, params: tuple = (), fetch: bool = False, fetch_one: bool = False):
+        if self.db_path != self._initialised_db_path:
+            self.corrupt_db_detected = False
+            self.corruption_error = None
+            self._store_unusable = False
+            self._repair_result = None
+            self._init_db()
         if self._store_unusable:
             raise MemoryStoreUnavailableError(
                 "Memory is unavailable: the memory file "
@@ -620,6 +635,7 @@ class MemoryStore:
                 conn.close()
 
     def _init_db(self):
+        self._initialised_db_path = self.db_path
         try:
             Path(self.db_path).parent.mkdir(
                 parents=True, exist_ok=True)
