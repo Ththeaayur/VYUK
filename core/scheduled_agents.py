@@ -121,6 +121,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import audit_chain as _ledger
+from . import store_base
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -898,11 +899,7 @@ def _store_digest(record):
     path = Path(digests_path())
     line = json.dumps(record, sort_keys=True)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        store_base.append_line(path, line, fsync=True)
     except OSError as exc:
         return False, "digest store unwritable: %s" % exc
     last = load_last_digest()
@@ -1603,17 +1600,13 @@ def save_away_report(report, data_dir=None):
     rel = "%s-%s.json" % (safe_job, date_str or datetime.datetime.now().strftime("%Y-%m-%d"))
     path = base / _AWAY_REPORTS_DIR_NAME / rel
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(report, indent=1, sort_keys=True),
-                       encoding="utf-8")
-        os.replace(tmp, path)
+        store_base.atomic_write(
+            path, json.dumps(report, indent=1, sort_keys=True))
         index_path = base / _AWAY_REPORTS_INDEX
-        with open(index_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(
-                {"job_id": job_id, "status": report.get("status"),
-                 "finished_at": report.get("finished_at"),
-                 "file": rel}) + "\n")
+        store_base.append_line(index_path, json.dumps(
+            {"job_id": job_id, "status": report.get("status"),
+             "finished_at": report.get("finished_at"),
+             "file": rel}))
     except OSError as exc:
         return False, "away report unwritable: %s" % exc
     return True, str(path)
@@ -2510,6 +2503,19 @@ def _missed_action():
 
 
 def _run_routine_action(name, registry=None):
+    from .brain import planner_routines as _proutines
+    claim = _proutines.claim_routine_run(name)
+    if claim is False:
+        return {"ok": False,
+                "reason": _proutines.routine_already_running_text(
+                    str(name or "").strip())}
+    try:
+        return _run_routine_action_claimed(name, registry=registry)
+    finally:
+        _proutines.release_routine_run(claim)
+
+
+def _run_routine_action_claimed(name, registry=None):
     """run_routine's work, separated from the handler so the suite
     and prover can drive it with a fake registry. The run action
     itself is free (dispatch); each gated STEP is confirmed at run

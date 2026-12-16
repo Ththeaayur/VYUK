@@ -109,12 +109,15 @@ STATES
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 import shutil
 import zipfile
 from datetime import date
 from pathlib import Path
+
+from . import store_base
 
 try:  # package import when loaded through the voice_assistant tree
     from voice_assistant.core import skill_format as fmt
@@ -261,7 +264,7 @@ def _strip_allowed_tools_line(text: str) -> tuple[str, bool]:
             kept.append(line)
             continue
         if in_frontmatter and re.match(
-                r"^allowed-tools\s*:", line):
+                r"^\s*allowed-tools\s*:", line):
             was_present = True
             continue
         kept.append(line)
@@ -284,9 +287,9 @@ class PersonalLibrary:
         self.archive_dir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         if not self.index_path.exists():
-            self.index_path.write_text(json.dumps({"skills": []},
-                                                   indent=2),
-                                       encoding="utf-8")
+            store_base.atomic_write(
+                self.index_path,
+                json.dumps({"skills": []}, indent=2))
 
     # -- index (name/state/aliases/audit ONLY — never step text)
     def _load_index(self) -> list[dict]:
@@ -300,8 +303,9 @@ class PersonalLibrary:
     def _save_index(self, entries: list[dict]) -> None:
         for entry in entries:
             entry.pop("steps", None)  # steps never live in the index
-        self.index_path.write_text(
-            json.dumps({"skills": entries}, indent=2), encoding="utf-8")
+        store_base.save_json_store(
+            self.index_path, {"skills": entries},
+            expect=dict, indent=2)
 
     def _entry(self, name: str) -> dict | None:
         for entry in self._load_index():
@@ -318,6 +322,39 @@ class PersonalLibrary:
     def _remove_entry(self, name: str) -> None:
         self._save_index([e for e in self._load_index()
                           if e.get("name") != name])
+
+    def _confined_dir(self, base: Path, name: str) -> Path | None:
+        if (not isinstance(name, str) or not name
+                or name in (".", "..") or "/" in name
+                or "\\" in name or Path(name).name != name):
+            return None
+        candidate = base / name
+        try:
+            if candidate.resolve().parent != base.resolve():
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return candidate
+
+    def _content_pin(self, skill_dir: Path) -> str | None:
+        if not skill_dir.is_dir() or skill_dir.is_symlink():
+            return None
+        digest = hashlib.sha256()
+        for path in sorted(skill_dir.rglob("*")):
+            rel = path.relative_to(skill_dir).as_posix()
+            if rel in (".vyuk.json", "SKILL.md.bak"):
+                continue
+            if path.is_symlink():
+                digest.update(rel.encode("utf-8"))
+                digest.update(b"\0symlink\0")
+                digest.update(str(path.readlink()).encode("utf-8"))
+                digest.update(b"\0")
+            elif path.is_file():
+                digest.update(rel.encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+                digest.update(b"\0")
+        return digest.hexdigest()
 
     def _check_name_available(self, name: str) -> None:
         if not isinstance(name, str) or not name:
@@ -382,8 +419,9 @@ class PersonalLibrary:
                  "use_external_brain": bool(use_external_brain),
                  "disclosure_confirmed": bool(disclosure_confirmed),
                  "path": str(skill_dir)}
-        (skill_dir / ".vyuk.json").write_text(
-            json.dumps(entry, indent=2), encoding="utf-8")
+        store_base.save_json_store(
+            skill_dir / ".vyuk.json", entry,
+            expect=dict, indent=2)
         self._upsert_entry(entry)
         return dict(entry)
 
@@ -394,16 +432,28 @@ class PersonalLibrary:
         if entry is None:
             return {"ok": False, "name": name,
                     "error": "No such skill in this library"}
-        if entry.get("state") not in ("draft", "quarantined"):
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is None or not skill_dir.is_dir():
+            return {"ok": False, "name": name,
+                    "error": "Skill directory is missing or "
+                             "outside the library"}
+        changed_since_admit = (
+            entry.get("state") == "admitted"
+            and entry.get("admitted_content_sha256") is not None
+            and entry.get("admitted_content_sha256")
+            != self._content_pin(skill_dir))
+        if entry.get("state") not in ("draft", "quarantined") \
+                and not changed_since_admit:
             return {"ok": False, "name": name,
                     "error": f"Skill is {entry.get('state')!r}, not "
                              f"admittable (draft/quarantined only)"}
         entry["state"] = "admitted"
+        entry["admitted_content_sha256"] = self._content_pin(skill_dir)
         self._upsert_entry(entry)
-        sidecar = self.root / name / ".vyuk.json"
+        sidecar = skill_dir / ".vyuk.json"
         if sidecar.exists():
-            sidecar.write_text(json.dumps(entry, indent=2),
-                               encoding="utf-8")
+            store_base.save_json_store(
+                sidecar, entry, expect=dict, indent=2)
         return {"ok": True, "name": name, "state": "admitted"}
 
     def list_skills(self) -> list[dict]:
@@ -419,15 +469,23 @@ class PersonalLibrary:
         """True ONLY for admitted skills. Drafts and quarantined
         imports can never run."""
         entry = self._entry(name)
-        return entry is not None and entry.get("state") == "admitted"
+        if entry is None or entry.get("state") != "admitted":
+            return False
+        pin = entry.get("admitted_content_sha256")
+        if pin is None:
+            return True
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is None:
+            return False
+        return pin == self._content_pin(skill_dir)
 
     def read_steps(self, name: str) -> list[str]:
         """Steps are readable for every state (including
         quarantined imports) — readability is not runnability."""
-        skill_dir = self.root / name
-        if not skill_dir.is_dir():
-            archived = self.archive_dir / name
-            if archived.is_dir():
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is None or not skill_dir.is_dir():
+            archived = self._confined_dir(self.archive_dir, name)
+            if archived is not None and archived.is_dir():
                 skill_dir = archived
             else:
                 raise ValueError(f"No such skill {name!r}")
@@ -439,6 +497,11 @@ class PersonalLibrary:
         if not self.can_run(name):
             entry = self._entry(name)
             state = entry.get("state") if entry else "unknown"
+            if state == "admitted":
+                raise PermissionError(
+                    f"Skill {name!r} changed since it was "
+                    "admitted and cannot run until it is "
+                    "admitted again")
             raise PermissionError(
                 f"Skill {name!r} is {state!r}, not admitted, and "
                 f"cannot run (explicit admit() required)")
@@ -520,9 +583,12 @@ class PersonalLibrary:
         if entry is None:
             return {"ok": False, "name": name,
                     "error": "No such skill in this library"}
-        skill_dir = self.root / name
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is None:
+            return {"ok": False, "name": name,
+                    "error": "Skill directory is outside the library"}
         skill_file = skill_dir / "SKILL.md"
-        if not skill_file.is_file():
+        if skill_file.is_symlink() or not skill_file.is_file():
             return {"ok": False, "name": name,
                     "error": "Skill has no SKILL.md"}
         new_steps = [str(s).strip() for s in new_steps]
@@ -530,8 +596,7 @@ class PersonalLibrary:
             return {"ok": False, "name": name,
                     "error": "New step list must be non-empty"}
         old_text = skill_file.read_text(encoding="utf-8")
-        (skill_dir / "SKILL.md.bak").write_text(old_text,
-                                                encoding="utf-8")
+        store_base.atomic_write(skill_dir / "SKILL.md.bak", old_text)
         front, _body, _findings = fmt.parse_frontmatter(old_text)
         description = front.get("description", "") \
             if isinstance(front.get("description"), str) else ""
@@ -543,7 +608,15 @@ class PersonalLibrary:
         new_text = _render_skill_md(name, description, new_steps,
                                     license_text=license_text,
                                     extra_metadata=metadata)
-        skill_file.write_text(new_text, encoding="utf-8")
+        store_base.atomic_write(skill_file, new_text)
+        if entry.get("state") == "admitted":
+            entry["admitted_content_sha256"] = self._content_pin(
+                skill_dir)
+            self._upsert_entry(entry)
+            sidecar = skill_dir / ".vyuk.json"
+            if sidecar.exists():
+                store_base.save_json_store(
+                    sidecar, entry, expect=dict, indent=2)
         return {"ok": True, "name": name, "steps": len(new_steps),
                 "bak_written": True}
 
@@ -568,13 +641,19 @@ class PersonalLibrary:
         if entry is None:
             return {"ok": False, "name": name,
                     "error": "No such skill in this library"}
-        skill_dir = self.root / name
-        if not skill_dir.is_dir():
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is None or not skill_dir.is_dir():
             return {"ok": False, "name": name,
                     "error": "Skill directory is missing"}
         prior_state = entry.get("state")
         dest = self.archive_dir / name
-        if dest.exists():
+        if dest.is_symlink() or dest.is_file():
+            dest.unlink()
+        elif dest.exists():
+            if self._confined_dir(self.archive_dir, name) is None:
+                return {"ok": False, "name": name,
+                        "error": "Archive destination is outside "
+                                 "the library"}
             shutil.rmtree(dest)
         shutil.move(str(skill_dir), str(dest))
         entry["state"] = "archived"
@@ -601,12 +680,18 @@ class PersonalLibrary:
                     "error": f"Archive expired: archived "
                              f"{age} days ago, recoverable for "
                              f"{ARCHIVE_RECOVERABLE_DAYS} days"}
-        src = self.archive_dir / name
+        src = self._confined_dir(self.archive_dir, name)
         dest = self.root / name
-        if not src.is_dir():
+        if src is None or not src.is_dir():
             return {"ok": False, "name": name,
                     "error": "Archived directory is missing"}
-        if dest.exists():
+        if dest.is_symlink() or dest.is_file():
+            dest.unlink()
+        elif dest.exists():
+            if self._confined_dir(self.root, name) is None:
+                return {"ok": False, "name": name,
+                        "error": "Restore destination is outside "
+                                 "the library"}
             shutil.rmtree(dest)
         shutil.move(str(src), str(dest))
         entry["state"] = entry.get("prior_state") or "draft"
@@ -618,16 +703,22 @@ class PersonalLibrary:
     def true_delete(self, name: str) -> dict:
         """Hard delete: directory, index entry, and cached copy.
         No recovery after this call."""
-        for candidate in (self.root / name, self.archive_dir / name):
-            if candidate.is_dir():
-                shutil.rmtree(candidate)
-            elif candidate.is_file():
+        if (not isinstance(name, str) or not name
+                or name in (".", "..") or "/" in name
+                or "\\" in name or Path(name).name != name):
+            return {"ok": False, "name": name, "deleted": False,
+                    "error": "Not a skill name in this library"}
+        for base in (self.root, self.archive_dir, self.cache_dir):
+            candidate = base / name
+            if candidate.is_symlink() or candidate.is_file():
                 candidate.unlink()
-        cached = self.cache_dir / name
-        if cached.is_dir():
-            shutil.rmtree(cached)
-        elif cached.is_file():
-            cached.unlink()
+            elif candidate.is_dir():
+                if self._confined_dir(base, name) is None:
+                    return {"ok": False, "name": name,
+                            "deleted": False,
+                            "error": "Skill directory is outside "
+                                     "the library"}
+                shutil.rmtree(candidate)
         self._remove_entry(name)
         return {"ok": True, "name": name, "deleted": True}
 
@@ -711,8 +802,8 @@ class PersonalLibrary:
                  "description": preview["description"],
                  "allowed_tools_was_present": bool(allowed_present),
                  "path": str(dest)}
-        (dest / ".vyuk.json").write_text(
-            json.dumps(entry, indent=2), encoding="utf-8")
+        store_base.save_json_store(
+            dest / ".vyuk.json", entry, expect=dict, indent=2)
         self._upsert_entry(entry)
         return {"ok": True, "name": name, "state": "quarantined",
                 "allowed_tools_was_present": bool(allowed_present),
@@ -721,8 +812,8 @@ class PersonalLibrary:
     # -- export
     def export_skill(self, name: str, dest_path) -> dict:
         """Zip the skill folder to dest_path."""
-        skill_dir = self.root / name
-        if not skill_dir.is_dir():
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is None or not skill_dir.is_dir():
             return {"ok": False, "name": name,
                     "error": "No such skill in this library"}
         dest = Path(dest_path)
@@ -730,6 +821,8 @@ class PersonalLibrary:
         with zipfile.ZipFile(dest, "w",
                              compression=zipfile.ZIP_DEFLATED) as zf:
             for path in sorted(skill_dir.rglob("*")):
+                if path.is_symlink():
+                    continue
                 if path.is_file():
                     zf.write(path, path.relative_to(skill_dir))
         return {"ok": True, "name": name, "zip": str(dest),

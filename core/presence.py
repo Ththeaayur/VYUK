@@ -50,6 +50,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import store_base
+
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _VALUE_NAME = "Nova"
 _LOCK_NAME = "Nova_instance.lock"
@@ -215,10 +217,9 @@ def set_autostart(enabled: bool, home=None, launchctl_runner=None) -> str:
         plist_path = _darwin_plist_path(home)
         if enabled:
             try:
-                plist_path.parent.mkdir(parents=True, exist_ok=True)
-                plist_path.write_text(
-                    _darwin_plist_text(darwin_autostart_argv()),
-                    encoding="utf-8")
+                store_base.atomic_write(
+                    plist_path,
+                    _darwin_plist_text(darwin_autostart_argv()))
             except OSError as exc:
                 return (f"Could not turn auto-start on: the launchd "
                         f"entry could not be written ({exc})")

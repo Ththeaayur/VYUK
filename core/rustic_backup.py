@@ -56,6 +56,7 @@ import hashlib
 import json
 import os
 from . import config_spec
+from . import store_base
 import re
 import subprocess
 import sys
@@ -218,10 +219,8 @@ def _read_default_repo() -> str | None:
 
 
 def _write_default_repo(repo: str) -> None:
-    _REPO_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _REPO_FILE.write_text(
-        json.dumps({"repo": repo}, indent=2) + "\n", encoding="utf-8"
-    )
+    store_base.save_json_store(
+        _REPO_FILE, {"repo": repo}, expect=dict, indent=2)
 
 
 def _resolve_repo(repo_path: str | None) -> str:

@@ -27,6 +27,8 @@ import json
 import os
 from datetime import datetime, timezone
 
+from . import store_base
+
 TERMS_VERSION = "1.0"
 ACCEPTANCE_FILENAME = "terms_acceptance_v565.json"
 
@@ -117,10 +119,8 @@ def record_acceptance(data_dir: str, accepted_by: str = "user") -> dict:
         "method": "explicit-accept",
     }
     path = acceptance_path(data_dir)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(record, fh, indent=2, sort_keys=True)
-        fh.write("\n")
+    store_base.save_json_store(
+        path, record, expect=dict, indent=2, sort_keys=True)
     return record
 
 

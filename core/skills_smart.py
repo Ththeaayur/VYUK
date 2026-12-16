@@ -361,9 +361,10 @@ def unit_convert(value, from_unit: str, to_unit: str) -> str | dict:
     string.
     """
     from .funnel.tool_result import failure_result
-    try:
-        amount = float(value)
-    except (TypeError, ValueError):
+    from .number_parse import parse_number
+
+    amount = parse_number(value)
+    if amount is None:
         return failure_result(
             "invalid_number", f"'{value}' isn't a number I can convert.")
     src_raw = (from_unit or "").strip().lower()
@@ -398,7 +399,14 @@ def unit_convert(value, from_unit: str, to_unit: str) -> str | dict:
             f"unit. I convert within one category only: "
             f"{_CATEGORIES_LINE}.")
     if src_cat == "temperature":
-        result = _from_celsius(_to_celsius(amount, src_unit), dst_unit)
+        celsius = _to_celsius(amount, src_unit)
+        if celsius < -273.15 - 1e-9:
+            return failure_result(
+                "invalid_number",
+                f"{_format_number(amount)} {src_unit} is below "
+                "absolute zero (-273.15 c), so there is nothing "
+                "to convert.")
+        result = _from_celsius(celsius, dst_unit)
     else:
         result = amount * (_UNIT_TABLE[src_cat][src_unit][0]
                            / _UNIT_TABLE[dst_cat][dst_unit][0])

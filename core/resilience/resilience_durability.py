@@ -92,26 +92,89 @@ class EffectLedger:
         _ensure_ledger_schema(con)
         return con
 
-    def claim_effect(self, key: str) -> dict:
+    def claim_effect(self, key: str, stale_after: float | None = None) -> dict:
         """Atomically claim a key BEFORE dispatch (Tier 4 H4).
 
         Returns {"claimed": True} on first claim, {"claimed": False}
         when the key was already recorded or already claimed. The
         claim is an INSERT-or-fail, so two concurrent claimants
         cannot both win, and a crash between effect and record
-        still leaves a key behind.
+        still leaves a key behind. With ``stale_after`` seconds, a
+        claim older than that (its owner crashed or abandoned the
+        dispatch) may be stolen exactly once; without it a claim
+        never expires.
         """
-        if self.get_effect(key) is not None:
-            return {"claimed": False, "reason": "already-recorded"}
         con = self._connect()
         try:
-            cur = con.execute(
-                "INSERT OR IGNORE INTO effect_claims (key, claimed_at) "
-                "VALUES (?, ?)", (str(key), time.time()))
-            con.commit()
-            if cur.rowcount == 1:
-                return {"claimed": True}
-            return {"claimed": False, "reason": "already-claimed"}
+            con.isolation_level = None
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                row = con.execute(
+                    "SELECT 1 FROM effects WHERE key = ?",
+                    (str(key),)).fetchone()
+                if row is not None:
+                    con.execute("COMMIT")
+                    return {"claimed": False,
+                            "reason": "already-recorded"}
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO effect_claims "
+                    "(key, claimed_at) VALUES (?, ?)",
+                    (str(key), time.time()))
+                if cur.rowcount == 1:
+                    con.execute("COMMIT")
+                    return {"claimed": True}
+                if stale_after is not None:
+                    row = con.execute(
+                        "SELECT claimed_at FROM effect_claims "
+                        "WHERE key = ?", (str(key),)).fetchone()
+                    if row is not None and \
+                            time.time() - float(row[0]) > stale_after:
+                        cur = con.execute(
+                            "UPDATE effect_claims SET claimed_at = ? "
+                            "WHERE key = ? AND claimed_at = ?",
+                            (time.time(), str(key), row[0]))
+                        if cur.rowcount == 1:
+                            con.execute("COMMIT")
+                            return {"claimed": True,
+                                    "reason": "stale-claim-stolen"}
+                con.execute("COMMIT")
+                return {"claimed": False, "reason": "already-claimed"}
+            except BaseException:
+                try:
+                    con.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        finally:
+            con.close()
+
+    def release_effect_claim(self, key: str) -> bool:
+        """Drop an in-flight claim whose dispatch did not land, so
+        a later retry may claim and dispatch. A recorded effect is
+        never touched: when an outcome stands for the key the
+        claim row is already spent and this returns False."""
+        con = self._connect()
+        try:
+            con.isolation_level = None
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                row = con.execute(
+                    "SELECT 1 FROM effects WHERE key = ?",
+                    (str(key),)).fetchone()
+                if row is not None:
+                    con.execute("COMMIT")
+                    return False
+                cur = con.execute(
+                    "DELETE FROM effect_claims WHERE key = ?",
+                    (str(key),))
+                con.execute("COMMIT")
+                return cur.rowcount == 1
+            except BaseException:
+                try:
+                    con.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
         finally:
             con.close()
 

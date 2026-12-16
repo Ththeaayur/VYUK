@@ -22,11 +22,12 @@ Wiring (Wave 7 Build 2, UNDO completion):
   * undo_last_change — confirm-gated. The funnel refuses
     it without a human confirm handler, before the
     handler runs, exactly as for sandbox_run and the
-    Wave 6 harness transitions. The handler then calls
-    the shared gate's undo_last, which skips and lists
-    non-undoable records, refuses on a missing restorer
-    or a tripped failsafe, and reports a restoration
-    only when the restorer verified it.
+    Wave 6 harness transitions. The handler resolves the
+    LAST action (Phase 14f-2): a non-undoable last action
+    is named plainly and no older record is undone in its
+    place; a missing restorer or a tripped failsafe
+    refuses plainly, and a restoration is reported only
+    when the restorer verified it.
 
 This coordinator is NOT a gate owner: it imports no
 gate module directly for decisions — the gate is the
@@ -85,7 +86,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="undo_last_change",
-        description="Undo the last change that can be taken back, through the shared undo gate: non-undoable newer changes are skipped and listed, a missing restorer or a tripped failsafe refuses plainly, and a restoration is reported only when the restorer verified it by reading back. The undo asks for confirmation first. Use when the user asks to undo the last change.",
+        description="Undo the last action: if it can be taken back its recorded before-state is restored and verified by reading back; if it cannot (a sent message, a placed call), that is said plainly with the real alternative, and no older change is undone instead. A missing restorer or tripped failsafe refuses. Asks first. Use when the user asks to undo it now.",
         parameters={"type": "object", "properties": {}},
         handler=undo_last_change_handler,
     )

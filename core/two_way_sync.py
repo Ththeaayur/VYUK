@@ -68,6 +68,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import store_base
 from . import tool_outcome as _outcome
 
 # Same bound as sync_folder's _SYNC_MAX_FILES
@@ -526,8 +527,7 @@ def sync_folders_two_way(folder_a: str = "", folder_b: str = "",
             dirs_removed += _remove_empty_dirs(root)
         state_path = _state_path(str(a_resolved), str(b_resolved))
         try:
-            state_path.parent.mkdir(parents=True, exist_ok=True)
-            state_path.write_text(json.dumps({
+            store_base.save_json_store(state_path, {
                 "folders": sorted((str(a_resolved), str(b_resolved))),
                 "files": new_state_files,
                 "last_sync": datetime.now(timezone.utc).isoformat(),
@@ -539,7 +539,7 @@ def sync_folders_two_way(folder_a: str = "", folder_b: str = "",
                     "up_to_date": up_to_date,
                     "errors": len(errors),
                 },
-            }, indent=2, sort_keys=True), encoding="utf-8")
+            }, expect=dict, indent=2, sort_keys=True)
         except OSError as e:
             errors.append(f"could not write the sync state file ({e})")
 

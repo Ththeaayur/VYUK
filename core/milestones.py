@@ -34,6 +34,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import store_base
 from .config import DATA_DIR
 
 MILESTONES_FILE = "milestones.jsonl"
@@ -86,9 +87,7 @@ def record(event: str, **fields) -> bool:
                 line[key] = str(value)
         path = _path()
         with _lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(line) + "\n")
+            store_base.append_line(path, json.dumps(line))
         return True
     except Exception:  # noqa: BLE001 — a milestone never breaks its caller
         return False

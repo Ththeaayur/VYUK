@@ -189,7 +189,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="screen_time_today",
-        description="Estimate today's active use: folds the time since the last check into a small day counter (kept in VYUK's data folder) using the idle-time reading (Windows; ioreg on macOS), so time away from the keyboard isn't counted. It only covers time while VYUK has been running and says exactly what the counter holds — on its first run it reports that counting has only just started. Read-only.",
+        description="Estimate today's active use: folds the time since the last check into a small day counter (kept in VYUK's data folder) using the idle-time reading (Windows; ioreg on macOS), so time away from the keyboard isn't counted. It only covers time while VYUK has been running and says exactly what the counter holds — on its first run it reports that counting has only just started. Writes only that counter.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=screen_time_today,
     )

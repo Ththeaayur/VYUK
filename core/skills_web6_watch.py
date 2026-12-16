@@ -1,5 +1,6 @@
 """Page-watch tools for the skills_web_watch pack (moved verbatim)."""
 
+from . import store_base
 from .config import DATA_DIR
 from . import skills_web_research as _web5
 from datetime import datetime
@@ -57,8 +58,8 @@ def _load_prices() -> dict:
 
 def _save_prices(watches: dict) -> bool:
     try:
-        _price_path().write_text(json.dumps(watches, indent=2),
-                                 encoding="utf-8")
+        store_base.save_json_store(
+            _price_path(), watches, expect=dict, indent=2)
         return True
     except OSError:
         return False
@@ -185,8 +186,8 @@ def _load_snaps() -> dict:
 
 def _save_snaps(snaps: dict) -> bool:
     try:
-        _snap_path().write_text(json.dumps(snaps, indent=2),
-                                encoding="utf-8")
+        store_base.save_json_store(
+            _snap_path(), snaps, expect=dict, indent=2)
         return True
     except OSError:
         return False

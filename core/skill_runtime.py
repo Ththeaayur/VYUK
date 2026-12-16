@@ -84,10 +84,15 @@ import json
 import time
 from pathlib import Path
 
+from .plain_errors import plain_error_text
+
 # Pilot ABI: one exported function, i32 in, one i32 out.
 _RUN_EXPORT = "run"
 _WASM_SUFFIX = ".wasm"
 _DEFAULT_FUEL = 10_000_000
+_MAX_WASM_BYTES = 8 * 1024 * 1024
+_MAX_WASM_MEMORY_BYTES = 16 * 1024 * 1024
+_MAX_WASM_TABLE_ELEMENTS = 10_000
 # Tier 7 (L21): the most fuel any caller may ask for — ten
 # times the default. A bigger budget is a longer runaway, so
 # the cap is a hard refusal, never a silent clamp.
@@ -272,17 +277,30 @@ def run_wasm_skill(skill_dir, inputs, *, trust_store_path=None,
     if refusal is not None:
         return refusal
     module_path = skill_dir / target
+    if module_path.is_symlink():
+        return _refuse(
+            name, "wasm_symlink",
+            f"Declared WASM module {target!r} is a symlink; "
+            "contained code must be a real file inside the "
+            "skill directory, so nothing can run.")
     if not module_path.is_file():
         return _refuse(
             name, "wasm_missing_file",
             f"Declared WASM module {target!r} is not in the skill "
             "directory, so nothing can run.")
     try:
-        wasm_bytes = module_path.read_bytes()
-    except Exception as exc:  # noqa: BLE001
+        module_size = module_path.stat().st_size
+    except Exception as exc:
         return _refuse(
             name, "wasm_missing_file",
-            f"Declared WASM module {target!r} could not be read: {exc}")
+            f"Declared WASM module {target!r} could not be read. "
+            + plain_error_text(exc))
+    if module_size > _MAX_WASM_BYTES:
+        return _refuse(
+            name, "wasm_too_large",
+            f"Declared WASM module {target!r} is {module_size} "
+            f"bytes, over the {_MAX_WASM_BYTES}-byte contained "
+            "runtime cap, so nothing can run.")
 
     trusted = _trusted_public_keys(trust_store_path)
     if not trusted:
@@ -308,10 +326,14 @@ def run_wasm_skill(skill_dir, inputs, *, trust_store_path=None,
 
     revoked = []
     if kill_list_path is not None:
-        try:
-            revoked = list(_ss.load_kill_list(kill_list_path).keys())
-        except Exception:  # noqa: BLE001 — unreadable kill list
-            revoked = []
+        kill_list, kill_error = _ss.kill_list_state(kill_list_path)
+        if kill_error is not None:
+            return _refuse(
+                name, "kill_list_unreadable",
+                "The skill kill list exists but cannot be read, "
+                "so revoked keys cannot be ruled out and this "
+                "skill's code cannot run.")
+        revoked = list(kill_list.keys())
     from . import skill_gate as _sg
 
     grant = f"wasm:{target}"
@@ -331,6 +353,38 @@ def run_wasm_skill(skill_dir, inputs, *, trust_store_path=None,
             "VYUK-signed skill may run contained code, and this "
             "skill's signature-tier grant was refused.")
 
+    if module_path.is_symlink():
+        return _refuse(
+            name, "wasm_symlink",
+            f"Declared WASM module {target!r} became a symlink "
+            "during verification, so nothing can run.")
+    try:
+        wasm_bytes = module_path.read_bytes()
+    except Exception as exc:
+        return _refuse(
+            name, "wasm_missing_file",
+            f"Declared WASM module {target!r} could not be read. "
+            + plain_error_text(exc))
+    if len(wasm_bytes) > _MAX_WASM_BYTES:
+        return _refuse(
+            name, "wasm_too_large",
+            f"Declared WASM module {target!r} grew past the "
+            "contained runtime cap during verification, so "
+            "nothing can run.")
+    try:
+        signed_manifest = json.loads(
+            (skill_dir / _ss.MANIFEST_NAME).read_text(
+                encoding="utf-8"))
+    except Exception:
+        signed_manifest = {}
+    expected_hash = signed_manifest.get(target) \
+        if isinstance(signed_manifest, dict) else None
+    if expected_hash != hashlib.sha256(wasm_bytes).hexdigest():
+        return _refuse(
+            name, "signature_unverified",
+            f"Declared WASM module {target!r} does not match "
+            "the signed manifest hash for the exact bytes that "
+            "would run, so nothing can run.")
     return _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel)
 
 
@@ -348,6 +402,10 @@ def _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel) -> dict:
         config.consume_fuel = True
         engine = wasmtime.Engine(config)
         store = wasmtime.Store(engine)
+        store.set_limits(
+            memory_size=_MAX_WASM_MEMORY_BYTES,
+            table_elements=_MAX_WASM_TABLE_ELEMENTS,
+            instances=1, tables=4, memories=2)
         store.set_fuel(fuel)
         module = wasmtime.Module(engine, wasm_bytes)
     except Exception as exc:  # noqa: BLE001 — invalid module, no run
@@ -355,12 +413,27 @@ def _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel) -> dict:
             name, "run_failed",
             f"WASM module {target!r} could not be compiled: {exc}")
     try:
-        instance = wasmtime.Instance(store, module, [])
-    except Exception as exc:  # noqa: BLE001 — imports required
+        module_imports = list(module.imports)
+    except Exception:
+        module_imports = []
+    if module_imports:
         return _refuse(
             name, "import_required",
-            f"WASM module {target!r} needs host imports, which the "
-            f"contained runtime never provides: {exc}")
+            f"WASM module {target!r} needs host imports, which "
+            "the contained runtime never provides.")
+    try:
+        instance = wasmtime.Instance(store, module, [])
+    except Exception as exc:  # noqa: BLE001 — start trap or limits
+        message = str(exc)
+        if "fuel" in message.lower():
+            return _refuse(
+                name, "fuel_exhausted",
+                f"WASM module {target!r} ran out of fuel while "
+                "starting and was stopped.")
+        return _refuse(
+            name, "run_failed",
+            f"WASM module {target!r} trapped while starting. "
+            + plain_error_text(exc))
     try:
         exports = instance.exports(store)
         run = exports.get(_RUN_EXPORT)

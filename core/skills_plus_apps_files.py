@@ -626,6 +626,21 @@ _FIND_MAX_DEPTH = 10
 _FIND_EXPLICIT_MAX_DEPTH = 25
 
 
+def _find_rank(name: str, pattern: str) -> int:
+    """Exact name first, then prefix, then substring, then
+    pattern-only matches."""
+    bare = pattern.strip("*").lower()
+    lowered = name.lower()
+    stem = lowered.rsplit(".", 1)[0]
+    if bare and (lowered == bare or stem == bare):
+        return 0
+    if bare and lowered.startswith(bare):
+        return 1
+    if bare and bare in lowered:
+        return 2
+    return 3
+
+
 def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                min_size_kb: int = 0, max_size_kb: int = 0,
                newest_first: bool = False) -> str:
@@ -688,6 +703,9 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         cap = 20
     lowered = pattern.lower()
     results: list[Path] = []
+    protected_skipped = 0
+    from .funnel.tools_gate_paths import _is_protected_path
+
     skipped_dir_count = 0
     skipped_dir_names: set[str] = set()
     depth_limited_dir_count = 0
@@ -705,6 +723,12 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         skipped_dir_count += len(policy_skipped)
         skipped_dir_names.update(policy_skipped)
         dirnames[:] = [d for d in dirnames if not _is_policy_skip_dir(d)]
+        protected_dirs = [
+            d for d in dirnames
+            if _is_protected_path(str(Path(dirpath) / d))]
+        protected_skipped += len(protected_dirs)
+        dirnames[:] = [d for d in dirnames
+                       if d not in protected_dirs]
         # A directory that IS a Python environment (a venv marker file
         # or a conda-meta folder) is a tool-managed tree, not user
         # files: do not descend into it. Its own top-level files are
@@ -727,6 +751,9 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
             if i and i % 256 == 0 and time.monotonic() >= walk_deadline:
                 stopped_at_time_budget = True
                 break
+            if _is_protected_path(str(Path(dirpath) / filename)):
+                protected_skipped += 1
+                continue
             if fnmatch.fnmatchcase(filename.lower(), lowered):
                 results.append(Path(dirpath) / filename)
                 if not extended and len(results) >= cap:
@@ -752,7 +779,9 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
     scope = (
         f"Search scope: {coverage} root {base} (requested root: {root_label}) "
         f"for pattern '{pattern}' up to {max_depth} levels deep; "
-        f"{skipped_dir_count} folder(s) were skipped by policy ({skipped_names}), and "
+        f"{skipped_dir_count} folder(s) were skipped by policy ({skipped_names}), "
+        f"{protected_skipped} protected file(s)/folder(s) were never "
+        "searched, and "
         f"{depth_limited_dir_count} folder(s) at the depth limit were not descended into, "
         "so files deeper than that may exist."
         f"{budget_note}"
@@ -775,7 +804,9 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         if newest:
             kept.sort(key=lambda item: (-item[2], item[0].name.lower()))
         else:
-            kept.sort(key=lambda item: item[0].name.lower())
+            kept.sort(key=lambda item: (
+                _find_rank(item[0].name, pattern),
+                item[0].name.lower()))
         if not kept:
             if results and size_filter:
                 return (f"No files matching '{name_pattern}' under {root_label} "
@@ -809,7 +840,8 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
     if not results:
         return (f"No files matching '{name_pattern}' within {max_depth} levels "
                 f"under {root_label}. {scope}")
-    results.sort(key=lambda p: p.name.lower())
+    results.sort(key=lambda p: (_find_rank(p.name, pattern),
+                                p.name.lower()))
     lines = []
     for hit in results:
         try:

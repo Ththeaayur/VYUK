@@ -131,18 +131,18 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="notes",
-        description="Take a note, list your notes, read one back, remove one, or search them. Actions: 'add' stores the text (title optional — without one the first line is the title) and records the foreground app as context when one is available; 'list' shows them newest first, numbered; 'read' reads one back by its number from the list; 'remove' drops one by its number; 'search' finds notes whose title or text contains every word of the query, newest first. Notes persist as memory facts. Use when the user says 'take a note', 'note this down', 'jot this down', 'remember this', or asks what their notes say about something.",
+        description="Take a note down, list your notes, read one back, remove one, or search them. Actions: 'add' stores the text (title optional — without one the first line is the title) and records the foreground app as context when one is available; 'list' shows them newest first, numbered; 'read' reads one back by its number from the list; 'remove' drops one by its number; 'search' finds notes whose title or text contains every word of the query, newest first. Notes persist as memory facts. Use when the user says 'take a note', 'note this down', 'jot this down', or asks what their notes say about something.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'list', 'read', 'remove' or 'search'"},
+                "action": {"type": "string", "enum": ["add", "list", "read", "remove", "search"], "description": "Action"},
                 "text": {"type": "string", "description": "The note's text, for 'add'"},
                 "title": {"type": "string", "description": "Optional title for the note, for 'add'"},
                 "index": {"type": "integer", "description": "The note's number from the list, for 'read' or 'remove'"},
                 "query": {"type": "string", "description": "Words to search for in note titles and text, for 'search'"},
                 "context": {"type": "string", "description": "Optional foreground app/window to record with the note, for 'add' (defaults to the window on screen)"},
             },
-            "required": [],
+            "required": ["action"],
         },
         handler=notes,
     )
@@ -152,27 +152,27 @@ def register_all(registry) -> None:
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'list' or 'remove'"},
+                "action": {"type": "string", "enum": ["add", "list", "remove"], "description": "Action"},
                 "item": {"type": "string", "description": "The thing you want"},
                 "price": {"type": "number", "description": "Optional price noted for the item, for 'add'"},
                 "note": {"type": "string", "description": "Optional note about the item, for 'add'"},
             },
-            "required": [],
+            "required": ["action"],
         },
         handler=wishlist,
     )
     registry.register(
         name="watchlist",
-        description="Keep a watchlist of films and shows to watch. Actions: 'add' queues a title (kind 'movie' or 'show', optional), 'list' shows the to-watch shelf and the watched shelf separately, 'mark_watched' moves a title to watched, 'remove' drops one by title. The list persists as memory facts. Use when the user says they want to watch something, or asks what's on their watchlist.",
+        description="Keep a watchlist of films and shows to watch. Actions: 'add' queues a title (kind optional), 'list' shows to-watch and watched shelves separately, 'mark_watched' moves a title to watched, 'remove' drops one by title. The list persists as memory facts. Use when the user says they want to watch something, or asks what's on their watchlist.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'list', 'mark_watched' or 'remove'"},
+                "action": {"type": "string", "enum": ["add", "list", "mark_watched", "remove"], "description": "Action"},
                 "title": {"type": "string", "description": "The film or show's title"},
                 "kind": {"type": "string", "description": "'movie' or 'show', optional, for 'add'"},
                 "note": {"type": "string", "description": "Optional note about the title, for 'add'"},
             },
-            "required": [],
+            "required": ["action"],
         },
         handler=watchlist,
     )
@@ -182,13 +182,13 @@ def register_all(registry) -> None:
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'list', 'update' or 'remove'"},
+                "action": {"type": "string", "enum": ["add", "list", "update", "remove"], "description": "Action"},
                 "name": {"type": "string", "description": "The goal's name"},
                 "target": {"type": "number", "description": "The target to reach, for 'add'"},
                 "unit": {"type": "string", "description": "Optional unit for the target and progress, e.g. 'pages', for 'add'"},
                 "progress": {"type": "number", "description": "The current progress, for 'update'"},
             },
-            "required": [],
+            "required": ["action"],
         },
         handler=goal_tracker,
     )

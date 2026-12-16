@@ -29,6 +29,9 @@ which is no longer true):
   computed arithmetically from the last scheduled occurrence
   (day/week/month arithmetic in wall time), never by stepping
   one interval at a time through the past firing each step.
+  A fire more than LATE_DISCLOSE_AFTER late (sleep, restart
+  inside the grace window, clock jump) discloses the due time
+  in the delivered message, never silently as if on time.
 * BRIEFINGS (GAPS-26, S-V4 — removed from this module). The
   morning briefing used to be implemented twice: this scheduler's
   retired briefing method (a fixed-string kind-briefing reminder)
@@ -100,6 +103,7 @@ MAX_HISTORY = 100
 # One-shots missed by more than this while the app was down are
 # reported as missed and dropped instead of firing late.
 MISSED_GRACE = datetime.timedelta(hours=24)
+LATE_DISCLOSE_AFTER = datetime.timedelta(minutes=5)
 
 _STORE_FILENAME = "scheduler_reminders.json"
 _STORE_VERSION = 1
@@ -118,12 +122,16 @@ _REPEAT_KINDS = ("daily", "weekly", "monthly")
 
 
 def _default_tz() -> datetime.tzinfo:
-    """System local timezone, falling back to UTC if undetectable."""
+    """System local timezone as a real IANA zone when resolvable
+    (daily_helpers.local_zoneinfo), so wall-time repeat
+    arithmetic honours DST; fixed-offset snapshot only as the
+    fallback."""
     try:
-        tz = datetime.datetime.now().astimezone().tzinfo
+        from .daily_helpers import local_zoneinfo
+
+        return local_zoneinfo()
     except Exception:  # noqa: BLE001 — any failure means "unknown local tz"
-        tz = None
-    return tz if tz is not None else UTC
+        return UTC
 
 
 def _resolve_wall_time(wall_naive: datetime.datetime, tz: datetime.tzinfo) -> datetime.datetime:
@@ -727,8 +735,13 @@ class ProactiveScheduler:
                 if reminder.fire_at > now_utc:
                     kept.append(reminder)
                     continue
-                # Due: fire at most once for this window.
                 message = reminder.message_for(reminder.fire_at, self._tz)
+                delivered = message
+                if now_utc - reminder.fire_at > LATE_DISCLOSE_AFTER:
+                    delivered = (
+                        f"{message} (due "
+                        f"{_fmt_local(reminder.fire_at, self._tz)}, "
+                        "fired late)")
                 if reminder.repeat:
                     reminder.fire_at = _next_future_occurrence(
                         reminder.fire_at, now_utc,
@@ -745,7 +758,7 @@ class ProactiveScheduler:
                         "message": message,
                         "fired": True,
                     })
-                due.append((reminder.label, message))
+                due.append((reminder.label, delivered))
             self._reminders = kept
         if due:
             self._save()

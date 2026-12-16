@@ -51,6 +51,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 _TRAILS: dict[str, dict] = {}
+_TRAILS_MAX = 32
 
 
 def _error(message: str) -> str:
@@ -258,8 +259,11 @@ def booking_trail_handler(action: str = "show", trail_id: str = "",
         if not isinstance(request, dict):
             return _error("to start a trail I need the request as "
                           "stated (what, where, when).")
+        _TRAILS.pop(trail_id, None)
         _TRAILS[trail_id] = pc.new_booking_trail(
             request, job_folder=f"booking-{trail_id}")
+        while len(_TRAILS) > _TRAILS_MAX:
+            _TRAILS.pop(next(iter(_TRAILS)))
         return (f"Started the booking trail {trail_id} — I will "
                 "record every price I read and every amount you "
                 "confirm, and check they agree.")

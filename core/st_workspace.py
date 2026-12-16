@@ -37,6 +37,8 @@ from __future__ import annotations
 import json
 import os
 
+from . import store_base
+
 ASSESSMENT_LIMITS = (
     "Limits: this assessment is a local quiz result only. It is not "
     "a credential, not a grade prediction, and not a judgement of "
@@ -247,8 +249,9 @@ class StudyWorkspace:
 
     def save(self, name, record):
         path = self._path(name)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(record.to_dict(), f, indent=2, sort_keys=True)
+        store_base.save_json_store(
+            path, record.to_dict(), expect=dict,
+            indent=2, sort_keys=True)
         return path
 
     def load(self, name):

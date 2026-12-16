@@ -311,17 +311,15 @@ def split_bill(total: float = 0, people: int = 0,
                tip_percent: float = 0) -> str:
     """Split a bill between people, tip included, and say what
     each person owes."""
-    try:
-        bill = float(total)
-        tip_rate = float(tip_percent)
-    except (TypeError, ValueError):
+    from .number_parse import parse_number
+
+    bill = parse_number(total)
+    tip_rate = parse_number(tip_percent)
+    if bill is None or tip_rate is None:
         return ("I need numbers for this — a bill total, how many "
                 "people, and optionally a tip percentage.")
-    # C-L6: reject a non-whole number of people instead of silently
-    # truncating it (2.9 people → 2).
-    try:
-        count_raw = float(people)
-    except (TypeError, ValueError):
+    count_raw = parse_number(people)
+    if count_raw is None:
         return ("I need numbers for this — a bill total, how many "
                 "people, and optionally a tip percentage.")
     if count_raw != int(count_raw):

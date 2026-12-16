@@ -160,25 +160,34 @@ def render_morning_briefing(now, events, report, name=None,
                 + money_block + sections + _calendar_trailer(report))
     lines = [header]
     lines.extend(_format_event(ev, today, False) for ev in events)
-    # Free blocks + overlaps between consecutive TIMED events, in
-    # start order. All-day events are listed, not timed, so they
-    # take no part in the gap math. An open-ended event (no end)
-    # ends the chain: nothing after it can be placed against it.
+    # Free blocks + overlaps between timed events, in start
+    # order, measured against the latest end so far — a nested
+    # event inside a long one must not invent a free block
+    # while the long event is still running. All-day events
+    # are listed, not timed, so they take no part in the gap
+    # math. An open-ended event (no end) ends the chain:
+    # nothing after it can be placed against it.
     timed = [span for span in (_timed_span(ev) for ev in events)
              if span is not None]
-    for (prev_begin, prev_end, prev_title), (next_begin, _next_end,
-                                             next_title) in zip(
-                                                 timed, timed[1:]):
-        if prev_end is None:
+    busy_until = None
+    busy_title = ""
+    busy_begin = None
+    for begin, finish, title in timed:
+        if busy_until is not None:
+            if begin > busy_until:
+                lines.append(
+                    f"Free {busy_until:%H:%M}–{begin:%H:%M}.")
+            elif begin < busy_until:
+                lines.append(
+                    f"Overlaps: '{title}' ({begin:%H:%M}) "
+                    f"overlaps '{busy_title}' "
+                    f"({busy_begin:%H:%M}–{busy_until:%H:%M}).")
+        if finish is None:
             break
-        if next_begin > prev_end:
-            lines.append(
-                f"Free {prev_end:%H:%M}–{next_begin:%H:%M}.")
-        elif next_begin < prev_end:
-            lines.append(
-                f"Overlaps: '{next_title}' ({next_begin:%H:%M}) "
-                f"overlaps '{prev_title}' "
-                f"({prev_begin:%H:%M}–{prev_end:%H:%M}).")
+        if busy_until is None or finish > busy_until:
+            busy_until = finish
+            busy_title = title
+            busy_begin = begin
     return "\n".join(lines) + money_block + sections + _calendar_trailer(report)
 
 
@@ -320,7 +329,7 @@ def _activity_path(path=None):
 
 
 def _record_briefing_activity(event, outcome, detail="",
-                              activity_path=None):
+                              activity_path=None, now=None):
     """One activity-feed line for a proactive speak (or a
     withheld one): trigger + claim, so the owner can audit what
     spoke and why. Never raises — logging must never break a
@@ -329,7 +338,9 @@ def _record_briefing_activity(event, outcome, detail="",
     try:
         log_path = _activity_path(activity_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.datetime.now().isoformat(timespec="seconds")
+        stamp = now or datetime.datetime.now()
+        timestamp = stamp.replace(tzinfo=None).isoformat(
+            timespec="seconds")
         line = "%s | %s | %s" % (timestamp, event, outcome)
         if detail:
             line += " — %s" % detail
@@ -491,7 +502,8 @@ def collect_files_due_section(now=None, reminders_fn=None):
         except ValueError:
             continue
         if isinstance(when, datetime.datetime) and when.date() == today:
-            due.append({"label": str(item.get("label") or "Untitled"),
+            due.append({"label": str(item.get("message")
+                                     or item.get("label") or "Untitled"),
                         "fire_at": str(fire_at)})
     due.sort(key=lambda d: d["fire_at"])
     return {"ok": True, "due": due}
@@ -679,6 +691,37 @@ def _store_briefing_record(text, spoken, now, kind="briefing"):
     return _store_digest(record)
 
 
+BRIEFING_CATCHUP_MINUTES = 180
+
+
+def _parse_briefing_target(value):
+    try:
+        hour_s, minute_s = str(value).strip().split(":")[:2]
+        hour, minute = int(hour_s), int(minute_s)
+    except (ValueError, AttributeError):
+        return 7, 30
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return 7, 30
+    return hour, minute
+
+
+def _briefing_activity_today(moment, activity_path=None):
+    outcomes = []
+    try:
+        lines = _activity_path(activity_path).read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except (FileNotFoundError, OSError):
+        return outcomes
+    for line in lines:
+        parsed = _parse_activity_line_briefing(line)
+        if parsed is None:
+            continue
+        day, event, outcome = parsed
+        if day == moment.date() and event == "morning_briefing":
+            outcomes.append(outcome)
+    return outcomes
+
+
 def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
                           briefing_fn=None, settings=None,
                           activity_path=None, quiet_store_path=None,
@@ -686,17 +729,30 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
                           registry=None, briefing_time=None):
     """Fire one morning briefing, claim-then-speak (C-14d-1/2).
 
-    Order — cheap checks before expensive ones: enabled? → the
-    configured minute? → already heard (the claim)? → quiet
-    hours? → presence? → active call? → spam ceiling? → CLAIM
-    the day → render at fire time → speak → store + log. A fire
-    that cannot speak STORES the briefing (load_last_digest) for
-    the user to ask for and never speaks to an empty room, a
-    quiet room, or a room on a call. Never raises; every outcome
-    is a dict {"ok", "outcome", "reason", "elapsed_ms", ...}
-    with outcome in disabled / not_time / already_heard / quiet /
-    no_presence / on_call / ceiling / claim_failed / spoken /
-    speak_failed. ``briefing_fn`` builds the text (default
+    The fire window opens at the configured minute and stays
+    open for BRIEFING_CATCHUP_MINUTES: sleep, a late start, or
+    a disconnected minute no longer silently loses the day —
+    the briefing speaks late (late_minutes disclosed) as soon
+    as the gates clear, still exactly once via the claim.
+    Withheld attempts inside the window store + log only the
+    first time that day, so the per-minute tick cannot spam
+    the digest store while it retries. Past the window with
+    no attempt recorded today, the briefing is stored once
+    and recorded as missed — reported, never silently dropped
+    and never spoken hours late as if it were morning.
+
+    Order — cheap checks before expensive ones: enabled? →
+    already heard (the claim)? → inside the fire window? →
+    quiet hours? → presence? → active call? → spam ceiling? →
+    CLAIM the day → render at fire time → speak → store + log.
+    A fire that cannot speak STORES the briefing
+    (load_last_digest) for the user to ask for and never speaks
+    to an empty room, a quiet room, or a room on a call. Never
+    raises; every outcome is a dict {"ok", "outcome", "reason",
+    "elapsed_ms", ...} with outcome in disabled / not_time /
+    missed / already_heard / quiet / no_presence / on_call /
+    ceiling / claim_failed / spoken / speak_failed.
+    ``briefing_fn`` builds the text (default
     get_morning_briefing, fed the missed-meetings catch-up);
     ``speak_fn`` speaks it (default the funnel speak_text)."""
     t0 = _time.monotonic()
@@ -708,11 +764,11 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
         return {"ok": False, "outcome": "disabled",
                 "reason": "the presence briefing is not enabled",
                 "elapsed_ms": elapsed()}
-    target = briefing_time or _briefing_time(settings=settings)
-    if moment.strftime("%H:%M") != target:
-        return {"ok": False, "outcome": "not_time",
-                "reason": "not the briefing time (%s)" % target,
-                "elapsed_ms": elapsed()}
+    hour, minute = _parse_briefing_target(
+        briefing_time or _briefing_time(settings=settings))
+    target = "%02d:%02d" % (hour, minute)
+    target_dt = moment.replace(hour=hour, minute=minute,
+                               second=0, microsecond=0)
     if briefing_claimed_today(today, settings=settings):
         stored = None
         try:
@@ -726,11 +782,40 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
                            "text"),
                 "stored_text": (stored.get("text") if stored else None),
                 "elapsed_ms": elapsed()}
-    # Quiet hours (the nudge's gate, same defaults — never changed
-    # as a side effect): stay silent, store the briefing, and let
-    # the owner ask for it. The exact-minute gate above means one
-    # quiet attempt per day; the day is NOT claimed, so a manual
-    # ask still works.
+    if moment < target_dt:
+        return {"ok": False, "outcome": "not_time",
+                "reason": "not the briefing time (%s)" % target,
+                "elapsed_ms": elapsed()}
+    late_minutes = int((moment - target_dt).total_seconds() // 60)
+    build = briefing_fn or get_morning_briefing
+    attempted_today = bool(
+        _briefing_activity_today(moment, activity_path))
+    if late_minutes > BRIEFING_CATCHUP_MINUTES:
+        if attempted_today:
+            return {"ok": False, "outcome": "not_time",
+                    "reason": ("the briefing window (%s) has passed; "
+                               "today's briefing was already stored "
+                               "unspoken" % target),
+                    "late_minutes": late_minutes,
+                    "elapsed_ms": elapsed()}
+        text = build()
+        stored_ok, stored_reason = _store_briefing_record(
+            text, {"ok": False,
+                   "reason": "briefing time passed while away"},
+            moment)
+        _record_briefing_activity(
+            "morning_briefing", "missed",
+            "trigger %s, claim %s — window passed, stored unspoken"
+            % (target, today_s),
+            activity_path=activity_path, now=moment)
+        return {"ok": False, "outcome": "missed",
+                "reason": ("the briefing time (%s) passed before "
+                           "VYUK could speak it — stored, ask for "
+                           "it any time" % target),
+                "text": text, "stored": stored_ok,
+                "store_reason": stored_reason,
+                "late_minutes": late_minutes,
+                "elapsed_ms": elapsed()}
     try:
         from .w7_wiring_daily import notify_allowed
         allowed, gate_reason = notify_allowed(
@@ -740,74 +825,50 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
     catchup_box = {}
 
     def _catchup():
-        # Consumed lazily, only by a path that actually builds the
-        # briefing text — a claim failure must not eat the
-        # missed-meetings line the next briefing owes.
         if "value" not in catchup_box:
-            catchup_box["value"] = take_missed_meetings(warnings_path)
+            catchup_box["value"] = take_missed_meetings(warnings_path, today=today)
         return catchup_box["value"]
 
-    build = briefing_fn or get_morning_briefing
-    if not allowed:
-        _cu = _catchup()
-        text = build(catchup=_cu) if _cu else build()
+    def _withheld(outcome, reason, activity_outcome, detail):
+        if attempted_today:
+            return {"ok": False, "outcome": outcome, "reason": reason,
+                    "stored": False, "already_stored": True,
+                    "late_minutes": late_minutes,
+                    "elapsed_ms": elapsed()}
+        peeked = peek_missed_meetings(warnings_path, today=today)
+        text = build(catchup=peeked) if peeked else build()
         stored_ok, stored_reason = _store_briefing_record(
-            text, {"ok": False, "reason": gate_reason}, moment)
+            text, {"ok": False, "reason": reason}, moment)
         _record_briefing_activity(
-            "morning_briefing", "quiet",
-            "trigger %s, claim %s — %s" % (target, today_s, gate_reason),
-            activity_path=activity_path)
-        return {"ok": False, "outcome": "quiet", "reason": gate_reason,
+            "morning_briefing", activity_outcome,
+            "trigger %s, claim %s — %s" % (target, today_s, detail),
+            activity_path=activity_path, now=moment)
+        return {"ok": False, "outcome": outcome, "reason": reason,
                 "text": text, "stored": stored_ok,
-                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+                "store_reason": stored_reason,
+                "late_minutes": late_minutes,
+                "elapsed_ms": elapsed()}
+
+    if not allowed:
+        return _withheld("quiet", gate_reason, "quiet", gate_reason)
     present = (presence_fn or _default_presence_fn)()
     if present is not True:
-        _cu = _catchup()
-        text = build(catchup=_cu) if _cu else build()
-        stored_ok, stored_reason = _store_briefing_record(
-            text, {"ok": False,
-                   "reason": "no presence confirmed"}, moment)
-        _record_briefing_activity(
-            "morning_briefing", "stored_unspoken",
-            "trigger %s, claim %s — presence %s"
-            % (target, today_s, "unknown" if present is None else "absent"),
-            activity_path=activity_path)
-        return {"ok": False, "outcome": "no_presence",
-                "reason": ("presence not confirmed (%s) — briefing "
-                           "stored, not spoken"
-                           % ("unknown" if present is None else "absent")),
-                "text": text, "stored": stored_ok,
-                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+        word = "unknown" if present is None else "absent"
+        return _withheld(
+            "no_presence",
+            "presence not confirmed (%s) — briefing stored, not spoken"
+            % word,
+            "stored_unspoken", "presence %s" % word)
     if (on_call_fn or _default_on_call_fn)():
-        _cu = _catchup()
-        text = build(catchup=_cu) if _cu else build()
-        stored_ok, stored_reason = _store_briefing_record(
-            text, {"ok": False, "reason": "active call"}, moment)
-        _record_briefing_activity(
-            "morning_briefing", "stored_unspoken",
-            "trigger %s, claim %s — active call" % (target, today_s),
-            activity_path=activity_path)
-        return {"ok": False, "outcome": "on_call",
-                "reason": "on an active call — briefing stored, not spoken",
-                "text": text, "stored": stored_ok,
-                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+        return _withheld(
+            "on_call",
+            "on an active call — briefing stored, not spoken",
+            "stored_unspoken", "active call")
     allowed_ceiling, ceiling_reason = proactive_speak_allowed(
         "briefing", now=moment, activity_path=activity_path)
     if not allowed_ceiling:
-        _cu = _catchup()
-        text = build(catchup=_cu) if _cu else build()
-        stored_ok, stored_reason = _store_briefing_record(
-            text, {"ok": False, "reason": ceiling_reason}, moment)
-        _record_briefing_activity(
-            "morning_briefing", "stored_unspoken",
-            "trigger %s, claim %s — %s" % (target, today_s, ceiling_reason),
-            activity_path=activity_path)
-        return {"ok": False, "outcome": "ceiling",
-                "reason": ceiling_reason, "text": text,
-                "stored": stored_ok, "store_reason": stored_reason,
-                "elapsed_ms": elapsed()}
-    # Claim-then-speak: the date is written FIRST, so a second
-    # fire in the same minute is refused with the claim.
+        return _withheld("ceiling", ceiling_reason,
+                         "stored_unspoken", ceiling_reason)
     claimed, claim_reason = claim_briefing_day(today, settings=settings)
     if not claimed:
         return {"ok": False, "outcome": "claim_failed",
@@ -819,9 +880,10 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
         _record_briefing_activity(
             "morning_briefing", "failed",
             "trigger %s, claim %s — no speaker" % (target, today_s),
-            activity_path=activity_path)
+            activity_path=activity_path, now=moment)
         return {"ok": False, "outcome": "speak_failed",
                 "reason": "no speaker available", "text": text,
+                "late_minutes": late_minutes,
                 "elapsed_ms": elapsed()}
     try:
         spoken = speak(text)
@@ -835,18 +897,23 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
         _record_briefing_activity(
             "morning_briefing", "failed",
             "trigger %s, claim %s — %s" % (target, today_s, reason),
-            activity_path=activity_path)
+            activity_path=activity_path, now=moment)
         return {"ok": False, "outcome": "speak_failed", "reason": reason,
                 "text": text, "stored": stored_ok,
-                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+                "store_reason": stored_reason,
+                "late_minutes": late_minutes,
+                "elapsed_ms": elapsed()}
     stored_ok, stored_reason = _store_briefing_record(
         text, {"ok": True, "reason": ""}, moment)
+    detail = "trigger %s, claim %s" % (target, today_s)
+    if late_minutes:
+        detail += " — spoken %d minutes late" % late_minutes
     _record_briefing_activity(
-        "morning_briefing", "spoken",
-        "trigger %s, claim %s" % (target, today_s),
-        activity_path=activity_path)
+        "morning_briefing", "spoken", detail,
+        activity_path=activity_path, now=moment)
     return {"ok": True, "outcome": "spoken", "text": text,
             "stored": stored_ok, "store_reason": stored_reason,
+            "late_minutes": late_minutes,
             "elapsed_ms": elapsed()}
 
 
@@ -943,41 +1010,84 @@ def _event_start_dt(event, now):
     return begin, title
 
 
-def take_missed_meetings(path=None):
-    """Consume the missed-meetings catch-up: one line for the
-    next briefing, or None when nothing was missed. Several
-    missed meetings collapse to one line — never a pile. The
-    store is cleared on read, so a missed meeting is named once,
-    in the next briefing, and then gone."""
-    state = _load_warnings_state(path)
-    missed = state.get("missed") or []
-    if not missed:
-        return None
-    state["missed"] = []
-    _save_warnings_state(state, path)
+def _fresh_missed(missed, today=None):
+    day = today or datetime.date.today()
+    fresh = []
+    for entry in missed or []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            when = datetime.date.fromisoformat(str(entry.get("date")))
+        except ValueError:
+            continue
+        if day - datetime.timedelta(days=1) <= when <= day:
+            fresh.append(entry)
+    return fresh
+
+
+def _missed_line(missed):
     first = missed[0]
     if len(missed) == 1:
-        line = "'%s' started at %s." % (
+        return "'%s' started at %s." % (
             first.get("title") or "(untitled event)",
             str(first.get("start") or "")[:5])
-        return line
     return ("%d meetings started — '%s' at %s and %d more."
             % (len(missed), first.get("title") or "(untitled event)",
                str(first.get("start") or "")[:5], len(missed) - 1))
 
 
+def peek_missed_meetings(path=None, today=None):
+    """The missed-meetings catch-up line without consuming it —
+    a withheld briefing renders it into the stored text while
+    the line stays owed to the next spoken briefing. Stale
+    entries (older than yesterday) never render."""
+    state = _load_warnings_state(path)
+    missed = _fresh_missed(state.get("missed"), today)
+    if not missed:
+        return None
+    return _missed_line(missed)
+
+
+def take_missed_meetings(path=None, today=None):
+    """Consume the missed-meetings catch-up: one line for the
+    next briefing, or None when nothing was missed. Several
+    missed meetings collapse to one line — never a pile. The
+    store is cleared and the clear must land before the line
+    is handed out, so a failed write keeps the line owed
+    instead of naming it twice; entries older than yesterday
+    are dropped unreported rather than surfacing as stale
+    news."""
+    state = _load_warnings_state(path)
+    missed = _fresh_missed(state.get("missed"), today)
+    if state.get("missed"):
+        state["missed"] = []
+        if not _save_warnings_state(state, path):
+            return None
+    if not missed:
+        return None
+    return _missed_line(missed)
+
+
 def check_meeting_warnings(now=None, lead_minutes=None,
                            presence_fn=None, speak_fn=None,
                            calendar_fn=None, state_path=None,
-                           activity_path=None, registry=None):
+                           activity_path=None, registry=None,
+                           quiet_store_path=None):
     """One warning pass: for each of today's timed meetings,
     warn once when it is within `lead_minutes` of starting and
     presence confirms someone is there; record as missed (once)
-    any meeting that started unwarned. Returns {"ok", "warned",
-    "missed", "skipped_no_presence", "elapsed_ms"} — "warned"
-    is the spoken texts, "missed" the titles newly recorded.
-    Never raises; a failed calendar read is reported, never an
-    empty day."""
+    any meeting that started unwarned. Quiet hours hold the
+    warning unmarked — it still fires when quiet ends inside
+    the lead window, and becomes the missed catch-up if the
+    meeting starts first; proactive speech never breaks quiet
+    hours. The warned claim is recorded and saved BEFORE
+    speaking (claim-then-speak, like the briefing) and rolled
+    back when the speak reports failure, so a crash cannot
+    duplicate a warning. Returns {"ok", "warned", "missed",
+    "skipped_no_presence", "skipped_quiet", "elapsed_ms"} —
+    "warned" is the spoken texts, "missed" the titles newly
+    recorded. Never raises; a failed calendar read is
+    reported, never an empty day."""
     t0 = _time.monotonic()
     moment = now or datetime.datetime.now().astimezone()
     lead = (MEETING_WARNING_LEAD_MINUTES if lead_minutes is None
@@ -995,23 +1105,39 @@ def check_meeting_warnings(now=None, lead_minutes=None,
         events = calendar_fn()
     except Exception as exc:  # noqa: BLE001 — a failed read is disclosed
         return {"ok": False, "warned": [], "missed": [],
-                "skipped_no_presence": 0,
+                "skipped_no_presence": 0, "skipped_quiet": 0,
                 "reason": "couldn't read your calendar just now (%s)" % exc,
                 "elapsed_ms": elapsed()}
     if not isinstance(events, list):
         return {"ok": False, "warned": [], "missed": [],
-                "skipped_no_presence": 0,
+                "skipped_no_presence": 0, "skipped_quiet": 0,
                 "reason": "calendar returned an unexpected result",
                 "elapsed_ms": elapsed()}
     state = _load_warnings_state(state_path)
-    today_s = moment.date().isoformat()
-    warned_today = state.get("warned", {}).setdefault(today_s, [])
-    missed_keys = {str(m.get("key")) for m in state.get("missed") or []}
-    warned, missed, skipped = [], [], 0
+    today = moment.date()
+    today_s = today.isoformat()
+    warned_map = state.setdefault("warned", {})
     changed = False
-    present = None  # read lazily, once, only when a warning is due
-    speak = speak_fn  # the funnel speaker is built lazily too —
-    # a pass with nothing due must not pay for a registry import
+    for day_s in list(warned_map):
+        try:
+            day = datetime.date.fromisoformat(day_s)
+        except ValueError:
+            del warned_map[day_s]
+            changed = True
+            continue
+        if day < today - datetime.timedelta(days=2):
+            del warned_map[day_s]
+            changed = True
+    fresh = _fresh_missed(state.get("missed"), today)
+    if len(fresh) != len(state.get("missed") or []):
+        changed = True
+    state["missed"] = fresh
+    warned_today = warned_map.setdefault(today_s, [])
+    missed_keys = {str(m.get("key")) for m in state.get("missed") or []}
+    warned, missed, skipped, skipped_quiet = [], [], 0, 0
+    present = None
+    quiet_allowed = None
+    speak = speak_fn
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -1024,8 +1150,6 @@ def check_meeting_warnings(now=None, lead_minutes=None,
         if minutes > lead or minutes <= 0:
             if minutes <= 0 and key not in warned_today \
                     and key not in missed_keys:
-                # Started unwarned — one catch-up line in the next
-                # briefing, never a spoken pile of stale warnings.
                 state.setdefault("missed", []).append({
                     "key": key, "title": title,
                     "start": start.strftime("%H:%M"), "date": today_s})
@@ -1034,6 +1158,16 @@ def check_meeting_warnings(now=None, lead_minutes=None,
                 changed = True
             continue
         if key in warned_today:
+            continue
+        if quiet_allowed is None:
+            try:
+                from .w7_wiring_daily import notify_allowed
+                quiet_allowed, _gate_reason = notify_allowed(
+                    moment, store_path=quiet_store_path)
+            except Exception:  # noqa: BLE001 — a dead gate is a closed gate
+                quiet_allowed = False
+        if not quiet_allowed:
+            skipped_quiet += 1
             continue
         allowed, _reason = proactive_speak_allowed(
             "meeting_warning", now=moment, activity_path=activity_path,
@@ -1054,21 +1188,28 @@ def check_meeting_warnings(now=None, lead_minutes=None,
         if speak is None:
             skipped += 1
             continue
+        warned_today.append(key)
+        if not _save_warnings_state(state, state_path):
+            warned_today.remove(key)
+            skipped += 1
+            continue
         try:
             spoken = speak(text)
         except Exception as exc:  # noqa: BLE001 — a dead speaker is not spoken
             spoken = {"ok": False, "reason": "speak failed: %s" % exc}
         if not isinstance(spoken, dict) or not spoken.get("ok"):
+            warned_today.remove(key)
+            _save_warnings_state(state, state_path)
             skipped += 1
             continue
-        warned_today.append(key)
         warned.append(text)
-        changed = True
         _record_briefing_activity(
             "meeting_warning", "spoken",
             "trigger %s at %s, claim %s" % (title, start.strftime("%H:%M"), key),
-            activity_path=activity_path)
+            activity_path=activity_path, now=moment)
     if changed:
         _save_warnings_state(state, state_path)
     return {"ok": True, "warned": warned, "missed": missed,
-            "skipped_no_presence": skipped, "elapsed_ms": elapsed()}
+            "skipped_no_presence": skipped,
+            "skipped_quiet": skipped_quiet,
+            "elapsed_ms": elapsed()}

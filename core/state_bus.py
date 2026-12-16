@@ -361,6 +361,42 @@ class StateBus(QObject if QT_AVAILABLE else object):
                 self._drain_posted = True
                 post = True
         if post:
+            self._post_drain()
+
+    def _post_drain(self) -> None:
+        for _attempt in range(2):
+            try:
+                from PySide6.QtCore import QCoreApplication, QThread
+
+                app = QCoreApplication.instance()
+            except Exception:
+                app = None
+            if app is None:
+                with self._lock:
+                    self._drain_posted = False
+                    queued = bool(self._queue)
+                if not queued:
+                    return
+                try:
+                    from PySide6.QtCore import QCoreApplication
+
+                    if QCoreApplication.instance() is None:
+                        return
+                except Exception:
+                    return
+                with self._lock:
+                    if self._drain_posted or not self._queue:
+                        return
+                    self._drain_posted = True
+                continue
+            try:
+                app_thread = app.thread()
+                if app_thread is not None \
+                        and self.thread() is not app_thread \
+                        and QThread.currentThread() is self.thread():
+                    self.moveToThread(app_thread)
+            except Exception:
+                pass
             try:
                 posted = QMetaObject.invokeMethod(
                     self, "_drain", Qt.QueuedConnection)
@@ -369,6 +405,7 @@ class StateBus(QObject if QT_AVAILABLE else object):
             if not posted:
                 with self._lock:
                     self._drain_posted = False
+            return
 
     # ------------------------------------------------------------ draining
     @Slot()

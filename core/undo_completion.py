@@ -550,6 +550,14 @@ def _recent_actions(limit=10):
 # ---------------------------------------------------------------------------
 
 
+def _unavailable(reason: str):
+    try:
+        from .undo_store import UndoUnavailable
+    except Exception:  # noqa: BLE001
+        from core.undo_store import UndoUnavailable
+    return UndoUnavailable(reason)
+
+
 def _restore_sandbox(before) -> bool:
     """Restore a sandbox file, verified by reading back.
 
@@ -570,6 +578,22 @@ def _restore_sandbox(before) -> bool:
         except Exception:  # noqa: BLE001
             from core import sandbox_filesystem as sandbox_mod
         sandbox = sandbox_mod.FileSystemSandbox(root)
+        if "expected_content" in before or \
+                before.get("expected_missing"):
+            current = sandbox.read(rel)
+            if before.get("expected_missing"):
+                if current["ok"]:
+                    raise _unavailable(
+                        "that sandbox file was recreated since "
+                        "the change was recorded, so undoing "
+                        "would overwrite the newer file")
+            elif not current["ok"] or \
+                    current.get("content") != \
+                    before["expected_content"]:
+                raise _unavailable(
+                    "that sandbox file was changed again since "
+                    "the change was recorded, so undoing would "
+                    "overwrite the newer content")
         if before.get("missing"):
             result = sandbox.delete(rel)
             # Deleting a file that is already absent is the
@@ -584,11 +608,38 @@ def _restore_sandbox(before) -> bool:
             return False
         read = sandbox.read(rel)
         return read["ok"] and read.get("content") == content
+    except ValueError:
+        raise
     except Exception:  # noqa: BLE001 — a restorer failure is a failure
         return False
 
 
 _PROTECTED_STORE_NAMES = frozenset({"assistant.db", ".env"})
+
+
+def _extension_undo_guard(before, current_entry) -> None:
+    """Refuse an extension undo whose target moved on.
+
+    Round 10: the gate's undo skips newer non-undoable records,
+    so without this guard undoing an old enable after a revoke
+    would write the prior entry back over the revoked one and
+    resurrect a terminally revoked extension. A current state
+    that no longer matches the recorded after-state is refused
+    the same way: undo never overwrites a newer transition."""
+    prior = before.get("prior_entry")
+    prior_state = prior.get("state") if isinstance(prior, dict) \
+        else None
+    current_state = current_entry.get("state") \
+        if isinstance(current_entry, dict) else None
+    if current_state == "revoked" and prior_state != "revoked":
+        raise _unavailable(
+            "that extension has since been revoked, and a "
+            "revocation cannot be taken back")
+    expected = before.get("expected_state")
+    if expected is not None and current_state != expected:
+        raise _unavailable(
+            "that extension changed again since the recorded "
+            "change, so undoing would overwrite the newer state")
 
 
 def _restore_extension(before) -> bool:
@@ -633,6 +684,8 @@ def _restore_extension(before) -> bool:
                     getattr(_w6, "_shared_harness_path", None) == str(store_path):
                 shared = candidate
         if shared is not None:
+            _extension_undo_guard(
+                before, shared.entries.get(name))
             if before.get("missing"):
                 shared.entries.pop(name, None)
                 ok, _err = shared._save()
@@ -660,6 +713,7 @@ def _restore_extension(before) -> bool:
                 data.get("entries"), dict):
             return False
         entries = data["entries"]
+        _extension_undo_guard(before, entries.get(name))
         if before.get("missing"):
             entries.pop(name, None)
             expected_state = None
@@ -694,6 +748,8 @@ def _restore_extension(before) -> bool:
         if expected_state is None:
             return actual is None
         return isinstance(actual, dict) and actual.get("state") == expected_state
+    except ValueError:
+        raise
     except Exception:  # noqa: BLE001 — a restorer failure is a failure
         return False
 
@@ -764,6 +820,19 @@ def record_sandbox_run(sandbox_root, report, priors) -> dict:
     if not isinstance(report, dict):
         return {"ok": False, "recorded": 0, "reason": "no run report"}
     recorded = 0
+    sandbox = None
+    try:
+        from . import sandbox_filesystem as sandbox_mod
+    except Exception:  # noqa: BLE001
+        try:
+            from core import sandbox_filesystem as sandbox_mod
+        except Exception:  # noqa: BLE001
+            sandbox_mod = None
+    if sandbox_mod is not None:
+        try:
+            sandbox = sandbox_mod.FileSystemSandbox(sandbox_root)
+        except Exception:  # noqa: BLE001 — guard simply absent
+            sandbox = None
     for allowed in report.get("allowed", []):
         kind = allowed.get("kind")
         rel = allowed.get("path")
@@ -772,6 +841,12 @@ def record_sandbox_run(sandbox_root, report, priors) -> dict:
         prior = priors[rel]
         before = {"sandbox_root": str(sandbox_root), "rel": rel}
         before.update(prior)
+        if sandbox is not None:
+            current = sandbox.read(rel)
+            if current["ok"]:
+                before["expected_content"] = current["content"]
+            else:
+                before["expected_missing"] = True
         change_class = (SANDBOX_FILE_WRITTEN if kind == "write"
                         else SANDBOX_FILE_DELETED)
         after = {"sandbox_root": str(sandbox_root), "rel": rel}
@@ -795,7 +870,8 @@ def write_sandbox_file_with_undo(sandbox, rel, content,
                 "reason": "no undo store configured in this session"}
     priors = snapshot_sandbox_priors(
         sandbox, [{"kind": "write", "path": rel}])
-    before = {"sandbox_root": str(sandbox.root), "rel": rel}
+    before = {"sandbox_root": str(sandbox.root), "rel": rel,
+              "expected_content": content}
     before.update(priors.get(rel, {"missing": True}))
     result = gate.record_undo_change(
         change_id or _new_change_id(), change_class=SANDBOX_FILE_WRITTEN,
@@ -826,7 +902,8 @@ def delete_sandbox_file_with_undo(sandbox, rel,
     if prior is None or prior.get("missing"):
         return {"ok": False,
                 "reason": f"no such file in sandbox: {rel}"}
-    before = {"sandbox_root": str(sandbox.root), "rel": rel}
+    before = {"sandbox_root": str(sandbox.root), "rel": rel,
+              "expected_missing": True}
     before.update(prior)
     result = gate.record_undo_change(
         change_id or _new_change_id(), change_class=SANDBOX_FILE_DELETED,
@@ -863,7 +940,8 @@ def record_extension_transition(store_path, name, prior_entry,
                 "reason": "no undo store configured in this session"}
     if prior_entry is not None and not isinstance(prior_entry, dict):
         return {"ok": False, "reason": "prior entry must be a dict or None"}
-    before = {"store_path": str(store_path), "name": name}
+    before = {"store_path": str(store_path), "name": name,
+              "expected_state": after_state}
     if prior_entry is None:
         before["missing"] = True
     else:

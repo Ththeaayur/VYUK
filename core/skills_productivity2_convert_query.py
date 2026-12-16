@@ -53,9 +53,21 @@ def timezone_convert(time_text: str, from_zone: str, to_zone: str) -> str:
         return ("That needs a time — 'HH:MM' (on today's date) or a "
                 "full ISO datetime like 2026-10-21T18:00.")
     moment = None
-    if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", raw):
+    clock = re.fullmatch(
+        r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([aApP][mM])?", raw)
+    if clock:
+        hour = int(clock.group(1))
+        minute = int(clock.group(2))
+        second = int(clock.group(3) or 0)
+        suffix = (clock.group(4) or "").lower()
+        if suffix and not 1 <= hour <= 12:
+            return f"'{raw}' isn't a valid time of day."
+        if suffix == "pm" and hour < 12:
+            hour += 12
+        elif suffix == "am" and hour == 12:
+            hour = 0
         try:
-            parsed = datetime.time.fromisoformat(raw)
+            parsed = datetime.time(hour, minute, second)
         except ValueError:
             return f"'{raw}' isn't a valid time of day."
         today = datetime.datetime.now(source_zone).date()
@@ -70,6 +82,28 @@ def timezone_convert(time_text: str, from_zone: str, to_zone: str) -> str:
                     "or an ISO datetime like 2026-10-21T18:00.")
         moment = (parsed_dt if parsed_dt.tzinfo is not None
                   else parsed_dt.replace(tzinfo=source_zone))
+    dst_note = ""
+    if moment.tzinfo is source_zone or str(moment.tzinfo) == str(
+            source_zone):
+        wall = moment.replace(tzinfo=None)
+        first = wall.replace(tzinfo=source_zone, fold=0)
+        second = wall.replace(tzinfo=source_zone, fold=1)
+        round_trip = first.astimezone(
+            datetime.timezone.utc).astimezone(
+                source_zone).replace(tzinfo=None)
+        if round_trip != wall:
+            dst_note = (
+                f" Note: {wall.strftime('%H:%M')} on "
+                f"{wall.date().isoformat()} does not exist in "
+                f"{from_zone} — the clocks jump forward over it "
+                "for daylight saving, so I read it with the "
+                "offset from before the jump.")
+        elif first.utcoffset() != second.utcoffset():
+            dst_note = (
+                f" Note: {wall.strftime('%H:%M')} on "
+                f"{wall.date().isoformat()} happens twice in "
+                f"{from_zone} when the clocks go back; I read "
+                "the first of the two.")
     converted = moment.astimezone(dest_zone)
     diff = (converted.utcoffset() or datetime.timedelta(0)) \
         - (moment.utcoffset() or datetime.timedelta(0))
@@ -85,7 +119,8 @@ def timezone_convert(time_text: str, from_zone: str, to_zone: str) -> str:
             f"in {from_zone} ({_offset_text(moment)}) is "
             f"{converted.strftime('%H:%M')} on "
             f"{converted.date().isoformat()} in {to_zone} "
-            f"({_offset_text(converted)}) — {to_zone} is {relation}.")
+            f"({_offset_text(converted)}) — {to_zone} is {relation}."
+            f"{dst_note}")
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +239,9 @@ def _add_business_days(start, count: int):
     step = 1 if count >= 0 else -1
     weeks, remaining = divmod(abs(count), 5)
     cursor = start + datetime.timedelta(days=step * weeks * 7)
+    if weeks and not remaining:
+        while cursor.weekday() >= 5:
+            cursor -= datetime.timedelta(days=step)
     while remaining:
         cursor += datetime.timedelta(days=step)
         if cursor.weekday() < 5:
@@ -233,6 +271,19 @@ def _age_text(birth, today) -> str:
             f"(born on {birth.strftime('%A, %d %B %Y')})")
 
 
+def _whole_days(days):
+    if isinstance(days, bool):
+        return None
+    if isinstance(days, int):
+        return days
+    if isinstance(days, float) and days.is_integer():
+        return int(days)
+    if isinstance(days, str) and re.fullmatch(
+            r"[+-]?\d+", days.strip()):
+        return int(days.strip())
+    return None
+
+
 def date_calculator(operation: str = "", date_a: str = "",
                     date_b: str = "", days: int = 0,
                     action: str = "") -> str:
@@ -258,9 +309,8 @@ def date_calculator(operation: str = "", date_a: str = "",
         return (f"{first.isoformat()} is a "
                 f"{first.strftime('%A')}.")
     if op == "add_days":
-        try:
-            count = int(days)
-        except (TypeError, ValueError):
+        count = _whole_days(days)
+        if count is None:
             return f"days must be a whole number (got {days!r})."
         try:
             result = first + datetime.timedelta(days=count)
@@ -272,9 +322,8 @@ def date_calculator(operation: str = "", date_a: str = "",
                 f"{result.isoformat()} — a {result.strftime('%A')} "
                 f"({abs(count)} day(s) {direction} the start date).")
     if op == "add_business_days":
-        try:
-            count = int(days)
-        except (TypeError, ValueError):
+        count = _whole_days(days)
+        if count is None:
             return f"days must be a whole number (got {days!r})."
         try:
             result = _add_business_days(first, count)

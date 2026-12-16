@@ -48,6 +48,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import store_base
+from .plain_errors import plain_error_text
+
 MODULE_VERSION = "5.67.0"  # module marker only, NOT the product VERSION
 
 MANIFEST_NAME = "vyuk-skill-manifest.json"
@@ -225,6 +228,11 @@ def verify_manifest(skill_dir, manifest):
     naming missing, changed, and extra files."""
     root = Path(skill_dir)
     reasons = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            reasons.append(
+                f"symlink not allowed in signed skill: "
+                f"{path.relative_to(root).as_posix()}")
     actual = build_manifest(skill_dir)
     for rel, expected in sorted(manifest.items()):
         if rel not in actual:
@@ -256,12 +264,12 @@ def write_signed_manifest(skill_dir, seed):
     root = Path(skill_dir)
     manifest = build_manifest(root)
     signature = sign_manifest_bytes(seed, manifest)
-    (root / MANIFEST_NAME).write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8")
-    (root / SIGNATURE_NAME).write_text(
-        base64.b64encode(signature).decode("ascii") + "\n",
-        encoding="utf-8")
+    store_base.atomic_write(
+        root / MANIFEST_NAME,
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    store_base.atomic_write(
+        root / SIGNATURE_NAME,
+        base64.b64encode(signature).decode("ascii") + "\n")
     return manifest, signature
 
 
@@ -318,10 +326,8 @@ def _load_json_file(path, default):
 
 
 def _save_json_file(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8")
+    store_base.save_json_store(
+        path, data, expect=dict, indent=2, sort_keys=True)
 
 
 def load_trust_store(store_path):
@@ -359,6 +365,20 @@ def load_kill_list(kill_list_path):
     """{key-id: {"reason": str, "notice": str}}. Missing store =
     empty (nothing killed)."""
     return _load_json_file(kill_list_path, {})
+
+
+def kill_list_state(kill_list_path):
+    path = Path(kill_list_path)
+    if not path.exists():
+        return {}, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {}, ("kill list is unreadable. "
+                    + plain_error_text(exc))
+    if not isinstance(data, dict):
+        return {}, "kill list is not a JSON object"
+    return data, None
 
 
 def is_revoked(kill_list_path, key_id):

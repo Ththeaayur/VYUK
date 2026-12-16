@@ -57,6 +57,8 @@ import math
 import threading
 from dataclasses import asdict, dataclass, field
 
+from . import store_base
+
 # ---------------------------------------------------------------------------
 # Constants (all tunable in one place; see the coordinator pre-pin record)
 # ---------------------------------------------------------------------------
@@ -318,8 +320,9 @@ class RoomProfileStore:
         try:
             with self._lock:
                 data = {k: v.to_dict() for k, v in self._profiles.items()}
-            with open(self._file_path, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, sort_keys=True)
+            store_base.save_json_store(
+                self._file_path, data, expect=dict,
+                indent=2, sort_keys=True)
             return True
         except Exception:  # noqa: BLE001 — persistence never breaks selection
             return False

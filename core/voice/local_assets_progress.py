@@ -4,6 +4,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+from .. import store_base
 from ..config import DATA_DIR
 
 # INTENTIONAL (batch 3): cross-module constants for _ASSET_FLOORS.
@@ -162,9 +163,8 @@ def _save_download_state(patch: dict) -> None:
         state.update(patch)
         snapshot = dict(state)
         try:
-            path = _download_state_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(snapshot), encoding="utf-8")
+            store_base.save_json_store(
+                _download_state_path(), snapshot, expect=dict)
         except Exception:  # noqa: BLE001
             pass
 
@@ -225,12 +225,10 @@ def record_brain_consent(accepted: bool) -> None:
     onboarding calls this with True — the explicit choice IS the
     consent, so those paths never hit the gate."""
     try:
-        path = _brain_consent_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
+        store_base.save_json_store(_brain_consent_path(), {
             "decision": "accepted" if accepted else "declined",
             "date": date.today().isoformat(),
-        }), encoding="utf-8")
+        }, expect=dict)
     except Exception:  # noqa: BLE001 — a lost record re-asks, never breaks
         pass
 

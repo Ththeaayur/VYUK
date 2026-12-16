@@ -277,8 +277,11 @@ def _normalize_number(raw):
     text = re.sub(r"[\s\-().]", "", str(raw).strip())
     if text.startswith("+"):
         text = text[1:]
-    if not text.isdigit():
+    if not text or not all(ch.isdecimal() for ch in text):
         return None
+    import unicodedata
+
+    text = "".join(str(unicodedata.digit(ch)) for ch in text)
     if not 7 <= len(text) <= 15:
         return None
     return text

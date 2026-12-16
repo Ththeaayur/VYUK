@@ -1,6 +1,8 @@
 import json
 import sys
 import time
+
+from . import store_base
 from datetime import date
 
 
@@ -65,7 +67,7 @@ def _load_json(path, default):
 
 def _save_json(path, data) -> bool:
     try:
-        path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        store_base.save_json_store(path, data, indent=1)
         return True
     except Exception:  # noqa: BLE001 — state is best-effort, never fatal
         return False

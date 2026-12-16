@@ -61,43 +61,12 @@ def _apply_pragmas(con: sqlite3.Connection) -> None:
 def atomic_write(path: str, data) -> str:
     """Write ``data`` (bytes or str) to ``path`` atomically.
 
-    The v5.22 .env pattern, generalised: temp file in the SAME directory,
-    flush + fsync, rename over the target, best-effort directory fsync.
-    A crash mid-write leaves the old file intact, never a torn one. No
-    temp file is left behind on success; on failure the temp is removed
-    best-effort. This is not a .env writer — it takes no key/value
-    semantics and never touches .env's own writer.
-    """
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    directory = os.path.dirname(os.path.abspath(path)) or "."
-    os.makedirs(directory, exist_ok=True)
-    # Tier 4 L16: pid + basename alone collide across threads in one
-    # process writing the same path — add thread id + a uuid.
-    tmp = os.path.join(directory, ".tmp-%d-%d-%s-%s"
-                       % (os.getpid(), threading.get_ident(),
-                          uuid.uuid4().hex[:8], os.path.basename(path)))
-    try:
-        with open(tmp, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    try:
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        pass
-    return path
+    Delegates to store_base.atomic_write, the one
+    implementation: temp file in the SAME directory, flush +
+    fsync, rename over the target, best-effort directory
+    fsync. A crash mid-write leaves the old file intact,
+    never a torn one."""
+    return store_base.atomic_write(path, data)
 
 
 # ---------------------------------------------------------------------

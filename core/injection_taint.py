@@ -84,6 +84,8 @@ _SOFT_TAINT_SOURCES = frozenset({
     "file", "image file",
     "calendar",
     "screen text", "screen description", "image",
+    "clipboard", "contacts", "device names",
+    "phone notifications", "event log",
 })
 
 

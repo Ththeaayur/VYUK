@@ -1054,11 +1054,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="voice_memos",
-        description="List your recorded voice memos and play one back. Actions: 'list' shows them newest first, numbered, with the date and the transcript's first line when one was saved; 'play' plays one by its number from the list (a memo already playing is stopped first); 'stop' stops whatever is playing. Memos live in ~/Music/Nova as WAV files with a text transcript beside each one when transcription is set up. Use when the user asks what voice memos they have, or to hear one again. Playback needs the audio library; without it she says so honestly.",
+        description="List your recorded voice memos and play one back. Actions: 'list' shows them newest first, numbered, with the date and the transcript's first line when one was saved; 'play' plays one by its number from the list (a memo already playing is stopped first); 'stop' stops whatever is playing. Memos live in ~/Music/Nova as WAV files, transcript beside each if transcribed. Use when the user asks what voice memos they have, or to hear one again. Playback needs the audio library; without it she says so honestly.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'list', 'play' or 'stop' (default 'list')"},
+                "action": {"type": "string", "enum": ["list", "play", "stop"], "description": "Action (default 'list')"},
                 "index": {"type": "integer", "description": "The memo's number from the list, for 'play'"},
             },
             "required": [],

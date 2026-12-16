@@ -24,6 +24,7 @@ import re
 
 from core.catalogue_groups_data import GROUP_MEMBERS
 from core.funnel.toolbox_tokens import (
+    QUERY_STOPWORDS,
     TOOL_SYNONYMS,
     WORD_SYNONYMS,
     stem,
@@ -38,18 +39,7 @@ _DESCRIPTION_WEIGHT = 2
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
-#: Words that carry no intent in a goal phrase ("send an email"
-#: is "send" + "email"; "an" must not rank anything up). Filler
-#: and question words only — never a content word ("more" stays:
-#: it is the "More skills" group token).
-_STOPWORDS = frozenset({
-    "a", "an", "the", "to", "use", "with", "my", "me", "please",
-    "can", "you", "i", "want", "need", "let", "do", "it", "is",
-    "for", "of", "on", "in", "at", "no", "such", "any", "some",
-    "what", "how", "when", "where", "are", "does", "and", "or",
-    "if", "then", "than", "this", "that", "its", "there", "here",
-    "not", "just", "only",
-})
+_STOPWORDS = QUERY_STOPWORDS
 
 #: Meta-language stems that descriptions and group names use
 #: about themselves ("this skill does…", "the tool…", "More
@@ -136,7 +126,10 @@ def build_index(group_members=None, declarations=None):
                       if stem(t) not in _META_TOKENS),
              _DESCRIPTION_WEIGHT)
         entries.append({"name": name, "group": group_of[name],
-                        "tokens": tokens})
+                        "tokens": tokens,
+                        "phrases": frozenset(
+                            " ".join(_tokens(phrase))
+                            for phrase in TOOL_SYNONYMS.get(name, ()))})
     inverted: dict[str, list] = {}
     for position, entry in enumerate(entries):
         for tok, weight in entry["tokens"].items():
@@ -205,6 +198,10 @@ def search(index, query, limit=50):
                 if weight // 2:
                     totals[position] = (
                         totals.get(position, 0) + weight // 2)
+        exact = " ".join(raw)
+        for position, entry in enumerate(entries):
+            if exact in entry.get("phrases", ()):
+                totals[position] = totals.get(position, 0) + 16
         scored = [
             (-score, group_order.get(entries[position]["group"], 99),
              entries[position]["name"])
@@ -232,6 +229,8 @@ def search(index, query, limit=50):
             w = tokens.get(qs)
             if w:
                 score += w // 2
+        if " ".join(raw) in entry.get("phrases", ()):
+            score += 16
         if score:
             scored.append((-score, group_order.get(entry["group"], 99),
                             entry["name"]))

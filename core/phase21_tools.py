@@ -2794,7 +2794,9 @@ def legacy_record_handler(action: str = "", question: str = "",
     from .backup import create_backup, verify_bundle
 
     stamp = _legacy_now_iso().replace(":", "").replace("-", "")
-    out_path = _data_file("phase21-legacy-test-%s.vyukbk1" % stamp)
+    out_path = _data_file(
+        "backups/phase21-legacy-test-%s.vyukbk1" % stamp)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     passphrase = _legacy_passphrase()
     try:
         report = create_backup(
@@ -2953,7 +2955,7 @@ def register_all(registry) -> None:
                      "description": "The file to present (required)"},
             "app": {"type": "string",
                     "description": "The meeting app to share it in: Teams, Zoom, or Meet"},
-        }, "required": []},
+        }, "required": ["path"]},
         handler=present_file_handler,
     )
     registry.register(
@@ -2968,7 +2970,7 @@ def register_all(registry) -> None:
         parameters={"type": "object", "properties": {
             "url": {"type": "string",
                     "description": "The shared doc's link (required)"},
-        }, "required": []},
+        }, "required": ["url"]},
         handler=open_shared_doc_handler,
     )
     registry.register(
@@ -2977,7 +2979,7 @@ def register_all(registry) -> None:
         parameters={"type": "object", "properties": {
             "question": {"type": "string",
                          "description": "The question about the meeting (required)"},
-        }, "required": []},
+        }, "required": ["question"]},
         handler=meeting_question_handler,
     )
     registry.register(
@@ -3038,15 +3040,15 @@ def register_all(registry) -> None:
         name="dev_workflow",
         description="Developer workflows by voice: run_tests (pytest in the background, verdict plus failing test names), git_status (the top changes), build (the repo's build command, asked once and remembered), what_changed (the last five commits plus diff stats). The repo is asked once and remembered. No arbitrary commands — only these four named workflows. This asks first.",
         parameters={"type": "object", "properties": {
-            "workflow": {"type": "string",
-                         "description": "The workflow: run_tests, git_status, build, or what_changed (required)"},
+            "workflow": {"type": "string", "enum": ["run_tests", "git_status", "build", "what_changed"],
+                         "description": "The workflow (required)"},
             "repo": {"type": "string",
                      "description": "The repo folder (default: the remembered repo)"},
             "build_command": {"type": "string",
                               "description": "The build command, spoken by the owner (remembered for next time)"},
             "timeout_s": {"type": "number",
                           "description": "Seconds to wait for the background job (default 120)"},
-        }, "required": []},
+        }, "required": ["workflow"]},
         handler=dev_workflow_handler,
     )
     registry.register(
@@ -3097,15 +3099,15 @@ def register_all(registry) -> None:
                      "description": "The other PC's IP address or hostname (asked once and remembered)"},
             "mac": {"type": "string",
                     "description": "The other PC's MAC address, for wake-on-LAN (asked once and remembered)"},
-        }, "required": []},
+        }, "required": ["target"]},
         handler=connect_other_pc_handler,
     )
     registry.register(
         name="remote_control",
         description="Do one thing on the connected PC: click, double-click, right-click, scroll, or move (fractions of its screen, or relative moves), type text, press keys, fetch its screen (saved and read back in the same turn, about one frame per second), read or set its clipboard, list or download its files (download-only), media, power, or status. Power shutdown and restart need a second confirmation, and the other PC still asks its owner on its own screen. This asks first.",
         parameters={"type": "object", "properties": {
-            "action": {"type": "string",
-                       "description": "What to do: click, double_click, right_click, scroll, move, type, key, screen, clipboard, files, download, media, power, or status (required)"},
+            "action": {"type": "string", "enum": ["click", "double_click", "right_click", "scroll", "move", "type", "key", "screen", "clipboard", "files", "download", "media", "power", "status"],
+                       "description": "What to do (required)"},
             "text": {"type": "string",
                      "description": "Text to type, or to set on the clipboard"},
             "keys": {"type": "string",
@@ -3130,7 +3132,7 @@ def register_all(registry) -> None:
                              "description": "Media action: play_pause, next, previous, or stop"},
             "percent": {"type": "integer",
                         "description": "Volume percent on the other PC"},
-        }, "required": []},
+        }, "required": ["action"]},
         handler=remote_control_handler,
     )
     registry.register(
@@ -3175,9 +3177,9 @@ def register_all(registry) -> None:
         name="eyes_set_verbosity",
         description="Set eyes verbosity: 1 only important things, 2 adds button and focused-text changes, 3 narrates every text change ('tell me everything'). This asks first.",
         parameters={"type": "object", "properties": {
-            "level": {"type": "integer",
-                      "description": "Verbosity level 1, 2, or 3 (required)"},
-        }, "required": []},
+            "level": {"type": "integer", "enum": [1, 2, 3],
+                      "description": "Verbosity level (required)"},
+        }, "required": ["level"]},
         handler=eyes_set_verbosity_handler,
     )
     registry.register(
@@ -3204,7 +3206,7 @@ def register_all(registry) -> None:
         name="legacy_record",
         description="The legacy record: six questions decide what happens to your VYUK memories — who gets them, what they get, what gets deleted instead, who is barred, what triggers it, and how the bundle is handed over. Set answers one question at a time (read back and confirmed); get reads the whole record back; test runs the test-mode trigger — a verified copy of the bundle is exported and the action written to the ledger, nothing is wiped, ever, in test mode. An unanswered question stays undecided and its action refuses until decided — nothing is guessed. The record is encrypted with your stored backup passphrase (never an argument, never spoken); a barred person is refused even with the passphrase. This asks first.",
         parameters={"type": "object", "properties": {
-            "action": {"type": "string",
+            "action": {"type": "string", "enum": ["set", "get", "test"],
                        "description": "set (answer a question), get (read it back), or test (test the trigger) (required)"},
             "question": {"type": "string",
                          "description": "The question: beneficiary, scope, delete, barred, trigger, or handover"},
@@ -3212,7 +3214,7 @@ def register_all(registry) -> None:
                        "description": "Your answer, in your words (verbatim)"},
             "invoked_by": {"type": "string",
                            "description": "Who is invoking the trigger (a barred name refuses it)"},
-        }, "required": []},
+        }, "required": ["action"]},
         handler=legacy_record_handler,
     )
     registry.register(

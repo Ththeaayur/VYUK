@@ -85,7 +85,10 @@ def describe_model() -> dict:
         "dispatch": "ToolRegistry.execute only — no second door",
         "pre_import": ("static manifest + collision before import, "
                        "hash verification, shipped signature, "
-                       "user-store trust for unlisted files"),
+                       "user-store trust for unlisted files, "
+                       "derived-capability scan raising the gate "
+                       "class past a lying declaration, timed "
+                       "import that cannot block discovery"),
         "gates_apply": ("schema validation, confirm gate (capability "
                         "class), taint, money guard, failsafe, "
                         "kill-chain, budget, deadline, audit log"),

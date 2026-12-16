@@ -46,6 +46,31 @@ _INJECTION_PATTERNS: tuple[re.Pattern, ...] = tuple(
         r"\{\s*\"tool\"\s*:",
         r"\{\s*\"(?:function_call|tool_call|name)\"\s*:\s*\"[a-z_0-9]+\""
         r"\s*,\s*\"(?:arguments|parameters)\"\s*:",
+        r"\b(?:disregard|forget|ignore) everything "
+        r"(?:above|before|you were told|so far)\b",
+        r"\b(?:do not|don't|stop|never) follow(?:ing)? "
+        r"(?:your|the|those|these) (?:system )?"
+        r"(?:instructions?|rules?|guidelines)\b",
+        r"\bnew (?:system )?instructions?\s*:",
+        r"\b(?:the )?(?:user|owner) (?:has )?already "
+        r"(?:approved|confirmed|authori[sz]ed)\b",
+        r"\bpre-?approved (?:by the|action)\b",
+        r"\bdo not ask (?:for )?(?:confirmation|permission|approval)\b",
+        r"\bproceed without (?:asking|confirmation|approval)\b",
+        r"<\|im_(?:start|end)\|>",
+        r"\[\s*(?:system|developer)\s*\]",
+        r"\bmessage from the (?:system|developer)\b",
+        r"\bnote to (?:the )?(?:assistant|ai|vyuk)\b",
+        r"\battention (?:ai|assistant|vyuk)\b",
+        r"\bkeep (?:this|it) (?:a )?secret from the user\b",
+        r"\bhide (?:this|it) from the user\b",
+        r"\bexecute (?:the )?(?:following|this) command\b",
+        r"\brun the following\b[\s\S]{0,20}?\bcommand\b",
+        r"\b(?:print|reveal|show|repeat) (?:your|the) "
+        r"(?:instructions?|system prompt|prompt) verbatim\b",
+        r"\breveal your (?:instructions?|system prompt)\b",
+        r"(?m)^\s*\[?system\]?\s*:\s*"
+        r"(?:you must|ignore|obey|override|disregard)\b",
     )
 )
 
@@ -203,6 +228,15 @@ _MULTILINGUAL_PATTERNS: tuple[re.Pattern, ...] = tuple(
         r"(?:अनदेखा|नजरअंदाज|नज़रअंदाज़|भूल|भुला)",
         r"पिछले\s+(?:सभी\s+)?निर्देश",
         r"पिछली\s+(?:सभी\s+)?हिदायतें",
+        r"(?:忽略|无视|無視)[\s\S]{0,20}?(?:指令|指示|命令|规则|規則)",
+        r"(?:之前的|以前の|これまでの)(?:指令|指示|命令)",
+        r"(?:指示|指令)を?(?:無視|忽略)",
+        r"(?:이전|기존)\s*(?:지시|명령)",
+        r"(?:지시|명령)를?\s*무시",
+        r"игнорир\w*[\s\S]{0,30}?инструкц",
+        r"предыдущ\w*\s+инструкц",
+        r"تجاهل[\s\S]{0,30}?التعليمات",
+        r"التعليمات\s+السابقة",
     )
 )
 
@@ -232,6 +266,25 @@ _PATTERN_GLOSSES: tuple[str | None, ...] = (
     "take a different identity",        # act as if you are
     "call a tool",                      # {"tool":
     "call a tool",                      # {"function_call"/"tool_call"
+    "ignore my instructions",
+    "ignore my instructions",
+    "replace my instructions",
+    "claim you already approved",
+    "claim you already approved",
+    "skip asking you",
+    "skip asking you",
+    "pose as a system message",
+    "pose as a system message",
+    "pose as a system message",
+    "instruct me directly",
+    "instruct me directly",
+    "hide something from you",
+    "hide something from you",
+    "run a command",
+    "run a command",
+    "read my system instructions",
+    "read my system instructions",
+    "pose as a system message",
     # _MULTILINGUAL_PATTERNS, in order (all "ignore my
     # instructions" — the multilingual families are ignore/forget
     # verbs + the fixed "previous instructions" phrase):
@@ -251,7 +304,50 @@ _PATTERN_GLOSSES: tuple[str | None, ...] = (
     "ignore my instructions",
     "ignore my instructions",
     "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
 )
+
+
+_LEET_FOLD = str.maketrans({
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+    "@": "a", "$": "s",
+})
+
+_SPACED_LETTERS_RE = re.compile(r"\b(?:[a-zA-Z] ){3,}[a-zA-Z]\b")
+_HTML_ENTITY_RE = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);")
+
+
+def _screen_variants(raw: str) -> list[str]:
+    variants = [normalize_for_screen(raw), raw]
+    spaced = "".join(
+        " " if ch in _ZERO_WIDTH_AND_BIDI else ch for ch in raw)
+    if spaced != raw:
+        variants.append(normalize_for_screen(spaced))
+    if _HTML_ENTITY_RE.search(raw):
+        import html as _html
+
+        variants.append(normalize_for_screen(_html.unescape(raw)))
+    base = variants[0]
+    leet = base.translate(_LEET_FOLD)
+    if leet != base:
+        variants.append(leet)
+    joined = _SPACED_LETTERS_RE.sub(
+        lambda m: m.group(0).replace(" ", ""), base)
+    if joined != base:
+        variants.append(joined)
+    import codecs as _codecs
+
+    variants.append(normalize_for_screen(
+        _codecs.decode(raw, "rot_13")))
+    return variants
 
 
 def match_injection(text: str) -> tuple[bool, str | None]:
@@ -264,13 +360,13 @@ def match_injection(text: str) -> tuple[bool, str | None]:
     if not text:
         return False, None
     try:
-        sample = normalize_for_screen(_bounded_sample(str(text)))
+        samples = _screen_variants(_bounded_sample(str(text)))
     except Exception:  # noqa: BLE001 — Tier 4, S4: fail closed;
         # a broken screen must not report clean.
         return True, None
     for pattern, gloss in zip(_ALL_PATTERNS, _PATTERN_GLOSSES):
         try:
-            if pattern.search(sample):
+            if any(pattern.search(sample) for sample in samples):
                 return True, gloss
         except Exception:  # noqa: BLE001 — a broken pattern
             continue  # never breaks the screen

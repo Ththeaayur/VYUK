@@ -133,7 +133,7 @@ def _ensure_local_assets_serialized(
         if err == "CANCELLED":
             return "cancelled"
         if err is not None:
-            emit(f"ERROR: {err} (source: {url})")
+            emit(f"ERROR: {err}")
             return "error"
         return "ok"
 
@@ -291,6 +291,7 @@ def _ensure_local_assets_serialized(
 
 # --- Background download manager -----------------------------------------
 class DownloadManager:
+    _MAX_RETAINED_LINES = 500
     """Thread-safe background runner for ensure_local_assets().
 
     The Settings "Set up local brain" button drives downloads through
@@ -307,6 +308,7 @@ class DownloadManager:
         self._thread: threading.Thread | None = None
         self._cancel_event: threading.Event | None = None
         self._lines: list[str] = []
+        self._pending_restart = None
 
     def is_running(self) -> bool:
         with self._lock:
@@ -318,22 +320,30 @@ class DownloadManager:
         nothing) when a run is already in flight."""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
+                if (self._cancel_event is not None
+                        and self._cancel_event.is_set()):
+                    self._pending_restart = (progress_cb, done_cb)
+                    return True
                 return False
-            self._cancel_event = threading.Event()
-            self._lines = []
-            self._thread = threading.Thread(
-                target=self._run,
-                args=(progress_cb, done_cb),
-                daemon=True,
-                name="NovaOfflinePackDownload",
-            )
-            self._thread.start()
-            return True
+            return self._spawn_locked(progress_cb, done_cb)
 
-    def _run(self, progress_cb, done_cb):
+    def _spawn_locked(self, progress_cb, done_cb) -> bool:
+        self._cancel_event = threading.Event()
+        self._lines = []
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(progress_cb, done_cb, self._cancel_event),
+            daemon=True,
+            name="NovaOfflinePackDownload",
+        )
+        self._thread.start()
+        return True
+
+    def _run(self, progress_cb, done_cb, cancel_event=None):
         def collect(line: str):
             with self._lock:
                 self._lines.append(line)
+                del self._lines[:-self._MAX_RETAINED_LINES]
             try:
                 progress_cb(line)
             except Exception:  # noqa: BLE001 — UI callback must not kill the run
@@ -342,12 +352,20 @@ class DownloadManager:
         try:
             # NOTE: ensure_local_assets is looked up in module globals
             # at call time — tests (and only tests) monkeypatch it here.
-            lines = ensure_local_assets(collect, self._cancel_event)
+            lines = ensure_local_assets(
+                collect, cancel_event or self._cancel_event)
         except Exception as e:  # noqa: BLE001 — ensure never raises by contract; belt-and-braces
-            lines = [f"ERROR: local setup failed: {e}"]
+            from ..plain_errors import plain_error_text
+
+            lines = ["ERROR: Local setup did not finish. "
+                     + plain_error_text(e)]
             collect(lines[0])
         with self._lock:
-            self._lines = list(lines)
+            self._lines = list(lines)[-self._MAX_RETAINED_LINES:]
+            pending = self._pending_restart
+            self._pending_restart = None
+            if pending is not None:
+                self._spawn_locked(*pending)
         if done_cb is not None:
             try:
                 done_cb(lines)
@@ -359,6 +377,7 @@ class DownloadManager:
         the partial .part files stay on disk as resume state."""
         with self._lock:
             event = self._cancel_event
+            self._pending_restart = None
         if event is not None:
             event.set()
 

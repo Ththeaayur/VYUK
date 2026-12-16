@@ -105,16 +105,45 @@ def _jsonable(value) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _unavailable(reason: str):
+    try:
+        from .undo_store import UndoUnavailable
+    except Exception:  # noqa: BLE001
+        from core.undo_store import UndoUnavailable
+    return UndoUnavailable(reason)
+
+
 def _restore_setting(before) -> bool:
-    """Restore a settings value, verified by reading back."""
+    """Restore a settings value, verified by reading back.
+
+    Round 10: a record whose store is no longer registered
+    (the app restarted since the change) refuses by name as
+    permanently unavailable instead of failing verification
+    forever and blocking older records; a value changed again
+    since the recorded change is likewise refused, never
+    overwritten back."""
     try:
         if not isinstance(before, dict):
             return False
         store_id = before.get("store_id")
         key = before.get("key")
         store = _SETTING_STORES.get(store_id)
-        if store is None or key is None:
+        if key is None:
             return False
+        if store is None:
+            raise _unavailable(
+                "that setting change was recorded in an earlier "
+                "session and its undo does not survive a restart")
+        if "expected" in before:
+            try:
+                current_missing = key not in store
+                current = None if current_missing else store[key]
+            except Exception:  # noqa: BLE001 — unreadable store
+                return False
+            if current_missing or current != before["expected"]:
+                raise _unavailable(
+                    "that setting was changed again since, so "
+                    "undoing would overwrite the newer value")
         if before.get("missing"):
             if key in store:
                 del store[key]
@@ -125,6 +154,8 @@ def _restore_setting(before) -> bool:
             return store[key] == value
         except Exception:  # noqa: BLE001 — unreadable store, not verified
             return False
+    except ValueError:
+        raise
     except Exception:  # noqa: BLE001 — a restorer failure is a failure
         return False
 
@@ -155,7 +186,7 @@ def _restore_file(before) -> bool:
         recorded_at = before.get("recorded_at")
         if isinstance(recorded_at, (int, float)):
             if time.time() - float(recorded_at) > _FILE_UNDO_EXPIRY_S:
-                raise ValueError(
+                raise _unavailable(
                     "undo entry expired: recorded more than 7 days ago")
         after_sha = before.get("after_sha256")
         current = None
@@ -165,9 +196,15 @@ def _restore_file(before) -> bool:
                     current = handle.read()
             except OSError:
                 current = None
+        if after_sha is not None and current is None \
+                and not before.get("missing") \
+                and not os.path.exists(path):
+            raise _unavailable(
+                "undo entry expired: the file was deleted since "
+                "this change was recorded")
         if after_sha is not None and current is not None:
             if hashlib.sha256(current).hexdigest() != after_sha:
-                raise ValueError(
+                raise _unavailable(
                     "undo entry expired: the file was written again "
                     "since this change was recorded")
         if before.get("missing"):
@@ -269,6 +306,7 @@ def apply_setting_change(store, key, new_value, *, change_id=None) -> dict:
     store_id = _register_setting_store(store)
     before = dict(before)
     before["store_id"] = store_id
+    before["expected"] = new_value
     after = {"key": key, "value": new_value, "store_id": store_id}
     result = gate.record_undo_change(change_id or _new_change_id(),
                                      change_class=SETTING_CLASS,
@@ -290,31 +328,38 @@ def apply_setting_change(store, key, new_value, *, change_id=None) -> dict:
 
 
 def _read_prior_text(path: str):
-    """Previous file content, or the missing marker (never a guess)."""
+    """Previous file content, the missing marker, or None when
+    the file exists but cannot be read as UTF-8 text — an
+    unreadable prior is never guessed as absent, because the
+    restore for "missing" deletes the file."""
+    if not os.path.isfile(path):
+        return {"missing": True}
     try:
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as handle:
-                return {"content": handle.read()}
-    except Exception:  # noqa: BLE001 — unreadable prior reads as absent
-        pass
-    return {"missing": True}
+        with open(path, encoding="utf-8") as handle:
+            return {"content": handle.read()}
+    except Exception:  # noqa: BLE001 — exists but unreadable
+        return None
 
 
 def _read_prior_bytes(path: str):
-    """Previous file BYTES, or the missing marker (never a guess).
+    """Previous file BYTES, the missing marker, or None when
+    the file exists but cannot be read.
 
     Batch 0 (L-60): the undo record carries bytes, not text — a
     non-UTF-8 file is recorded as its bytes, not misread as
     missing (the old text reader swallowed decode errors and
-    returned "missing", so a restore would have DELETED it)."""
+    returned "missing", so a restore would have DELETED it).
+    Round 10: the same rule for a file that exists but cannot
+    be opened at all — recording it as missing would make the
+    undo delete a file that was there before the write."""
+    if not os.path.isfile(path):
+        return {"missing": True}
     try:
-        if os.path.isfile(path):
-            with open(path, "rb") as handle:
-                return {"content_b64": base64.b64encode(
-                    handle.read()).decode("ascii")}
-    except Exception:  # noqa: BLE001 — unreadable prior reads as absent
-        pass
-    return {"missing": True}
+        with open(path, "rb") as handle:
+            return {"content_b64": base64.b64encode(
+                handle.read()).decode("ascii")}
+    except Exception:  # noqa: BLE001 — exists but unreadable
+        return None
 
 
 def record_file_write_bytes(path: str, *, new_bytes: bytes,
@@ -341,6 +386,11 @@ def record_file_write_bytes(path: str, *, new_bytes: bytes,
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
     prior = _read_prior_bytes(path)
+    if prior is None:
+        return {"ok": False,
+                "reason": "the file exists but could not be read, "
+                          "so its previous content cannot be "
+                          "recorded for undo"}
     before = {"path": str(path)}
     before.update(prior)
     before["after_sha256"] = hashlib.sha256(new_bytes).hexdigest()
@@ -369,8 +419,17 @@ def record_file_write(path: str, *, new_content: str,
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
     prior = _read_prior_text(path)
+    if prior is None:
+        return {"ok": False,
+                "reason": "the file exists but could not be read, "
+                          "so its previous content cannot be "
+                          "recorded for undo"}
     before = {"path": str(path)}
     before.update(prior)
+    before["after_sha256"] = hashlib.sha256(
+        new_content.encode("utf-8")).hexdigest()
+    before["after_size"] = len(new_content.encode("utf-8"))
+    before["recorded_at"] = time.time()
     after = {"path": str(path), "content": new_content}
     result = gate.record_undo_change(change_id or _new_change_id(),
                                      change_class=FILE_CLASS,
@@ -403,8 +462,11 @@ def write_file_with_undo(path: str, content: str, *, append: bool = False,
         if os.path.isfile(path):
             with open(path, "rb") as handle:
                 prior_bytes = handle.read()
-    except Exception:  # noqa: BLE001 — unreadable prior reads as absent
-        prior_bytes = None
+    except Exception:  # noqa: BLE001 — exists but unreadable
+        return {"ok": False,
+                "reason": "the file exists but could not be read, "
+                          "so writing it could not be undone "
+                          "safely"}
     try:
         encoding = _fb.detect_encoding(prior_bytes)
     except Exception as exc:  # noqa: BLE001 — undetectable: refuse

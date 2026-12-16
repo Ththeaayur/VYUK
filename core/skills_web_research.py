@@ -37,6 +37,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 
 from . import senses
+from . import store_base
 from .config import DATA_DIR
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -389,8 +390,8 @@ def _load_watches() -> dict:
 
 def _save_watches(watches: dict) -> bool:
     try:
-        _watch_path().write_text(json.dumps(watches, indent=2),
-                                 encoding="utf-8")
+        store_base.save_json_store(
+            _watch_path(), watches, expect=dict, indent=2)
         return True
     except OSError:
         return False

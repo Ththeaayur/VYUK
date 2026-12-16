@@ -32,6 +32,18 @@ from .audio_helpers import (
 
 
 class AudioDevicesMicMixin:
+    _lock_creation_lock = threading.Lock()
+
+    def _get_lifecycle_lock(self):
+        lock = getattr(self, "_stream_lock", None)
+        if lock is None:
+            with AudioDevicesMicMixin._lock_creation_lock:
+                lock = getattr(self, "_stream_lock", None)
+                if lock is None:
+                    lock = threading.RLock()
+                    self._stream_lock = lock
+        return lock
+
     @staticmethod
     def get_devices() -> dict[str, list[dict[str, Any]]]:
         """Returns lists of available, usable input and output audio devices."""
@@ -192,7 +204,7 @@ class AudioDevicesMicMixin:
         """
         now = time.monotonic()
         peak = 0.0
-        for ts, rms in self._rms_window:
+        for ts, rms in list(self._rms_window):
             if now - ts <= 3.5 and rms > peak:
                 peak = rms
         if self._in_stream is None or self._input_opened_at is None:
@@ -547,6 +559,10 @@ class AudioDevicesMicMixin:
         return stream, None
 
     def _try_open_output(self) -> bool:
+        with self._get_lifecycle_lock():
+            return self._try_open_output_locked()
+
+    def _try_open_output_locked(self) -> bool:
         """Open the output stream (configured device, then
         PortAudio's own default), recording _output_error on
         failure. Returns True when a stream is open. Never
@@ -651,6 +667,10 @@ class AudioDevicesMicMixin:
     # v5.54 (Wave 0, EA-10): default-device switch watching
     # ------------------------------------------------------
     def _ensure_device_watch(self) -> None:
+        with self._get_lifecycle_lock():
+            return self._ensure_device_watch_locked()
+
+    def _ensure_device_watch_locked(self) -> None:
         """Arm the default-device watcher once per session
         (core/device_watch.py). When Windows moves the default
         microphone, the watcher calls _on_default_device_event
@@ -679,6 +699,10 @@ class AudioDevicesMicMixin:
             pass  # break audio; the silence guard is the backstop
 
     def _ensure_mic_watchdog(self) -> None:
+        with self._get_lifecycle_lock():
+            return self._ensure_mic_watchdog_locked()
+
+    def _ensure_mic_watchdog_locked(self) -> None:
         """Start the input-stream liveness watchdog once
         (v5.95 micfix). The thread survives stream reopens
         (recovery reuses it); a user stop() sets its stop
@@ -697,16 +721,17 @@ class AudioDevicesMicMixin:
             self._mic_watchdog_gen = int(getattr(
                 self, "_mic_watchdog_gen", 0)) + 1
             _gen = self._mic_watchdog_gen
-            self._mic_watchdog_stop.clear()
+            _stop = threading.Event()
+            self._mic_watchdog_stop = _stop
             thread = threading.Thread(
                 target=self._mic_watchdog_loop, daemon=True,
-                name="MicWatchdog", args=(_gen,))
+                name="MicWatchdog", args=(_gen, _stop))
             thread.start()
             self._mic_watchdog_thread = thread
         except Exception:  # noqa: BLE001 — a watchdog must not break audio
             pass
 
-    def _mic_watchdog_loop(self, gen=None) -> None:
+    def _mic_watchdog_loop(self, gen=None, stop_event=None) -> None:
         """Daemon loop (v5.95 micfix): while a stream is open
         and recording, if no callback has fired for longer
         than _MIC_CALLBACK_STALL_S, the input stream is dead
@@ -727,13 +752,18 @@ class AudioDevicesMicMixin:
         OUTPUT open is retried here too, throttled like the
         input retry — a speaker busy at Connect recovers
         without a reconnect."""
-        while not self._mic_watchdog_stop.is_set():
+        _stop = stop_event if stop_event is not None else getattr(
+            self, "_mic_watchdog_stop", None)
+        if _stop is None:
+            _stop = threading.Event()
+            self._mic_watchdog_stop = _stop
+        while not _stop.is_set():
             try:
                 time.sleep(_MIC_WATCHDOG_TICK_S)
                 if gen is not None and gen != getattr(
                         self, "_mic_watchdog_gen", None):
                     return
-                if self._mic_watchdog_stop.is_set():
+                if _stop.is_set():
                     break
                 if self._in_stream is None:
                     # A start() that failed to open records
@@ -747,12 +777,19 @@ class AudioDevicesMicMixin:
                             self, "_open_error_at", 0) or 0
                         if (time.monotonic() - _last_try
                                 >= _MIC_OPEN_RETRY_S):
-                            try:
-                                self.start()
-                            except Exception as e:  # noqa: BLE001
-                                print(f"[Audio] Mic open retry "
-                                      f"failed: {e}")
-                                self._open_error_at = time.monotonic()
+                            with self._get_lifecycle_lock():
+                                if _stop.is_set() or (
+                                        gen is not None and gen != getattr(
+                                            self, "_mic_watchdog_gen", None)):
+                                    return
+                                if getattr(self, "_open_error", None) is None:
+                                    continue
+                                try:
+                                    self.start()
+                                except Exception as e:  # noqa: BLE001
+                                    print(f"[Audio] Mic open retry "
+                                          f"failed: {e}")
+                                    self._open_error_at = time.monotonic()
                     continue
                 # Voice-control batch (2026-11-16, O1): a failed
                 # output open is retried while the session is
@@ -764,12 +801,18 @@ class AudioDevicesMicMixin:
                         self, "_output_error_at", 0) or 0
                     if (time.monotonic() - _last_out_try
                             >= _MIC_OPEN_RETRY_S):
-                        try:
-                            self._try_open_output()
-                        except Exception as e:  # noqa: BLE001
-                            print(f"[Audio] Speaker open retry "
-                                  f"failed: {e}")
-                            self._output_error_at = time.monotonic()
+                        with self._get_lifecycle_lock():
+                            if _stop.is_set() or (
+                                    gen is not None and gen != getattr(
+                                        self, "_mic_watchdog_gen", None)):
+                                return
+                            if getattr(self, "_output_error", None) is not None:
+                                try:
+                                    self._try_open_output()
+                                except Exception as e:  # noqa: BLE001
+                                    print(f"[Audio] Speaker open retry "
+                                          f"failed: {e}")
+                                    self._output_error_at = time.monotonic()
                 if not self.is_recording:
                     continue
                 last = self._last_callback_at
@@ -777,28 +820,43 @@ class AudioDevicesMicMixin:
                     continue
                 if time.monotonic() - last <= _MIC_CALLBACK_STALL_S:
                     continue
-                self._mic_recovering = True
-                try:
-                    print("[Audio] Input stream stalled (no mic "
-                          "callbacks) — reopening the microphone.")
+                with self._get_lifecycle_lock():
+                    if _stop.is_set() or (
+                            gen is not None and gen != getattr(
+                                self, "_mic_watchdog_gen", None)):
+                        return
+                    if not self.is_recording or self._mic_recovering:
+                        continue
+                    _last_now = self._last_callback_at
+                    if _last_now is None or (
+                            time.monotonic() - _last_now
+                            <= _MIC_CALLBACK_STALL_S):
+                        continue
+                    self._mic_recovering = True
                     try:
-                        self._log_mic_drops()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    self._stop_streams()
-                    self.start()
-                    if self._mic_watchdog_stop.is_set():
-                        # A user stop() landed mid-recovery:
-                        # stay stopped, never resurrect.
+                        print("[Audio] Input stream stalled (no mic "
+                              "callbacks) — reopening the microphone.")
+                        try:
+                            self._log_mic_drops()
+                        except Exception:  # noqa: BLE001
+                            pass
                         self._stop_streams()
-                except Exception as e:  # noqa: BLE001
-                    print(f"[Audio] Mic reopen failed: {e}")
-                finally:
-                    self._mic_recovering = False
+                        self.start()
+                        if _stop.is_set():
+                            self._stop_streams()
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[Audio] Mic reopen failed: {e}")
+                    finally:
+                        self._mic_recovering = False
             except Exception:  # noqa: BLE001 — the watchdog never dies
                 pass
 
     def _on_default_device_event(self, kind: str, role: int,
+                                 device_id: str) -> None:
+        with self._get_lifecycle_lock():
+            return self._on_default_device_event_locked(kind, role, device_id)
+
+    def _on_default_device_event_locked(self, kind: str, role: int,
                                  device_id: str) -> None:
         """The watcher's coalesced report (its timer thread).
         Only the CONSOLE role steers her stream (it is the role
@@ -821,6 +879,10 @@ class AudioDevicesMicMixin:
             pass
 
     def _reopen_for_device_switch(self) -> None:
+        with self._get_lifecycle_lock():
+            return self._reopen_for_device_switch_locked()
+
+    def _reopen_for_device_switch_locked(self) -> None:
         """Reopen on the (new) default via the silence guard's
         own stop()+start() pattern, and ANNOUNCE the switch in
         plain words — a changed effective microphone is never
@@ -882,6 +944,10 @@ class AudioDevicesMicMixin:
             pass  # diagnostic only
 
     def _silence_guard_fired(self, stream, opened_index) -> None:
+        with self._get_lifecycle_lock():
+            return self._silence_guard_fired_locked(stream, opened_index)
+
+    def _silence_guard_fired_locked(self, stream, opened_index) -> None:
         if self._in_stream is not stream:
             return  # restarted/stopped since: not our stream
         # Mic remake (v6.3.x): the guard fires ONLY on
@@ -1038,28 +1104,30 @@ class AudioDevicesMicMixin:
         stop(), leaving the watchdog thread alive and, in the
         worst case, resurrecting the mic after disconnect."""
         self.is_recording = False
-        if self._in_stream:
+        _in_stream = self._in_stream
+        self._in_stream = None
+        self._input_opened_at = None
+        self._last_callback_at = None
+        if _in_stream:
             try:
-                self._in_stream.stop()
+                _in_stream.stop()
             except Exception:  # noqa: BLE001 — a close must not break stop
                 pass
             try:
-                self._in_stream.close()
+                _in_stream.close()
             except Exception:  # noqa: BLE001
                 pass
-            self._in_stream = None
-            self._input_opened_at = None
-            self._last_callback_at = None
-        if self._out_stream:
+        _out_stream = self._out_stream
+        self._out_stream = None
+        if _out_stream:
             try:
-                self._out_stream.stop()
+                _out_stream.stop()
             except Exception:  # noqa: BLE001 — a close must not break stop
                 pass
             try:
-                self._out_stream.close()
+                _out_stream.close()
             except Exception:  # noqa: BLE001
                 pass
-            self._out_stream = None
 
     def stop(self):
         """Stops all streams."""

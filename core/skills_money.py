@@ -271,7 +271,7 @@ def register_all(registry) -> None:
                 "name": {"type": "string", "description": "The subscription's name, for 'add' and 'remove'"},
                 "monthly": {"type": "number", "description": "Its monthly cost, for 'add'"},
                 "currency": {"type": "string", "description": "Optional label printed before amounts, like '₹' or 'USD'"},
-                "renewal_day": {"type": "number", "description": "The day of the month it renews, 1 to 31, for 'add' (optional)"},
+                "renewal_day": {"type": "integer", "description": "The day of the month it renews, 1 to 31, for 'add' (optional)"},
             },
             "required": ["action"],
         },
@@ -279,11 +279,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="portfolio_tracker",
-        description="Track a portfolio of holdings: what you hold and what it's worth. Actions: 'add' records shares of a symbol (adding more of one you hold adds to the quantity; buy_price is the cost basis per unit, price is your own recorded current price per unit — both optional), 'remove' drops a holding, 'list' shows every holding with its value, 'total' sums what you put in and what it's worth now from the prices you recorded. Live quotes are off — no licensed price source is configured yet — so a holding with no recorded price is unvalued, never guessed. Holdings persist as memory facts. No advice, no trading. Use when the user records a holding or asks what their portfolio is worth.",
+        description="Track a portfolio of holdings: what you hold and what it's worth. Actions: 'add' records shares of a symbol (adding more of one you hold adds to the quantity; buy_price is the cost basis per unit, price is your own recorded current price per unit — both optional), 'remove' drops a holding, 'list' shows every holding with its value, 'total' sums what you put in and what it's worth now from the prices you recorded. Live quotes are off, so a holding with no recorded price is unvalued, never guessed. Holdings persist as memory facts. No advice, no trading. Use when the user records a holding or asks what their portfolio is worth.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'remove', 'list' or 'total'"},
+                "action": {"type": "string", "enum": ["add", "remove", "list", "total"], "description": "Action"},
                 "symbol": {"type": "string", "description": "The holding's symbol, like 'AAPL', for 'add' and 'remove'"},
                 "quantity": {"type": "number", "description": "How many shares or units, for 'add'"},
                 "buy_price": {"type": "number", "description": "The cost basis per unit, for 'add' (optional)"},

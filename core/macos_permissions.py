@@ -414,6 +414,16 @@ def mic_error_is_permission_denial(error) -> bool:
 
 import json
 import subprocess
+
+try:
+    from . import store_base
+except ImportError:
+    import importlib.util as _ilu
+    from pathlib import Path as _Path
+    _spec = _ilu.spec_from_file_location(
+        "store_base", _Path(__file__).with_name("store_base.py"))
+    store_base = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(store_base)
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -581,9 +591,8 @@ def record_denial(key, feature="", data_dir=None):
     denials[key] = entry
     try:
         path = _denial_record_path(data_dir)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(denials, indent=2, sort_keys=True),
-                        encoding="utf-8")
+        store_base.save_json_store(
+            path, denials, expect=dict, indent=2, sort_keys=True)
     except Exception:  # noqa: BLE001 — persistence is best-effort
         pass
     return entry
@@ -601,8 +610,8 @@ def clear_denial(key, data_dir=None):
     del denials[key]
     try:
         path = _denial_record_path(data_dir)
-        path.write_text(json.dumps(denials, indent=2, sort_keys=True),
-                        encoding="utf-8")
+        store_base.save_json_store(
+            path, denials, expect=dict, indent=2, sort_keys=True)
     except Exception:  # noqa: BLE001 — persistence is best-effort
         pass
 

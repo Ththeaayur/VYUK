@@ -56,6 +56,10 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
 
 # The canonical genesis: the prev_hash of the very first entry.
 # Published here on purpose — the same constant
@@ -69,6 +73,8 @@ GENESIS = "0" * 64
 # genesis — the two values are incompatible, which is exactly
 # why the legacy families need adapters instead of a rewrite.
 LEGACY_GENESIS = "GENESIS"
+
+_APPEND_LOCK = threading.RLock()
 
 
 def canonical_json(obj) -> str:
@@ -444,6 +450,207 @@ def verify_entries(entries, adapter, genesis) -> dict:
     return {"ok": True, "checked": checked, "first_break": None}
 
 
+def _fsync_dir(directory) -> None:
+    try:
+        dir_fd = os.open(str(directory), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
+def _sweep_stale_temps(directory: Path, basename: str) -> None:
+    cutoff = time.time() - 3600
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if not (name.startswith(".tmp-")
+                and name.endswith("-" + basename)):
+            continue
+        candidate = directory / name
+        try:
+            if candidate.stat().st_mtime < cutoff:
+                candidate.unlink()
+        except OSError:
+            pass
+
+
+def replace_with_lock_retry(source, target) -> None:
+    delays = (0.05, 0.1, 0.2, 0.4, 0.8)
+    for delay in delays:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(source, target)
+
+
+def atomic_write(path, data) -> str:
+    """Write bytes or str to `path` so a kill or power cut
+    mid-write leaves the old file intact, never a torn one:
+    temp file in the same directory, flush + fsync, rename
+    over the target, best-effort directory fsync. On failure
+    the temp is removed and the original is untouched; the
+    error propagates so no caller can claim success. Stale
+    temp orphans from an earlier kill (same target name,
+    older than an hour so a live writer is never swept) are
+    removed on the next write."""
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    target = Path(path)
+    directory = target.parent if str(target.parent) else Path(".")
+    directory.mkdir(parents=True, exist_ok=True)
+    _sweep_stale_temps(directory, target.name)
+    tmp = directory / (".tmp-%d-%d-%s-%s" % (
+        os.getpid(), threading.get_ident(),
+        uuid.uuid4().hex[:8], target.name))
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        replace_with_lock_retry(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    _fsync_dir(directory)
+    return str(target)
+
+
+def quarantine_file(path, sidecars=()):
+    """Move a corrupt store file aside keeping its exact
+    bytes: `<name>.corrupt-<YYYYMMDD-HHMMSS>` next to it,
+    counter suffix on a same-second repeat so an earlier
+    quarantine is never overwritten. Named sidecar suffixes
+    (SQLite -wal/-shm/-journal) move with it. Returns the
+    quarantine Path, or None when the rename fails; the
+    caller must then refuse to overwrite the original."""
+    source = Path(path)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = source.with_name(
+        "%s.corrupt-%s" % (source.name, stamp))
+    n = 1
+    while any(p.exists() for p in (
+            candidate,
+            *(Path(str(candidate) + suffix)
+              for suffix in sidecars))):
+        n += 1
+        candidate = source.with_name(
+            "%s.corrupt-%s-%d" % (source.name, stamp, n))
+    moves = [(source, candidate)]
+    for suffix in sidecars:
+        sidecar = Path(str(source) + suffix)
+        if sidecar.exists():
+            moves.append((sidecar, Path(str(candidate) + suffix)))
+    moved = []
+    try:
+        for src, dst in moves:
+            os.replace(src, dst)
+            moved.append((src, dst))
+    except OSError:
+        for src, dst in reversed(moved):
+            try:
+                os.replace(dst, src)
+            except OSError:
+                pass
+        return None
+    return candidate
+
+
+def save_json_store(path, obj, expect=None, **dump_kwargs) -> str:
+    """Persist a JSON store atomically, preserving a corrupt
+    predecessor. When the existing file is non-empty and
+    does not parse (a torn write, a truncated copy) or
+    parses to the wrong shape (`expect`), its exact bytes
+    are quarantined first; when the quarantine fails this
+    raises OSError and writes nothing, so a damaged store
+    is never silently wiped by the next save. A missing or
+    zero-byte file is simply replaced. Returns the path."""
+    target = Path(path)
+    try:
+        existing = target.read_bytes()
+    except OSError:
+        existing = b""
+    if existing.strip():
+        corrupt = False
+        try:
+            parsed = json.loads(existing.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            corrupt = True
+        else:
+            if expect is not None and not isinstance(parsed, expect):
+                corrupt = True
+        if corrupt and quarantine_file(target) is None:
+            raise OSError(
+                "refusing to overwrite corrupt store %s: "
+                "could not set the damaged file aside" % target)
+    return atomic_write(
+        target, json.dumps(obj, **dump_kwargs).encode("utf-8"))
+
+
+def append_line(path, line: str, fsync: bool = False) -> None:
+    """Append one line to a JSONL store, healing a torn tail:
+    when the file does not end in a newline (a kill landed
+    mid-append), a terminator is written first so the new
+    record is never glued onto the partial one and lost
+    with it. The torn bytes stay in place for the reader to
+    skip or name. Creates parent directories."""
+    target = Path(path)
+    with _APPEND_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        needs_terminator = False
+        try:
+            if target.stat().st_size > 0:
+                with open(target, "rb") as handle:
+                    handle.seek(-1, 2)
+                    needs_terminator = handle.read(1) != b"\n"
+        except OSError:
+            needs_terminator = False
+        with open(target, "a", encoding="utf-8") as handle:
+            if needs_terminator:
+                handle.write("\n")
+            handle.write(line)
+            if not line.endswith("\n"):
+                handle.write("\n")
+            handle.flush()
+            if fsync:
+                os.fsync(handle.fileno())
+
+
+_SQLITE_HEADER = b"SQLite format 3\x00"
+_SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def _is_sqlite_corruption(exc) -> bool:
+    message = str(exc).lower()
+    return ("not a database" in message
+            or "malformed" in message
+            or "file is encrypted" in message)
+
+
+def _quarantine_bad_sqlite(path) -> bool:
+    target = Path(path)
+    try:
+        if target.stat().st_size == 0:
+            return False
+        with open(target, "rb") as handle:
+            header = handle.read(len(_SQLITE_HEADER))
+    except OSError:
+        return False
+    if header == _SQLITE_HEADER:
+        return False
+    return quarantine_file(
+        target, sidecars=_SQLITE_SIDECARS) is not None
+
+
 def connect(path, timeout=5.0, check_same_thread=True,
             row_factory=None, pragmas=()) -> sqlite3.Connection:
     """The single SQLite connection discipline: exactly the
@@ -452,13 +659,40 @@ def connect(path, timeout=5.0, check_same_thread=True,
     longer or shorter than it did), with the caller's
     row_factory and PRAGMA statements applied in order when
     given. A store that sets WAL, foreign_keys, or Row keeps
-    setting them, through this call, in one place."""
+    setting them, through this call, in one place.
+
+    Chaos guard: a non-empty file that is not a SQLite
+    database (torn copy, truncated header, garbage) is
+    quarantined with its sidecars before connecting, so the
+    store reopens empty with the damaged bytes preserved
+    instead of raising DatabaseError on every read and
+    write forever. A valid-header file that SQLite itself
+    calls malformed when the pragmas touch it gets the same
+    treatment once. A locked or read-only database is never
+    moved aside: only corruption verdicts quarantine."""
+    if str(path) != ":memory:":
+        _quarantine_bad_sqlite(path)
     conn = sqlite3.connect(str(path), timeout=timeout,
                            check_same_thread=check_same_thread)
     if row_factory is not None:
         conn.row_factory = row_factory
-    for pragma in pragmas:
-        conn.execute(pragma)
+    try:
+        for pragma in pragmas:
+            conn.execute(pragma)
+    except sqlite3.DatabaseError as exc:
+        if str(path) == ":memory:" or not _is_sqlite_corruption(exc):
+            conn.close()
+            raise
+        conn.close()
+        if quarantine_file(
+                Path(path), sidecars=_SQLITE_SIDECARS) is None:
+            raise
+        conn = sqlite3.connect(str(path), timeout=timeout,
+                               check_same_thread=check_same_thread)
+        if row_factory is not None:
+            conn.row_factory = row_factory
+        for pragma in pragmas:
+            conn.execute(pragma)
     return conn
 
 

@@ -17,6 +17,7 @@ from typing import Any
 
 # INTENTIONAL (skills split B17): names the moved ReceiptStore methods
 # resolve by bare name, imported from the module that now owns them.
+from . import store_base
 from .tool_receipts_normalize import (
     CRITICAL_RECEIPT_TIER,
     _MAX_LINES,
@@ -122,6 +123,7 @@ class ReceiptStore:
         self._unknown: dict[tuple[str, str], int] = {}
         self._lock = threading.RLock()
         self._dir_ensured = False
+        self._lines_since_prune = 0
 
     # -- load ---------------------------------------------------------
 
@@ -136,26 +138,39 @@ class ReceiptStore:
         if not self.path.exists():
             return
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            raw = self.path.read_bytes()
         except Exception as exc:  # noqa: BLE001 — corrupt file is loud
             self._load_error = (
                 f"tool receipts unreadable at {self.path}: {exc}")
             raise ValueError(self._load_error)
+        lines = raw.decode("utf-8", errors="replace").splitlines()
         records: list[dict] = []
-        for lineno, line in enumerate(lines, 1):
-            if not line.strip():
-                continue
+        nonblank = [i for i, ln in enumerate(lines) if ln.strip()]
+        for pos, idx in enumerate(nonblank):
+            lineno = idx + 1
+            line = lines[idx]
+            bad = None
             try:
                 rec = json.loads(line)
             except ValueError as exc:
-                self._load_error = (
-                    f"tool receipts corrupt at {self.path}:{lineno}: {exc}")
-                raise ValueError(self._load_error)
-            if not isinstance(rec, dict) or rec.get("type") not in (
-                    "attempt", "outcome", "dispatched"):
-                self._load_error = (
-                    f"tool receipts malformed at {self.path}:{lineno}: "
+                rec = None
+                bad = exc
+            if bad is None and (
+                    not isinstance(rec, dict)
+                    or rec.get("type") not in (
+                        "attempt", "outcome", "dispatched")):
+                rec = None
+                bad = ValueError(
                     "expected an attempt/outcome/dispatched record")
+            if rec is None:
+                torn_tail = (
+                    pos == len(nonblank) - 1
+                    and records
+                    and raw and not raw.endswith(b"\n"))
+                if torn_tail and self._recover_torn_tail(raw, lines, idx):
+                    break
+                self._load_error = (
+                    f"tool receipts corrupt at {self.path}:{lineno}: {bad}")
                 raise ValueError(self._load_error)
             records.append(rec)
         # Tier 4: prune and slice on the SAME unit. _prune counts
@@ -169,6 +184,7 @@ class ReceiptStore:
         if len(records) > self._max_lines:
             self._prune([ln for ln in lines if ln.strip()])
             records = records[-self._max_lines:]
+        self._lines_since_prune = len(records)
         for rec in records:
             if rec["type"] == "attempt":
                 self._attempts[str(rec.get("receipt_id", ""))] = rec
@@ -203,6 +219,43 @@ class ReceiptStore:
                                 self._unknown[_key] -= 1
                             elif _key in self._unknown:
                                 del self._unknown[_key]
+
+    def _recover_torn_tail(self, raw: bytes, lines: list[str],
+                           bad_idx: int) -> bool:
+        """A kill mid-append leaves one partial final line with
+        no terminator. That shape recovers: the torn bytes are
+        preserved in a .torn-<stamp> sidecar, the live file is
+        rewritten atomically with the intact records only, and
+        the recovery is noted in the sticky archive state so
+        the loss is announced. Any other corruption (a bad
+        line anywhere else, a terminated bad final line) is
+        not a tear and stays a loud refusal. False when the
+        recovery write itself fails; the caller then refuses
+        with the original bytes untouched."""
+        good = [ln for ln in lines[:bad_idx] if ln.strip()]
+        tail = raw.rsplit(b"\n", 1)[-1]
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.localtime())
+        sidecar = self.path.with_name(
+            "%s.torn-%s" % (self.path.name, stamp))
+        suffix = 1
+        while sidecar.exists():
+            suffix += 1
+            sidecar = self.path.with_name(
+                "%s.torn-%s-%d" % (self.path.name, stamp, suffix))
+        try:
+            store_base.atomic_write(sidecar, tail)
+            store_base.atomic_write(
+                self.path,
+                "".join(ln + "\n" for ln in good).encode("utf-8"))
+        except OSError:
+            return False
+        _note_prune_archive(
+            "torn_tail_recovered", count=1,
+            archive_path=str(sidecar))
+        print(f"[Receipts] recovered a torn final line in "
+              f"{self.path}: partial record set aside as "
+              f"{sidecar}, {len(good)} intact record(s) kept")
+        return True
 
     def _prune(self, lines: list[str]) -> None:
         """Keep the most recent lines (atomic rewrite). Only
@@ -344,28 +397,41 @@ class ReceiptStore:
             raise ValueError(
                 "refusing to append to unreadable tool receipts: "
                 f"{self._load_error}")
-        if not self._dir_ensured:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._dir_ensured = True
+        self._dir_ensured = True
+        store_base.append_line(
+            self.path,
+            json.dumps(record, sort_keys=True, default=str),
+            fsync=fsync)
+        self._lines_since_prune += 1
+
+    def _evict_resolved_locked(self) -> None:
+        while len(self._attempts) > self._max_lines:
+            victim = None
+            for rid, attempt in self._attempts.items():
+                guarding = attempt.get("status") in (
+                    "attempted", "unknown") or (
+                    attempt.get("status") == "cancelled"
+                    and attempt.get("dispatched", True))
+                if not guarding:
+                    victim = rid
+                    break
+            if victim is None:
+                return
+            del self._attempts[victim]
+
+    def _prune_live_locked(self) -> None:
+        if self._lines_since_prune <= 2 * self._max_lines:
+            return
         try:
-            handle_cm = open(self.path, "a", encoding="utf-8")
-        except FileNotFoundError:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            handle_cm = open(self.path, "a", encoding="utf-8")
-        with handle_cm as handle:
-            handle.write(json.dumps(record, sort_keys=True, default=str))
-            handle.write("\n")
-            handle.flush()
-            if fsync:
-                # REL-04 critical tier only: pay the fsync so the
-                # record is durable against power loss, not just
-                # a process crash. Directory fsync on file
-                # creation is deliberately not added here (the
-                # file is created by the first append of any
-                # tier, and a missing directory entry after a
-                # power cut loses at most the newest records —
-                # the residual the module docstring states).
-                os.fsync(handle.fileno())
+            lines = [
+                ln for ln in self.path.read_text(
+                    encoding="utf-8", errors="replace").splitlines()
+                if ln.strip()]
+            self._prune(lines)
+            self._lines_since_prune = min(
+                len(lines), self._max_lines)
+        except Exception:
+            self._lines_since_prune = self._max_lines
 
     # -- writes ---------------------------------------------------------
 
@@ -439,6 +505,8 @@ class ReceiptStore:
             for sig in signatures:
                 _key = (str(tool), sig)
                 self._unknown[_key] = self._unknown.get(_key, 0) + 1
+            self._evict_resolved_locked()
+            self._prune_live_locked()
         return dict(attempt)
 
     def mark_dispatched(self, receipt_id: str) -> bool:

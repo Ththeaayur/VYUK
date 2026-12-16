@@ -69,6 +69,13 @@ def _protected_disk_source(item) -> bool:
     return _is_protected_path(str(item.get("source", "")))
 
 
+def _disk_source_missing(item) -> bool:
+    if not str(item.get("doc_id", "")).startswith("disk:"):
+        return False
+    source = str(item.get("source", "") or "")
+    return bool(source) and not os.path.exists(source)
+
+
 def knowledge_db_path(base=None):
     """Runtime path of the NEW KN-4 file. Tests override with
     VYUK_KNOWLEDGE_DIR; production uses DATA_DIR."""
@@ -212,20 +219,106 @@ def _resolve_embedder(embedder=None):
         return None
 
 
+_SEARCH_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "for",
+    "with", "from", "by", "at", "is", "are", "was", "were", "be",
+    "been", "it", "its", "this", "that", "these", "those", "i",
+    "me", "my", "we", "you", "your", "what", "which", "who",
+    "when", "where", "how", "do", "does", "did", "can", "could",
+    "please", "find", "show", "get", "give", "tell",
+})
+
+
+def _stem_word(token: str) -> str:
+    t = token.lower()
+    for suffix in ("ingly", "edly", "ing", "ed", "ies", "es",
+                   "er", "s"):
+        if len(t) > len(suffix) + 2 and t.endswith(suffix):
+            if suffix == "ies":
+                return t[: -len(suffix)] + "y"
+            if suffix == "es" and not (
+                    t[-3] in "sxz" or t[-4:-2] in ("ch", "sh")):
+                return t[:-1]
+            base = t[: -len(suffix)]
+            if suffix in ("ing", "ed") and len(base) >= 2 \
+                    and base[-1] == base[-2]:
+                base = base[:-1]
+            return base
+    return t
+
+
+def _query_terms(query) -> list:
+    """Content terms of a natural query: split on anything that
+    is not alphanumeric (so an email or a filename becomes its
+    parts, the way FTS5 tokenised the document), stopwords
+    dropped unless the query is nothing else, duplicates gone."""
+    import re as _re
+
+    raw = [t for t in _re.findall(r"[^\W_]+", str(query or "").lower(),
+                                  flags=_re.UNICODE) if t]
+    content = [t for t in raw if t not in _SEARCH_STOPWORDS]
+    terms = content or raw
+    seen = []
+    for term in terms:
+        if term not in seen:
+            seen.append(term)
+    return seen
+
+
+def _term_forms(term: str) -> set:
+    """The morphological family of one query term."""
+    if term.isdigit() or len(term) <= 2:
+        return {term}
+    stem = _stem_word(term)
+    forms = {term, stem}
+    for base in (term, stem):
+        forms.update({base + "s", base + "es", base + "ing",
+                      base + "ed", base + "d"})
+        if base.endswith("y") and len(base) > 2:
+            forms.add(base[:-1] + "ies")
+            forms.add(base[:-1] + "ied")
+        if base.endswith("e") and len(base) > 3:
+            forms.add(base[:-1] + "ing")
+        if len(base) >= 3 and base[-1] not in "aeiouwxy" \
+                and base[-2] in "aeiou" \
+                and base[-3] not in "aeiou":
+            forms.add(base + base[-1] + "ing")
+            forms.add(base + base[-1] + "ed")
+    return {form for form in forms if len(form) >= 2}
+
+
+def _term_group(term: str) -> str:
+    """One query term as an FTS5 OR group of its morphological
+    family, so invoices finds invoice and running finds run.
+    Every form is double-quoted: operators in user text stay
+    data, never syntax."""
+    forms = _term_forms(term)
+    quoted = ['"' + form + '"' for form in sorted(forms)]
+    stem = _stem_word(term)
+    if len(stem) >= 5 and not term.isdigit():
+        quoted.append('"' + stem + '"*')
+    if len(quoted) == 1:
+        return quoted[0]
+    return "(" + " OR ".join(quoted) + ")"
+
+
 def _fts_match_terms(query) -> list:
-    """FTS5 MATCH terms for raw user text (the disk-index rule):
-    every word is cleaned to alphanumerics / _ / - and
-    double-quoted, so operators in the text are data, never
-    syntax — a query containing `"`, `OR`, `*` or an unbalanced
-    quote cannot raise out of search()."""
-    terms = []
-    for word in str(query).split():
-        cleaned = "".join(
-            ch for ch in word if ch.isalnum()
-            or ch in ("_", "-"))
-        if cleaned:
-            terms.append('"' + cleaned.replace('"', "") + '"')
-    return terms
+    """FTS5 MATCH term groups for raw user text (the disk-index
+    rule): joined with AND they are the strict query, joined
+    with OR the partial-match fill. A query containing quotes,
+    OR, or an unbalanced parenthesis cannot raise out of
+    search()."""
+    return [_term_group(term) for term in _query_terms(query)]
+
+
+def _fts_queries(query):
+    """(strict AND match, partial OR match or None)."""
+    groups = _fts_match_terms(query)
+    if not groups:
+        return None, None
+    strict = " AND ".join(groups)
+    partial = " OR ".join(groups) if len(groups) > 1 else None
+    return strict, partial
 
 
 def _escape_like(text) -> str:
@@ -327,11 +420,22 @@ class KnowledgeStore:
                 "CREATE INDEX IF NOT EXISTS idx_documents_source "
                 "ON documents(source)")
             if fts5_available():
-                conn.execute("""
-                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts
-                    USING fts5(passage, content='documents',
-                               content_rowid='id')
-                """)
+                existing = conn.execute(
+                    "SELECT sql FROM sqlite_master "
+                    "WHERE type = 'table' "
+                    "AND name = 'documents_fts'").fetchone()
+                if existing is not None and "title" not in str(
+                        existing[0] or ""):
+                    conn.execute("DROP TABLE documents_fts")
+                    existing = None
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts "
+                    "USING fts5(title, passage, content='documents', "
+                    "content_rowid='id')")
+                if existing is None:
+                    conn.execute(
+                        "INSERT INTO documents_fts (documents_fts) "
+                        "VALUES ('rebuild')")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS embeddings (
                     doc_rowid INTEGER NOT NULL,
@@ -402,8 +506,8 @@ class KnowledgeStore:
                     rowid = cursor.lastrowid
                     if use_fts:
                         conn.execute(
-                            "INSERT INTO documents_fts (rowid, passage) "
-                            "VALUES (?, ?)", (rowid, passage))
+                            "INSERT INTO documents_fts (rowid, title, passage) "
+                            "VALUES (?, ?, ?)", (rowid, title, passage))
                     rowids.append(rowid)
             return rowids
         finally:
@@ -415,7 +519,9 @@ class KnowledgeStore:
             row = conn.execute(
                 "SELECT id, doc_id, title, passage, source, licence "
                 "FROM documents WHERE id = ?", (rowid,)).fetchone()
-            return dict(row) if row else None
+            if row is None or _protected_disk_source(dict(row)):
+                return None
+            return dict(row)
         finally:
             conn.close()
 
@@ -508,9 +614,9 @@ class KnowledgeStore:
                         (doc_id, title, passage, src, licence))
                     if use_fts:
                         conn.execute(
-                            "INSERT INTO documents_fts (rowid, passage) "
-                            "VALUES (?, ?)",
-                            (cursor.lastrowid, passage))
+                            "INSERT INTO documents_fts (rowid, title, passage) "
+                            "VALUES (?, ?, ?)",
+                            (cursor.lastrowid, title, passage))
                 if mtime is not None:
                     conn.execute(
                         "INSERT INTO file_index "
@@ -618,12 +724,15 @@ class KnowledgeStore:
         finally:
             conn.close()
 
-    def list_document_files(self, limit=10, offset=0):
+    def list_document_files(self, limit=10, offset=0,
+                            include_protected=False):
         """One row per indexed FILE (not per passage): title,
         source, passage count, and the first passage as a
         snippet. Newest first. Only disk-bridged documents
-        (doc_id 'disk:…') appear — learned / researched facts
-        never do."""
+        (doc_id 'disk:...') appear. Protected files never
+        appear and never consume a page slot; the forget/reset
+        paths pass include_protected so they can still delete
+        those rows."""
         try:
             limit = int(limit)
         except (TypeError, ValueError):
@@ -636,43 +745,59 @@ class KnowledgeStore:
         offset = max(0, offset)
         conn = self._connect()
         try:
-            rows = conn.execute(
-                "SELECT source, MAX(title) AS title, "
-                "COUNT(*) AS passages, MAX(id) AS last_id "
-                "FROM documents WHERE doc_id LIKE 'disk:%' "
-                "GROUP BY source ORDER BY MAX(id) DESC "
-                "LIMIT ? OFFSET ?",
-                (limit, offset)).fetchall()
             files = []
-            for row in rows:
-                if _protected_disk_source(
-                        {"doc_id": "disk:", "source": row["source"]}):
-                    continue
-                first = conn.execute(
-                    "SELECT passage FROM documents "
-                    "WHERE source = ? ORDER BY id LIMIT 1",
-                    (row["source"],)).fetchone()
-                snippet = ""
-                if first is not None:
-                    snippet = " ".join(
-                        str(first["passage"]).split())[:200]
-                files.append({
-                    "title": row["title"],
-                    "source": row["source"],
-                    "passages": int(row["passages"]),
-                    "snippet": snippet,
-                })
+            raw_offset = offset
+            while len(files) < limit:
+                batch_size = max(limit * 2, 20)
+                rows = conn.execute(
+                    "SELECT source, MAX(title) AS title, "
+                    "COUNT(*) AS passages, MAX(id) AS last_id "
+                    "FROM documents WHERE doc_id LIKE 'disk:%' "
+                    "GROUP BY source ORDER BY MAX(id) DESC "
+                    "LIMIT ? OFFSET ?",
+                    (batch_size, raw_offset)).fetchall()
+                if not rows:
+                    break
+                raw_offset += len(rows)
+                for row in rows:
+                    if not include_protected and _protected_disk_source(
+                            {"doc_id": "disk:",
+                             "source": row["source"]}):
+                        continue
+                    first = conn.execute(
+                        "SELECT passage FROM documents "
+                        "WHERE source = ? ORDER BY id LIMIT 1",
+                        (row["source"],)).fetchone()
+                    snippet = ""
+                    if first is not None:
+                        snippet = " ".join(
+                            str(first["passage"]).split())[:200]
+                    files.append({
+                        "title": row["title"],
+                        "source": row["source"],
+                        "passages": int(row["passages"]),
+                        "snippet": snippet,
+                    })
+                    if len(files) >= limit:
+                        break
+                if len(rows) < batch_size:
+                    break
             return files
         finally:
             conn.close()
 
     def count_document_files(self):
-        """How many distinct files the document memory holds."""
+        """How many distinct visible files the document memory
+        holds. Protected files are not counted."""
         conn = self._connect()
         try:
-            return int(conn.execute(
-                "SELECT COUNT(DISTINCT source) FROM documents "
-                "WHERE doc_id LIKE 'disk:%'").fetchone()[0])
+            sources = [r[0] for r in conn.execute(
+                "SELECT DISTINCT source FROM documents "
+                "WHERE doc_id LIKE 'disk:%'").fetchall()]
+            return sum(
+                1 for source in sources
+                if not _protected_disk_source(
+                    {"doc_id": "disk:", "source": source}))
         finally:
             conn.close()
 
@@ -690,18 +815,124 @@ class KnowledgeStore:
         finally:
             conn.close()
 
+    def _fts_rows(self, conn, query, want, disk_only, seen):
+        """Ranked FTS rows until `want` visible results or the
+        matches run out. Protected and vanished-file rows are
+        skipped inside the fetch, never after a LIMIT, so they
+        cannot crowd live results out of the page. Strict
+        all-terms matches rank first; partial matches fill the
+        rest and are counted. Returns (items, stale_dropped,
+        partial_count)."""
+        strict, partial = _fts_queries(query)
+        if strict is None:
+            return [], 0, 0
+        items = []
+        stale = 0
+        partial_count = 0
+        disk_clause = "AND d.doc_id LIKE 'disk:%' " if disk_only else ""
+        for match, is_partial in ((strict, False),
+                                  (partial, True)):
+            if match is None or len(items) >= want:
+                continue
+            offset = 0
+            while len(items) < want and offset < 1000:
+                batch_size = max(want * 2, 20)
+                rows = conn.execute(
+                    "SELECT d.id, d.doc_id, d.title, d.passage, "
+                    "d.source, d.licence, "
+                    "bm25(documents_fts, 5.0, 1.0) AS score "
+                    "FROM documents_fts "
+                    "JOIN documents d "
+                    "ON d.id = documents_fts.rowid "
+                    "WHERE documents_fts MATCH ? "
+                    + disk_clause +
+                    "ORDER BY score LIMIT ? OFFSET ?",
+                    (match, batch_size, offset)).fetchall()
+                if not rows:
+                    break
+                offset += len(rows)
+                for row in rows:
+                    item = dict(row)
+                    if item["id"] in seen:
+                        continue
+                    seen.add(item["id"])
+                    if _protected_disk_source(item):
+                        continue
+                    if _disk_source_missing(item):
+                        stale += 1
+                        continue
+                    item["semantic_score"] = None
+                    items.append(item)
+                    if is_partial:
+                        partial_count += 1
+                    if len(items) >= want:
+                        break
+                if len(rows) < batch_size:
+                    break
+        return items, stale, partial_count
+
+    def _like_rows(self, conn, query, want, disk_only, seen):
+        """LIKE fallback with the same visibility rules: every
+        content term must appear in title or passage, escaped
+        so % and _ stay literal."""
+        terms = _query_terms(query)
+        if not terms:
+            return [], 0
+        clauses = []
+        params = []
+        for term in terms:
+            clauses.append(
+                "(title LIKE ? ESCAPE '\\' "
+                "OR passage LIKE ? ESCAPE '\\')")
+            pattern = f"%{_escape_like(term)}%"
+            params.extend([pattern, pattern])
+        disk_clause = "AND doc_id LIKE 'disk:%'" if disk_only else ""
+        items = []
+        stale = 0
+        offset = 0
+        while len(items) < want and offset < 1000:
+            batch_size = max(want * 2, 20)
+            rows = conn.execute(
+                "SELECT id, doc_id, title, passage, source, "
+                "licence, 0.0 AS score FROM documents WHERE "
+                + " AND ".join(clauses) + " " + disk_clause
+                + " LIMIT ? OFFSET ?",
+                tuple(params) + (batch_size, offset)).fetchall()
+            if not rows:
+                break
+            offset += len(rows)
+            for row in rows:
+                item = dict(row)
+                if item["id"] in seen:
+                    continue
+                seen.add(item["id"])
+                if _protected_disk_source(item):
+                    continue
+                if _disk_source_missing(item):
+                    stale += 1
+                    continue
+                item["semantic_score"] = None
+                items.append(item)
+                if len(items) >= want:
+                    break
+            if len(rows) < batch_size:
+                break
+        return items, stale
+
     def search_documents(self, query, limit=10, embedder=None):
         """Disk-only hybrid search: semantic first (when the
         model is ready AND vectors exist), FTS5 fill after.
-        The FTS lane quotes every word (operators in the user's
-        text are data, never syntax — the disk-index rule).
         Returns lanes + semantic_available honestly, exactly
         like search(): a lane that did not run is never listed.
-        Only disk-bridged documents (doc_id 'disk:…') can match
-        — learned facts are never returned here."""
+        Only disk-bridged documents (doc_id 'disk:...') can
+        match. Protected files and files that no longer exist
+        never appear; vanished-file hits are counted in
+        stale_dropped so the caller can say the index needs a
+        refresh instead of presenting dead passages."""
         if not query or not str(query).strip():
             return {"results": [], "lanes": [],
-                    "available": True, "semantic_available": False}
+                    "available": True, "semantic_available": False,
+                    "stale_dropped": 0, "partial_matches": 0}
         try:
             limit = int(limit)
         except (TypeError, ValueError):
@@ -709,6 +940,8 @@ class KnowledgeStore:
         limit = max(1, min(50, limit))
         results = []
         lanes = []
+        stale = 0
+        partial_count = 0
         semantic = self.semantic_search(query, limit=limit,
                                         embedder=embedder)
         semantic_available = bool(semantic.get("available"))
@@ -719,112 +952,69 @@ class KnowledgeStore:
             if results:
                 lanes.append("semantic")
         if len(results) < limit:
-            terms = _fts_match_terms(query)
+            seen = {r.get("id") for r in results}
             conn = self._connect()
             try:
-                if fts5_available() and terms:
-                    match = " AND ".join(terms)
-                    rows = conn.execute(
-                        "SELECT d.id, d.doc_id, d.title, "
-                        "d.passage, d.source, d.licence, "
-                        "rank AS score FROM documents_fts "
-                        "JOIN documents d "
-                        "ON d.id = documents_fts.rowid "
-                        "WHERE documents_fts MATCH ? "
-                        "AND d.doc_id LIKE 'disk:%' "
-                        "ORDER BY rank LIMIT ?",
-                        (match, limit)).fetchall()
+                if fts5_available() and _query_terms(query):
+                    items, stale, partial_count = self._fts_rows(
+                        conn, query, limit - len(results),
+                        True, seen)
                     lanes.append("fts5")
                 else:
-                    pattern = f"%{_escape_like(query)}%"
-                    rows = conn.execute(
-                        "SELECT id, doc_id, title, passage, "
-                        "source, licence, 0.0 AS score "
-                        "FROM documents WHERE passage LIKE ? "
-                        "ESCAPE '\\' "
-                        "AND doc_id LIKE 'disk:%' LIMIT ?",
-                        (pattern, limit)).fetchall()
+                    items, stale = self._like_rows(
+                        conn, query, limit - len(results),
+                        True, seen)
                     lanes.append("like_fallback")
-                seen = {r.get("id") for r in results}
-                for row in rows:
-                    item = dict(row)
-                    if item["id"] in seen:
-                        continue
-                    item["semantic_score"] = None
-                    results.append(item)
-                    seen.add(item["id"])
-                    if len(results) >= limit:
-                        break
+                results.extend(items)
             finally:
                 conn.close()
-        results = [r for r in results
-                   if not _protected_disk_source(r)]
         return {"results": results[:limit], "lanes": lanes,
                 "available": True,
-                "semantic_available": semantic_available}
+                "semantic_available": semantic_available,
+                "stale_dropped": stale,
+                "partial_matches": partial_count}
 
     # -- search ---------------------------------------------------
 
     def _search_like(self, conn, query, limit):
-        """The LIKE lane for search(): the pattern is escaped
-        (Tier 6 A-11), so % / _ / \\ in the query are literal
-        characters, not wildcards."""
-        pattern = f"%{_escape_like(query)}%"
-        return conn.execute(
-            "SELECT id, doc_id, title, passage, source, "
-            "licence, 0.0 AS score FROM documents "
-            "WHERE passage LIKE ? ESCAPE '\\' LIMIT ?",
-            (pattern, limit)).fetchall()
+        """The LIKE lane for search(), kept for callers that
+        hold a connection: escaped, term-wise, title or
+        passage."""
+        items, _stale = self._like_rows(
+            conn, query, limit, False, set())
+        return items
 
     def search(self, query, limit=10, embedder=None):
-        """Hybrid search. FTS5 when available, LIKE fallback when
-        not. A semantic lane joins when the embedding model is
-        ready AND vectors exist: semantically-near documents FTS5
-        missed are appended (cosine order) up to the limit, and
-        every returned result carries its cosine as
-        `semantic_score` (None when the lane did not run). The
-        returned record always says which lanes ran, so a caller
-        can never mistake an FTS5-only result for a hybrid one —
-        a lane that did not run is never listed. (R8-1: the old
-        sqlite-vec label — appended when the extension loaded,
-        with no vector ranking behind the results — is gone;
-        sqlite-vec is no longer a lane at all. The embeddings
-        table + pure-Python cosine IS the vector index.) Result
-        limits are bounded to 1..50 so SQLite never interprets a
-        negative LIMIT as an unbounded result set."""
+        """Hybrid search. FTS5 when available, LIKE fallback
+        when not. A semantic lane joins when the embedding
+        model is ready AND vectors exist. The returned record
+        always says which lanes ran. Protected disk documents
+        and vanished files never appear; vanished-file hits
+        are counted in stale_dropped. Result limits are
+        bounded to 1..50."""
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("limit must be an integer")
         limit = max(1, min(50, limit))
         if not query or not str(query).strip():
-            return {"results": [], "lanes": [], "available": True}
+            return {"results": [], "lanes": [], "available": True,
+                    "stale_dropped": 0, "partial_matches": 0}
+        stale = 0
+        partial_count = 0
         conn = self._connect()
         try:
-            # Tier 6 A-9: the query is quoted term-by-term
-            # exactly like search_documents() does — FTS5
-            # operators in the user's text are data, never
-            # syntax. A query with no quotable terms, and any
-            # FTS5 error that still slips through, falls back
-            # to the LIKE lane instead of raising.
-            terms = _fts_match_terms(query)
-            if fts5_available() and terms:
+            if fts5_available() and _query_terms(query):
                 try:
-                    rows = conn.execute(
-                        "SELECT d.id, d.doc_id, d.title, d.passage, "
-                        "d.source, d.licence, rank AS score "
-                        "FROM documents_fts "
-                        "JOIN documents d ON d.id = documents_fts.rowid "
-                        "WHERE documents_fts MATCH ? "
-                        "ORDER BY rank LIMIT ?",
-                        (" AND ".join(terms), limit)).fetchall()
+                    results, stale, partial_count = self._fts_rows(
+                        conn, query, limit, False, set())
                     lanes = ["fts5"]
                 except sqlite3.OperationalError:
-                    rows = self._search_like(conn, query, limit)
+                    results, stale = self._like_rows(
+                        conn, query, limit, False, set())
                     lanes = ["like_fallback"]
             else:
-                rows = self._search_like(conn, query, limit)
+                results, stale = self._like_rows(
+                    conn, query, limit, False, set())
                 lanes = ["like_fallback"]
-            results = [dict(row) for row in rows
-                       if not _protected_disk_source(dict(row))]
         finally:
             conn.close()
         semantic = self.semantic_search(query, limit=limit,
@@ -836,8 +1026,6 @@ class KnowledgeStore:
             for result in results:
                 result["semantic_score"] = by_id.get(result["id"])
             for item in semantic["results"]:
-                if _protected_disk_source(item):
-                    continue
                 if item["id"] not in seen and len(results) < limit:
                     item["score"] = item["semantic_score"]
                     results.append(item)
@@ -849,9 +1037,30 @@ class KnowledgeStore:
         return {"results": results, "lanes": lanes,
                 "available": True,
                 "semantic_available": bool(semantic.get("available")),
-                "vector_available": sqlite_vec_available()}
+                "vector_available": sqlite_vec_available(),
+                "stale_dropped": stale,
+                "partial_matches": partial_count}
 
     # -- vector index (R8-1 fastembed port) -----------------------
+
+    def _visible_counts(self, conn):
+        """(documents, embedded) with protected disk documents
+        excluded from both counts."""
+        rows = conn.execute(
+            "SELECT d.id, d.doc_id, d.source, "
+            "EXISTS (SELECT 1 FROM embeddings e "
+            "WHERE e.doc_rowid = d.id AND e.model = ?) "
+            "AS has_vector FROM documents d",
+            (EMBEDDING_MODEL_NAME,)).fetchall()
+        total = 0
+        embedded = 0
+        for row in rows:
+            if _protected_disk_source(dict(row)):
+                continue
+            total += 1
+            if row["has_vector"]:
+                embedded += 1
+        return total, embedded
 
     def vector_index_status(self) -> dict:
         """How full the vector index is, and whether semantics can
@@ -865,11 +1074,7 @@ class KnowledgeStore:
             model_ready = False
         conn = self._connect()
         try:
-            total = conn.execute(
-                "SELECT COUNT(*) FROM documents").fetchone()[0]
-            embedded = conn.execute(
-                "SELECT COUNT(DISTINCT doc_rowid) FROM embeddings "
-                "WHERE model = ?", (EMBEDDING_MODEL_NAME,)).fetchone()[0]
+            total, embedded = self._visible_counts(conn)
         finally:
             conn.close()
         return {
@@ -912,18 +1117,30 @@ class KnowledgeStore:
             }
         conn = self._connect()
         try:
-            total = conn.execute(
-                "SELECT COUNT(*) FROM documents").fetchone()[0]
-            already = conn.execute(
-                "SELECT COUNT(DISTINCT doc_rowid) FROM embeddings "
-                "WHERE model = ?", (EMBEDDING_MODEL_NAME,)).fetchone()[0]
-            rows = conn.execute(
-                "SELECT d.id, d.passage FROM documents d "
-                "WHERE NOT EXISTS (SELECT 1 FROM embeddings e "
-                "WHERE e.doc_rowid = d.id AND e.model = ?) "
-                "ORDER BY d.id LIMIT ?",
-                (EMBEDDING_MODEL_NAME, limit)).fetchall()
-            rows = [dict(r) for r in rows]
+            total, already = self._visible_counts(conn)
+            rows = []
+            offset = 0
+            while len(rows) < limit:
+                batch = conn.execute(
+                    "SELECT d.id, d.doc_id, d.passage, d.source "
+                    "FROM documents d "
+                    "WHERE NOT EXISTS (SELECT 1 FROM embeddings e "
+                    "WHERE e.doc_rowid = d.id AND e.model = ?) "
+                    "ORDER BY d.id LIMIT ? OFFSET ?",
+                    (EMBEDDING_MODEL_NAME, max(limit * 2, 50),
+                     offset)).fetchall()
+                if not batch:
+                    break
+                offset += len(batch)
+                for row in batch:
+                    item = dict(row)
+                    if _protected_disk_source(item):
+                        continue
+                    rows.append(item)
+                    if len(rows) >= limit:
+                        break
+                if len(batch) < max(limit * 2, 50):
+                    break
         finally:
             conn.close()
         if not rows:
@@ -980,9 +1197,7 @@ class KnowledgeStore:
             # A4-filestat: the write is re-read before the handler
             # claims it — the verified count comes from the table,
             # not from the loop counter.
-            verified = conn.execute(
-                "SELECT COUNT(DISTINCT doc_rowid) FROM embeddings "
-                "WHERE model = ?", (EMBEDDING_MODEL_NAME,)).fetchone()[0]
+            _total_now, verified = self._visible_counts(conn)
             return {
                 "ok": True, "available": True, "embedded": embedded,
                 "verified_embedded": int(verified),
@@ -1075,6 +1290,10 @@ class KnowledgeStore:
             scanned += len(batch)
             offset += len(batch)
             for row in batch:
+                item = dict(row)
+                if _protected_disk_source(item) \
+                        or _disk_source_missing(item):
+                    continue
                 vector = _unpack_vector(
                     row["vector"], EMBEDDING_DIMS)
                 if vector is None:

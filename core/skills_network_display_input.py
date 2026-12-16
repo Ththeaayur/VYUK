@@ -364,15 +364,14 @@ def window_opacity(title_substring: str, percent: int) -> str:
 def mouse_settings(action: str = "get", speed: int | None = None,
                    confirm: bool = False) -> str:
     """Read or set the Windows mouse pointer speed (1 slow – 20 fast).
-    'set' writes a persistent user-profile setting, so it needs
-    confirm=true (C-M8)."""
+    'set' writes a persistent user-profile setting, so the
+    funnel classification gates it behind the confirmation
+    popup; the confirm argument is kept for direct callers and
+    no longer refuses, because the declaration cannot carry it
+    and the popup is the gate."""
     act = (action or "get").strip().lower()
     if act not in ("get", "set"):
         return f"Unknown mouse action: '{action}'. Use 'get' or 'set'."
-    if act == "set" and not confirm:
-        return ("Setting the mouse speed changes a persistent "
-                "Windows setting and needs the user's OK in VYUK's window. "
-                "Say yes to confirm it in VYUK's window.")
     if not _is_windows():
         return f"Mouse speed uses Windows system settings — {_NOT_WINDOWS}"
     import ctypes

@@ -73,7 +73,8 @@ def personal_skills_tool(args, base=None, library_root=None,
                 "error": "A skill name is needed for inspect/admit/run."}
 
     entry = lib.get_skill(name)
-    if entry is None:
+    if entry is None or "/" in name or "\\" in name \
+            or name in (".", ".."):
         return {"ok": False, "action": action, "name": name,
                 "error": "No such skill in this library."}
     skill_dir = lib.root / name
@@ -152,10 +153,14 @@ def personal_skills_tool(args, base=None, library_root=None,
                     _signing_key_id = _canonical
         except Exception:  # noqa: BLE001 — unreadable store trusts nothing
             _trusted_ids = []
-        try:
-            _revoked_ids = list(_ss.load_kill_list(_kill_path).keys())
-        except Exception:  # noqa: BLE001 — unreadable kill list
-            _revoked_ids = []
+        _kill_list, _kill_error = _ss.kill_list_state(_kill_path)
+        if _kill_error is not None:
+            return {"ok": False, "action": "admit", "name": name,
+                    "error": "Skill not admitted.",
+                    "reasons": ["The skill kill list exists but "
+                                "cannot be read, so revoked keys "
+                                "cannot be ruled out."]}
+        _revoked_ids = list(_kill_list.keys())
         verdict = _sg.admit_skill(
             skill_dir, signed_by_vyuk=_signed_by_vyuk,
             signing_key_id=_signing_key_id,
@@ -188,6 +193,11 @@ def personal_skills_tool(args, base=None, library_root=None,
     if not lib.can_run(name):
         entry = lib.get_skill(name)
         state = entry.get("state") if entry else "unknown"
+        if state == "admitted":
+            return {"ok": False, "action": "run", "name": name,
+                    "error": f"Skill {name!r} changed since it was "
+                             "admitted and cannot run until it is "
+                             "admitted again."}
         return {"ok": False, "action": "run", "name": name,
                 "error": f"Skill {name!r} is {state!r}, not admitted, "
                          "and cannot run (explicit admit() required)."}

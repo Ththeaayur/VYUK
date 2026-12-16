@@ -713,7 +713,7 @@ def register_all(registry) -> None:
             "properties": {
                 "base_hz": {"type": "integer",
                             "description": "Base tone for the left ear, 40–1000 Hz (default 200)"},
-                "beat_hz": {"type": "integer",
+                "beat_hz": {"type": "number",
                             "description": "The difference between ears, 0.5–40 Hz (default 10)"},
                 "minutes": {"type": "number",
                             "description": "Length in minutes (default 2, capped at 10)"},

@@ -37,6 +37,7 @@ import re
 import threading
 import time
 
+from . import store_base
 from .config import DATA_DIR as _DATA_DIR
 from .memory.playbook_store import (
     load_playbook,
@@ -90,13 +91,11 @@ def _save_last_ledger(game, ledger, timings) -> None:
     (b)). Best effort, off the hot path — a failed write never
     breaks the run's own reporting."""
     try:
-        path = _last_ledger_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
+        store_base.save_json_store(_last_ledger_path(), {
             "game": str(game or ""),
             "ledger": ledger.to_dict() if ledger is not None else None,
             "timings": timings or {},
-        }, indent=2), encoding="utf-8")
+        }, expect=dict, indent=2)
     except Exception:  # noqa: BLE001 — persistence never breaks a run
         pass
 

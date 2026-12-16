@@ -76,23 +76,31 @@ def _safe_relpath(base: str, path: str) -> str:
     return rel
 
 
-def _collect_memories(data_dir: str) -> dict[str, bytes]:
-    """Byte-for-byte map of bundle name -> content for data/memories/."""
+def _collect_memories(data_dir: str) -> tuple[dict[str, bytes], list[str]]:
     memories_dir = os.path.join(data_dir, "memories")
     out: dict[str, bytes] = {}
+    unreadable: list[str] = []
     if not os.path.isdir(memories_dir):
-        return out
-    for root, _dirs, files in os.walk(memories_dir):
+        return out, unreadable
+    for root, dirs, files in os.walk(memories_dir):
+        dirs[:] = [d for d in dirs
+                   if not os.path.islink(os.path.join(root, d))]
         for name in sorted(files):
             if not name.endswith(".md"):
                 continue
             full = os.path.join(root, name)
+            if os.path.islink(full):
+                unreadable.append(name)
+                continue
             rel = _safe_relpath(memories_dir, full)
             if not rel:
                 continue
-            with open(full, "rb") as fh:
-                out[MEMORIES_PREFIX + rel.replace(os.sep, "/")] = fh.read()
-    return out
+            try:
+                with open(full, "rb") as fh:
+                    out[MEMORIES_PREFIX + rel.replace(os.sep, "/")] = fh.read()
+            except OSError:
+                unreadable.append(rel.replace(os.sep, "/"))
+    return out, unreadable
 
 
 def _collect_milestones(data_dir: str) -> tuple[bytes, int]:
@@ -145,7 +153,7 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         settings_blob = json.dumps(settings, indent=2, sort_keys=True).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ValueError(f"settings are not JSON-serialisable: {exc}") from exc
-    memories = _collect_memories(data_dir)
+    memories, memories_unreadable = _collect_memories(data_dir)
     milestones_blob, milestones_skipped = _collect_milestones(data_dir)
 
     entries: dict[str, bytes] = {SETTINGS_NAME: settings_blob}
@@ -177,6 +185,7 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         "encrypted": True,
         "settings_keys": len(settings),
         "memory_files": len(memories),
+        "memories_unreadable": memories_unreadable,
         "milestone_lines": manifest["milestone_lines"],
         "milestones_skipped_malformed": milestones_skipped,
         "total_entries": len(entries),
@@ -211,17 +220,26 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
         result["failed"] = [f"bundle-unreadable: {exc}"]
         return result
     with zf:
+        name_list = zf.namelist()
+        if len(name_list) != len(set(name_list)):
+            result["failed"] = ["bundle has duplicate entries"]
+            return result
         try:
             manifest = json.loads(zf.read(MANIFEST_NAME).decode("utf-8"))
         except (KeyError, ValueError, UnicodeDecodeError) as exc:
             result["failed"] = [f"manifest-unreadable: {exc}"]
             return result
+        if not isinstance(manifest, dict):
+            result["failed"] = ["manifest-not-an-object"]
+            return result
         result["manifest"] = manifest
         hashes = manifest.get("hashes") or {}
-        if not isinstance(hashes, dict):
+        if not isinstance(hashes, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in hashes.items()):
             result["failed"] = ["manifest-hashes-not-a-mapping"]
             return result
-        names = set(zf.namelist())
+        names = set(name_list)
         result["extra"] = sorted(n for n in names
                                  if n != MANIFEST_NAME and n not in hashes)
         result["missing"] = sorted(n for n in hashes if n not in names)
@@ -229,17 +247,24 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
             if name not in names:
                 continue
             try:
-                actual = _sha256(zf.read(name))
-            except (KeyError, OSError) as exc:
+                blob = zf.read(name)
+            except Exception as exc:
                 result["failed"].append(f"{name}: unreadable ({exc})")
                 continue
-            if actual != expected:
+            if _sha256(blob) != expected:
                 result["failed"].append(name)
+                continue
+            if name == SETTINGS_NAME:
+                try:
+                    value = json.loads(blob.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    result["failed"].append(
+                        f"{name}: not valid JSON")
+                else:
+                    if not isinstance(value, dict):
+                        result["failed"].append(
+                            f"{name}: not a JSON object")
     result["ok"] = not result["failed"] and not result["missing"]
-    # Extra entries do not fail verification by themselves — they
-    # are reported and never applied — but ok requires a clean bill.
-    if result["extra"]:
-        result["ok"] = False
     return result
 
 
@@ -277,6 +302,10 @@ def import_bundle(bundle_path: str, target_data_dir: str,
     # missing manifest entries are reported, not fatal, except
     # that a missing settings section means settings cannot restore.
     fatal = [f for f in check["failed"]]
+    if check["missing"]:
+        fatal = fatal + [
+            f"{name}: listed in the manifest but missing from "
+            "the bundle" for name in check["missing"]]
     if fatal:
         report["failed"] = fatal
         report["extra"] = check["extra"]
@@ -284,13 +313,14 @@ def import_bundle(bundle_path: str, target_data_dir: str,
         return report
     report["extra"] = check["extra"]
     report["missing"] = check["missing"]
+    manifest_names = set((manifest.get("hashes") or {}).keys())
 
     inner, error = _read_bundle_zip(bundle_path, passphrase)
     if error is not None:
         report["failed"] = [error]
         return report
     with zipfile.ZipFile(io.BytesIO(inner)) as zf:
-        names = set(zf.namelist())
+        names = set(zf.namelist()) & manifest_names
         # Settings.
         if SETTINGS_NAME in names:
             try:

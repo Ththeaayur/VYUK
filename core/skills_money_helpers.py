@@ -10,11 +10,9 @@ Move only — bodies verbatim from the original module.
 
 
 def _coerce_float(value):
-    """A float, or None when the value isn't numeric."""
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    from .number_parse import parse_number
+
+    return parse_number(value)
 
 
 def _money(amount: float, currency: str = "") -> str:

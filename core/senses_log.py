@@ -31,6 +31,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from . import store_base
 from .config import DATA_DIR
 
 _FILE_NAME = "senses_timeline.jsonl"
@@ -130,17 +131,15 @@ def append_event(kind: str, message: str, ts=None,
                     record["unit"] = str(unit)
         line = json.dumps(record)
         path = _log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        store_base.append_line(path, line)
         # Cap: rewrite keeping only the newest _MAX_LINES lines.
         # The file is small (<= ~501 lines) so this stays cheap.
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) > _MAX_LINES:
-                path.write_text(
-                    "\n".join(lines[-_MAX_LINES:]) + "\n",
-                    encoding="utf-8")
+                store_base.atomic_write(
+                    path,
+                    "\n".join(lines[-_MAX_LINES:]) + "\n")
         except OSError:
             pass  # the append already landed; trimming is best-effort
     except Exception:  # noqa: BLE001 — the timeline must never break callers
@@ -299,11 +298,8 @@ def set_timeline_opt_in(value: bool, *, data_dir=None) -> dict:
     settings = {"opt_in": bool(value), "asked": True}
     try:
         path = _timeline_settings_path(data_dir)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(settings, indent=2),
-                       encoding="utf-8")
-        tmp.replace(path)
+        store_base.save_json_store(
+            path, settings, expect=dict, indent=2)
     except Exception:  # noqa: BLE001 — settings unwritable: report
         return {"opt_in": False, "asked": False,
                 "error": "could not save the timeline setting"}
@@ -354,9 +350,7 @@ def append_timeline_event(kind: str, message: str, ts=None, *,
             except (TypeError, ValueError):
                 pass
         path = _timeline_path(data_dir)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+        store_base.append_line(path, json.dumps(record))
     except Exception:  # noqa: BLE001 — timeline never breaks callers
         pass
 
@@ -435,8 +429,8 @@ def compact_timeline(days: int = _TIMELINE_RETENTION_DAYS, *,
                 continue
             kept.append(raw)
         if dropped:
-            path.write_text("\n".join(kept) + ("\n" if kept else ""),
-                            encoding="utf-8")
+            store_base.atomic_write(
+                path, "\n".join(kept) + ("\n" if kept else ""))
         return {"kept": len(kept), "dropped": dropped}
     except Exception:  # noqa: BLE001 — compaction never breaks
         return {"kept": 0, "dropped": 0}
@@ -470,10 +464,9 @@ def maybe_compact_timeline(now=None, *, data_dir=None) -> dict:
             return {"kept": 0, "dropped": 0, "compacted": False}
         result = compact_timeline(data_dir=data_dir, now=ref)
         try:
-            state_path.parent.mkdir(parents=True, exist_ok=True)
-            state_path.write_text(
-                json.dumps({"last_compacted": today}, indent=2),
-                encoding="utf-8")
+            store_base.save_json_store(
+                state_path, {"last_compacted": today},
+                expect=dict, indent=2)
         except Exception:  # noqa: BLE001 — state unwritable: retry tomorrow
             pass
         return {**result, "compacted": True}
@@ -522,8 +515,8 @@ def forget_timeline_day(day, *, data_dir=None) -> dict:
                 continue
             kept.append(raw)
         if deleted:
-            path.write_text("\n".join(kept) + ("\n" if kept else ""),
-                            encoding="utf-8")
+            store_base.atomic_write(
+                path, "\n".join(kept) + ("\n" if kept else ""))
         return {"deleted": deleted, "day": target.isoformat()}
     except Exception as exc:  # noqa: BLE001 — forget never breaks
         return {"deleted": 0, "day": target.isoformat(),
@@ -540,7 +533,7 @@ def forget_timeline_all(*, data_dir=None) -> dict:
         lines = [ln for ln in path.read_text(
             encoding="utf-8", errors="replace").splitlines()
             if ln.strip()]
-        path.write_text("", encoding="utf-8")
+        store_base.atomic_write(path, "")
         return {"deleted": len(lines)}
     except Exception as exc:  # noqa: BLE001
         return {"deleted": 0, "error": str(exc)}

@@ -46,10 +46,7 @@ from .audio_streams_playback import AudioStreamsPlaybackMixin
 
 class AudioManager(AudioDevicesMicMixin, AudioStreamsPlaybackMixin):
     def _transport_lock(self):
-        lock = getattr(self, "_stream_lock", None)
-        if lock is None:
-            lock = self._stream_lock = threading.RLock()
-        return lock
+        return self._get_lifecycle_lock()
 
     def start(self):
         with self._transport_lock():

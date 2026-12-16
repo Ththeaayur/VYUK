@@ -1114,36 +1114,42 @@ def _classify_http_error(status: int, parsed: Any,
     name = _provider_display(provider)
     detail = _error_detail(parsed)
     if status == 401:
-        line = (f"ERROR: {name} rejected that API key (401) — it looks "
+        line = (f"ERROR: {name} rejected that API key — it looks "
                 "invalid or revoked. Check the key in Settings → Advanced.")
     elif status == 402:
-        line = (f"ERROR: {name} says this key is out of credit (402) — "
+        line = (f"ERROR: {name} says this key is out of credit — "
                 "add credit at the provider, or switch to the on-PC brain.")
     elif status == 403:
-        line = (f"ERROR: {name} refused that request (403) — the key "
+        line = (f"ERROR: {name} refused that request — the key "
                 "may not have access to this model.")
     elif status == 404:
-        line = (f"ERROR: The model isn't served by {name} any more (404) — "
+        line = (f"ERROR: The model isn't served by {name} any more — "
                 "pick a current model in Settings → Advanced.")
     elif status == 429:
         if _provider_id(provider) == "groq":
-            line = ("ERROR: Groq rate limit reached (429) — the free "
-                    "daily limit (1,000 requests/day) may be used up. "
+            line = ("ERROR: The Groq allowance is used up for now. "
+                    "The free daily limit may be used up. "
                     "The on-PC brain serves until tomorrow.")
         else:
-            line = (f"ERROR: {name} rate limit reached (429) — too many "
+            line = (f"ERROR: The {name} allowance is used up for now. Too many "
                     "requests right now. Give it a moment and try again.")
     elif status >= 500:
-        line = (f"ERROR: {name} is having trouble right now "
-                f"(HTTP {status}) - this is not your connection "
-                "or your key. Try again in a little while.")
+        line = (f"ERROR: {name} is having trouble right now. "
+                "This is not your connection or your key. "
+                "Try again in a little while.")
     elif status == 200:
         line = (f"ERROR: {name} sent back a reply I couldn't read — "
                 "nothing was run; try again.")
     else:
-        line = f"ERROR: {name} answered with HTTP {status}."
+        line = (f"ERROR: {name} refused that request. Check "
+                "the key and voice option in Settings, then "
+                "try again.")
     if detail and status != 200:
-        line += f" {name} said: {detail}"
+        from ..plain_errors import sanitize_error_text
+
+        clean = sanitize_error_text(detail, limit=160)
+        if clean:
+            line += f" {name} said: {clean}"
     return line[:300]
 
 

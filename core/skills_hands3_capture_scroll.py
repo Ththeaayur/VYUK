@@ -12,6 +12,7 @@ imports cleanly in any order — facade-first or standalone.
 import time
 from pathlib import Path
 
+from . import store_base
 from .config import DATA_DIR as _DATA_DIR
 
 _NOT_WINDOWS = "this system is not Windows, so nothing was changed."
@@ -681,9 +682,8 @@ def _write_baseline_sidecar(monitor) -> str | None:
             "width": int(monitor["width"]),
             "height": int(monitor["height"]),
         }
-        path = _baseline_sidecar_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
+        store_base.save_json_store(
+            _baseline_sidecar_path(), record, expect=dict)
         return None
     except Exception as e:  # noqa: BLE001 — reported, not swallowed
         return str(e)

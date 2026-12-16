@@ -180,22 +180,38 @@ def _foreground_context() -> str:
 
 
 def _search_notes(entries: list, query: str) -> list:
-    """Keyword search over note title + text (Phase 21 §4).
+    """Keyword search over note title, text and capture
+    context. Query words are tokenised (punctuation never
+    blocks a match), stopwords dropped, and a word matches
+    its morphological family as a whole token, so cat does
+    not match category and invoices finds invoice. Every
+    content word must match; ranking is title hits first,
+    then total hits, then newest."""
+    from .memory.knowledge import _query_terms, _stem_word
 
-    Every query word must appear somewhere in the title or the
-    text (case-insensitive); newest first. Keyword search is not
-    understanding (plan L-21-10): a note that never says the word
-    is missed until Phase 16's semantic recall lands."""
-    words = [w for w in str(query or "").lower().split() if w]
-    if not words:
+    terms = _query_terms(query)
+    if not terms:
         return []
-    hits = []
-    for entry in entries:
-        hay = (entry.get("title", "") + "\n"
-               + entry.get("text", "")).lower()
-        if all(w in hay for w in words):
-            hits.append(entry)
-    return hits
+    stems = [_stem_word(term) for term in terms]
+    scored = []
+    for position, entry in enumerate(entries):
+        title = str(entry.get("title", "") or "")
+        body = str(entry.get("text", "") or "")
+        context = str(entry.get("context", "") or "")
+        title_tokens = [_stem_word(t) for t in _query_terms(title)]
+        body_tokens = [_stem_word(t) for t in _query_terms(body)]
+        context_tokens = [
+            _stem_word(t) for t in _query_terms(context)]
+        all_tokens = title_tokens + body_tokens + context_tokens
+        if not all(stem in all_tokens for stem in stems):
+            continue
+        title_hits = sum(
+            1 for stem in stems if stem in title_tokens)
+        total_hits = sum(
+            all_tokens.count(stem) for stem in stems)
+        scored.append((-title_hits, -total_hits, position, entry))
+    scored.sort(key=lambda item: item[:3])
+    return [entry for _t, _h, _p, entry in scored]
 
 
 def notes(action: str = "", text: str = "", title: str = "",
@@ -206,8 +222,8 @@ def notes(action: str = "", text: str = "", title: str = "",
     foreground app as context when one is available; 'list'
     shows them newest first, numbered; 'read' reads one back by
     its number from the list; 'remove' drops one by its number;
-    'search' finds notes whose title or text contains every word
-    of the query, newest first."""
+    'search' finds notes whose title, text or capture context
+    contains every word of the query, best match first."""
     action = str(action or "").strip().lower()
     if action not in ("add", "list", "read", "remove", "search"):
         return ("Note actions are 'add', 'list', 'read', 'remove' "
@@ -234,7 +250,7 @@ def notes(action: str = "", text: str = "", title: str = "",
         return "\n".join(lines)
     if action == "search":
         # Phase 21 §4: "What did I note about X?" — keyword
-        # search over title + text, newest first, top 5 spoken.
+        # search over title + text + context, ranked, top 5 spoken.
         hits = _search_notes(entries, query)
         if not hits:
             return (f"No notes mention '{' '.join(str(query or '').split())}'."

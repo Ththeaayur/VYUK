@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import os
 from . import config_spec
+from . import store_base
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -255,7 +256,7 @@ class LearningFeed:
             if not path.exists():
                 break
             counter += 1
-        path.write_text(record.to_file_text(), encoding="utf-8")
+        store_base.atomic_write(path, record.to_file_text())
         return LearningRecord(what=record.what, source=record.source,
                               timestamp=record.timestamp, kind=record.kind,
                               filename=filename)

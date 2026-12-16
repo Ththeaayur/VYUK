@@ -107,6 +107,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from . import store_base
+
 MODULE_VERSION = "5.64.0"
 
 #: The owner's v5.51 earcon veto is still pending. While
@@ -441,9 +443,9 @@ def write_licence_log(path, records):
         "earcon_veto_pending": EARCON_VETO_PENDING,
         "entries": validation["results"],
     }
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
+    store_base.atomic_write(
+        path, json.dumps(payload, indent=2, ensure_ascii=False)
+        + "\n")
     return {"path": str(path), "validation": validation}
 
 

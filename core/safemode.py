@@ -61,6 +61,7 @@ import os
 import shutil
 from datetime import datetime, timezone
 
+from . import store_base
 from .backup import restore_bundle as _restore_bundle
 
 SAFE_MODE_ENV = "VYUK_SAFE_MODE"
@@ -144,9 +145,7 @@ def reset_settings(settings_path: str, defaults: dict) -> dict:
             result["error"] = f"backup-failed: {exc}"
             return result
     try:
-        os.makedirs(parent, exist_ok=True)
-        with open(settings_path, "w", encoding="utf-8") as fh:
-            fh.write(blob + "\n")
+        store_base.atomic_write(settings_path, blob + "\n")
     except OSError as exc:
         result["error"] = f"write-failed: {exc}"
         return result

@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import re
 import time
 # INTENTIONAL: cross-part names imported from the helpers module
 # (bare-name rule, §2 P3) — these resolve in the defining
@@ -117,14 +118,28 @@ _SEARCH_SIZE_CAP = 2 * 1024 * 1024  # skip files larger than 2 MB
 
 def search_file_contents(query: str, folder: str = "",
                          extensions: str = "", max_matches: int = 40) -> str:
-    """Case-insensitive substring search across the user's text files.
-    max_matches (default 40, max 200) raises the per-search match cap;
-    the scan cap stays at _SEARCH_FILE_CAP either way."""
+    """Ranked keyword search across the user's text files: every
+    content word of the query must appear in a file (stopwords
+    dropped, morphological variants matched, word order free),
+    best files first by matching lines; partial matches fill
+    the rest and are disclosed. max_matches (default 40, max
+    200) raises the per-search match cap; the scan cap stays
+    at _SEARCH_FILE_CAP either way."""
     needle_raw = (query or "").strip()
     if not needle_raw:
         return ("Tell me what text to look for, e.g. search_file_contents "
                 "with query='invoice total'.")
-    needle = needle_raw.lower()
+    from .memory.knowledge import _query_terms, _term_forms
+
+    terms = _query_terms(needle_raw)
+    if not terms:
+        return ("That query has no searchable words in it — give me a "
+                "word or two from the file you're looking for.")
+    term_patterns = []
+    for term in terms:
+        forms = sorted(_term_forms(term), key=len, reverse=True)
+        term_patterns.append(re.compile(
+            r"\b(?:" + "|".join(re.escape(f) for f in forms) + r")\b"))
     if (folder or "").strip():
         root = Path(folder).expanduser()
     else:
@@ -155,7 +170,8 @@ def search_file_contents(query: str, folder: str = "",
         exts = set(_SEARCH_DEFAULT_EXTS)
 
     match_cap = _clamp_int(max_matches, 1, 200, _SEARCH_MATCH_CAP)
-    matches: list[str] = []
+    strict_hits: list[tuple] = []
+    partial_hits: list[tuple] = []
     scanned = 0
     skipped_large = 0
     skipped_binary = 0
@@ -174,8 +190,6 @@ def search_file_contents(query: str, folder: str = "",
                 kept_dirs.append(dirname)
         dirnames[:] = kept_dirs
         for fname in sorted(filenames):
-            if hit_match_cap:
-                break
             fpath = Path(dirpath) / fname
             if fpath.suffix.lower() not in exts:
                 continue
@@ -217,23 +231,55 @@ def search_file_contents(query: str, folder: str = "",
                 rel = fpath.relative_to(root)
             except ValueError:
                 rel = fpath
+            lowered = text.lower()
+            matched_terms = sum(
+                1 for pattern in term_patterns
+                if pattern.search(lowered))
+            if not matched_terms:
+                continue
+            best = None
+            match_lines = 0
             for lineno, line in enumerate(text.splitlines(), start=1):
-                if needle in line.lower():
-                    snippet = " ".join(line.split())[:120]
-                    matches.append(f"{rel}:{lineno} — {snippet}")
-                    if len(matches) >= match_cap:
-                        hit_match_cap = True
-                        break
-        if hit_scan_cap or hit_match_cap:
+                low_line = line.lower()
+                line_terms = sum(
+                    1 for pattern in term_patterns
+                    if pattern.search(low_line))
+                if line_terms:
+                    match_lines += 1
+                    if best is None or line_terms > best[0]:
+                        best = (line_terms, lineno,
+                                " ".join(line.split())[:120])
+            if best is None:
+                continue
+            hit = (-matched_terms, -match_lines, str(rel).lower(),
+                   f"{rel}:{best[1]} — {best[2]}")
+            if matched_terms == len(terms):
+                strict_hits.append(hit)
+            else:
+                partial_hits.append(hit)
+        if hit_scan_cap:
             break
+    strict_hits.sort()
+    partial_hits.sort()
+    ranked = strict_hits + partial_hits
+    partial_shown = 0
+    if len(ranked) > match_cap:
+        hit_match_cap = True
+        ranked = ranked[:match_cap]
+    partial_shown = sum(
+        1 for hit in ranked if -hit[0] < len(terms))
+    matches = [hit[3] for hit in ranked]
 
     notes = [f"scanned {scanned} file(s) under {root}"]
     if hit_scan_cap:
         notes.append(f"stopped at the {_SEARCH_FILE_CAP}-file scan cap — "
                      "not everything was searched")
     if hit_match_cap:
-        notes.append(f"stopped at the {match_cap}-match cap — "
+        notes.append(f"showing the best {match_cap} — "
                      "there may be more matches")
+    if partial_shown:
+        notes.append(f"{partial_shown} match(es) contain only "
+                     "some of the words")
     if skipped_large:
         notes.append(f"skipped {skipped_large} file(s) larger than 2 MB")
     if skipped_binary:

@@ -84,6 +84,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from . import store_base
+
 OWNER_SLUG = "owner"
 GUEST_SLUG = "guest"
 RECOVERED_SLUG = "recovered"
@@ -299,14 +301,12 @@ def _audit(base, kind, acting_profile, detail):
     """
     try:
         path = _audit_path(base)
-        path.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
             "kind": str(kind), "acting_profile": str(acting_profile),
             "detail": str(detail),
         }
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry) + "\n")
+        store_base.append_line(path, json.dumps(entry))
     except OSError:
         pass
 

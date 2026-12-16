@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import store_base
 from ..sqlite_utils import sqlite_file_uri
 
 
@@ -538,13 +539,13 @@ class MemoryStore:
         if not self.quarantine_path:
             return False
         marker = Path(self.quarantine_path + ".LOST")
-        marker.write_text(
+        store_base.atomic_write(
+            marker,
             "The user chose 'Start fresh' on "
             f"{time.strftime('%Y-%m-%d %H:%M:%S')}: the facts in "
             f"{Path(self.quarantine_path).name} are declared lost. "
             "The file itself is kept so nothing is destroyed; "
-            "repair is still possible until the file is deleted.\n",
-            encoding="utf-8")
+            "repair is still possible until the file is deleted.\n")
         return True
 
     def _execute(self, query: str, params: tuple = (), fetch: bool = False, fetch_one: bool = False):
@@ -975,12 +976,42 @@ class MemoryStore:
         return len(db_keys | file_keys)
 
     def search_facts(self, query: str) -> list[dict[str, Any]]:
-        pattern = f"%{query}%"
-        return self._read_facts("""
-            SELECT id, category, key, value, source, user_pinned, updated_at 
-            FROM facts 
-            WHERE key LIKE ? OR value LIKE ? OR category LIKE ?
-        """, (pattern, pattern, pattern))
+        """Ranked fact search: every content word of the query
+        must appear in key, value or category (word order does
+        not matter, % and _ are literal characters, never
+        wildcards). Key matches rank over value matches, then
+        most recently updated first. Credential-like facts
+        never surface here, matching the unified memory read."""
+        from .knowledge import _escape_like, _query_terms
+
+        terms = _query_terms(query)
+        if not terms:
+            return []
+        clauses = []
+        params: list = []
+        for term in terms:
+            clauses.append(
+                "(key LIKE ? ESCAPE '\\' "
+                "OR value LIKE ? ESCAPE '\\' "
+                "OR category LIKE ? ESCAPE '\\')")
+            pattern = f"%{_escape_like(term)}%"
+            params.extend([pattern, pattern, pattern])
+        key_score = " + ".join(
+            "(2 * (key LIKE ? ESCAPE '\\') "
+            "+ (value LIKE ? ESCAPE '\\'))" for _term in terms)
+        for term in terms:
+            pattern = f"%{_escape_like(term)}%"
+            params.extend([pattern, pattern])
+        rows = self._read_facts(f"""
+            SELECT id, category, key, value, source, user_pinned,
+                   updated_at
+            FROM facts
+            WHERE {' AND '.join(clauses)}
+            ORDER BY ({key_score}) DESC, updated_at DESC, id DESC
+        """, tuple(params))
+        return [row for row in rows
+                if not looks_like_credential(
+                    row.get("key"), row.get("value"))]
 
     def delete_fact(self, fact_id: int) -> bool:
         rows = self._execute("DELETE FROM facts WHERE id = ?", (fact_id,))
@@ -1202,10 +1233,26 @@ class MemoryStore:
         fill. Without an utterance it changes nothing: a
         session-start block has no words to match against and
         keeps the pinned-plus-recent order the copy describes."""
-        facts = [f for f in self.get_all_facts()
+        all_facts = self.get_all_facts()
+        hidden_credentials = sum(
+            1 for f in all_facts
+            if looks_like_credential(f.get("key"), f.get("value")))
+        facts = [f for f in all_facts
                  if str(f.get("category") or "").lower()
-                 != "session_summary"]
+                 != "session_summary"
+                 and not looks_like_credential(
+                     f.get("key"), f.get("value"))]
         facts = self._dual_read_facts(facts)
+        merged_credentials = [
+            f for f in facts
+            if looks_like_credential(f.get("key"), f.get("value"))]
+        if merged_credentials:
+            hidden_credentials += len(merged_credentials)
+            facts = [f for f in facts
+                     if str(f.get("category") or "").lower()
+                     != "session_summary"
+                     and not looks_like_credential(
+                         f.get("key"), f.get("value"))]
         summary_lines = self._summary_block_lines()
         if not facts and not summary_lines:
             return ""
@@ -1268,6 +1315,10 @@ class MemoryStore:
                 " ".join(str(f["value"]).split()))
             for f in ordered
         ]
+        if hidden_credentials:
+            fact_lines.append(
+                f"- ({hidden_credentials} credential-like item(s) "
+                "are stored but never shown here.)")
         if omitted_unrelated:
             fact_lines.append(
                 f"- ({omitted_unrelated} other remembered item(s) "

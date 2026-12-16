@@ -7,6 +7,8 @@ via INTENTIONAL imports below; no state is read across modules.
 
 from __future__ import annotations
 
+import re
+
 # INTENTIONAL: cross-part names from the defining modules (functions,
 # never mutable state).
 from .injection_secondpass import _classifier_marker
@@ -37,6 +39,9 @@ _HEADER = (
 _FOOTER = "[End of untrusted {source} content]"
 
 _MAX_SOURCE_CHARS = 80
+
+_MARKER_RE = re.compile(
+    r"\[\s*(end\s+of\s+untrusted|untrusted)\b", re.IGNORECASE)
 
 
 def _sanitise_source(source: str) -> str:
@@ -78,8 +83,7 @@ def wrap_untrusted(source: str, text: str) -> str:
         return text
     source = _sanitise_source(source)
     note_untrusted(source, text)
-    escaped = text.replace("[Untrusted", "[ Untrusted").replace(
-        "[End of untrusted", "[ End of untrusted")
+    escaped = _MARKER_RE.sub(r"[ \1", text)
     marker = _classifier_marker(text)
     if marker:
         return (f"{_HEADER.format(source=source)}\n{marker}\n{escaped}\n"

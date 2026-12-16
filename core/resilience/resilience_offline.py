@@ -119,19 +119,45 @@ class KnowledgePack:
             con.close()
 
     def search(self, query: str, limit: int = 10) -> list:
-        """FTS5 search. Every hit carries its cached-at label."""
-        phrase = '"' + query.replace('"', '""') + '"'
+        """FTS5 search. Every hit carries its cached-at label.
+        Strict all-terms matches first (title weighted over
+        body), partial matches fill the rest."""
+        from ..memory.knowledge import _fts_queries
+
+        strict, partial = _fts_queries(query)
+        if strict is None:
+            return []
+        try:
+            cap = max(1, min(int(limit), 50))
+        except (TypeError, ValueError):
+            cap = 10
+        found = []
+        seen = set()
         con = self._connect()
         try:
-            rows = con.execute(
-                "SELECT d.doc_id, d.title, d.cached_at FROM docs d "
-                "JOIN docs_fts f ON f.doc_id = d.doc_id "
-                "WHERE docs_fts MATCH ? ORDER BY rank LIMIT ?",
-                (phrase, limit)).fetchall()
+            for match in (strict, partial):
+                if match is None or len(found) >= cap:
+                    continue
+                rows = con.execute(
+                    "SELECT d.doc_id, d.title, d.cached_at "
+                    "FROM docs d "
+                    "JOIN docs_fts f ON f.doc_id = d.doc_id "
+                    "WHERE docs_fts MATCH ? "
+                    "ORDER BY bm25(docs_fts, 0.0, 5.0, 1.0) "
+                    "LIMIT ?",
+                    (match, cap)).fetchall()
+                for row in rows:
+                    if row[0] in seen:
+                        continue
+                    seen.add(row[0])
+                    found.append({"doc_id": row[0],
+                                  "title": row[1],
+                                  "cached_at": row[2]})
+                    if len(found) >= cap:
+                        break
         finally:
             con.close()
-        return [{"doc_id": r[0], "title": r[1], "cached_at": r[2]}
-                for r in rows]
+        return found
 
     def serve(self, doc_id: str) -> dict | None:
         """Serve a document WITH its cached-at label (never bare)."""

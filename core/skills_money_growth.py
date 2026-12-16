@@ -146,6 +146,9 @@ def loan_payment(principal=0, annual_rate_pct=0, months=0,
                  currency: str = "") -> str:
     """The fixed monthly payment on a loan, the total paid over
     the term, and how much of that total is interest."""
+    if isinstance(principal, float) and principal == float("inf"):
+        return ("That loan amount is too large for me to work "
+                "out reliably - I can handle up to a quadrillion.")
     amount = _coerce_float(principal)
     if amount is None or amount != amount or amount <= 0:
         return ("A loan needs an amount more than zero - how "
@@ -153,6 +156,11 @@ def loan_payment(principal=0, annual_rate_pct=0, months=0,
     if amount > 1_000_000_000_000_000:
         return ("That loan amount is too large for me to work "
                 "out reliably - I can handle up to a quadrillion.")
+    if isinstance(annual_rate_pct, float) \
+            and annual_rate_pct == float("inf"):
+        return ("That yearly interest rate is over 1000 percent, "
+                "which is outside what I can work out as a loan - "
+                "check the rate and try again.")
     rate = _coerce_float(annual_rate_pct)
     if rate is None or rate != rate or rate < 0:
         return ("The yearly interest rate can't be negative - "

@@ -48,6 +48,14 @@ class UndoStoreError(RuntimeError):
     """Undo history is unreadable or cannot be safely persisted."""
 
 
+class UndoUnavailable(ValueError):
+    """A restorer refusal that is permanent for this record:
+    the entry expired, or its target changed since the change
+    was recorded. The store marks the record unavailable so it
+    stops claiming it can be taken back and stops blocking
+    older undoable records behind it."""
+
+
 def cannot_undo_list() -> list:
     """The upfront cannot-take-back list. Show this BEFORE a
     change in one of these classes, never after it."""
@@ -161,8 +169,27 @@ class UndoStore:
                 if not entry["undoable"]:
                     return {"undone": False,
                             "reason": entry.get("reason") or "not undoable"}
+                if any(h.get("action") == "undone"
+                       for h in entry["history"]):
+                    return {"undone": False,
+                            "reason": "this change was already "
+                                      "taken back"}
+                unavailable_reason = next(
+                    (str(h.get("error", ""))
+                     for h in reversed(entry["history"])
+                     if h.get("action") == "undo-unavailable"), None)
+                if unavailable_reason is not None:
+                    return {"undone": False,
+                            "reason": unavailable_reason
+                            or "this change can no longer be undone"}
                 try:
                     ok = bool(restorer(entry["before"]))
+                except UndoUnavailable as exc:
+                    entry["history"].append(
+                        {"action": "undo-unavailable",
+                         "error": str(exc)})
+                    self._save(records)
+                    return {"undone": False, "reason": str(exc)}
                 except Exception as exc:  # noqa: BLE001 — restorer failure is a failure
                     entry["history"].append(
                         {"action": "undo-failed", "error": str(exc)})
@@ -191,11 +218,21 @@ class UndoStore:
             for entry in self._load():
                 undone = any(h.get("action") == "undone"
                              for h in entry["history"])
+                unavailable = any(
+                    h.get("action") == "undo-unavailable"
+                    for h in entry["history"])
+                unavailable_reason = next(
+                    (str(h.get("error", ""))
+                     for h in reversed(entry["history"])
+                     if h.get("action") == "undo-unavailable"), "")
                 out.append({
                     "id": entry["id"], "class": entry["class"],
-                    "can_be_taken_back": entry["undoable"],
+                    "can_be_taken_back": bool(
+                        entry["undoable"] and not unavailable),
                     "taken_back": undone,
-                    "reason": entry.get("reason", ""),
+                    "unavailable": unavailable,
+                    "reason": unavailable_reason
+                    or entry.get("reason", ""),
                 })
             return out
 

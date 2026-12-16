@@ -211,11 +211,15 @@ def admit_skill(skill_dir, requested_grants=None, denied_grants=(),
     Class 1/2 skills are admitted ONLY as data -- see
     ``data_only`` and ``execution_refused_reason``."""
     scan = scan_skill_dir(skill_dir)
+    effective_signed = bool(
+        signed_by_vyuk and signing_key_id is not None
+        and signing_key_id in trusted_key_ids
+        and signing_key_id not in revoked_key_ids)
     verdict = {"scan": scan, "admitted": False, "data_only": False,
                "execution_refused_reason": "",
                "grants": evaluate_grants(requested_grants or (),
                                          denied_grants,
-                                         signed_by_vyuk=signed_by_vyuk),
+                                         signed_by_vyuk=effective_signed),
                "reasons": []}
     if scan.get("rejected"):
         verdict["reasons"].append(scan["rejected"])
@@ -225,8 +229,8 @@ def admit_skill(skill_dir, requested_grants=None, denied_grants=(),
             "This skill's signing key is on the local kill list: "
             "it has been turned off and is not admitted.")
         return verdict
-    if signed_by_vyuk and signing_key_id is not None and \
-            signing_key_id not in trusted_key_ids:
+    if signed_by_vyuk and (signing_key_id is None
+                            or signing_key_id not in trusted_key_ids):
         verdict["reasons"].append(
             "This skill claims a VYUK signature, but its signing "
             "key is not in the trusted store: signature-tier "

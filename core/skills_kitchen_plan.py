@@ -332,7 +332,11 @@ def grocery_list(action: str = "", item: str = "",
                  confirm: bool = False) -> str:
     """A grocery list kept as memory facts: add an item, show
     the list, remove an item, or clear it. Clearing the whole
-    list is destructive, so it needs confirm=true."""
+    list is destructive, so the funnel classification gates
+    'clear' behind the confirmation popup; the confirm
+    argument is kept for direct callers and no longer refuses,
+    because the declaration cannot carry it and the popup is
+    the gate."""
     action = str(action or "").strip().lower()
     if action not in ("add", "show", "remove", "clear"):
         return ("Grocery list actions are 'add', 'show', "
@@ -353,13 +357,6 @@ def grocery_list(action: str = "", item: str = "",
             facts = _grocery_facts()
             if not facts:
                 return "The grocery list was already empty."
-            # C-H3: bulk-destructive — refuse without confirmation,
-            # and never claim a count the deletes didn't earn.
-            if not confirm:
-                return (f"Clearing the grocery list would remove "
-                        f"{_count_word(len(facts))} - it needs the user's OK "
-                        "in VYUK's window. Say yes to confirm it in "
-                        "VYUK's window if that's really what you want.")
             removed = 0
             for fact in facts:
                 if _store().delete_fact(fact["id"]):

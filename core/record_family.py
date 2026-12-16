@@ -147,6 +147,7 @@ _MASK = "•••"
 
 _lock = threading.Lock()
 _undo_registry: dict[str, dict] = {}
+_UNDO_REGISTRY_MAX = 200
 
 
 def _redact(data: dict) -> dict:
@@ -415,6 +416,7 @@ def _ledger_sentence(destination, what, when="", purpose=""):
 
 
 _egress_dedupe_last: dict = {}
+_EGRESS_DEDUPE_MAX = 512
 
 
 def record_egress_quiet(destination, what, purpose="",
@@ -428,7 +430,11 @@ def record_egress_quiet(destination, what, purpose="",
             last = _egress_dedupe_last.get(key)
             if last is not None and now - last < dedupe_seconds:
                 return ""
+            _egress_dedupe_last.pop(key, None)
             _egress_dedupe_last[key] = now
+            while len(_egress_dedupe_last) > _EGRESS_DEDUPE_MAX:
+                _egress_dedupe_last.pop(
+                    next(iter(_egress_dedupe_last)))
         return record_egress(
             destination, what, purpose=purpose,
             bytes_band=bytes_band)
@@ -948,9 +954,18 @@ def register_undo(action_id: str, undo_callable, kind: str = "") -> None:
             f"action '{action_id}' has no recognised reversible "
             f"kind ('{action_kind}'); undo registration refused — "
             f"declare an allowed kind explicitly or not at all")
+    evicted = []
     with _lock:
+        _undo_registry.pop(action_id, None)
         _undo_registry[action_id] = {"callable": undo_callable,
                                      "kind": action_kind}
+        while len(_undo_registry) > _UNDO_REGISTRY_MAX:
+            oldest = next(iter(_undo_registry))
+            del _undo_registry[oldest]
+            evicted.append(oldest)
+    for oldest in evicted:
+        append_event("undo", {"action": "expired",
+                              "action_id": oldest})
     append_event("undo", {"action": "registered",
                           "action_id": action_id, "kind": action_kind})
 

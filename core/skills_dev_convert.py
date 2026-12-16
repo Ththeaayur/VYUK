@@ -224,7 +224,8 @@ def epoch_convert(value="") -> str:
                             "so I read it as local time.)")
                 return (f"{cleaned} is unix time "
                         f"{int(moment.timestamp())} (seconds).")
-        if number is None:
+        if number is None or number != number or number in (
+                float("inf"), float("-inf")):
             return ("Give me a unix timestamp (digits, seconds "
                     "or milliseconds) or an ISO date/time like "
                     "2026-10-22T08:00:00.")

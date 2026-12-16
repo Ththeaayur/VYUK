@@ -16,6 +16,7 @@ from pathlib import Path
 # INTENTIONAL (split A31 part 1): the shared helpers live in
 # skills_system_helpers (plan P3(c)); this module imports them
 # rather than duplicating them.
+from . import store_base
 from .skills_system_helpers import _NOT_WINDOWS, _is_windows, _run, _tail
 # Mac Phase 6 Group D: the darwin branches route through the shared
 # Mac seam (core/skills_mac.py). Startup on macOS is Login Items +
@@ -544,9 +545,9 @@ def _save_disabled_store_mac(store: dict) -> bool:
 
     folder = _disabled_folder_mac()
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "disabled.json").write_text(
-            json.dumps(store, indent=1, sort_keys=True), encoding="utf-8")
+        store_base.save_json_store(
+            folder / "disabled.json", store, expect=dict,
+            indent=1, sort_keys=True)
         return True
     except OSError:
         return False

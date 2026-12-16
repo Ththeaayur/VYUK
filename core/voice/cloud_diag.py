@@ -114,24 +114,23 @@ def _redact(text: str) -> str:
 
 
 _CAPTIONS = {
-    "model": ("Google refused the voice model for this key — "
-              "the model name is wrong for Live, or this key "
-              "cannot use Gemini Live models."),
-    "quota": ("Google refused with a quota / rate limit — the "
-              "key has hit its Live usage limit for now."),
-    "auth": ("Google rejected the API key — it looks invalid, "
-             "revoked, or from a project without the Gemini "
-             "API enabled."),
-    "network": ("VYUK could not reach Google from this PC — "
-                "check the internet connection (on campus or "
-                "office networks the system proxy is the usual "
-                "suspect)."),
-    "library": ("The Google library (google-genai) is not "
-                "installed in this build, so the cloud brain "
-                "cannot be tested."),
+    "model": ("Google refused this voice option for this key. "
+              "Pick another voice option in Settings, or sign "
+              "in again."),
+    "quota": ("The cloud voice allowance is used up for now. "
+              "Wait a while, or use the on-device brain "
+              "meanwhile."),
+    "auth": ("Google rejected that key. Paste it again "
+             "carefully, or sign in with Google instead."),
+    "network": ("VYUK could not reach Google from this PC. "
+                "Check the internet connection, then try "
+                "again."),
+    "library": ("Part of VYUK needed for the cloud brain is "
+                "missing from this install. Reinstall VYUK, "
+                "then try again."),
     "unknown": ("Google answered in a way VYUK could not "
-                "classify — the exact reply is kept verbatim "
-                "below, nothing was guessed."),
+                "understand, so nothing was guessed. Try "
+                "again in a little while."),
 }
 
 
@@ -223,28 +222,33 @@ def diagnose_cloud(key: str, model: str,
     if not key:
         return {
             "rest": {"status": "fail", "kind": "auth",
-                     "detail": "No API key to test."},
+                     "detail": "No key to test. Paste a key, "
+                               "then test again."},
             "live": {"status": "unknown", "kind": "unknown",
-                     "detail": "Live could not be tested without "
-                               "a key."},
+                     "detail": "Voice could not be tested "
+                               "without a key."},
             "tier": "unknown",
             "tier_note": ("Google does not expose the key tier — "
                           "it lives in the AI Studio project's "
                           "billing."),
-            "summary": ("REST: no key — Live: not tested."),
+            "summary": ("Key check: no key. Voice check: "
+                        "not tested."),
         }
     if not model:
         return {
             "rest": {"status": "fail", "kind": "model",
-                     "detail": "No voice model name configured."},
+                     "detail": "No voice option is chosen. "
+                               "Pick one in Settings, then "
+                               "test again."},
             "live": {"status": "unknown", "kind": "unknown",
-                     "detail": "Live could not be tested without "
-                               "a model name."},
+                     "detail": "Voice could not be tested "
+                               "without a voice option."},
             "tier": "unknown",
             "tier_note": ("Google does not expose the key tier — "
                           "it lives in the AI Studio project's "
                           "billing."),
-            "summary": ("REST: no model name — Live: not tested."),
+            "summary": ("Key check: no voice option. Voice "
+                        "check: not tested."),
         }
     factory = client_factory or _default_client_factory
     try:
@@ -253,16 +257,19 @@ def diagnose_cloud(key: str, model: str,
     except ImportError:
         return {
             "rest": {"status": "fail", "kind": "library",
-                     "detail": "The Google library (google-genai) "
-                               "is not installed in this build."},
+                     "detail": "Part of VYUK needed for the "
+                               "cloud brain is missing from "
+                               "this install. Reinstall VYUK, "
+                               "then try again."},
             "live": {"status": "unknown", "kind": "unknown",
-                     "detail": "Live could not be tested without "
-                               "the Google library."},
+                     "detail": "Voice could not be tested "
+                               "until VYUK is reinstalled."},
             "tier": "unknown",
             "tier_note": ("Google does not expose the key tier — "
                           "it lives in the AI Studio project's "
                           "billing."),
-            "summary": ("REST: library missing — Live: not tested."),
+            "summary": ("Key check: part of VYUK is missing. "
+                        "Voice check: not tested."),
         }
     except Exception as exc:  # noqa: BLE001
         classified = classify_live_error(exc)
@@ -276,53 +283,47 @@ def diagnose_cloud(key: str, model: str,
                     "detail": classified["caption"]}
         else:
             live = {"status": "unknown", "kind": kind,
-                    "detail": ("Live could not be tested — the "
-                               "connection failed first: "
-                               + classified["caption"])}
+                    "detail": ("Voice could not be tested "
+                               "because the connection failed "
+                               "first. " + classified["caption"])}
         tier_note = (
-            "Google refused with a quota / rate limit - the "
-            "key has hit its usage limit for now. Wait a "
-            "while, or use the on-device brain meanwhile. The "
-            "tier itself cannot be read from the key, so it stays "
-            "unknown."
+            "The cloud allowance is used up for now. Wait a "
+            "while, or use the on-device brain meanwhile."
             if kind == "quota" else
             "Google does not expose the key tier — it lives in "
             "the AI Studio project's billing.")
         return {
             "rest": {"status": "fail", "kind": kind,
-                     "detail": classified["caption"] + " Google's "
-                             "exact reply: " + classified["verbatim"]},
+                     "detail": classified["caption"]},
             "live": live,
             "tier": "unknown",
             "tier_note": tier_note,
-            "summary": (f"REST: failed ({kind}) — Live: "
-                        f"{live['status']} ({live['kind']})."),
+            "summary": ("Key check: failed. Voice check: "
+                        + live["status"] + "."),
         }
     support = live_support_from_model(got)
     if support == "supported":
         live = {"status": "pass", "kind": "ok",
-                "detail": (f"Model '{model}' lists "
-                           f"{LIVE_ACTION} — this key can use "
-                           "Gemini Live.")}
+                "detail": ("This key can use live voice.")}
     elif support == "not_supported":
         live = {"status": "fail", "kind": "model",
-                "detail": (f"Model '{model}' does not list "
-                           f"{LIVE_ACTION} for this key — Google "
-                           "will refuse it for Live (not supported "
-                           "for bidiGenerateContent).")}
+                "detail": ("Google will refuse this key for "
+                           "live voice. Pick another voice "
+                           "option, or sign in again.")}
     else:
         live = {"status": "unknown", "kind": "unknown",
-                "detail": ("Google did not say whether this model "
-                           "supports Live for this key — the "
-                           "supported-actions list was absent, so "
-                           "nothing was assumed.")}
+                "detail": ("Google did not say whether this "
+                           "key can use live voice, so nothing "
+                           "was assumed. Try connecting; VYUK "
+                           "will say plainly if Google "
+                           "refuses.")}
     return {
         "rest": {"status": "pass", "kind": "ok",
-                 "detail": f"Model '{model}' is available."},
+                 "detail": "The key was accepted by Google."},
         "live": live,
         "tier": "unknown",
         "tier_note": ("Google does not expose the key tier — it "
                       "lives in the AI Studio project's billing."),
-        "summary": (f"REST: passed — Live: {live['status']} "
-                    f"({live['kind']})."),
+        "summary": ("Key check: passed. Voice check: "
+                    + live["status"] + "."),
     }

@@ -83,6 +83,8 @@ import pathlib
 import threading
 import time
 
+from . import store_base
+
 log = logging.getLogger("nova.telemetry")
 
 # ---------------------------------------------------------------------------
@@ -307,10 +309,8 @@ class FileSpanExporter:
             return True
         try:
             with self._lock:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                with open(self._path, "a", encoding="utf-8") as fh:
-                    fh.write("\n".join(lines) + "\n")
-                    fh.flush()
+                store_base.append_line(
+                    self._path, "\n".join(lines))
             return True
         except Exception:  # noqa: BLE001 — exporter never raises
             log.exception("telemetry file export: write failed")

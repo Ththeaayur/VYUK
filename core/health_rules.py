@@ -45,6 +45,8 @@ from __future__ import annotations
 import datetime
 import json
 import pathlib
+
+from . import store_base
 import re
 import threading
 
@@ -357,11 +359,9 @@ def append_findings(findings, path=None) -> int:
     target = pathlib.Path(path) if path is not None \
         else _default_findings_path()
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with open(target, "a", encoding="utf-8") as fh:
-            for item in items:
-                fh.write(json.dumps(item, sort_keys=True) + "\n")
-            fh.flush()
+        for item in items:
+            store_base.append_line(
+                target, json.dumps(item, sort_keys=True))
         return len(items)
     except Exception:  # noqa: BLE001 — findings never raise
         return 0
