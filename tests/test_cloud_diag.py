@@ -94,8 +94,8 @@ class DiagnoseDoorsTests(unittest.TestCase):
         self.assertEqual(report["rest"]["status"], "pass")
         self.assertEqual(report["live"]["status"], "pass")
         self.assertEqual(report["live"]["kind"], "ok")
-        self.assertIn("REST", report["summary"])
-        self.assertIn("Live", report["summary"])
+        self.assertIn("Key check: passed", report["summary"])
+        self.assertIn("Voice check: pass", report["summary"])
 
     def test_rest_pass_live_refused_is_not_key_works(self):
         # The L1 loophole: models.get succeeds (REST) while the
@@ -104,7 +104,8 @@ class DiagnoseDoorsTests(unittest.TestCase):
         self.assertEqual(report["rest"]["status"], "pass")
         self.assertEqual(report["live"]["status"], "fail")
         self.assertEqual(report["live"]["kind"], "model")
-        self.assertIn("bidiGenerateContent", report["live"]["detail"])
+        self.assertNotIn("bidiGenerateContent", report["live"]["detail"])
+        self.assertIn("live voice", report["live"]["detail"])
 
     def test_live_support_unknown_when_list_absent(self):
         # An absent supported_actions list is missing evidence,
@@ -124,7 +125,7 @@ class ClassifyTests(unittest.TestCase):
         got = cd.classify_live_error(exc)
         self.assertEqual(got["kind"], "model")
         self.assertIn("bidiGenerateContent", got["verbatim"])
-        self.assertIn("voice model", got["caption"])
+        self.assertIn("voice option", got["caption"])
 
     def test_quota_429_is_quota_not_auth_or_unknown(self):
         exc = _FakeApiError(429, "429 RESOURCE_EXHAUSTED: Quota "
@@ -132,7 +133,7 @@ class ClassifyTests(unittest.TestCase):
                                  "'GenerateContent requests'")
         got = cd.classify_live_error(exc)
         self.assertEqual(got["kind"], "quota")
-        self.assertIn("quota", got["caption"].lower())
+        self.assertIn("allowance is used up", got["caption"].lower())
         # The shared classifier agrees — the L2 fix.
         self.assertEqual(_classify_key_error(exc), "quota")
 
@@ -169,7 +170,7 @@ class DiagnoseFailureTests(unittest.TestCase):
         self.assertEqual(report["live"]["status"], "fail")
         self.assertEqual(report["live"]["kind"], "quota")
         self.assertEqual(report["tier"], "unknown")
-        self.assertIn("usage limit for now", report["tier_note"])
+        self.assertIn("allowance is used up for now", report["tier_note"])
         self.assertNotIn("billing", report["tier_note"])
 
     def test_network_failure_leaves_live_unknown_not_failed(self):
@@ -267,15 +268,16 @@ class FriendlyErrorTests(unittest.TestCase):
     def test_quota_has_its_own_plain_words(self):
         text = _wh._friendly_error(
             "ERROR: LIVE_QUOTA: Google refused with 429 quota")
-        self.assertIn("quota", text.lower())
-        self.assertIn("billing", text.lower())
+        self.assertIn("allowance is used up", text.lower())
+        self.assertIn("on-device brain", text.lower())
         self.assertNotIn("Something went wrong", text)
 
     def test_bidi_refusal_has_its_own_plain_words(self):
         text = _wh._friendly_error(
             "ERROR: MODEL_REJECTED: not supported for "
             "bidiGenerateContent")
-        self.assertIn("bidiGenerateContent", text)
+        self.assertNotIn("bidiGenerateContent", text)
+        self.assertIn("live voice", text)
         self.assertNotIn("Something went wrong", text)
 
     def test_quota_is_fatal_for_auto_reconnect(self):
@@ -325,13 +327,13 @@ class FriendlyErrorTests(unittest.TestCase):
         text = _wh._friendly_error(
             "ERROR: list index out of range")
         self.assertNotIn("Something went wrong", text)
-        self.assertIn("list index out of range", text)
+        self.assertNotIn("list index out of range", text)
         self.assertIn("Press Connect to try again", text)
 
     def test_blank_error_still_says_something_honest(self):
         text = _wh._friendly_error("")
         self.assertNotIn("Something went wrong", text)
-        self.assertIn("couldn't connect", text.lower())
+        self.assertIn("could not connect", text.lower())
         self.assertIn("Press Connect to try again", text)
 
 

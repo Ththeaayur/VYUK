@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 from PySide6.QtCore import (
     QEvent,
@@ -71,7 +72,7 @@ class ShellMemoryIOMixin:
         try:
             facts = _memory_store().get_all_facts()
         except Exception as e:  # noqa: BLE001
-            self._note_mem_export(f"Couldn't read memory: {e}")
+            self._note_mem_export(f"Couldn't read memory. {plain_error_text(e)}")
             return
         # P9: the export picker is an in-theme preamble now.
         path = HudDialog.pick_file(
@@ -96,7 +97,7 @@ class ShellMemoryIOMixin:
                 _json.dumps(payload, indent=1, ensure_ascii=False),
                 encoding="utf-8")
         except Exception as e:  # noqa: BLE001
-            self._note_mem_export(f"Couldn't write the file: {e}")
+            self._note_mem_export(f"Couldn't write the file. {plain_error_text(e)}")
             return
         self._note_mem_export(
             f"Saved {len(facts)} remembered facts to "
@@ -137,7 +138,7 @@ class ShellMemoryIOMixin:
             payload = _json.loads(
                 Path(path).read_text(encoding="utf-8"))
         except Exception as e:  # noqa: BLE001
-            self._note_mem_export(f"Couldn't read that file: {e}")
+            self._note_mem_export(f"Couldn't read that file. {plain_error_text(e)}")
             return
         rows = payload.get("facts") if isinstance(payload, dict) \
             else payload

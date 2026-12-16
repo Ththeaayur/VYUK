@@ -169,7 +169,7 @@ class SessionStatusMixin:
                 f"{_display} couldn't serve — switched to the "
                 "on-device brain" if _display else
                 "Switched to the on-device brain")
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             self._set_caption(friendly)
             self._set_pill("On-device brain")
             self.visualizer.set_state("CONNECTING")
@@ -208,7 +208,7 @@ class SessionStatusMixin:
                     "Cost cap reached — live session won't start")
                 self._set_caption(detail)
                 self._set_pill("Cost cap")
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             # A dedicated mirror flag (not the error mirror's):
             # a cost notice must never suppress a later error
             # with the same words, or be suppressed by one.
@@ -262,7 +262,7 @@ class SessionStatusMixin:
             # exactly what carries it across.
             self._record_drop(status, watchdog=True)
             self.state_label.setText("Connection went quiet")
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             self._set_caption(reconnect_caption("watchdog_silence"))
             self._set_pill("Reconnecting")
             self.visualizer.set_state("CONNECTING")
@@ -304,7 +304,7 @@ class SessionStatusMixin:
             # what carries it across.
             self._record_drop(status, no_reply=True)
             self.state_label.setText("Live session never answered")
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             self._set_caption(reconnect_caption("no_reply"))
             self._set_pill("Reconnecting")
             self.visualizer.set_state("CONNECTING")
@@ -419,7 +419,7 @@ class SessionStatusMixin:
             elif len(detail) > 110:
                 detail = detail[:107] + "…"
             self.state_label.setText(detail)
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             self._set_caption("First-run setup — this only happens once.")
             self._set_pill("Setting up")
         elif "LISTENING" in upper:
@@ -457,7 +457,7 @@ class SessionStatusMixin:
             elif len(detail) > 110:
                 detail = detail[:107] + "…"
             self.state_label.setText(detail)
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             self._set_caption("Setting up your live session.")
             self._set_pill("Connecting")
         elif "CONNECTING" in upper:
@@ -474,7 +474,7 @@ class SessionStatusMixin:
             self.state_label.setWordWrap(True)
             _friendly = _friendly_error(status)
             self.state_label.setText(_friendly)
-            self.state_label.setToolTip(status)
+            self.state_label.setToolTip(self.state_label.text())
             # Phase 2 (chatbox #16): the error also lands in the
             # chat itself, where the user is looking — once per
             # distinct error, so reconnect retries don't spam it.

@@ -74,6 +74,8 @@ class SettingsVoiceMixin:
         pron_lbl.setObjectName("muted")
         voice.addWidget(pron_lbl)
         self.input_pronunciations = QPlainTextEdit()
+        self.input_pronunciations.setAccessibleName("Pronunciations, one per line")
+        self.input_pronunciations.setTabChangesFocus(True)
         # The app sheet styles the QLineEdit family only; a bare
         # QPlainTextEdit would render as a white box on the dark
         # theme, so it carries the same well by hand (values mirror
@@ -581,6 +583,8 @@ class SettingsVoiceMixin:
         city_row.addWidget(city_lbl)
         self.home_city_edit = QLineEdit()
         self.home_city_edit.setObjectName("homeCityEdit")
+        self.home_city_edit.setAccessibleName("Home city")
+        city_lbl.setBuddy(self.home_city_edit)
         self.home_city_edit.setPlaceholderText(
             "Your home city (for the weather)")
         self.home_city_edit.editingFinished.connect(

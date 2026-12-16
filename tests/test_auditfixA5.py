@@ -312,7 +312,7 @@ class FunnelContractTests(unittest.TestCase):
         result = reg.execute("a5_probe_raises", {})
         self.assertEqual(result.get("status"), "failure")
         self.assertEqual(result.get("kind"), "handler_error")
-        self.assertIn("Execution failed", result.get("message", ""))
+        self.assertIn("That did not work", result.get("message", ""))
 
     def test_refusal_sentence_becomes_refused_not_success(self):
         reg = self._registry()

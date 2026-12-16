@@ -774,6 +774,10 @@ class SessionConnectionMixin:
         self.btn_mute.setChecked(bool(checked))
         self._toggle_mute()
 
+    def _hotkey_toggle_mute(self):
+        self.btn_mute.setChecked(not self.btn_mute.isChecked())
+        self._toggle_mute()
+
     def _toggle_mute(self):
         # The facade re-resolves audio_manager per access (no
         # cache), but this module's top-level import bound the

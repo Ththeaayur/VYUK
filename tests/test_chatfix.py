@@ -334,10 +334,9 @@ class TestChatfix(unittest.TestCase):
         self.assertEqual(len(signals.typed_send_failed.emitted), 1)
         msg = signals.typed_send_failed.emitted[0]
         self.assertTrue(
-            msg.startswith("Your message didn't go through"),
+            msg.startswith("Your message did not go through."),
             msg)
-        self.assertIn("ValueError", msg)
-        self.assertIn("boom test failure", msg)
+        self.assertNotIn("ValueError", msg)
         # Submit path intact even on failure (all pre-schedule).
         self.assertTrue(win.input_cmd.cleared)
         self.assertEqual(win._sent_history, ["hello"])
@@ -458,8 +457,11 @@ class TestChatfix(unittest.TestCase):
         win._on_typed_send_done(failing)
         emitted = win.signals.typed_send_failed.emitted
         self.assertEqual(len(emitted), 1)
-        self.assertIn("RuntimeError", emitted[0])
-        self.assertIn("kaboom", emitted[0])
+        self.assertTrue(
+            emitted[0].startswith(
+                "Your message did not go through."),
+            emitted[0])
+        self.assertNotIn("RuntimeError", emitted[0])
         self.assertEqual(win._w9_error_ladder.consecutive_errors, 1)
 
         # Succeeding future: callback runs, does nothing.
@@ -486,8 +488,8 @@ class TestChatfix(unittest.TestCase):
         win4._on_typed_send_done(failing2)
         win4._add_system.assert_called_once()
         fallback_msg = win4._add_system.call_args[0][0]
-        self.assertIn("ValueError", fallback_msg)
-        self.assertIn("no bridge", fallback_msg)
+        self.assertNotIn("ValueError", fallback_msg)
+        self.assertIn("No bridge", fallback_msg)
 
     def test_not_connected_branch_restores_draft(self):
         # INTENTIONAL (S6 behavioral slice): the else branch is no

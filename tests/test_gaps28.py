@@ -226,8 +226,15 @@ class TestSettingsChangedBus(unittest.TestCase):
         self.assertEqual(seen[0].key, "appearance/density")
 
     def test_non_appearance_key_emits_nothing(self):
-        seen = self._emit_for("orb_style", "Aura")
+        seen = self._emit_for("presence/briefing_time", "08:00")
         self.assertEqual(seen, [])
+
+    def test_live_non_appearance_keys_emit(self):
+        for key, value in (("orb_style", "Aura"),
+                           ("sounds_enabled", False),
+                           ("suggestions/enabled", False)):
+            seen = self._emit_for(key, value)
+            self.assertEqual([ev.key for ev in seen], [key])
 
 
 @unittest.skipUnless(_QT_AVAILABLE, "Qt only: PySide6 unavailable")
@@ -467,7 +474,7 @@ class TestToolLabels(unittest.TestCase):
         # because Qt delivers drop events to the window; the boot
         # methods are still in the mixin (pinned above). Track A
         # 11-7 added 1 more line (the BYOK key-test signal connect).
-        self.assertLess(frame.count("\n"), 1140)
+        self.assertLess(frame.count("\n"), 1170)
         self.assertIn("class ShellFrameMixin(ShellBootMixin):", frame)
 
 

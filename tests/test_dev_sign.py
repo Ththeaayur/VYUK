@@ -55,7 +55,7 @@ def _find_code_lab():
     for candidate in (TREE, *TREE.parents):
         if (candidate / "dev_sign_manifest.py").is_file():
             return candidate
-    return TREE.parents[2]
+    return TREE
 
 
 CODE_LAB = _find_code_lab()

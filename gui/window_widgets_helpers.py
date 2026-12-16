@@ -243,10 +243,9 @@ def _friendly_error(raw: str) -> str:
         # supported" from another subsystem must not be
         # relabelled as a Live-door refusal.
         return (
-            "Google said this model can't do live voice for this key "
-            "(not supported for bidiGenerateContent). Try another "
-            "voice model, or a key from a project with the Gemini "
-            "API enabled — hover here for Google's exact reply."
+            "Google said this voice option cannot do live voice "
+            "with this key. Try another voice option in "
+            "Settings, or sign in again."
         )
     if "missing_api_key" in low or "missing api key" in low:
         return _MISSING_KEY_NOTICE
@@ -256,10 +255,9 @@ def _friendly_error(raw: str) -> str:
         # The old text named only the first and misled exactly the
         # users whose keys were the problem.
         return (
-            "Google refused every voice model VYUK tried. Either "
-            "this build's model list is out of date, or your API key "
-            "can't use Gemini Live models — hover here for Google's "
-            "exact reply."
+            "Google refused every voice option VYUK tried. "
+            "Update VYUK if an update is offered, or sign in "
+            "again in Settings, then press Connect."
         )
     if "live_quota" in low or "resource_exhausted" in low \
             or "resource exhausted" in low or "quota" in low \
@@ -268,10 +266,9 @@ def _friendly_error(raw: str) -> str:
         # through to the generic "Something went wrong" line (or
         # read as a bad key), sending users hunting the wrong fix.
         return (
-            "Google refused with a quota / rate limit — this key has "
-            "hit its Live usage limit for now. Wait a while, or turn "
-            "on billing for the key's project in Google AI Studio. "
-            "Hover here for Google's exact reply."
+            "The free cloud voice allowance is used up for now. "
+            "Wait a while, or switch to the on-device brain in "
+            "Settings."
         )
     if ("sign_in_expired" in low or "sign-in has expired" in low
             or "invalid_grant" in low or "unauthenticated" in low
@@ -302,8 +299,8 @@ def _friendly_error(raw: str) -> str:
         or "403" in low or "permission" in low
     ):
         return (
-            "That key was rejected by Google — check it in AI Studio "
-            "and paste it again."
+            "Google rejected that sign-in or key. Sign in again "
+            "in Settings, or paste the key again carefully."
         )
     if (
         "timed out" in low or "timeout" in low or "connection" in low
@@ -311,13 +308,15 @@ def _friendly_error(raw: str) -> str:
         or "name or service" in low or "getaddrinfo" in low
         or "ssl" in low or "dns" in low
     ):
-        return "VYUK couldn't reach Google — check this PC's internet connection."
+        return ("VYUK could not reach Google. Check this PC's "
+                "internet connection, then press Connect.")
     if "kokoro" in low or "voice engine" in low or "voice bank" in low:
         # v5.25: a voice-download failure is not a brain failure —
         # she speaks with the backup voice and the brain still works.
         return (
-            "Her premium voice couldn't download — she'll use the "
-            "backup voice for now. Her brain still works."
+            "Her premium voice could not download, so she will "
+            "use the backup voice for now. Her brain still "
+            "works; check the connection and try again later."
         )
     if "llama" in low or "ggml" in low:
         # Session-design Fix D: the on-PC brain's engine files
@@ -355,17 +354,20 @@ def _friendly_error(raw: str) -> str:
     # carries), plus the one action. The full technical text stays
     # one hover away in the tooltip; the state label is the message,
     # not the hiding place.
-    detail = _first_sentence((raw or "").strip())
+    from .plain_error import sanitize_error_text
+
+    detail = sanitize_error_text(
+        _first_sentence((raw or "").strip()) or "", limit=160)
+    if detail.lower().startswith("error:"):
+        detail = sanitize_error_text(detail[6:].strip(), limit=160)
     if detail:
-        if detail.lower().startswith("error:"):
-            detail = detail[6:].strip()
-        if len(detail) > 160:
-            detail = detail[:157].rstrip() + "…"
-        if detail:
-            return (f"VYUK couldn't connect — {detail} "
-                    "Press Connect to try again.")
-    return ("VYUK couldn't connect, and the reason isn't clear. "
-            "Press Connect to try again.")
+        if detail[-1] not in ".!?":
+            detail += "."
+        return (f"VYUK could not connect. {detail} "
+                "Press Connect to try again.")
+    return ("VYUK could not connect, and the reason is not "
+            "clear. Press Connect to try again; if it keeps "
+            "happening, restart VYUK.")
 
 
 def _first_sentence(text: str | None) -> str | None:

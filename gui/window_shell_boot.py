@@ -12,6 +12,7 @@ method sources and window_shell_frame.py for ``__init__``.
 
 from __future__ import annotations
 
+from .plain_error import plain_error_text
 import threading
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -145,7 +146,7 @@ def _make_deferred_voice_check(shell, holder, original_check):
         try:
             outcome = original_check()
         except Exception as exc:  # noqa: BLE001 — the reason IS the report
-            outcome = {"verdict": "failed", "reason": str(exc),
+            outcome = {"verdict": "failed", "reason": plain_error_text(exc),
                        "checked": True}
         if emitter is not None:
             try:

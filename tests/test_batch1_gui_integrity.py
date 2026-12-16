@@ -1,4 +1,5 @@
 import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -123,7 +124,10 @@ class GuiLatentBreakSourceTests(unittest.TestCase):
         sidebar = (GUI / "window_shell_sidebar.py").read_text(
             encoding="utf-8")
         self.assertIn("def _build_page_safely", sidebar)
-        self.assertEqual(sidebar.count("_build_page_safely("), 16)
+        self.assertEqual(sidebar.count("_build_page_safely("), 3)
+        builders = re.findall(r'\(\d+, "[A-Za-z]+", "(_build_[a-z_]+_page)"\)',
+                              sidebar)
+        self.assertEqual(len(builders), 15)
         self.assertIn("def _build_chrome_safely", sidebar)
         self.assertEqual(sidebar.count("_build_chrome_safely("), 5)
         body = _method_source(GUI / "window_shell_sidebar.py",

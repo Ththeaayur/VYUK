@@ -345,7 +345,7 @@ class CameraAskTests(_StoreMixin):
         self.assertEqual(cam.ask_result, "granted")
         self.assertEqual(
             permission_grants.get_state("camera"), "granted")
-        self.assertIn("the camera is on.",
+        self.assertIn("camera permission is on.",
                       cam._confirm_label.text())
 
     def test_skip_writes_nothing(self):

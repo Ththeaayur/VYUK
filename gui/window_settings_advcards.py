@@ -279,6 +279,8 @@ class SettingsAdvCardsMixin:
                 self._w9_pack_combo.count() == 0)
             _pack_card.addWidget(self._w9_pack_hint)
             self._w9_pack_input = QPlainTextEdit()
+            self._w9_pack_input.setAccessibleName("Theme pack JSON")
+            self._w9_pack_input.setTabChangesFocus(True)
             # E-F201: the app sheet styles the QLineEdit family
             # only; a bare QPlainTextEdit would render as a white
             # box on the dark theme, so it carries the same well

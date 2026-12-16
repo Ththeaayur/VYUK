@@ -1129,7 +1129,8 @@ class WindowStreamTests(WindowBase):
         self.app.processEvents()
         node = self.window._chat_thread().get(target)
         self.assertEqual(node.status, "failed")
-        self.assertIn("resend boom", node.error or "")
+        self.assertTrue(node.error)
+        self.assertNotIn("resend boom", node.error or "")
         self.assertIsNone(
             getattr(self.window, "_pending_version_target", None))
         # The same failure as a typed send: the target is
@@ -1144,9 +1145,12 @@ class WindowStreamTests(WindowBase):
             self.window._pending_version_target = None
         node = self.window._chat_thread().get(target)
         self.assertEqual(node.status, "failed")  # from the resend
-        self.assertIn("resend boom", node.error or "")
+        self.assertTrue(node.error)
+        self.assertNotIn("resend boom", node.error or "")
         texts = [t for r, t in self._thread_texts() if not r]
-        self.assertTrue(any("typed boom" in t for t in texts))
+        self.assertTrue(any(
+            "did not go through" in t for t in texts))
+        self.assertFalse(any("typed boom" in t for t in texts))
 
 
 # ------------------------------------------------------------------ Qt: edit/quote
@@ -2066,6 +2070,7 @@ class WindowOutputPickerTests(WindowBase):
         _mic.sd.query_devices = self._fake_query_devices
         _mic.sd.default = self._FakeDefault()
         _wsa.audio_manager = self._real
+        self.window._show_page(4)
         self.window._populate_audio_devices()
         self.app.processEvents()
 

@@ -687,7 +687,13 @@ class WizardTests(_StoreMixin):
         cls.app = _QA.instance() or _QA([])
 
     def _dialog(self):
-        dlg = OnboardingDialog()
+        facade = sys.modules["voice_assistant.core.gui_facade"]
+        with mock.patch.object(
+                facade.audio_manager, "get_devices",
+                return_value={"inputs": [{"name": "Test mic",
+                                           "index": 0}],
+                              "outputs": []}):
+            dlg = OnboardingDialog()
         self.addCleanup(dlg.deleteLater)
         return dlg
 
@@ -851,7 +857,7 @@ class WizardTests(_StoreMixin):
         self.assertEqual(
             permission_grants.get_state("camera"), "granted")
         self.assertFalse(page._confirm_label.isHidden())
-        self.assertIn("Done — the camera is on.",
+        self.assertIn("Done — camera permission is on.",
                       page._confirm_label.text())
 
     def test_screen_ask_grants(self):

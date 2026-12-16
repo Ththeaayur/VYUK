@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(
     os.path.dirname(__file__), "..")))
 
 from core.funnel import tools_gate as _tools_gate  # noqa: E402
+from core import injection
 
 _COMPANION_SRC = open(os.path.join(
     os.path.dirname(__file__), "..", "core", "companion.py"),
@@ -101,6 +102,7 @@ class CompanionFunnelTests(unittest.TestCase):
         shutil.rmtree(cls.fixture, ignore_errors=True)
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self.session = self._comp.get_session()
         ok, msg = self.session.start(port=0, files_root=self.fixture)
         if not ok:

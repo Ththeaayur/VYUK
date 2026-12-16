@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from voice_assistant.core.gui_facade import vision_manager
 
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 from .style import DANGER
 
@@ -163,7 +164,7 @@ class PagesSystemMixin:
             except Exception:  # noqa: BLE001 — Pulse must still build
                 pass
         except Exception as e:  # noqa: BLE001 — the page must still build
-            print(f"[VYUK] Pulse page unavailable: {e}")
+            print(f"[VYUK] Pulse page unavailable. {plain_error_text(e)}")
             unavailable = QLabel(
                 "System Pulse is unavailable on this machine.")
             unavailable.setObjectName("muted")
@@ -367,7 +368,7 @@ class PagesSystemMixin:
             except Exception:  # noqa: BLE001 — Senses must still build
                 pass
         except Exception as e:  # noqa: BLE001 — the page must still build
-            print(f"[VYUK] Senses page unavailable: {e}")
+            print(f"[VYUK] Senses page unavailable. {plain_error_text(e)}")
             unavailable = QLabel("Senses is unavailable on this machine.")
             unavailable.setObjectName("muted")
             layout.addWidget(unavailable)
@@ -515,7 +516,7 @@ class PagesSystemMixin:
             _man = str(_Path(_root) / "install_manifest.json")
         except Exception as exc:  # noqa: BLE001
             self._w10_doctor_status.setText(
-                f"Install verify failed: {exc}")
+                f"Install verify failed. {plain_error_text(exc)}")
             return
         self._w10_doctor_busy = True
         self._w10_doctor_status.setText("Verifying install…")
@@ -576,7 +577,7 @@ class PagesSystemMixin:
             _man = str(_Path(_root) / "install_manifest.json")
         except Exception as exc:  # noqa: BLE001
             self._w10_doctor_status.setText(
-                f"Repair failed: {exc}")
+                f"Repair failed. {plain_error_text(exc)}")
             return
         self._w10_doctor_busy = True
         self._w10_doctor_status.setText("Repairing from pristine…")
@@ -631,7 +632,7 @@ class PagesSystemMixin:
                    if _warns else "; no warnings."))
         except Exception as exc:  # noqa: BLE001
             self._w10_doctor_status.setText(
-                f"Machine health failed: {exc}")
+                f"Machine health failed. {plain_error_text(exc)}")
 
     def _w10_doctor_reset(self):
         """v5.65 (Wave 10 — PF-11): reset QSettings to defaults
@@ -650,6 +651,6 @@ class PagesSystemMixin:
         except Exception as exc:  # noqa: BLE001
             try:
                 self._w10_doctor_status.setText(
-                    f"Reset failed: {exc}")
+                    f"Reset failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass

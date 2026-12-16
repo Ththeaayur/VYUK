@@ -176,7 +176,8 @@ class ShellBriefingMixin:
             if combo_lang is not None:
                 combo_lang.currentIndexChanged.connect(
                     self._refresh_voice_chip)
-            self._voice_chip_wired = True
+            if combo_voice is not None or combo_lang is not None:
+                self._voice_chip_wired = True
         except Exception:  # noqa: BLE001
             pass
         self._refresh_voice_chip()
@@ -188,6 +189,9 @@ class ShellBriefingMixin:
         _on_language_picked, since `activated` never fires on a
         programmatic index change), plus a way into Settings."""
         try:
+            ensure = getattr(self, "_ensure_page", None)
+            if callable(ensure):
+                ensure(4)
             menu = QMenu(self)
             combo_voice = getattr(self, "combo_voice", None)
             if combo_voice is not None:

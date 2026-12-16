@@ -36,15 +36,47 @@ def _register_source_package(package_root: Path) -> None:
 _register_source_package(Path(__file__).resolve().parent)
 
 
+def _fatal_startup_message(exc_type, exc) -> str:
+    import errno
+
+    err = getattr(exc, "errno", None)
+    if err == errno.ENOSPC:
+        advice = (
+            "Your disk is full, so VYUK could not save what it "
+            "needs to start. Free up some space, then open VYUK "
+            "again. Nothing was changed.")
+    elif isinstance(exc, PermissionError) or err in (
+            errno.EACCES, errno.EPERM, errno.EROFS):
+        advice = (
+            "VYUK could not write to its data folder. Check that "
+            "your antivirus is not blocking VYUK and that the "
+            "folder is not read-only, then open VYUK again. "
+            "Reinstalling will not fix a blocked folder.")
+    else:
+        advice = (
+            "Try opening VYUK again. If it keeps happening, "
+            "reinstall VYUK or contact vyuk.support@gmail.com "
+            "with this message.")
+    try:
+        from voice_assistant.core.plain_errors import plain_error_text
+    except Exception:
+        try:
+            from core.plain_errors import plain_error_text
+        except Exception:
+            plain_error_text = None
+    detail = plain_error_text(exc) if plain_error_text else (
+        "Something went wrong while VYUK was starting.")
+    return (
+        "VYUK could not start.\n\n"
+        f"{detail}\n\n"
+        f"{advice}")
+
+
 def _show_fatal_startup_error(exc_type, exc, tb) -> None:
     import traceback
 
     traceback.print_exception(exc_type, exc, tb)
-    message = (
-        "VYUK could not start.\n\n"
-        f"{exc_type.__name__}: {exc}\n\n"
-        "Try opening VYUK again. If it keeps happening, reinstall "
-        "VYUK or contact vyuk.support@gmail.com with this message.")
+    message = _fatal_startup_message(exc_type, exc)
     try:
         from PySide6.QtWidgets import QApplication
 
@@ -458,6 +490,8 @@ def main():
                 resilience_gate as _rg)
         except Exception:  # noqa: BLE001 — same fallback as Doctor
             from core.gui_facade import resilience_gate as _rg
+        _rg.configure_resilience(
+            str(_config_mod.DATA_DIR / "resilience_w3"))
         _rg.configure_undo(str(_config_mod.DATA_DIR / "undo_w3.json"))
         try:
             from voice_assistant.core.gui_facade import (

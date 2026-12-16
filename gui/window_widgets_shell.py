@@ -198,6 +198,10 @@ class BridgeSignals(QObject):
     # stop itself (trip + mute + interrupt + caption) lands here, on
     # the GUI thread — the same bridge pattern as summon_requested.
     panic_requested = Signal()
+    ptt_pressed = Signal()
+    ptt_released = Signal()
+    screen_capture_requested = Signal()
+    toggle_mute_requested = Signal()
     # v5.17: download diagnosis probes run on a worker thread; the
     # plain-language lines land here.
     diagnosis_ready = Signal(object)
@@ -231,6 +235,7 @@ class BackendWorker(threading.Thread):
         self._state_lock = threading.Lock()
         self._stop_requested = False
         self._callbacks = None
+        self._arm_gen = None
 
     def _is_owner(self):
         with BackendWorker._owner_lock:
@@ -269,6 +274,8 @@ class BackendWorker(threading.Thread):
                 with self._state_lock:
                     claimed = not self._stop_requested
                 if claimed:
+                    _arm = getattr(live_session, "arm_start", None)
+                    self._arm_gen = _arm() if callable(_arm) else None
                     BackendWorker._owner = self
                     self._callbacks = (
                         on_status, on_transcript,
@@ -286,7 +293,15 @@ class BackendWorker(threading.Thread):
             return
 
         try:
-            self.loop.run_until_complete(live_session.start(audio_manager))
+            with self._state_lock:
+                _launch = not self._stop_requested
+            if _launch:
+                if self._arm_gen is None:
+                    _coro = live_session.start(audio_manager)
+                else:
+                    _coro = live_session.start(
+                        audio_manager, _arm_gen=self._arm_gen)
+                self.loop.run_until_complete(_coro)
         except Exception as e:  # noqa: BLE001
             # v5.29: was [:60] — a truncated exception is
             # unrecognisable, so _friendly_error fell through to

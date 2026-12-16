@@ -1,4 +1,5 @@
 # Refactor Phase 1 step 5: ShellMixin panel mixin, moved verbatim from gui/window_shell.py.
+from .plain_error import plain_error_text
 from .window_widgets import (
     _ASSETS,
     BridgeSignals,
@@ -670,6 +671,30 @@ class ShellFrameMixin(ShellBootMixin):
         self._send_to_timer.timeout.connect(self._check_send_to_inbox)
         self._send_to_timer.start(5000)
         QTimer.singleShot(1000, self._check_send_to_inbox)
+        self._registry_preload_state = "pending"
+        self._registry_preload_error = None
+        QTimer.singleShot(0, self._start_registry_preload)
+
+    def _start_registry_preload(self):
+        if getattr(self, "_registry_preload_state", None) in (
+                "loading", "ready"):
+            return
+        self._registry_preload_state = "loading"
+
+        def _load():
+            try:
+                from voice_assistant.core.gui_facade import tools
+                tools.get_declarations()
+            except Exception as exc:
+                self._registry_preload_error = exc
+                self._registry_preload_state = "failed"
+                print(f"[Tools] registry preload failed: {exc}")
+                return
+            self._registry_preload_state = "ready"
+
+        threading.Thread(
+            target=_load, name="vyuk-registry-preload",
+            daemon=True).start()
 
     # -- Phase 19 item 11: file intake (drag-drop + Send-to inbox) --
 
@@ -720,7 +745,7 @@ class ShellFrameMixin(ShellBootMixin):
                 message += (f" I could not take {refused['path']}: "
                             f"{refused['reason']}.")
         except Exception as exc:  # noqa: BLE001 — intake never breaks UI
-            message = f"I couldn't take those files: {exc}"
+            message = f"I couldn't take those files. {plain_error_text(exc)}"
         try:
             from voice_assistant.core.gui_facade import speak_text
             speak_text(message)

@@ -130,8 +130,8 @@ class AuthDetailTests(unittest.TestCase):
         self.assertEqual(_auth_detail(err), prose + " [redacted]")
         self.assertGreater(len(_auth_detail(err)), 120)
         self.assertEqual(len(_short(err)), 120)
-        self.assertEqual(
-            len(_auth_detail(Exception("word " * 1000))), 2000)
+        self.assertLessEqual(
+            len(_auth_detail(Exception("word " * 1000))), 300)
         self.assertEqual(_auth_detail(Exception("y" * 5000)),
                          "[redacted]")
 

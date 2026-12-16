@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .design_system import HudBackdrop, HudPanel, HudSwitch, HudTabs
 from .design_system.dialogs import HudDialog
 from .design_system.empty import EmptyState
@@ -536,6 +537,7 @@ class PagesMemoryMixin:
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(16, 12, 16, 12)
         self.memory_list = QListWidget()
+        self.memory_list.setAccessibleName("Learned memories")
         # Build 6 (§6.5): bulk selection for the selection bar.
         self.memory_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -710,6 +712,7 @@ class PagesMemoryMixin:
         search_row.addWidget(btn_doc_search)
         c_layout.addLayout(search_row)
         self._doc_list = QListWidget()
+        self._doc_list.setAccessibleName("Documents")
         self._doc_list.setMinimumHeight(120)
         self._doc_list.itemClicked.connect(self._on_doc_selected)
         c_layout.addWidget(self._doc_list)
@@ -796,7 +799,7 @@ class PagesMemoryMixin:
                 document_memory as _dm)
             data = _dm.search_documents(query, limit=20)
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
-            self._doc_detail.setText(f"Document search failed: {exc}")
+            self._doc_detail.setText(f"Document search failed. {plain_error_text(exc)}")
             return
         results = data.get("results", []) or []
         lanes = data.get("lanes", []) or []
@@ -845,7 +848,7 @@ class PagesMemoryMixin:
                 document_memory as _dm)
             data = _dm.get_document_passages(source)
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
-            self._doc_detail.setText(f"Couldn't read it: {exc}")
+            self._doc_detail.setText(f"Couldn't read it. {plain_error_text(exc)}")
             return
         passages = data.get("passages", []) or []
         if not passages:
@@ -872,7 +875,7 @@ class PagesMemoryMixin:
                 document_memory as _dm)
             summary = _dm.index_folder(folder)
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
-            self._doc_detail.setText(f"Couldn't index it: {exc}")
+            self._doc_detail.setText(f"Couldn't index it. {plain_error_text(exc)}")
             return
         self._doc_detail.setText(str(summary))
         self._refresh_documents()
@@ -884,7 +887,7 @@ class PagesMemoryMixin:
                 document_memory as _dm)
             summary = _dm.refresh_documents()
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
-            self._doc_detail.setText(f"Refresh failed: {exc}")
+            self._doc_detail.setText(f"Refresh failed. {plain_error_text(exc)}")
             return
         self._doc_detail.setText(str(summary))
         self._refresh_documents()
@@ -906,7 +909,7 @@ class PagesMemoryMixin:
                 document_memory as _dm)
             result = _dm.forget_documents(source)
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
-            self._doc_detail.setText(f"Couldn't forget it: {exc}")
+            self._doc_detail.setText(f"Couldn't forget it. {plain_error_text(exc)}")
             return
         if not result.get("ok"):
             self._doc_detail.setText(
@@ -1260,6 +1263,7 @@ class PagesMemoryMixin:
         tl_lbl.setObjectName("muted")
         tl_row.addWidget(tl_lbl)
         self.mem_timeline = QSlider(Qt.Orientation.Horizontal)
+        self.mem_timeline.setAccessibleName("Memory timeline")
         self.mem_timeline.setRange(0, 1000)
         self.mem_timeline.setValue(1000)
         self.mem_timeline.setToolTip(
@@ -2176,6 +2180,7 @@ class PagesMemoryMixin:
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(16, 12, 16, 12)
         self.plugin_list = QListWidget()
+        self.plugin_list.setAccessibleName("Plugins")
         # Look-fix 2 (2026-11-24): plugin rows are one long
         # "name — description" line; the default delegate let them
         # run past the edge and the list grew a horizontal

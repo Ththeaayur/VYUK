@@ -1,3 +1,4 @@
+from .plain_error import plain_error_text
 # Refactor Phase 1 step 5: SettingsMixin card-group mixin, moved verbatim from gui/window_settings.py.
 from voice_assistant.core.gui_facade import confirm_gate
 from voice_assistant.core.gui_facade import config
@@ -59,7 +60,7 @@ class SettingsPrivacyMixin:
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_port_status.setText(
-                    f"Export failed: {exc}")
+                    f"Export failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -107,7 +108,7 @@ class SettingsPrivacyMixin:
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_port_status.setText(
-                    f"Import failed (nothing applied): {exc}")
+                    f"Import failed (nothing applied). {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -140,7 +141,7 @@ class SettingsPrivacyMixin:
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_models_label.setText(
-                    f"Model list unavailable: {exc}")
+                    f"Model list unavailable. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -169,7 +170,7 @@ class SettingsPrivacyMixin:
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_models_label.setText(
-                    f"Removal failed: {exc}")
+                    f"Removal failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -206,7 +207,7 @@ class SettingsPrivacyMixin:
                     self._syncing_autostart = False
                 _label = getattr(self, "presence_status_label", None)
                 if _label is not None:
-                    _label.setText(f"Auto-start could not change: {exc}")
+                    _label.setText(f"Auto-start could not change. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 

@@ -464,7 +464,9 @@ class SplashIgnition(QWidget):
                 if name in resolved:
                     ok, detail = resolved[name]
                     if ok:
-                        lbl.setText(f"{name} · Ready")
+                        lbl.setText(
+                            f"{name} · Ready — {detail}" if detail
+                            else f"{name} · Ready")
                         lbl.setStyleSheet(
                             f"color: {OK}; font-size: 12px;"
                             " background: transparent;")

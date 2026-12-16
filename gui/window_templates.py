@@ -197,6 +197,8 @@ def build_templates_dialog(parent=None):
             "secret, or file content. Nothing leaves the machine "
             "except through your copy.")
         view = QTextEdit()
+        view.setAccessibleName("Template JSON")
+        view.setTabChangesFocus(True)
         view.setReadOnly(True)
         view.setPlainText(json_text)
         view.setMinimumHeight(220)

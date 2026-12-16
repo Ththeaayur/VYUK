@@ -25,15 +25,17 @@ class ServicesAudioMixin:
             # read that as the user choosing Automatic, flipping
             # a manual pin to auto and deleting the pick keys
             # before the restore below ever reads them.
-            self.combo_in_dev.blockSignals(True)
-            try:
-                self.combo_in_dev.clear()
-                self.combo_in_dev.addItem(
-                    "Automatic (this PC's default)", None)
-                for d in devs.get("inputs", []):
-                    self.combo_in_dev.addItem(f"{d['name']}", d["index"])
-            finally:
-                self.combo_in_dev.blockSignals(False)
+            combo_in = getattr(self, "combo_in_dev", None)
+            if combo_in is not None:
+                combo_in.blockSignals(True)
+                try:
+                    combo_in.clear()
+                    combo_in.addItem(
+                        "Automatic (this PC's default)", None)
+                    for d in devs.get("inputs", []):
+                        combo_in.addItem(f"{d['name']}", d["index"])
+                finally:
+                    combo_in.blockSignals(False)
             # v5.17 (Ears A3): restore the saved choice and hand it
             # to the audio manager (it reads the field when its
             # streams next start).
@@ -74,9 +76,10 @@ class ServicesAudioMixin:
                     if note:
                         print(f"[Audio] {note}")
                     if index is not None:
-                        combo_idx = self.combo_in_dev.findData(index)
-                        if combo_idx >= 0:
-                            self.combo_in_dev.setCurrentIndex(combo_idx)
+                        if combo_in is not None:
+                            combo_idx = combo_in.findData(index)
+                            if combo_idx >= 0:
+                                combo_in.setCurrentIndex(combo_idx)
                         audio_manager.input_device = index
                         audio_manager.input_device_name = name
                         if index != saved_idx:
@@ -114,16 +117,15 @@ class ServicesAudioMixin:
         caller building only the mic half) — then there is
         nothing to fill."""
         combo = getattr(self, "combo_out_dev", None)
-        if combo is None:
-            return
-        combo.blockSignals(True)
-        try:
-            combo.clear()
-            combo.addItem("Automatic (this PC's default)", None)
-            for d in devs.get("outputs", []):
-                combo.addItem(f"{d['name']}", d["index"])
-        finally:
-            combo.blockSignals(False)
+        if combo is not None:
+            combo.blockSignals(True)
+            try:
+                combo.clear()
+                combo.addItem("Automatic (this PC's default)", None)
+                for d in devs.get("outputs", []):
+                    combo.addItem(f"{d['name']}", d["index"])
+            finally:
+                combo.blockSignals(False)
         saved = qsettings_get("audio/output_device", settings=self.settings)
         saved_name = qsettings_get(
             "audio/output_device_name", settings=self.settings)
@@ -142,9 +144,10 @@ class ServicesAudioMixin:
         if note:
             print(f"[Audio] {note}")
         if index is not None:
-            combo_idx = combo.findData(index)
-            if combo_idx >= 0:
-                combo.setCurrentIndex(combo_idx)
+            if combo is not None:
+                combo_idx = combo.findData(index)
+                if combo_idx >= 0:
+                    combo.setCurrentIndex(combo_idx)
             audio_manager.output_device = index
             audio_manager.output_device_name = name
             if saved_idx is not None and index != saved_idx:
@@ -185,6 +188,8 @@ class ServicesAudioMixin:
         lbl.setObjectName("muted")
         row.addWidget(lbl)
         slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setAccessibleName(label_text)
+        lbl.setBuddy(slider)
         slider.setRange(lo, hi)
         slider.setFixedWidth(180)
         slider.setValue(value)

@@ -196,8 +196,8 @@ class DerivedTablesTests(unittest.TestCase):
                                "sounds_enabled", "qsettings"),
             "suggestions_enabled": ("Suggestions", True, "bool",
                                     "suggestions/enabled", "qsettings"),
-            "density": ("Density", "comfortable", "choice", "density",
-                        "qsettings"),
+            "density": ("Density", "comfortable", "choice",
+                        "appearance/density", "qsettings"),
             "live_voice": ("Live voice", "Charon", "choice", None,
                            "config/.env via app_settings"),
             "local_voice": ("Local voice", "bm_george", "choice", None,
@@ -220,21 +220,9 @@ class DerivedTablesTests(unittest.TestCase):
             dump, {n: spec[1] for n, spec in _schema.FIELD_SPECS.items()})
 
     def test_w10_tables_equal_the_recorded_literals(self):
-        self.assertEqual(_w10.CONFIG_BACKED_KEYS, (
-            "VOICE_NAME", "BRAIN_ENGINE", "PREFERRED_LANGUAGE",
-            "VOICE_AUTO_SWITCH", "TTS_LOUDNESS_ENABLED",
-            "TTS_LOUDNESS_TARGET_DBFS", "KOKORO_VOICE", "LOCAL_BACKEND"))
-        self.assertEqual(_w10.QSETTINGS_KEYS, (
-            "theme", "orb_style", "sounds/family", "watchers/enabled"))
-        self.assertEqual(_w10._CONFIG_ATTR_TO_ENV, {
-            "voice_name": "VOICE_NAME",
-            "brain_engine": "BRAIN_ENGINE",
-            "preferred_language": "PREFERRED_LANGUAGE",
-            "voice_auto_switch": "VOICE_AUTO_SWITCH",
-            "tts_loudness_enabled": "TTS_LOUDNESS_ENABLED",
-            "tts_loudness_target_dbfs": "TTS_LOUDNESS_TARGET_DBFS",
-            "kokoro_voice": "KOKORO_VOICE",
-            "local_backend": "LOCAL_BACKEND"})
+        self.assertEqual(_w10.CONFIG_BACKED_KEYS, ('VOICE_NAME', 'BRAIN_ENGINE', 'PREFERRED_LANGUAGE', 'VOICE_AUTO_SWITCH', 'TTS_LOUDNESS_ENABLED', 'TTS_LOUDNESS_TARGET_DBFS', 'KOKORO_VOICE', 'LOCAL_BACKEND', 'ASSISTANT_NAME', 'VYUK_REPLY_VERBOSITY', 'TOOL_PROFILE', 'USER_NAME', 'VYUK_HOME_CITY', 'VYUK_CALENDAR_QUIET_ENABLED', 'VYUK_HUD_PROFILE', 'BRIEFING_SPEED', 'CLOUD_PROVIDER', 'GROQ_MODEL', 'GROQ_MONTHLY_CAP_USD', 'OPENAI_MODEL', 'OPENAI_MONTHLY_CAP_USD', 'CLAUDE_MODEL', 'CLAUDE_MONTHLY_CAP_USD', 'XAI_MODEL', 'XAI_MONTHLY_CAP_USD', 'MISTRAL_MODEL', 'MISTRAL_MONTHLY_CAP_USD', 'DEEPSEEK_MODEL', 'DEEPSEEK_MONTHLY_CAP_USD', 'VYUK_COST_DAILY_CAP_USD', 'VYUK_COST_MONTHLY_CAP_USD', 'VYUK_COST_PER_TURN_CAP_USD', 'WAKE_SENSITIVITY', 'WAKE_PHRASE_ALT', 'LISTEN_TIMEOUT_S', 'ACK_ENABLED', 'PRIVATE_MODE', 'FEEDBACK_REPORTING_ENABLED', 'PRONUNCIATIONS_JSON', 'WHISPER_HOURS_ENABLED', 'WHISPER_START', 'WHISPER_END', 'WHISPER_FACTOR', 'KOKORO_SPEED', 'TRANSCRIPTION_PROFILE'))
+        self.assertEqual(_w10.QSETTINGS_KEYS, ('theme', 'orb_style', 'sounds/family', 'watchers/enabled', 'appearance/density', 'appearance/font_scale', 'appearance/follow_windows', 'motion/reduced', 'sounds_enabled', 'sounds_volume', 'suggestions/enabled', 'presence/briefing_enabled', 'presence/briefing_time', 'ears/ptt_mode', 'skills/pinned', 'telemetry/enabled', 'theme_pack/name', 'calendar/view', 'memory/view'))
+        self.assertEqual(_w10._CONFIG_ATTR_TO_ENV, {'voice_name': 'VOICE_NAME', 'brain_engine': 'BRAIN_ENGINE', 'preferred_language': 'PREFERRED_LANGUAGE', 'voice_auto_switch': 'VOICE_AUTO_SWITCH', 'tts_loudness_enabled': 'TTS_LOUDNESS_ENABLED', 'tts_loudness_target_dbfs': 'TTS_LOUDNESS_TARGET_DBFS', 'kokoro_voice': 'KOKORO_VOICE', 'local_backend': 'LOCAL_BACKEND', 'assistant_name': 'ASSISTANT_NAME', 'reply_verbosity': 'VYUK_REPLY_VERBOSITY', 'tool_profile': 'TOOL_PROFILE', 'user_name': 'USER_NAME', 'home_city': 'VYUK_HOME_CITY', 'calendar_quiet_enabled': 'VYUK_CALENDAR_QUIET_ENABLED', 'hud_profile': 'VYUK_HUD_PROFILE', 'briefing_speed': 'BRIEFING_SPEED', 'cloud_provider': 'CLOUD_PROVIDER', 'groq_model': 'GROQ_MODEL', 'groq_monthly_cap_usd': 'GROQ_MONTHLY_CAP_USD', 'openai_model': 'OPENAI_MODEL', 'openai_monthly_cap_usd': 'OPENAI_MONTHLY_CAP_USD', 'claude_model': 'CLAUDE_MODEL', 'claude_monthly_cap_usd': 'CLAUDE_MONTHLY_CAP_USD', 'xai_model': 'XAI_MODEL', 'xai_monthly_cap_usd': 'XAI_MONTHLY_CAP_USD', 'mistral_model': 'MISTRAL_MODEL', 'mistral_monthly_cap_usd': 'MISTRAL_MONTHLY_CAP_USD', 'deepseek_model': 'DEEPSEEK_MODEL', 'deepseek_monthly_cap_usd': 'DEEPSEEK_MONTHLY_CAP_USD', 'vyuk_cost_daily_cap_usd': 'VYUK_COST_DAILY_CAP_USD', 'vyuk_cost_monthly_cap_usd': 'VYUK_COST_MONTHLY_CAP_USD', 'vyuk_cost_per_turn_cap_usd': 'VYUK_COST_PER_TURN_CAP_USD', 'wake_sensitivity': 'WAKE_SENSITIVITY', 'wake_phrase_alt': 'WAKE_PHRASE_ALT', 'listen_timeout_s': 'LISTEN_TIMEOUT_S', 'ack_enabled': 'ACK_ENABLED', 'private_mode': 'PRIVATE_MODE', 'feedback_reporting_enabled': 'FEEDBACK_REPORTING_ENABLED', 'pronunciations_json': 'PRONUNCIATIONS_JSON', 'whisper_hours_enabled': 'WHISPER_HOURS_ENABLED', 'whisper_start': 'WHISPER_START', 'whisper_end': 'WHISPER_END', 'whisper_factor': 'WHISPER_FACTOR', 'kokoro_speed': 'KOKORO_SPEED', 'transcription_profile': 'TRANSCRIPTION_PROFILE'})
 
     def test_w10_tables_are_members_of_the_spec_tables(self):
         for key in _w10.CONFIG_BACKED_KEYS:

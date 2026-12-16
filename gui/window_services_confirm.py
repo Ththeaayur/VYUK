@@ -367,13 +367,17 @@ class ServicesConfirmMixin:
         gate's timeout lives in one place (core), not a hardcoded
         55 here."""
         with self._confirm_lock:
+            box = {"result": False, "event": threading.Event()}
+            self._confirm_pending_box = box
             self._confirm_result = False
-            self._confirm_event = threading.Event()
+            self._confirm_event = box["event"]
             self.signals.confirm_requested.emit(
                 tool_name, args_summary,
                 int(request_id) if request_id is not None else 0)
-            self._confirm_event.wait(confirm_gate.HANDLER_BUDGET_S)
-            return bool(self._confirm_result)
+            box["event"].wait(confirm_gate.HANDLER_BUDGET_S)
+            if getattr(self, "_confirm_pending_box", None) is box:
+                self._confirm_pending_box = None
+            return bool(box["result"])
 
     # ------------------------------------------------- Fix 9: voice plan approval
     def _plan_approval_handler(self, task, plan) -> dict:
@@ -909,6 +913,7 @@ class ServicesConfirmMixin:
     def _on_confirm_requested(self, tool_name: str, args_summary: str,
                               request_id=None):
         """GUI-thread slot: the native confirmation popup itself."""
+        box = getattr(self, "_confirm_pending_box", None)
         # v5.48 (programme item 19): notification fallback — the
         # app HAS a tray icon (see _setup_tray / self.tray), so a
         # request that arrives while the window is not the active
@@ -941,8 +946,13 @@ class ServicesConfirmMixin:
             dlg.raise_()
             dlg.activateWindow()
             dlg.finished.connect(dlg.deleteLater)
-            self._confirm_result = dlg.exec() == QDialog.DialogCode.Accepted
+            answered = dlg.exec() == QDialog.DialogCode.Accepted
+            if box is not None:
+                box["result"] = answered
+            self._confirm_result = answered
         except Exception:  # noqa: BLE001 — a broken popup must deny
+            if box is not None:
+                box["result"] = False
             self._confirm_result = False
         finally:
             self._confirm_dialog = None
@@ -950,7 +960,9 @@ class ServicesConfirmMixin:
             self._confirm_about_label = None
             self._confirm_details_label = None
             self._confirm_details_toggle = None
-            if self._confirm_event is not None:
+            if box is not None:
+                box["event"].set()
+            elif self._confirm_event is not None:
                 self._confirm_event.set()
 
     # ------------------------------------- voice confirm (v5.48, item 19)
@@ -1092,6 +1104,19 @@ class ServicesConfirmMixin:
             if not confirm_gate.resolve_pending(
                     pending[0], approved, via="voice"):
                 return False
+            box = getattr(self, "_confirm_pending_box", None)
+            if box is not None:
+                box["result"] = approved
+                box["event"].set()
+            dlg = getattr(self, "_confirm_dialog", None)
+            if dlg is not None:
+                try:
+                    if approved:
+                        dlg.accept()
+                    else:
+                        dlg.reject()
+                except Exception:
+                    pass
             try:
                 self._add_system(
                     "Confirmed by voice." if approved

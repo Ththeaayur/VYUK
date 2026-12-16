@@ -65,6 +65,7 @@ class Bug4StreamingWidthTests(unittest.TestCase):
 @unittest.skipUnless(_QT, "Qt unavailable")
 class Bug5SkillsDrawerPillsTests(WindowBase):
     def test_detail_drawer_action_buttons_are_never_squeezed(self):
+        self.window._show_page(3)
         drawer = self.window.skills_detail_drawer
         drawer.setVisible(True)
         self.app.processEvents()

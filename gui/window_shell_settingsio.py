@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 from voice_assistant.core.gui_facade import VERSION
 
@@ -86,7 +87,7 @@ class ShellSettingsIOMixin:
             Path(path).write_text(
                 _json.dumps(payload, indent=1), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
-            self._settings_file_note(f"Couldn't write the file: {e}")
+            self._settings_file_note(f"Couldn't write the file. {plain_error_text(e)}")
             return
         self._settings_file_note(
             f"Saved {len(payload['settings'])} settings to "
@@ -113,7 +114,7 @@ class ShellSettingsIOMixin:
                 raise ValueError("no settings in the file")
         except Exception as e:  # noqa: BLE001
             self._settings_file_note(
-                f"That file couldn't be read as a settings file: {e}")
+                f"That file couldn't be read as a settings file. {plain_error_text(e)}")
             return
         applied = 0
         for key, value in incoming.items():

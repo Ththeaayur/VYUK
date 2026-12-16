@@ -3,6 +3,7 @@
 Split from gui/window_session.py (GUI split #11 batch 2, move only).
 """
 
+from .plain_error import plain_error_text
 import asyncio
 import json
 import logging
@@ -52,7 +53,7 @@ def _await_frame_delivery(future, loop,
             try:
                 status = fut.result()
             except Exception as e:  # noqa: BLE001
-                status = f"error ({e})"
+                status = "error"
             print(f"[Vision] frame delivery finished after "
                   f"the tool result was settled: {status}")
 
@@ -69,7 +70,7 @@ def _await_frame_delivery(future, loop,
               "tool result does not claim vision)")
         return "timeout"
     except Exception as e:  # noqa: BLE001 — a raised send is a
-        return f"error ({e})"  # status, not a crash
+        return "error"
     return status if isinstance(status, str) and status else "error"
 
 
@@ -101,6 +102,33 @@ class SessionTypedMixin:
         return {"approved": list(indices or []),
                 "outcome": outcome or "ask_each_time"}
 
+    def _typed_local_begin(self):
+        gen = getattr(self, "_typed_local_generation", 0) + 1
+        self._typed_local_generation = gen
+        return gen
+
+    def _typed_local_current(self, gen):
+        return gen is None or gen == getattr(
+            self, "_typed_local_generation", 0)
+
+    def _typed_local_tag(self, gen, answer):
+        return "\x00%d\x00%s" % (gen, answer)
+
+    def _typed_local_untag(self, answer):
+        text = str(answer)
+        if not text.startswith("\x00"):
+            return text
+        parts = text.split("\x00", 2)
+        if len(parts) != 3:
+            return text
+        try:
+            gen = int(parts[1])
+        except ValueError:
+            return text
+        if not self._typed_local_current(gen):
+            return None
+        return parts[2]
+
     def _send_typed_message(self):
         text = self.input_cmd.text().strip()
         if not text:
@@ -111,6 +139,7 @@ class SessionTypedMixin:
         if getattr(self, "_editing_msg_id", None) is not None:
             self._commit_edit()
             return
+        self._typed_local_begin()
         # S12 (C2): remember what was sent so Up can recall it.
         hist = getattr(self, "_sent_history", None)
         if hist is None:
@@ -391,15 +420,18 @@ class SessionTypedMixin:
                                           "screen_qa_completed"):
             return False
 
+        gen = self._typed_local_begin()
+
         def run():
             try:
                 answer = screen_qa.answer_screen_question(question)
             except Exception as exc:  # noqa: BLE001 — worker
                 # failure is an answer, never silence.
                 answer = ("I couldn't look at your screen just now "
-                          f"({exc}).")
+                          f". {plain_error_text(exc)}")
             try:
-                signals.screen_qa_completed.emit(answer)
+                signals.screen_qa_completed.emit(
+                    self._typed_local_tag(gen, answer))
             except Exception:  # noqa: BLE001 — result lost only
                 pass
 
@@ -408,6 +440,9 @@ class SessionTypedMixin:
 
     def _on_screen_qa_completed(self, answer: str):
         """Build Phase 1: GUI-thread slot for a screen-Q&A answer."""
+        answer = self._typed_local_untag(answer)
+        if answer is None:
+            return
         try:
             self._add_system(answer)
         except Exception:  # noqa: BLE001 — posting never breaks
@@ -437,15 +472,18 @@ class SessionTypedMixin:
                                           "file_qa_completed"):
             return False
 
+        gen = self._typed_local_begin()
+
         def run():
             try:
                 answer = file_qa.answer_file_question(question)
             except Exception as exc:  # noqa: BLE001 — worker
                 # failure is an answer, never silence.
                 answer = ("I couldn't look in your files just now "
-                          f"({exc}).")
+                          f". {plain_error_text(exc)}")
             try:
-                signals.file_qa_completed.emit(answer)
+                signals.file_qa_completed.emit(
+                    self._typed_local_tag(gen, answer))
             except Exception:  # noqa: BLE001 — result lost only
                 pass
 
@@ -454,6 +492,9 @@ class SessionTypedMixin:
 
     def _on_file_qa_completed(self, answer: str):
         """Build Phase 2: GUI-thread slot for a file-Q&A answer."""
+        answer = self._typed_local_untag(answer)
+        if answer is None:
+            return
         try:
             self._add_system(answer)
         except Exception:  # noqa: BLE001 — posting never breaks
@@ -485,6 +526,8 @@ class SessionTypedMixin:
                                           "meeting_qa_completed"):
             return False
 
+        gen = self._typed_local_begin()
+
         def run():
             try:
                 from voice_assistant.core import meeting as _meeting
@@ -493,9 +536,10 @@ class SessionTypedMixin:
             except Exception as exc:  # noqa: BLE001 — worker
                 # failure is an answer, never silence.
                 answer = ("I couldn't check the meeting transcript "
-                          f"just now ({exc}).")
+                          f"just now. {plain_error_text(exc)}")
             try:
-                signals.meeting_qa_completed.emit(answer)
+                signals.meeting_qa_completed.emit(
+                    self._typed_local_tag(gen, answer))
             except Exception:  # noqa: BLE001 — result lost only
                 pass
 
@@ -504,6 +548,9 @@ class SessionTypedMixin:
 
     def _on_meeting_qa_completed(self, answer: str):
         """Build Phase 4: GUI-thread slot for a mid-meeting answer."""
+        answer = self._typed_local_untag(answer)
+        if answer is None:
+            return
         try:
             self._add_system(answer)
         except Exception:  # noqa: BLE001 — posting never breaks
@@ -532,15 +579,18 @@ class SessionTypedMixin:
                                           "study_qa_completed"):
             return False
 
+        gen = self._typed_local_begin()
+
         def run():
             try:
                 answer = study_wiring.answer_study_turn(text)
             except Exception as exc:  # noqa: BLE001 — worker
                 # failure is an answer, never silence.
                 answer = ("I couldn't do that study step just now "
-                          f"({exc}).")
+                          f". {plain_error_text(exc)}")
             try:
-                signals.study_qa_completed.emit(answer)
+                signals.study_qa_completed.emit(
+                    self._typed_local_tag(gen, answer))
             except Exception:  # noqa: BLE001 — result lost only
                 pass
 
@@ -549,6 +599,9 @@ class SessionTypedMixin:
 
     def _on_study_qa_completed(self, answer: str):
         """Build Phase 5: GUI-thread slot for a study answer."""
+        answer = self._typed_local_untag(answer)
+        if answer is None:
+            return
         try:
             self._add_system(answer)
         except Exception:  # noqa: BLE001 — posting never breaks
@@ -587,6 +640,8 @@ class SessionTypedMixin:
                                           "phone_link_completed"):
             return False
 
+        gen = self._typed_local_begin()
+
         def run():
             try:
                 if end_call:
@@ -621,6 +676,7 @@ class SessionTypedMixin:
                            "message": ("I couldn't start that Phone Link "
                                        "call just now (%s)." % exc)}
             try:
+                payload["gen"] = gen
                 signals.phone_link_completed.emit(json.dumps(payload))
             except Exception:  # noqa: BLE001 — result lost only
                 pass
@@ -644,6 +700,8 @@ class SessionTypedMixin:
                 self._add_system(str(payload))
             except Exception:  # noqa: BLE001
                 pass
+            return
+        if not self._typed_local_current(data.get("gen")):
             return
         kind = data.get("kind")
         if kind in ("refusal", "final"):
@@ -759,6 +817,8 @@ class SessionTypedMixin:
                                           "game_play_completed"):
             return False
 
+        gen = self._typed_local_begin()
+
         def run():
             try:
                 if skills_games.game_session_active():
@@ -784,6 +844,7 @@ class SessionTypedMixin:
                            "message": ("I couldn't start that game just "
                                        "now (%s)." % exc)}
             try:
+                payload["gen"] = gen
                 signals.game_play_completed.emit(json.dumps(payload))
             except Exception:  # noqa: BLE001 — result lost only
                 pass
@@ -813,6 +874,8 @@ class SessionTypedMixin:
                 self._add_system(str(payload))
             except Exception:  # noqa: BLE001
                 pass
+            return
+        if not self._typed_local_current(data.get("gen")):
             return
         kind = data.get("kind")
         if kind in ("refusal", "final"):
@@ -936,7 +999,7 @@ class SessionTypedMixin:
             else:
                 answer = teach_observer.cancel_teach_session()
         except Exception as exc:  # noqa: BLE001 — session failure is an answer
-            answer = f"I couldn't do that teach step just now ({exc})."
+            answer = f"I couldn't do that teach step just now. {plain_error_text(exc)}"
         try:
             self._add_system(answer)
         except Exception:  # noqa: BLE001 — posting never breaks the turn
@@ -1105,8 +1168,8 @@ class SessionTypedMixin:
         # trigger the H1 diagnosis needs to find what threw.
         _log.error("typed send failed: %s", detail,
                    exc_info=(type(exc), exc, exc.__traceback__))
-        text = ("Your message didn't go through — the typed send "
-                "failed (%s). Please try again." % detail[:200])
+        text = ("Your message did not go through. "
+                + plain_error_text(exc))
         try:
             signals = getattr(self, "signals", None)
             if signals is not None and hasattr(signals, "typed_send_failed"):

@@ -379,6 +379,7 @@ class SessionLearningMixin:
             except Exception:  # noqa: BLE001 — the turn stands
                 pass
         self._transcript_history.append({"role": role, "content": text})
+        del self._transcript_history[:-2000]
         # Wave 3 (H-03): the last-heard seam. A user transcript
         # arrives here on the GUI thread (BridgeSignals, queued)
         # — this is the HUD's ONLY last-heard source; the live

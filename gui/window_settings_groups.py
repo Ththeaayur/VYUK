@@ -569,6 +569,7 @@ class SettingsGroupsMixin:
             _g_privacy, "Audit",
             "What VYUK has done lately — every tool call, the gate it passed and how long it took. Stored only on this device.")
         self.audit_list = QListWidget()
+        self.audit_list.setAccessibleName("Audit log")
         self.audit_list.setMaximumHeight(230)
         audit_card.addWidget(self.audit_list)
         audit_row = QHBoxLayout()
@@ -612,6 +613,7 @@ class SettingsGroupsMixin:
             "remembered — deleting, sending, purchases and "
             "system changes always ask, every time.")
         self.allowlist_list = QListWidget()
+        self.allowlist_list.setAccessibleName("Always-allow list")
         self.allowlist_list.setMaximumHeight(120)
         allow_card.addWidget(self.allowlist_list)
         # Stage 0 features batch 5 (narrow window, render-found

@@ -473,6 +473,8 @@ class _CodeBlock(QFrame):
         body.addWidget(gutter)
         self._gutter = gutter
         edit = QTextEdit()
+        edit.setAccessibleName("Code")
+        edit.setTabChangesFocus(True)
         edit.setObjectName("codeText")
         edit.setReadOnly(True)
         edit.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
@@ -535,6 +537,7 @@ class _ComposerEdit(QTextEdit):
         self.on_send = None
         self.on_recall = None
         self.setAcceptRichText(False)
+        self.setTabChangesFocus(True)
         self.textChanged.connect(self._adjust_height)
         # Audit-2 slice 1 (UI-06): textChanged alone leaves a stale
         # height when the panel is resized under a multiline draft —

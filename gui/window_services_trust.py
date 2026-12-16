@@ -15,6 +15,7 @@ from voice_assistant.core.gui_facade import hotkey_daemon
 from voice_assistant.core.gui_facade import live_session
 from voice_assistant.core.gui_facade import scheduler
 from voice_assistant.core.gui_facade import wake_word_detector
+from .plain_error import plain_error_text
 from .window_session_status import _LIVENESS_TICK_S
 from voice_assistant.core.gui_facade import qsettings_get, qsettings_set_noted
 
@@ -131,10 +132,17 @@ class ServicesTrustMixin:
         # and must be attached before any service starts.
         scheduler.on_trigger = lambda label, msg: self.signals.scheduler_trigger.emit(label, msg)
 
-        hotkey_daemon.on_ptt_start = self._on_ptt_pressed
-        hotkey_daemon.on_ptt_stop = self._on_ptt_released
-        hotkey_daemon.on_screen_capture = self._send_screen_capture
-        hotkey_daemon.on_toggle_mute = self._toggle_mute
+        hotkey_daemon.on_ptt_start = lambda: self.signals.ptt_pressed.emit()
+        hotkey_daemon.on_ptt_stop = lambda: self.signals.ptt_released.emit()
+        hotkey_daemon.on_screen_capture = (
+            lambda: self.signals.screen_capture_requested.emit())
+        hotkey_daemon.on_toggle_mute = (
+            lambda: self.signals.toggle_mute_requested.emit())
+        self.signals.ptt_pressed.connect(self._on_ptt_pressed)
+        self.signals.ptt_released.connect(self._on_ptt_released)
+        self.signals.screen_capture_requested.connect(
+            self._send_screen_capture)
+        self.signals.toggle_mute_requested.connect(self._hotkey_toggle_mute)
         if bool(qsettings_get("presence/summon_hotkey", settings=self.settings)):
             hotkey_daemon.on_summon = lambda: self.signals.summon_requested.emit()
         self.signals.summon_requested.connect(self._toggle_summon)
@@ -187,7 +195,7 @@ class ServicesTrustMixin:
                 self._trunk_password_handler)
         except Exception as exc:
             print(f"[BackgroundServices] trunk password prompt "
-                  f"skipped: {exc}")
+                  f"skipped. {plain_error_text(exc)}")
         self.signals.failsafe_tripped.connect(self._on_failsafe_tripped)
         failsafe.set_trip_callback(
             lambda reason: self.signals.failsafe_tripped.emit(str(reason)))
@@ -287,13 +295,36 @@ class ServicesTrustMixin:
             pass
 
     def _on_settings_changed(self, event):
-        """State-bus SettingsChanged -> re-apply the appearance
-        (GAPS-28, G-V3/G-V4). Only appearance keys arrive here
-        (the bus only emits for those); the apply reads the saved
-        values, so the event's value is not needed. Never raises
-        — a failed apply must not break the bus."""
+        """State-bus SettingsChanged -> apply the changed setting
+        live (GAPS-28, G-V3/G-V4; round 9 AK widened the bus past
+        appearance: orb, earcons and suggestions apply here too,
+        matching their GUI toggles). Never raises — a failed apply
+        must not break the bus."""
         try:
-            self._apply_appearance()
+            key = getattr(event, "key", "")
+            value = getattr(event, "value", None)
+            if key == "sounds_enabled":
+                earcons = getattr(self, "earcons", None)
+                if earcons is not None:
+                    earcons.set_enabled(bool(value))
+                chk = getattr(self, "chk_sounds", None)
+                if chk is not None:
+                    chk.setChecked(bool(value))
+            elif key == "suggestions/enabled":
+                if hasattr(self, "_apply_suggestion_settings"):
+                    self._apply_suggestion_settings()
+            elif key == "orb_style":
+                from voice_assistant.core.gui_facade import (
+                    migrate_orb_style as _mig_orb)
+                style = _mig_orb(value)
+                viz = getattr(self, "visualizer", None)
+                if viz is not None:
+                    viz.set_orb_style(style)
+                mini = getattr(self, "mini_orb", None)
+                if mini is not None:
+                    mini.set_orb_style(style)
+            else:
+                self._apply_appearance()
         except Exception:  # noqa: BLE001 — appearance never breaks the bus
             pass
 
@@ -359,7 +390,7 @@ class ServicesTrustMixin:
                 if trusted.get(path.name) == sha:
                     continue  # already pinned for these bytes
                 try:
-                    caps = plugin_loader.parse_capabilities(
+                    caps = plugin_loader.effective_capabilities(
                         path.read_text(encoding="utf-8",
                                        errors="replace"))
                 except Exception:  # noqa: BLE001

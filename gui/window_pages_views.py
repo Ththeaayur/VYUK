@@ -84,6 +84,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 from .design_system.drawer import ContextDrawer
 from .design_system.empty import EmptyState
@@ -660,9 +661,11 @@ class _ViewsSnoozeDialog(QDialog):
         self._choice.addItems(["Tomorrow 09:00", "Pick a date",
                                "Pick a date and time"])
         self._date = QDateEdit()
+        self._date.setAccessibleName("Pick a date")
         self._date.setDate(QDate.currentDate().addDays(1))
         self._date.setCalendarPopup(True)
         self._datetime = QDateTimeEdit()
+        self._datetime.setAccessibleName("Pick a date and time")
         self._datetime.setDateTime(
             datetime.datetime.now() + datetime.timedelta(days=1))
         self._datetime.setCalendarPopup(True)
@@ -1095,6 +1098,7 @@ class PagesViewsMixin:
         month_lay.setContentsMargins(0, 0, 0, 0)
         month_lay.setSpacing(8)
         self._views_month_table = QTableWidget(6, 7)
+        self._views_month_table.setAccessibleName("Calendar month")
         self._views_month_table.setHorizontalHeaderLabels(
             ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
         self._views_month_table.verticalHeader().setVisible(False)
@@ -1131,6 +1135,7 @@ class PagesViewsMixin:
             f"font-size: {TYPE_CARD_TITLE}px; font-weight: 600;")
         month_lay.addWidget(self._views_calendar_day_label)
         self._views_month_agenda = QListWidget()
+        self._views_month_agenda.setAccessibleName("Events on the selected day")
         self._views_month_agenda.setWordWrap(True)
         self._views_month_agenda.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1154,6 +1159,7 @@ class PagesViewsMixin:
         week_lay.setContentsMargins(0, 0, 0, 0)
         week_lay.setSpacing(8)
         self._views_week_table = QTableWidget(25, 8)
+        self._views_week_table.setAccessibleName("Calendar week")
         self._views_week_table.setHorizontalHeaderLabels(
             ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
         self._views_week_table.verticalHeader().setVisible(False)
@@ -1211,6 +1217,7 @@ class PagesViewsMixin:
         agenda_filter.setSpacing(8)
         agenda_filter.addWidget(QLabel("Day:"))
         self._views_agenda_date = QDateEdit()
+        self._views_agenda_date.setAccessibleName("Agenda day")
         self._views_agenda_date.setCalendarPopup(True)
         # A readable date, not bare numbers: the default locale
         # format rendered "25 11 2026".
@@ -1240,6 +1247,7 @@ class PagesViewsMixin:
         self._views_agenda_filter_label.setObjectName("muted")
         agenda_lay.addWidget(self._views_agenda_filter_label)
         self._views_agenda_list = QListWidget()
+        self._views_agenda_list.setAccessibleName("Agenda events")
         self._views_agenda_list.setWordWrap(True)
         self._views_agenda_list.setItemDelegate(
             self._views_rich_delegate)
@@ -2145,7 +2153,7 @@ class PagesViewsMixin:
                 description=(description or "").strip(),
                 location=(location or "").strip())
         except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't save the edited event: {exc}")
+            receipt.setText(f"Couldn't save the edited event. {plain_error_text(exc)}")
             return
         if outcome_kind(created) == "failed":
             receipt.setText(str(created))
@@ -2154,7 +2162,7 @@ class PagesViewsMixin:
             gone = google_services.cancel_event(
                 event_id=str(event.get("id") or ""))
         except Exception as exc:  # noqa: BLE001
-            gone = f"Couldn't remove the old event: {exc}"
+            gone = f"Couldn't remove the old event. {plain_error_text(exc)}"
         if outcome_kind(gone) == "failed":
             receipt.setText(
                 "The new event is created but the old one could "
@@ -2182,7 +2190,7 @@ class PagesViewsMixin:
             gone = google_services.cancel_event(
                 event_id=str(event.get("id") or ""))
         except Exception as exc:  # noqa: BLE001
-            gone = f"Couldn't remove the old event: {exc}"
+            gone = f"Couldn't remove the old event. {plain_error_text(exc)}"
         if outcome_kind(gone) == "failed":
             receipt.setText(
                 f"The old event still could not be removed: {gone}")
@@ -2199,8 +2207,10 @@ class PagesViewsMixin:
         lay.addWidget(QLabel("Move this event to a new time."))
         start = event.get("start")
         start_in = QDateTimeEdit()
+        start_in.setAccessibleName("Event start")
         start_in.setCalendarPopup(True)
         end_in = QDateTimeEdit()
+        end_in.setAccessibleName("Event end")
         end_in.setCalendarPopup(True)
         if isinstance(start, datetime.datetime):
             naive = start.replace(tzinfo=None)
@@ -2250,7 +2260,7 @@ class PagesViewsMixin:
             text = google_services.find_free_slots(
                 day.isoformat(), duration)
         except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't suggest times: {exc}")
+            receipt.setText(f"Couldn't suggest times. {plain_error_text(exc)}")
             return
         blocks = _views_parse_free_blocks(str(text))
         info = QLabel(str(text))
@@ -2300,7 +2310,7 @@ class PagesViewsMixin:
                 new_start=new_start.isoformat(),
                 new_end=new_end.isoformat())
         except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't move the event: {exc}")
+            receipt.setText(f"Couldn't move the event. {plain_error_text(exc)}")
             return
         if outcome_kind(moved) == "failed":
             receipt.setText(str(moved))
@@ -2326,7 +2336,7 @@ class PagesViewsMixin:
             gone = google_services.cancel_event(
                 event_id=str(event.get("id") or ""))
         except Exception as exc:  # noqa: BLE001
-            gone = f"Couldn't cancel the event: {exc}"
+            gone = f"Couldn't cancel the event. {plain_error_text(exc)}"
         if outcome_kind(gone) == "failed":
             self._views_toast(str(gone))
             self._refresh_calendar_page()
@@ -2358,8 +2368,10 @@ class PagesViewsMixin:
         base = datetime.datetime(selected.year, selected.month,
                                  selected.day, 10, 0)
         start_in = QDateTimeEdit(base)
+        start_in.setAccessibleName("Event start")
         start_in.setCalendarPopup(True)
         end_in = QDateTimeEdit(base + datetime.timedelta(hours=1))
+        end_in.setAccessibleName("Event end")
         end_in.setCalendarPopup(True)
         lay.addWidget(QLabel("Start:"))
         lay.addWidget(start_in)
@@ -2422,7 +2434,7 @@ class PagesViewsMixin:
             text = google_services.find_free_slots(
                 day.isoformat(), duration)
         except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't suggest times: {exc}")
+            receipt.setText(f"Couldn't suggest times. {plain_error_text(exc)}")
             return
         blocks = _views_parse_free_blocks(str(text))
         info = QLabel(str(text))
@@ -2466,7 +2478,7 @@ class PagesViewsMixin:
                 location=(location or "").strip(),
                 calendar_id=(calendar_id or "primary").strip() or "primary")
         except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't create the event: {exc}")
+            receipt.setText(f"Couldn't create the event. {plain_error_text(exc)}")
             return
         if outcome_kind(created) == "failed":
             receipt.setText(str(created))
@@ -2542,6 +2554,7 @@ class PagesViewsMixin:
         list_col = QVBoxLayout()
         list_col.setSpacing(8)
         self._views_inbox_list = QListWidget()
+        self._views_inbox_list.setAccessibleName("Messages")
         # No wrapping: each row is two fixed lines (who/what,
         # then when/snippet) with the snippet elided — the rows
         # used to wrap mid-sentence with the time inline in the
@@ -2564,6 +2577,8 @@ class PagesViewsMixin:
         pane_col = QVBoxLayout()
         pane_col.setSpacing(8)
         self._views_inbox_body = QTextBrowser()
+        self._views_inbox_body.setAccessibleName("Message body")
+        self._views_inbox_body.setTabChangesFocus(True)
         self._views_inbox_body.setOpenExternalLinks(False)
         self._views_inbox_body.setPlainText(
             "Pick a message from the list to read it.")
@@ -2961,7 +2976,7 @@ class PagesViewsMixin:
         try:
             result = google_services.snooze_email(message_id)
         except Exception as exc:  # noqa: BLE001
-            result = f"Couldn't bring that mail back: {exc}"
+            result = f"Couldn't bring that mail back. {plain_error_text(exc)}"
         if outcome_kind(result) == "failed":
             self._views_toast(str(result))
             return
@@ -3105,7 +3120,7 @@ class PagesViewsMixin:
             result = google_services.download_attachment(
                 message_id, filename=filename)
         except Exception as exc:  # noqa: BLE001
-            result = f"Couldn't download that file: {exc}"
+            result = f"Couldn't download that file. {plain_error_text(exc)}"
         self._views_toast(str(result))
 
     def _views_inbox_reply_now(self) -> None:
@@ -3128,7 +3143,7 @@ class PagesViewsMixin:
             result = google_services.snooze_email(
                 message_id, until=dialog.until)
         except Exception as exc:  # noqa: BLE001
-            result = f"Couldn't snooze that mail: {exc}"
+            result = f"Couldn't snooze that mail. {plain_error_text(exc)}"
         if outcome_kind(result) == "failed":
             self._views_toast(str(result))
             return
@@ -3145,7 +3160,7 @@ class PagesViewsMixin:
         try:
             prose = google_services.search_email(query)
         except Exception as exc:  # noqa: BLE001
-            prose = f"Couldn't search your mail just now ({exc})."
+            prose = f"Couldn't search your mail just now. {plain_error_text(exc)}"
         if str(prose).startswith("No emails found"):
             self._views_inbox_search_results = []
         else:
@@ -3193,6 +3208,8 @@ class PagesViewsMixin:
         subject_in = QLineEdit()
         subject_in.setPlaceholderText("Subject")
         body_in = QTextEdit()
+        body_in.setAccessibleName("Email body")
+        body_in.setTabChangesFocus(True)
         body_in.setPlaceholderText("Write your message…")
         if prefill:
             to_in.setText(prefill.get("to") or "")
@@ -3230,6 +3247,7 @@ class PagesViewsMixin:
         lay.addWidget(QLabel("Body:"))
         lay.addWidget(body_in, 1)
         attach_list = QListWidget()
+        attach_list.setAccessibleName("Attachments")
         attach_list.setMaximumHeight(80)
         if prefill:
             for path in prefill.get("attachments") or []:
@@ -3458,7 +3476,7 @@ class PagesViewsMixin:
             result = google_services.send_email(
                 to, subject, body, attachments=attachments or None)
         except Exception as exc:  # noqa: BLE001
-            result = f"Couldn't send that mail: {exc}"
+            result = f"Couldn't send that mail. {plain_error_text(exc)}"
         if outcome_kind(result) == "failed":
             receipt.setText(f"Failed — {result}")
             retry = QPushButton("Retry — back to review")
@@ -3596,7 +3614,7 @@ class PagesViewsMixin:
             self._views_contacts = []
             self._views_contacts_loaded = True
             self._views_contacts_count.setText(
-                f"Contacts could not be read ({exc}).")
+                f"Contacts could not be read. {plain_error_text(exc)}")
             self._views_contacts_empty.hide()
             self._views_contacts_scroll.hide()
             return
@@ -4287,6 +4305,7 @@ class PagesViewsMixin:
             lambda _i: self._refresh_calls_page())
         head.addWidget(self._views_calls_outcome)
         self._views_calls_date = QDateEdit()
+        self._views_calls_date.setAccessibleName("Calls day")
         self._views_calls_date.setCalendarPopup(True)
         self._views_calls_date.setDisplayFormat("yyyy-MM-dd")
         self._views_calls_date.setDate(QDate.currentDate())
@@ -4382,7 +4401,7 @@ class PagesViewsMixin:
             self._views_calls = []
             self._views_calls_loaded = True
             self._views_calls_status.setText(
-                f"Calls could not be read ({exc}).")
+                f"Calls could not be read. {plain_error_text(exc)}")
             self._views_calls_empty.hide()
             self._views_calls_scroll.hide()
             self._views_calls_more.hide()
@@ -4632,11 +4651,13 @@ class PagesViewsMixin:
         layout.addWidget(label_edit)
         when = QHBoxLayout()
         date_edit = QDateEdit(QDate.currentDate())
+        date_edit.setAccessibleName("Follow-up date")
         date_edit.setCalendarPopup(True)
         date_edit.setDisplayFormat("yyyy-MM-dd")
         date_edit.setObjectName("viewsCallFollowUpDate")
         when.addWidget(date_edit)
         time_edit = QTimeEdit(QTime.currentTime().addSecs(3600))
+        time_edit.setAccessibleName("Follow-up time")
         time_edit.setDisplayFormat("HH:mm")
         time_edit.setObjectName("viewsCallFollowUpTime")
         when.addWidget(time_edit)
@@ -4673,7 +4694,7 @@ class PagesViewsMixin:
                 label=label, fire_at=fire_at, message=message,
                 repeat=False)
         except Exception as exc:  # noqa: BLE001 — write failed, say so
-            self._views_toast(f"Could not set that reminder ({exc}).")
+            self._views_toast(f"Could not set that reminder. {plain_error_text(exc)}")
             return
         self._views_toast(
             f"Reminder set for {fire_at.strftime('%Y-%m-%d %H:%M')}.")

@@ -1,6 +1,7 @@
 # Refactor Phase 1 step 5: ShellMixin panel mixin, moved verbatim from gui/window_shell.py.
 from .breakpoints import SIDEBAR_WIDTH, SIDEBAR_WIDTH_COMPACT
 from .style import (
+    ACCENT,
     AMBER,
     BG,
     DANGER,
@@ -77,6 +78,26 @@ _NAV_PRIMARY_FOR_PAGE = {
     4: 5, 14: 5,  # Settings (Devices as a group)
 }
 
+_PAGE_BUILDERS = (
+    (0, "Home", "_build_assistant_page"),
+    (1, "Activity", "_build_activity_page"),
+    (2, "Memory", "_build_memory_page"),
+    (3, "Skills", "_build_skills_page"),
+    (4, "Settings", "_build_settings_page"),
+    (5, "Pulse", "_build_pulse_page"),
+    (6, "Senses", "_build_senses_page"),
+    (7, "Doctor", "_build_doctor_page"),
+    (8, "Calendar", "_build_calendar_page"),
+    (9, "Inbox", "_build_inbox_page"),
+    (10, "Contacts", "_build_contacts_page"),
+    (11, "Calls", "_build_calls_page"),
+    (12, "Notes", "_build_notes_page"),
+    (13, "Finance", "_build_finance_page"),
+    (14, "Devices", "_build_devices_page"),
+)
+
+_EAGER_PAGE_INDICES = frozenset({0})
+
 
 class ShellSidebarMixin:
 
@@ -120,6 +141,144 @@ class ShellSidebarMixin:
             layout.addWidget(label)
         return widget
 
+    def _ensure_page(self, index):
+        try:
+            index = int(index)
+        except Exception:
+            return None
+        pages = getattr(self, "pages", None)
+        if pages is None or not 0 <= index < pages.count():
+            return None
+        built = getattr(self, "_built_page_indices", None)
+        if built is None:
+            built = self._built_page_indices = set()
+        if index in built:
+            return pages.widget(index)
+        lazy = getattr(self, "_lazy_page_builders", None) or {}
+        entry = lazy.get(index)
+        if entry is None:
+            built.add(index)
+            return pages.widget(index)
+        name, builder_name = entry
+        builder = getattr(self, builder_name, None)
+        if builder is None:
+            return pages.widget(index)
+        page = self._build_page_safely(name, builder)
+        placeholder = pages.widget(index)
+        current = pages.currentIndex()
+        pages.removeWidget(placeholder)
+        pages.insertWidget(index, page)
+        if pages.currentIndex() != current:
+            pages.setCurrentIndex(current)
+        if placeholder is not page:
+            placeholder.deleteLater()
+        built.add(index)
+        lazy.pop(index, None)
+        self._after_lazy_page_built(index)
+        return page
+
+    def _after_lazy_page_built(self, index):
+        resolved = getattr(self, "_resolved_theme", None)
+        house = {"bg": BG, "text": TEXT, "text_muted": TEXT_MUTED,
+                 "accent": ACCENT}
+        themed = not isinstance(resolved, dict) or any(
+            str(resolved.get(key, "")).lower() != value.lower()
+            for key, value in house.items())
+        if themed:
+            method = getattr(
+                self, "_apply_theme_to_painted_pages", None)
+            if method is not None:
+                try:
+                    method()
+                except Exception:
+                    pass
+        try:
+            scale = self._current_font_scale()
+            if scale != 1.0:
+                self._apply_font_scale_to_painted_pages(scale)
+        except Exception:
+            pass
+        if index == 1:
+            try:
+                self._refresh_reminders()
+            except Exception:
+                pass
+        elif index == 3:
+            try:
+                self._reload_plugins()
+            except Exception:
+                pass
+        elif index == 4:
+            self._sync_settings_after_lazy_build()
+
+    def _sync_settings_after_lazy_build(self):
+        earcons = getattr(self, "earcons", None)
+        chk_sounds = getattr(self, "chk_sounds", None)
+        if chk_sounds is not None and earcons is not None:
+            try:
+                chk_sounds.setChecked(earcons.enabled)
+            except Exception:
+                pass
+        slider = getattr(self, "slider_volume", None)
+        if slider is not None and earcons is not None:
+            try:
+                slider.setValue(int(earcons.volume * 100))
+            except Exception:
+                pass
+        chk_autostart = getattr(self, "chk_autostart", None)
+        if chk_autostart is not None:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    lifecycle as _lc)
+                state = _lc.current_autostart_state()
+                self._syncing_autostart = True
+                try:
+                    chk_autostart.setChecked(bool(state))
+                finally:
+                    self._syncing_autostart = False
+            except Exception:
+                pass
+        chk_watch = getattr(self, "chk_watch_screen", None)
+        if chk_watch is not None:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    screen_watch as _sw)
+                enabled = bool(_sw.watch_enabled())
+                if chk_watch.isChecked() != enabled:
+                    chk_watch.blockSignals(True)
+                    try:
+                        chk_watch.setChecked(enabled)
+                    finally:
+                        chk_watch.blockSignals(False)
+            except Exception:
+                pass
+        for method_name in ("_sync_earcon_family_buttons",
+                            "_refresh_allowlist",
+                            "_ensure_voice_chip_wiring",
+                            "_refresh_pack_storage",
+                            "_apply_ambience"):
+            method = getattr(self, method_name, None)
+            if method is not None:
+                try:
+                    method()
+                except Exception:
+                    pass
+
+    def _show_page(self, index):
+        try:
+            self._ensure_page(index)
+        except Exception:
+            pass
+        show = getattr(super(), "_show_page", None)
+        if show is not None:
+            show(index)
+        if index == 8:
+            date_edit = getattr(self, "_views_agenda_date", None)
+            if date_edit is not None:
+                fm = date_edit.fontMetrics()
+                date_edit.setMinimumWidth(
+                    fm.horizontalAdvance("Wed 25 Nov 2026") + 56)
+
     def _build_ui(self):
         self.shell = AppShell()
         self.setCentralWidget(self.shell)
@@ -150,32 +309,23 @@ class ShellSidebarMixin:
         page_col.addWidget(self._build_chrome_safely(
             "setup banner", self._build_setup_banner))
         self.pages = QStackedWidget()
-        self.pages.addWidget(self._build_page_safely("Home", self._build_assistant_page))
-        self.pages.addWidget(self._build_page_safely("Activity", self._build_activity_page))
-        self.pages.addWidget(self._build_page_safely("Memory", self._build_memory_page))
-        self.pages.addWidget(self._build_page_safely("Skills", self._build_skills_page))
-        self.pages.addWidget(self._build_page_safely("Settings", self._build_settings_page))
-        self.pages.addWidget(self._build_page_safely("Pulse", self._build_pulse_page))
-        self.pages.addWidget(self._build_page_safely("Senses", self._build_senses_page))
-        self.pages.addWidget(self._build_page_safely("Doctor", self._build_doctor_page))
-        # Stage 0 features batch 1 (Group D): the views — Calendar,
-        # Inbox, Contacts, Calls. Stack indices 0–7 are FROZEN;
-        # these take 8–11, in that order.
-        # UI Phase 5 (2026-11-27): Notes / Finance / Devices take
-        # stack 12–14, in that order (stack 4 is Settings, built
-        # above at index 4).
-        self.pages.addWidget(self._build_page_safely("Calendar", self._build_calendar_page))
-        self.pages.addWidget(self._build_page_safely("Inbox", self._build_inbox_page))
-        self.pages.addWidget(self._build_page_safely("Contacts", self._build_contacts_page))
-        self.pages.addWidget(self._build_page_safely("Calls", self._build_calls_page))
-        self.pages.addWidget(self._build_page_safely("Notes", self._build_notes_page))
-        self.pages.addWidget(self._build_page_safely("Finance", self._build_finance_page))
-        self.pages.addWidget(self._build_page_safely("Devices", self._build_devices_page))
-        # v5.57 (redo): the home voice chip can read the Settings
-        # combos now that every page is built.
+        self._lazy_page_builders = {}
+        self._built_page_indices = set()
+        for index, name, builder_name in _PAGE_BUILDERS:
+            if index in _EAGER_PAGE_INDICES:
+                builder = getattr(self, builder_name)
+                self.pages.addWidget(
+                    self._build_page_safely(name, builder))
+                self._built_page_indices.add(index)
+            else:
+                placeholder = QWidget()
+                placeholder.setObjectName("lazyPagePlaceholder")
+                placeholder.setProperty("vyuk_lazy_page", index)
+                self.pages.addWidget(placeholder)
+                self._lazy_page_builders[index] = (name, builder_name)
         try:
-            self._ensure_voice_chip_wiring()
-        except Exception:  # noqa: BLE001 — chip refreshes on home show
+            self._populate_audio_devices()
+        except Exception:
             pass
         page_col.addWidget(self.pages, stretch=1)
         content.addLayout(page_col, stretch=1)

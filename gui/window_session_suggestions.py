@@ -22,6 +22,7 @@ from voice_assistant.core.gui_facade import audio_manager
 from voice_assistant.core.gui_facade import live_session  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import wake_word_detector  # Phase 3 V1a-2: wake_word moved to core/voice/
+from .plain_error import plain_error_text
 from .icons import make_icon
 from .style import ACCENT_2
 from .window_widgets import _tool_friendly_name
@@ -218,7 +219,7 @@ class SessionSuggestionsMixin:
 
                 outcome = _sug.act(sid)
             except Exception as exc:  # noqa: BLE001 — an outcome
-                outcome = {"status": "error", "message": str(exc)}
+                outcome = {"status": "error", "message": plain_error_text(exc)}
             try:
                 self.signals.suggestion_act_completed.emit(sid, outcome)
             except Exception:  # noqa: BLE001 — window gone; drop it

@@ -212,7 +212,27 @@ class ShellOnboardingMixin:
                     if _tdlg.exec() != QDialog.DialogCode.Accepted \
                             or not _accepted:
                         return
-                    _terms.record_acceptance(str(DATA_DIR))
+                    try:
+                        _terms.record_acceptance(str(DATA_DIR))
+                    except Exception as exc:
+                        print(f"[terms] record failed: {exc}")
+                        try:
+                            from .design_system.dialogs import (
+                                HudDialog as _HudDialog4)
+                            _HudDialog4.information(
+                                self, "VYUK",
+                                "You accepted, but VYUK could not "
+                                "save that in its data folder, so "
+                                "setup cannot continue yet. Check "
+                                "that your antivirus is not blocking "
+                                "VYUK, that the folder is not "
+                                "read-only, and that the disk is not "
+                                "full, then open VYUK again. "
+                                "Reinstalling will not fix a blocked "
+                                "folder.")
+                        except Exception:
+                            pass
+                        return
             except Exception as exc:
                 print(f"[terms] gate failed: {exc}")
                 try:
@@ -352,13 +372,17 @@ class ShellOnboardingMixin:
             # shows the backlog at the next launch. Noted on
             # failure, never swallowed.
             qsettings_set_noted("changelog/last_seen_version", VERSION, settings=self.settings)
-            # First-open continuous choice (identity-gap queue):
-            # asked once, in plain language, at the end of a
-            # full first run — never on the choice-only upgrade
-            # path, never for an existing install (they never
-            # enter this branch), and never at the cost of
-            # startup: any failure here falls open to normal
-            # startup with the choice left OFF.
+            try:
+                _persist_msg = dlg.persist_failure_message()
+            except Exception:
+                _persist_msg = ""
+            if _persist_msg:
+                try:
+                    from .design_system.dialogs import (
+                        HudDialog as _HudDialog3)
+                    _HudDialog3.information(self, "VYUK", _persist_msg)
+                except Exception:
+                    print(f"[setup] {_persist_msg}")
             try:
                 self._run_first_open_prompt()
             except Exception:  # noqa: BLE001 — never break startup
@@ -389,7 +413,15 @@ class ShellOnboardingMixin:
             qsettings_set_noted(
                 "changelog/last_seen_version", VERSION,
                 settings=self.settings)
-        self.combo_voice.setCurrentText(config.voice_name)
+        ensure = getattr(self, "_ensure_page", None)
+        if callable(ensure):
+            try:
+                ensure(4)
+            except Exception:
+                pass
+        combo_voice = getattr(self, "combo_voice", None)
+        if combo_voice is not None:
+            combo_voice.setCurrentText(config.voice_name)
         # v5.23: the dialog may have recorded a brain choice and
         # (for local/both) already started the pack; re-sync the
         # engine UI with what was chosen and let provisioning flow
@@ -399,9 +431,11 @@ class ShellOnboardingMixin:
         # _sync_think_card itself; when the index is unchanged no
         # signal fires, so call the follow-ups directly too.
         try:
-            idx = self.combo_brain_engine.findData(self._brain_engine())
+            combo_engine = getattr(self, "combo_brain_engine", None)
+            idx = (combo_engine.findData(self._brain_engine())
+                   if combo_engine is not None else -1)
             if idx >= 0:
-                self.combo_brain_engine.setCurrentIndex(idx)
+                combo_engine.setCurrentIndex(idx)
             self._sync_think_card()
             self._maybe_auto_provision()
             self._refresh_setup_banner()
@@ -412,11 +446,13 @@ class ShellOnboardingMixin:
         # widgets were built before it ran, so re-sync them to the
         # config the dialog left behind.
         try:
-            lang_idx = self.combo_language.findData(
+            combo_language = getattr(self, "combo_language", None)
+            lang_idx = (combo_language.findData(
                 str(getattr(config, "preferred_language", "en-gb")
                     or "en-gb"))
+                if combo_language is not None else -1)
             if lang_idx >= 0:
-                self.combo_language.setCurrentIndex(lang_idx)
+                combo_language.setCurrentIndex(lang_idx)
             self._apply_kokoro_voice(
                 str(getattr(config, "kokoro_voice", "bm_george")
                     or "bm_george"))

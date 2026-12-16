@@ -76,7 +76,13 @@ def _friendly_names():
 def _result(executed):
     if isinstance(executed, dict) and "result" in executed:
         value = executed["result"]
-        return json.loads(value) if isinstance(value, str) else value
+        if isinstance(value, str):
+            start = value.find("{")
+            end = value.rfind("}")
+            if start > 0 and end > start:
+                value = value[start:end + 1]
+            return json.loads(value)
+        return value
     return executed
 
 

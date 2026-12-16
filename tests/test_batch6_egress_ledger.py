@@ -274,7 +274,7 @@ COVERED_SITES = {
     "core/voice/cloud_text_helpers.py": (4, "existing cloud and key-test records"),
     "core/voice/local_assets_diagnose_pack.py": (1, "direct probe record"),
     "core/voice/local_assets_proxy.py": (5, "direct model download record"),
-    "core/voice_agent.py": (5, "direct SIP invite and inbound records"),
+    "core/voice_agent.py": (6, "direct SIP invite and inbound records; RTP socket recreated on restart"),
     "core/watchers_network_system.py": (4, "direct deduped probe records"),
     "core/wormhole.py": (4, "funnel wormhole tools"),
     "core/youtube_captions.py": (4, "funnel summarise_youtube_video"),

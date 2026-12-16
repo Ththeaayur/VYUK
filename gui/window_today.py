@@ -58,6 +58,7 @@ briefing, no charging logic (ruling 34 is open).
 
 from __future__ import annotations
 
+from .plain_error import plain_error_text
 import datetime
 import re
 from pathlib import Path
@@ -288,7 +289,7 @@ def _today_actions(day, limit=200) -> dict:
 
         feed = _act.activity_feed(int(limit))
     except Exception as exc:  # noqa: BLE001
-        return {"available": False, "entries": [], "error": str(exc)}
+        return {"available": False, "entries": [], "error": plain_error_text(exc)}
     if not isinstance(feed, dict) or not feed.get("available"):
         return {"available": False, "entries": [],
                 "error": str((feed or {}).get("error")
@@ -333,7 +334,7 @@ def _today_spend(day, db_path=None) -> dict:
             ledger.close()
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "today_usd": 0.0,
-                "month_usd": 0.0, "by_brain": [], "error": str(exc)}
+                "month_usd": 0.0, "by_brain": [], "error": plain_error_text(exc)}
     if not isinstance(by_brain, list):
         by_brain = []
     return {"available": True, "today_usd": today,
@@ -350,7 +351,7 @@ def _kill_chain_state() -> dict:
     try:
         state = mod.status()
     except Exception as exc:  # noqa: BLE001
-        return {"available": False, "error": str(exc)}
+        return {"available": False, "error": plain_error_text(exc)}
     if not isinstance(state, dict):
         return {"available": False,
                 "error": "kill chain returned no state"}

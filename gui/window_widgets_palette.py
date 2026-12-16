@@ -1,4 +1,5 @@
 # Refactor Phase 1 step 5: moved verbatim from gui/window_widgets.py (split by family).
+from .plain_error import plain_error_text
 from .motion import (
     DURATION_DISMISS_MS,
     DURATION_IGNITE_MS,
@@ -68,10 +69,14 @@ SHORTCUT_ROWS: tuple[tuple[str, str], ...] = (
     ("?", "Show keyboard shortcuts"),
     ("Ctrl+F", "Find a word in this conversation"),
     ("Enter / Shift+Enter", "Next / previous match, while finding"),
-    ("Esc", "Close the find bar"),
+    ("Esc", "Close the palette, the find bar or a dialog"),
     ("Ctrl+Shift+Space", "Show or hide VYUK"),
     ("Enter", "Send a typed message (Shift+Enter starts a new line)"),
     ("↑ / ↓", "Recall a message you sent, in the typing box"),
+    ("Ctrl+D", "Dictate into the typing box, on the Chat page"),
+    ("Del", "Delete the selected reminder or scheduled item, on Activity"),
+    ("Tab / Shift+Tab", "Move between controls"),
+    ("Ctrl+Alt+Break", "Stop everything now (panic key)"),
 )
 
 def palette_list_height_for(available_h: int, chrome: int) -> int:
@@ -295,6 +300,12 @@ class CommandPalette(QDialog):
         # stays as the fallback for a bare window without the
         # map.
         _settings_titles: list[str] = []
+        try:
+            ensure = getattr(win, "_ensure_page", None)
+            if callable(ensure):
+                ensure(4)
+        except Exception:
+            pass
         try:
             _card_texts = getattr(win, "_settings_card_texts", None)
             if isinstance(_card_texts, dict) and _card_texts:
@@ -643,13 +654,13 @@ class CommandPalette(QDialog):
                 # _last_action_error is the testable record.
                 label = self._visible_labels[row] \
                     if row < len(self._visible_labels) else "this action"
-                self._last_action_error = f"{label}: {exc}"
+                self._last_action_error = f"{label}. {plain_error_text(exc)}"
                 try:
                     parent = self.parent()
                     HudDialog.critical(
                         parent if isinstance(parent, QWidget) else None,
                         "Action failed",
-                        f"“{label}” didn’t run: {exc}\n\n"
+                        f"“{label}” did not run. {plain_error_text(exc)}\n\n"
                         "Nothing was changed by that action. "
                         "Try again, or pick a different command.")
                 except Exception:  # noqa: BLE001 — the record above

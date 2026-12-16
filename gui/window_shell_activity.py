@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 
 class ShellActivityMixin:
@@ -38,6 +39,8 @@ class ShellActivityMixin:
         dlg.resize(720, 480)
         lay = QVBoxLayout(dlg)
         view = QPlainTextEdit()
+        view.setAccessibleName("Recent activity")
+        view.setTabChangesFocus(True)
         view.setReadOnly(True)
         view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         lay.addWidget(view, stretch=1)
@@ -106,7 +109,7 @@ class ShellActivityMixin:
             Path(path).write_text(
                 "\n".join(parts), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
-            self._notify(f"Couldn't write the file: {e}")
+            self._notify(f"Couldn't write the file. {plain_error_text(e)}")
             return
         self._notify(
             f"Conversation saved to {Path(path).name}.")

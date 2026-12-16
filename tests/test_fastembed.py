@@ -27,6 +27,7 @@ import unittest
 from unittest import mock
 
 from core import document_memory as dm
+from core import injection
 from core.memory import knowledge as kn
 
 # Synonym groups the fake embedder understands: words in one group
@@ -529,15 +530,22 @@ class _RegistryCase(unittest.TestCase):
             # three is confirm-gated, so no handler is needed.
             with mock.patch.object(config,
                                    "session_provenance_lock", False):
-                status = _json.loads(tools.execute(
+                def _loads(value):
+                    start = value.find("{")
+                    end = value.rfind("}")
+                    if start > 0 and end > start:
+                        value = value[start:end + 1]
+                    return _json.loads(value)
+                status = _loads(tools.execute(
                     "knowledge_embedding_status", {})["result"])
                 self.assertEqual(status["model"], "minilm-l6-v2")
                 self.assertIn("embedder", status)
-                sem = _json.loads(tools.execute(
+                sem = _loads(tools.execute(
                     "semantic_search_knowledge",
                     {"query": "dog", "limit": 5})["result"])
                 self.assertFalse(sem["available"])
-                emb = _json.loads(tools.execute(
+                injection.clear_taint(force=True)
+                emb = _loads(tools.execute(
                     "embed_knowledge", {"limit": 5})["result"])
                 self.assertFalse(emb["available"])
         finally:

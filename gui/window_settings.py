@@ -566,6 +566,12 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         title = str(title or "").strip()
         if not title:
             return
+        ensure = getattr(self, "_ensure_page", None)
+        if callable(ensure):
+            try:
+                ensure(4)
+            except Exception:
+                pass
         try:
             content = getattr(self, "settings_content", None)
             sections = getattr(self, "_settings_card_sections", None)

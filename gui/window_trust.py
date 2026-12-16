@@ -53,6 +53,7 @@ PF-10 — bundle + preview + consent-gated LOCAL export:
   app.
 """
 
+from .plain_error import plain_error_text
 import copy
 import hashlib
 import json
@@ -291,7 +292,7 @@ def export_frozen_report(prepared, path):
             fh.write(data)
         return {"path": str(path), "bytes": len(data), "sha256": digest}
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return {"error": plain_error_text(exc)}
 
 
 def mailto_draft(prepared, recipient=None):
@@ -487,6 +488,8 @@ def build_report_problem_dialog(parent=None, *, turn_text=None):
     hint.setWordWrap(True)
     lay.addWidget(hint)
     preview = QPlainTextEdit()
+    preview.setAccessibleName("Report preview")
+    preview.setTabChangesFocus(True)
     preview.setReadOnly(True)
     preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
     lay.addWidget(preview, stretch=1)
