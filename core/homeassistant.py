@@ -65,10 +65,12 @@ import json
 import os
 import socket
 import struct
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 
 from . import reach
+from .plain_errors import plain_error_text
 
 # Response bodies larger than this are refused, not buffered.
 MAX_BODY_BYTES = 10 * 1024 * 1024
@@ -186,10 +188,17 @@ def _reject_json_constant(_value: str) -> None:
 
 
 def _parse_json(body: bytes, what: str) -> object:
+    def _finite_float(text: str) -> float:
+        value = float(text)
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("non-finite number in response")
+        return value
+
     try:
         return json.loads(body.decode("utf-8"),
-                          parse_constant=_reject_json_constant)
-    except (ValueError, UnicodeDecodeError) as exc:
+                          parse_constant=_reject_json_constant,
+                          parse_float=_finite_float)
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise HomeAssistantError("server", f"{what}: unparseable JSON ({exc})") from exc
 
 
@@ -260,9 +269,15 @@ class HomeAssistantConfig:
                 or not isinstance(self.port, int)
                 or not (1 <= self.port <= 65535)):
             raise HomeAssistantError("config", f"port out of range: {self.port!r}")
+        if not self.host:
+            raise HomeAssistantError("config", "a hub host is required (empty host refused)")
         if not isinstance(self.token, str) or not self.token:
             raise HomeAssistantError("config", "a long-lived access token is required (empty token refused)")
-        if not isinstance(self.timeout, (int, float)) or self.timeout <= 0:
+        if (isinstance(self.timeout, bool)
+                or not isinstance(self.timeout, (int, float))
+                or self.timeout != self.timeout
+                or self.timeout in (float("inf"), float("-inf"))
+                or self.timeout <= 0):
             raise HomeAssistantError("config", f"timeout must be positive, got {self.timeout!r}")
         if self.scheme == "http" and not reach.is_lan_target(self.host).ok:
             raise HomeAssistantError(
@@ -371,6 +386,12 @@ class HomeAssistantClient:
             if resp.status >= 400:
                 raise HomeAssistantError("server",
                                          f"{method} {path}: hub error HTTP {resp.status}: {raw[:200]!r}")
+            if resp.status < 200 or resp.status >= 300:
+                raise HomeAssistantError(
+                    "server",
+                    f"{method} {path}: hub answered HTTP {resp.status} "
+                    "instead of the data asked for; redirects are not "
+                    "followed with the token")
             if not raw:
                 return {}
             return _parse_json(raw, f"{method} {path}")
@@ -429,7 +450,8 @@ class HomeAssistantClient:
             raise HomeAssistantError("server", f"get_states: expected a list, got {type(value).__name__}")
         states = [s for s in value if isinstance(s, dict)]
         if domain is not None:
-            states = [s for s in states if s.get("entity_id", "").split(".", 1)[0] == domain]
+            states = [s for s in states
+                      if str(s.get("entity_id") or "").split(".", 1)[0] == domain]
         return states
 
     def get_state(self, entity_id: str) -> dict:
@@ -552,9 +574,17 @@ class HomeAssistantClient:
         gate = reach.build_assist_request(self._scope, self._config.host, entity_id, service)
         if not gate.ok:
             raise HomeAssistantError("refused", f"HM-1 gate refused: {gate.detail}")
+        if data is not None and not isinstance(data, dict):
+            raise HomeAssistantError("config", "service data must be an object")
+        if data and "entity_id" in data and data["entity_id"] != entity_id:
+            raise HomeAssistantError(
+                "refused",
+                "service data named a different entity than the one "
+                "the HM-1 gate authorized; refusing")
         payload: dict = {"entity_id": entity_id}
         if data:
             payload.update(data)
+            payload["entity_id"] = entity_id
         value = self._request("POST", f"/api/services/{domain}/{service}", data=payload)
         if not isinstance(value, list):
             raise HomeAssistantError("server", f"call_service: expected a list, got {type(value).__name__}")
@@ -610,6 +640,11 @@ class HomeAssistantWebSocket:
             except ssl.SSLError as exc:
                 raw.close()
                 raise HomeAssistantError("transport", f"WebSocket TLS failed: {exc}") from exc
+            except OSError as exc:
+                raw.close()
+                raise HomeAssistantError(
+                    "transport",
+                    f"WebSocket TLS failed: {plain_error_text(exc)}") from exc
         self._sock = raw
         self._sock.settimeout(deadline)
         try:
@@ -752,14 +787,26 @@ class HomeAssistantWebSocket:
 
     def receive(self, timeout: float | None = None) -> dict:
         """Receive one JSON message. Ping is answered with pong and
-        skipped; close raises HomeAssistantError."""
+        skipped; close raises HomeAssistantError. The timeout is an
+        overall deadline: a hub streaming pings or junk faster than
+        the timeout cannot hold the caller past it."""
         if self._sock is None:
             raise HomeAssistantError("transport", "WebSocket is not connected")
-        deadline = timeout if timeout is not None else self._config.timeout
+        budget = timeout if timeout is not None else self._config.timeout
+        end = time.monotonic() + budget
+        pings = 0
         while True:
-            opcode, payload = self._read_frame(deadline)
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise HomeAssistantError("timeout", "WebSocket read timed out")
+            opcode, payload = self._read_frame(remaining)
             if opcode == 9:  # ping -> pong, then keep reading
-                self._send_frame(10, payload, deadline)
+                pings += 1
+                if pings > 100:
+                    raise HomeAssistantError(
+                        "transport",
+                        "WebSocket ping flood from the hub refused")
+                self._send_frame(10, payload, remaining)
                 continue
             if opcode == 8:  # close
                 raise HomeAssistantError("transport", "WebSocket closed by the hub")
@@ -778,12 +825,36 @@ class HomeAssistantWebSocket:
         the hub's error code and message named."""
         deadline = timeout if timeout is not None else self._config.timeout
         cmd_id = self.send({"type": command_type, **fields}, deadline)
+        end = time.monotonic() + deadline
+        skipped = 0
         while True:
-            msg = self.receive(deadline)
-            if msg.get("id") != cmd_id or msg.get("type") != "result":
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise HomeAssistantError(
+                    "timeout", f"{command_type}: no result before the deadline")
+            msg = self.receive(remaining)
+            if msg.get("type") == "auth_invalid":
+                raise HomeAssistantError(
+                    "auth",
+                    "hub rejected the token mid-session: %s"
+                    % str(msg.get("message") or ""))
+            msg_id = msg.get("id")
+            if (not isinstance(msg_id, int) or isinstance(msg_id, bool)
+                    or msg_id != cmd_id or msg.get("type") != "result"):
+                skipped += 1
+                if skipped > 1000:
+                    raise HomeAssistantError(
+                        "server",
+                        f"{command_type}: hub sent over 1000 messages "
+                        "that were not this command's result")
                 continue
-            if msg.get("success"):
+            if msg.get("success") is True:
                 return msg.get("result")
+            if msg.get("success") is not False:
+                raise HomeAssistantError(
+                    "server",
+                    f"{command_type}: hub result carried no clear "
+                    "success flag; treating it as failure")
             error = msg.get("error") or {}
             if not isinstance(error, dict):
                 error = {}
@@ -807,13 +878,15 @@ class HomeAssistantWebSocket:
 
     def close(self) -> None:
         """Close the session. Never raises."""
-        sock, self._sock = self._sock, None
+        sock = self._sock
         if sock is None:
             return
         try:
             self._send_frame(8, b"", 1.0)
         except Exception:  # noqa: BLE001 - close is best-effort
             pass
+        self._sock = None
+        self._buf = b""
         try:
             sock.close()
         except Exception:  # noqa: BLE001 - close is best-effort
@@ -886,6 +959,24 @@ def join_snapshot(areas, devices, states, entities=None):
     devices = [d for d in (devices or []) if isinstance(d, dict)]
     states = [s for s in (states or []) if isinstance(s, dict)]
     entities = [e for e in (entities or []) if isinstance(e, dict)]
+    seen_area_ids = set()
+    unique_areas = []
+    for area in areas:
+        area_id = str(area.get("area_id") or "")
+        if area_id and area_id in seen_area_ids:
+            continue
+        seen_area_ids.add(area_id)
+        unique_areas.append(area)
+    areas = unique_areas
+    seen_device_ids = set()
+    unique_devices = []
+    for device in devices:
+        dev_id = str(device.get("id") or "")
+        if dev_id and dev_id in seen_device_ids:
+            continue
+        seen_device_ids.add(dev_id)
+        unique_devices.append(device)
+    devices = unique_devices
 
     def _state_view(state):
         attrs = state.get("attributes") or {}
@@ -927,8 +1018,8 @@ def join_snapshot(areas, devices, states, entities=None):
         ents = device.get("entities")
         if isinstance(ents, list):
             for ent in ents:
-                if str(ent):
-                    entity_device.setdefault(str(ent), dev_id)
+                if isinstance(ent, str) and ent:
+                    entity_device.setdefault(ent, dev_id)
     device_by_id = {str(d.get("id") or ""): d for d in devices
                     if d.get("id")}
 
@@ -941,11 +1032,15 @@ def join_snapshot(areas, devices, states, entities=None):
             return str(device.get("area_id") or "")
         return ""
 
+    entities_by_device = {}
+    for entity_id, owner in entity_device.items():
+        entities_by_device.setdefault(owner, []).append(entity_id)
+
     def _device_view(device, area_id):
         dev_id = str(device.get("id") or "")
         linked = []
-        for entity_id, owner in entity_device.items():
-            if owner != dev_id or entity_id not in state_by_entity:
+        for entity_id in entities_by_device.get(dev_id, []):
+            if entity_id not in state_by_entity:
                 continue
             if _effective_area(entity_id) != area_id:
                 continue
@@ -968,25 +1063,38 @@ def join_snapshot(areas, devices, states, entities=None):
 
     def _device_areas(device):
         dev_id = str(device.get("id") or "")
-        found = {_effective_area(e) for e, owner
-                 in entity_device.items() if owner == dev_id}
+        found = {_effective_area(e)
+                 for e in entities_by_device.get(dev_id, [])}
         if not found:
             found = {str(device.get("area_id") or "")}
         return found
 
-    rooms = []
+    device_areas = {}
+    devices_by_area = {}
+    for device in devices:
+        found = _device_areas(device)
+        device_areas[id(device)] = found
+        for area_id in found:
+            devices_by_area.setdefault(area_id, []).append(device)
+    room_states_by_area = {}
     placed = set()
+    known_area_ids = {str(a.get("area_id") or "") for a in areas}
+    for entity_id in sorted(state_by_entity):
+        if entity_device.get(entity_id) in device_by_id:
+            continue
+        area_id = _effective_area(entity_id)
+        if area_id and area_id in known_area_ids:
+            room_states_by_area.setdefault(area_id, []).append(
+                state_by_entity[entity_id])
+            placed.add(entity_id)
+    rooms = []
     for area in areas:
         area_id = str(area.get("area_id") or "")
-        members = [_device_view(d, area_id) for d in devices
-                   if area_id and area_id in _device_areas(d)]
-        room_states = []
-        for entity_id in sorted(state_by_entity):
-            if entity_device.get(entity_id) in device_by_id:
-                continue
-            if _effective_area(entity_id) == area_id and area_id:
-                room_states.append(state_by_entity[entity_id])
-                placed.add(entity_id)
+        members = [_device_view(d, area_id)
+                   for d in devices_by_area.get(area_id, [])] \
+            if area_id else []
+        room_states = room_states_by_area.get(area_id, []) \
+            if area_id else []
         rooms.append({
             "area_id": area_id,
             "name": str(area.get("name") or area_id or "Unnamed room"),
@@ -995,7 +1103,7 @@ def join_snapshot(areas, devices, states, entities=None):
         })
     unassigned_devices = [
         _device_view(d, "") for d in devices
-        if "" in _device_areas(d)]
+        if "" in device_areas[id(d)]]
     linked_entities = {e for e, owner in entity_device.items()
                        if owner in device_by_id}
     unassigned_states = [
@@ -1122,8 +1230,14 @@ def resolve_home_entities(client, words: str,
     # device the hub sees but the user never ticked is invisible
     # to voice — the miss message says so (plan §1c D3), and the
     # gate would refuse it anyway if it ever got this far.
-    allowed = [s for s in states
-               if str(s.get("entity_id") or "") in allowlist]
+    allowed = []
+    seen_entity_ids = set()
+    for state in states:
+        entity_id = str(state.get("entity_id") or "")
+        if entity_id not in allowlist or entity_id in seen_entity_ids:
+            continue
+        seen_entity_ids.add(entity_id)
+        allowed.append(state)
     in_room = [s for s in allowed
                if room is None or allowlist.get(
                    str(s.get("entity_id") or "")) == room]
@@ -1281,14 +1395,26 @@ def home_state(client, device: str) -> str:
                 "you've allowed." % device)
     lines = []
     for state in entities:
+        entity_id = str(state.get("entity_id") or "")
         try:
-            fresh = client.get_state(str(state.get("entity_id")))
-            lines.append("%s is %s"
-                         % (_entity_name(fresh),
-                            str(fresh.get("state") or "unknown")))
+            fresh = client.get_state(entity_id)
         except HomeAssistantError as err:
             lines.append("%s — %s"
                          % (_entity_name(state), _ha_error_line(err)))
+            continue
+        except Exception as exc:  # noqa: BLE001 — hub failure: honest
+            lines.append("%s — I couldn't reach the hub (%s)"
+                         % (_entity_name(state), exc))
+            continue
+        if not isinstance(fresh, dict) or str(
+                fresh.get("entity_id") or "") != entity_id:
+            lines.append("%s — the hub answered about a different "
+                         "device, so I can't confirm its state"
+                         % _entity_name(state))
+            continue
+        lines.append("%s is %s"
+                     % (_entity_name(fresh),
+                        str(fresh.get("state") or "unknown")))
     return "; ".join(lines) + "."
 
 
@@ -1371,12 +1497,24 @@ def home_control(client, device: str, action: str,
         # D4 — read-back: the service call is never proof.
         try:
             fresh = client.get_state(entity_id)
-            new_state = str(fresh.get("state") or "unknown")
         except HomeAssistantError as err:
             results.append("%s — I asked, but I couldn't read "
                            "the state back (%s)"
                            % (_entity_name(state), _ha_error_line(err)))
             continue
+        except Exception as exc:  # noqa: BLE001 — hub failure
+            results.append("%s — I asked, but I couldn't read "
+                           "the state back (%s)"
+                           % (_entity_name(state), exc))
+            continue
+        if not isinstance(fresh, dict) or str(
+                fresh.get("entity_id") or "") != entity_id:
+            results.append("%s — I asked, but the hub answered "
+                           "about a different device, so I can't "
+                           "confirm the change"
+                           % _entity_name(state))
+            continue
+        new_state = str(fresh.get("state") or "unknown")
         expected = {"turn_on": "on", "turn_off": "off"}.get(service)
         if expected is not None and new_state != expected:
             results.append("%s — I asked, but it still shows %s; "

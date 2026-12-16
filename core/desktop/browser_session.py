@@ -273,6 +273,7 @@ _state: dict = {
     # generation is a stale reset from an abandoned worker and
     # is ignored instead of wiping the fresh session.
     "generation": 0,
+    "dialogs": [],
 }
 
 
@@ -307,7 +308,7 @@ def _reset_state(reason: str = "", generation: int | None = None):
     except Exception:  # noqa: BLE001
         pass
     _state.update(pw=None, browser=None, context=None, page=None, mode=None,
-                  snapshot=None)
+                  snapshot=None, dialogs=[])
     _state["generation"] = int(_state.get("generation", 0)) + 1
     _log_browser_event(
         "browser state reset" + (f" ({reason})" if reason else ""))
@@ -339,6 +340,48 @@ def _store_snapshot(snapshot) -> None:
     _state["snapshot"] = snapshot
 
 
+def _attach_dialog_handler(page) -> None:
+    def _on_dialog(dialog) -> None:
+        try:
+            kind = str(dialog.type or "dialog")
+        except Exception:
+            kind = "dialog"
+        try:
+            message = str(dialog.message or "")[:120]
+        except Exception:
+            message = ""
+        try:
+            dialog.dismiss()
+        except Exception:
+            pass
+        dialogs = _state.setdefault("dialogs", [])
+        dialogs.append({"type": kind, "message": message})
+        del dialogs[:-20]
+
+    try:
+        page.on("dialog", _on_dialog)
+    except Exception:
+        pass
+
+
+def _dialog_count() -> int:
+    return len(_state.get("dialogs") or [])
+
+
+def _dialogs_since(count: int) -> list:
+    dialogs = _state.get("dialogs") or []
+    if count < 0 or count > len(dialogs):
+        return []
+    return list(dialogs[count:])
+
+
+def _page_closed(page) -> bool:
+    try:
+        return bool(page.is_closed())
+    except Exception:
+        return False
+
+
 def _tracked_page():
     """The tracked active page as stored, without recovery.
 
@@ -361,6 +404,7 @@ def _context_pages():
 def _new_context_page():
     """Open a new page in the active context and track it as active."""
     page = _state["context"].new_page()
+    _attach_dialog_handler(page)
     _state["page"] = page
     return page
 
@@ -809,6 +853,15 @@ def _adopt_browser(browser, mode: str) -> bool:
         return False
     _state["context"] = contexts[0]
     _state["page"] = None
+    try:
+        for existing in list(contexts[0].pages):
+            _attach_dialog_handler(existing)
+    except Exception:
+        pass
+    try:
+        contexts[0].on("page", _attach_dialog_handler)
+    except Exception:
+        pass
     _active_page()
     return True
 

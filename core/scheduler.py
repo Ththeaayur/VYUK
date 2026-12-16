@@ -21,9 +21,15 @@ which is no longer true):
   on the FIRST occurrence (fold=0); nonexistent local times
   (spring-forward, the hour is skipped) shift forward by the DST
   gap (e.g. 02:30 -> 03:30 when 02:00-03:00 does not exist).
-  Monthly repeats clamp to the end of short months, and the
-  clamped day becomes the schedule going forward (Jan 31 ->
-  Feb 28 -> Mar 28, not Mar 31).
+  Monthly repeats clamp to the end of short months, but the
+  anchor day is kept: Jan 31 -> Feb 28 -> Mar 31 -> Apr 30.
+  The anchor wall time is likewise kept across a DST shift:
+  a daily 02:30 shifted to 03:30 on spring-forward day is
+  02:30 again the next day, never 03:30 forever. Sequential
+  firing and an arithmetic jump over a long absence therefore
+  land on the same schedule (round 11: the clamped/shifted
+  value used to become the schedule, so the same reminder
+  drifted differently depending on whether the app was up).
 * NEXT OCCURRENCE. A repeating reminder that becomes due fires
   AT MOST ONCE for the missed window. Its next occurrence is
   computed arithmetically from the last scheduled occurrence
@@ -172,17 +178,38 @@ def _add_months(wall_naive: datetime.datetime, months: int) -> datetime.datetime
     return wall_naive.replace(year=year, month=month, day=day)
 
 
-def _advance_wall(wall_naive: datetime.datetime, kind: str) -> datetime.datetime:
+def _apply_anchor(wall_naive: datetime.datetime,
+                  anchor_wall: datetime.datetime | None,
+                  kind: str) -> datetime.datetime:
+    if anchor_wall is None:
+        return wall_naive
+    day = wall_naive.day
+    if kind == "monthly":
+        day = min(anchor_wall.day,
+                  calendar.monthrange(wall_naive.year,
+                                      wall_naive.month)[1])
+    return wall_naive.replace(
+        day=day, hour=anchor_wall.hour, minute=anchor_wall.minute,
+        second=anchor_wall.second, microsecond=anchor_wall.microsecond)
+
+
+def _advance_wall(wall_naive: datetime.datetime, kind: str,
+                  anchor_wall: datetime.datetime | None = None
+                  ) -> datetime.datetime:
     """One repeat interval forward in wall time."""
     if kind == "weekly":
-        return wall_naive + datetime.timedelta(weeks=1)
-    if kind == "monthly":
-        return _add_months(wall_naive, 1)
-    return wall_naive + datetime.timedelta(days=1)
+        cand = wall_naive + datetime.timedelta(weeks=1)
+    elif kind == "monthly":
+        cand = _add_months(wall_naive, 1)
+    else:
+        cand = wall_naive + datetime.timedelta(days=1)
+    return _apply_anchor(cand, anchor_wall, kind)
 
 
 def _next_future_occurrence(last_utc: datetime.datetime, now_utc: datetime.datetime,
-                            kind: str, tz: datetime.tzinfo) -> datetime.datetime:
+                            kind: str, tz: datetime.tzinfo,
+                            anchor_wall: datetime.datetime | None = None
+                            ) -> datetime.datetime:
     """Next scheduled occurrence strictly after now_utc, computed
     arithmetically from the last scheduled occurrence (never by
     stepping through past firings). Wall-time arithmetic + the
@@ -196,23 +223,26 @@ def _next_future_occurrence(last_utc: datetime.datetime, now_utc: datetime.datet
     if kind == "weekly":
         weeks = (now_wall.date() - last_wall.date()).days // 7
         cand = last_wall + datetime.timedelta(weeks=weeks)
+        cand = _apply_anchor(cand, anchor_wall, kind)
         if cand <= now_wall:
-            cand += datetime.timedelta(weeks=1)
+            cand = _advance_wall(cand, kind, anchor_wall)
     elif kind == "monthly":
         months = ((now_wall.year - last_wall.year) * 12
                   + (now_wall.month - last_wall.month))
-        cand = _add_months(last_wall, months)
+        cand = _apply_anchor(_add_months(last_wall, months),
+                             anchor_wall, kind)
         if cand <= now_wall:
-            cand = _add_months(cand, 1)
+            cand = _advance_wall(cand, kind, anchor_wall)
     else:  # daily
         days = (now_wall.date() - last_wall.date()).days
         cand = last_wall + datetime.timedelta(days=days)
+        cand = _apply_anchor(cand, anchor_wall, kind)
         if cand <= now_wall:
-            cand += datetime.timedelta(days=1)
+            cand = _advance_wall(cand, kind, anchor_wall)
     resolved = _resolve_wall_time(cand, tz)
     guard = 0
     while resolved <= now_utc and guard < 3:
-        cand = _advance_wall(cand, kind)
+        cand = _advance_wall(cand, kind, anchor_wall)
         resolved = _resolve_wall_time(cand, tz)
         guard += 1
     return resolved
@@ -231,13 +261,15 @@ def _append_capped(history: list[dict], record: dict) -> None:
 class ScheduledReminder:
     def __init__(self, label: str, fire_at: datetime.datetime, message: str, repeat: bool = False,
                  repeat_kind: str | None = None, kind: str = "reminder",
-                 trigger: dict | None = None):
+                 trigger: dict | None = None,
+                 anchor_wall: datetime.datetime | None = None):
         # fire_at is ALWAYS aware UTC (normalized by the scheduler).
         self.label = label
         self.fire_at = fire_at
         self.message = message
         self.repeat = repeat
         self.repeat_kind = repeat_kind if repeat else None
+        self.anchor_wall = anchor_wall if repeat else None
         self.kind = kind
         # Phase 21 §5 (people reminders): an optional event
         # trigger, {"kind": "call", "from": "<contact>"}. Stored
@@ -262,6 +294,8 @@ class ScheduledReminder:
             "message": self.message,
             "repeat": self.repeat,
             "repeat_kind": self.repeat_kind,
+            "anchor_wall": (self.anchor_wall.isoformat()
+                            if self.anchor_wall is not None else None),
             "kind": self.kind,
             "trigger": self.trigger,
         }
@@ -312,6 +346,14 @@ class ScheduledReminder:
                     and isinstance(trigger.get("from"), str)
                     and trigger["from"].strip()):
                 trigger = None
+            anchor_wall = None
+            raw_anchor = rec.get("anchor_wall")
+            if repeat and isinstance(raw_anchor, str):
+                try:
+                    anchor_wall = datetime.datetime.fromisoformat(
+                        raw_anchor).replace(tzinfo=None)
+                except ValueError:
+                    anchor_wall = None
             return cls(
                 label=label,
                 fire_at=fire_at,
@@ -320,6 +362,7 @@ class ScheduledReminder:
                 repeat_kind=repeat_kind,
                 kind=kind,
                 trigger=trigger,
+                anchor_wall=anchor_wall,
             )
         except Exception:  # noqa: BLE001 — corrupt record: skip it
             return None
@@ -546,7 +589,10 @@ class ProactiveScheduler:
                         # Missed windows never fire: reschedule
                         # straight to the next future occurrence.
                         r.fire_at = _next_future_occurrence(
-                            r.fire_at, now_utc, r.repeat_kind or "daily", self._tz)
+                            r.fire_at, now_utc, r.repeat_kind or "daily",
+                            self._tz,
+                            r.anchor_wall or r.fire_at.astimezone(
+                                self._tz).replace(tzinfo=None))
                         self._reminders.append(r)
                     elif now_utc - r.fire_at <= MISSED_GRACE:
                         # Within grace: left due, fires on the
@@ -608,7 +654,12 @@ class ProactiveScheduler:
             self._reminders.append(ScheduledReminder(
                 label, fire_utc, message, repeat=repeat,
                 repeat_kind=repeat_kind if repeat else None,
-                trigger=trigger))
+                trigger=trigger,
+                anchor_wall=((fire_at.replace(tzinfo=None)
+                              if fire_at.tzinfo is None
+                              else fire_utc.astimezone(
+                                  self._tz).replace(tzinfo=None))
+                             if repeat else None)))
         self._save()
         print(f"[Scheduler] Reminder set: '{label}' at {_fmt_local(fire_utc, self._tz)} "
               "(persisted — survives restarts)")
@@ -745,7 +796,10 @@ class ProactiveScheduler:
                 if reminder.repeat:
                     reminder.fire_at = _next_future_occurrence(
                         reminder.fire_at, now_utc,
-                        reminder.repeat_kind or "daily", self._tz)
+                        reminder.repeat_kind or "daily", self._tz,
+                        reminder.anchor_wall
+                        or reminder.fire_at.astimezone(
+                            self._tz).replace(tzinfo=None))
                     reminder.fired = False
                     kept.append(reminder)
                 else:

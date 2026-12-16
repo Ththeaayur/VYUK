@@ -1,6 +1,6 @@
 """browser_click concern extracted from core/browser.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/browser."""
 
-from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _read_snapshot, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed to the 7 used names
+from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _read_snapshot, _NO_ACTIVE_PAGE, _dialog_count, _dialogs_since, _page_closed)  # GAPS-18: narrowed to the 7 used names
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result, _element_kind, _file_input_verdict)
 from .browser_read import (_FIELDS_JS, _LINKS_JS, _EXTRACT_LIMITS_NOTE, _page_text_usage, _page_text, _fields_payload, _field_lines, _impl_read_text, _impl_read_find, _impl_read_links, _impl_read_fields, _impl_read_elements)
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
@@ -98,7 +98,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             verdict = _dangerous_click_verdict(ask, identity or ask,
                                                confirm)
             if verdict is not None:
-                return verdict
+                return verdict + (note if note else "")
         # L-29 / batch 2: the regex reads only the element's words,
         # so it cannot see a file input (whose words are empty) or
         # a submit control whose own words are benign ("Next") in a
@@ -112,7 +112,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
         if el_kind.get("file"):
             verdict = _file_input_verdict(ask, identity or ask, confirm)
             if verdict is not None:
-                return verdict
+                return verdict + (note if note else "")
         elif el_kind.get("submit"):
             intent, _detail, _signals = _classify_submit_intent(
                 page, loc=loc)
@@ -127,6 +127,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
                 if verdict is not None:
                     return verdict
     before = _page_probe(page)
+    dialogs_before = _dialog_count()
     try:
         loc.scroll_into_view_if_needed(timeout=_ELEMENT_TIMEOUT_MS)
         if kind == "double":
@@ -142,15 +143,31 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             f"Browser action failed: couldn't {_CLICK_NOUNS[kind]} "
             f"{display} ({_short(e)})."
         )
+    if _page_closed(page):
+        return (
+            f"{_CLICK_VERBS[kind]} {display}{note}. "
+            "The tab closed right after that, so there is no page "
+            "left to read back."
+        )
     settled = _settle(page)
     after = _page_probe(page)
+    new_dialogs = _dialogs_since(dialogs_before)
+    dialog_note = ""
+    if new_dialogs:
+        first = new_dialogs[0]
+        message = str(first.get("message") or "").strip()
+        shown = f" ('{message[:80]}')" if message else ""
+        dialog_note = (
+            f" A browser {first.get('type') or 'dialog'} dialog"
+            f"{shown} appeared and was dismissed without "
+            "accepting it.")
     echo = ""
     ident = identity.strip()
     if (ident and ident.lower() != ask.strip().lower()
             and ask.strip().lower() not in ident.lower()):
         echo = f" (the element reads: {ident[:80]})"
     change = _change_sentence(page, before, after)
-    if kind in ("click", "double") and change == "The page looks unchanged.":
+    if kind in ("click", "double") and not new_dialogs and change == "The page looks unchanged.":
         # Conversion pass, Phase 0 (browser-click field fix):
         # Playwright's click() succeeding only proves the event
         # was dispatched to the element — a SPA handler can
@@ -198,7 +215,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
     still_loading = "" if settled is not False else (
         " The page is still loading, so the change above may be "
         "from the half-loaded page.")
-    return f"{_CLICK_VERBS[kind]} {display}{echo}{note}. {change}{still_loading}"
+    return f"{_CLICK_VERBS[kind]} {display}{echo}{note}. {change}{dialog_note}{still_loading}"
 
 
 def _impl_click(target: str, by: str, confirm: bool,
@@ -387,6 +404,23 @@ def _impl_click_ref(page, ref: str, kind: str, confirm: bool) -> str:
             "visible when listed, but something has closed or "
             "covered it since. I didn't click it."
         )
+    listed_name = " ".join(str(info.get("name") or "").split()).lower()
+    if listed_name:
+        try:
+            current = el.evaluate(_DESCRIBE_ELEMENT_JS)
+        except Exception:
+            current = None
+        if isinstance(current, dict) and "name" in current:
+            current_name = " ".join(
+                str(current.get("name") or "").split()).lower()
+            if current_name != listed_name:
+                return (
+                    f"{ref} has changed since the listing - it was "
+                    f"'{info.get('name')}' and now reads "
+                    f"'{current.get('name') or 'unnamed'}', so I "
+                    "didn't click it. List the elements again and "
+                    "I'll use the fresh numbers."
+                )
     return _act_on_element(
         page, el, display=info.get("line") or ref,
         ask=info.get("name") or ref, kind=kind, confirm=confirm)

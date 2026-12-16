@@ -60,6 +60,7 @@ SAFETY (the move discipline):
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 from datetime import datetime
@@ -238,11 +239,16 @@ def _plan_moves(source: Path, dest: Path):
         )
     except OSError as exc:
         return None, f"Couldn't walk '{source}': {exc}"
-    images = [p for p in all_files if p.suffix.lower() in _IMAGE_EXTS]
+    linked = [p for p in all_files
+              if p.is_symlink() and p.suffix.lower() in _IMAGE_EXTS]
+    images = [p for p in all_files
+              if not p.is_symlink()
+              and p.suffix.lower() in _IMAGE_EXTS]
     videos = sum(1 for p in all_files if p.suffix.lower() in _VIDEO_EXTS)
     over_cap = len(images) > _PHOTO_SCAN_CAP
     images = images[:_PHOTO_SCAN_CAP]
     moves: list[dict] = []
+    claimed: set = set()
     already = 0
     unreadable = 0
     for candidate in images:
@@ -272,7 +278,7 @@ def _plan_moves(source: Path, dest: Path):
             if src_hash is not None and src_hash == _sha256(wanted):
                 already += 1
                 continue
-        final = _non_clobbering(wanted)
+        final = _non_clobbering(wanted, claimed=claimed)
         moves.append({
             "src": candidate,
             "dest": final,
@@ -281,12 +287,12 @@ def _plan_moves(source: Path, dest: Path):
             "location": location,
             "note": _suffix_note(wanted, final),
         })
-    return (moves, already, videos, unreadable, over_cap), None
+    return (moves, already, videos, unreadable, over_cap, len(linked)), None
 
 
 def _format_plan(source: Path, dest: Path, plan, dry_run: bool) -> str:
     """The plan as plain language: counts first, then the moves."""
-    moves, already, videos, unreadable, over_cap = plan
+    moves, already, videos, unreadable, over_cap, linked = plan
     lines = []
     if dry_run:
         lines.append(
@@ -315,11 +321,16 @@ def _format_plan(source: Path, dest: Path, plan, dry_run: bool) -> str:
         lines.append(
             f"{unreadable} image file(s) couldn't be opened — left "
             f"untouched.")
+    if linked:
+        lines.append(
+            f"{linked} linked image(s) were skipped, not followed — "
+            "organise the real files where they live.")
     if over_cap:
         lines.append(
             f"Only the first {_PHOTO_SCAN_CAP} images were planned — "
             f"the folder holds more; run again for the rest.")
-    if not moves and not already and not videos and not unreadable:
+    if not moves and not already and not videos and not unreadable \
+            and not linked:
         lines.append("No image files found under the source folder.")
     return "\n".join(lines)
 
@@ -381,7 +392,7 @@ def organise_photos(source: str, destination: str, dry_run: bool = True,
         return error
     if dry_run:
         return _format_plan(root, dest, plan, dry_run=True)
-    moves, already, videos, unreadable, over_cap = plan
+    moves, already, videos, unreadable, over_cap, linked = plan
     if not moves:
         return _format_plan(root, dest, plan, dry_run=False)
     try:
@@ -398,6 +409,12 @@ def organise_photos(source: str, destination: str, dry_run: bool = True,
         src_hash = _sha256(move["src"])
         try:
             move["dest"].parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(str(move["dest"])):
+                failed.append(
+                    f"{move['src'].name} (the destination "
+                    f"{move['dest'].name} appeared after planning; "
+                    "left in place rather than overwritten)")
+                continue
             shutil.move(str(move["src"]), str(move["dest"]))
         except OSError as exc:
             failed.append(f"{move['src'].name} (couldn't move: {exc})")
@@ -406,6 +423,12 @@ def organise_photos(source: str, destination: str, dry_run: bool = True,
             failed.append(
                 f"{move['src'].name} (the destination file is missing "
                 f"after the move)")
+            continue
+        if os.path.lexists(str(move["src"])):
+            failed.append(
+                f"{move['src'].name} (copied to the destination "
+                "but the original could not be removed; both "
+                "copies exist)")
             continue
         if src_hash is not None and _sha256(move["dest"]) != src_hash:
             failed.append(
@@ -434,6 +457,10 @@ def organise_photos(source: str, destination: str, dry_run: bool = True,
         lines.append(
             f"{unreadable} image file(s) couldn't be opened — left "
             f"untouched.")
+    if linked:
+        lines.append(
+            f"{linked} linked image(s) were skipped, not followed — "
+            "organise the real files where they live.")
     if over_cap:
         lines.append(
             f"Only the first {_PHOTO_SCAN_CAP} images were moved — "
@@ -441,8 +468,6 @@ def organise_photos(source: str, destination: str, dry_run: bool = True,
     if failed:
         lines.append(
             f"{len(failed)} file(s) could not be moved:")
-        for name in failed[:10]:
+        for name in failed:
             lines.append(f"  {name}")
-        if len(failed) > 10:
-            lines.append(f"  ... and {len(failed) - 10} more.")
     return "\n".join(lines)

@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 
 from ..tool_outcome import Outcome
 from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed to the 6 used names
-from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result)
+from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result, _field_sensitivity, _FOCUSED_SENSITIVE_JS)
 from .browser_nav import (_looks_like_timeout, _goto_target, _scam_hash_warning, _impl_goto, _impl_history, _impl_new_tab, _impl_close_tab, _impl_switch_tab, _impl_list_tabs, _impl_scroll, _impl_wait, _impl_screenshot)
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
 from .browser_click import (_CLICK_VERBS, _CLICK_NOUNS, _act_on_element, _impl_click, _DESCRIBE_ELEMENT_JS, _FIND_REF_JS, _resolve_ref_handle, _impl_click_ref, _viewport_size, _POINT_AT_JS, _probe_point, _handle_tag, _CLIMB_INTERACTIVE_JS, _climb_handle, _RAW_POINT_VERBS, _RAW_POINT_NOUNS, _raw_point_click, _impl_click_point)
@@ -153,6 +153,21 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
             "That's a password field — passwords are yours to type, "
             "I won't. Everything else on the form I can fill for you."
         )
+    sensitive, sensitive_err = _field_sensitivity(loc)
+    if sensitive_err is not None:
+        return (
+            f"I couldn't determine whether '{t}' is a password, "
+            f"one-time-code, PIN or payment field "
+            f"({_short(sensitive_err)}) — I won't fill it on a "
+            f"guess. Give me a more specific label."
+        )
+    if sensitive:
+        return (
+            f"That's a {sensitive} field — passwords, PINs, "
+            "one-time codes and payment details are yours to "
+            "type, I won't. Everything else on the form I can "
+            "fill for you."
+        )
     if count > 1:
         # Ambiguity handling (audit B7): the password rule judges
         # EVERY match, not just .first — if any match is a password
@@ -193,6 +208,24 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
                     "them is a password field — I won't fill any of them "
                     "on a guess. Passwords are yours to type; for the "
                     "other field, give me a more specific label."
+                )
+            _ith_sensitive, _ith_err = _field_sensitivity(base.nth(_i))
+            if _ith_err is not None:
+                return (
+                    f"'{t}' matches {count} fields and I couldn't "
+                    f"determine whether field {_i + 1} is a password, "
+                    f"one-time-code, PIN or payment field "
+                    f"({_short(_ith_err)}) — I won't fill any of "
+                    f"them on a guess. Give me a more specific label."
+                )
+            if _ith_sensitive:
+                return (
+                    f"'{t}' matches {count} fields and at least one "
+                    f"of them is a {_ith_sensitive} field — I won't "
+                    "fill any of them on a guess. Passwords, PINs, "
+                    "one-time codes and payment details are yours "
+                    "to type; for the other field, give me a more "
+                    "specific label."
                 )
         # Tier 5 C-M7: no-guess, like clicks — several VISIBLE
         # matches is a question, not a first-match fill with a
@@ -495,25 +528,35 @@ def _impl_press(key: str, confirm: bool = False) -> str | Outcome:
         return _NO_ACTIVE_PAGE
     if (wall := _login_wall_result(page)) is not None:
         return wall  # v5.52 login-wall terminal state
-    if _press_delivers_text(k):
-        # HARD RULE, pack-wide (v4.4, audit B9): browser_type refuses
-        # password fields; a press must not spell a password into a
-        # focused one character by character either. Navigation keys
-        # never reach this check.
+    if _press_delivers_text(k) or _is_submit_key(k):
         try:
-            focused_password = bool(page.evaluate(_FOCUSED_PASSWORD_JS))
-        except Exception:  # noqa: BLE001 — can't tell: fail closed for text keys
+            focused_raw = page.evaluate(_FOCUSED_SENSITIVE_JS)
+        except Exception:
+            if _press_delivers_text(k):
+                return (
+                    "I couldn't check which field is focused, so I won't "
+                    "send a text-producing key blind. Click the field you "
+                    "mean first, then ask again."
+                )
+            focused_raw = ""
+        focused_kind = ""
+        if isinstance(focused_raw, str):
+            focused_kind = focused_raw.strip()
+        elif focused_raw is True:
+            focused_kind = "password"
+        if focused_kind and _press_delivers_text(k):
             return (
-                "I couldn't check which field is focused, so I won't "
-                "send a text-producing key blind. Click the field you "
-                "mean first, then ask again."
+                f"A {focused_kind} field is focused - passwords, "
+                "PINs, one-time codes and payment details are "
+                "yours to type, and I won't send keystrokes into "
+                "it. Navigation keys like Tab and Escape still work."
             )
-        if focused_password:
-            return (
-                "A password field is focused — passwords are yours to "
-                "type, I won't send keystrokes into it. Navigation keys "
-                "like Enter, Tab and Escape still work."
-            )
+        if focused_kind and _is_submit_key(k):
+            gate = _dangerous_submit_verdict(
+                "browser_press", f"press '{k}'",
+                f"a focused {focused_kind} field", confirm)
+            if gate is not None:
+                return gate
     if _is_submit_key(k):
         # Audit fix Batch 1 (WEB-02): Enter is a submit, not a
         # harmless navigation key — the focused element's owning

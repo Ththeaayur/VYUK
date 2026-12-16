@@ -190,6 +190,19 @@ def _utterance_loudness_pcm(chunks: list[bytes]) -> list[bytes]:
         chunks, target_dbfs=_loudness_target_dbfs(), enabled=True)
 
 
+def _streaming_loudness_gain(pcm: bytes) -> float | None:
+    if not pcm or not _loudness_enabled():
+        return None
+    return loudness.gain_for_pcm(
+        pcm, target_dbfs=_loudness_target_dbfs())
+
+
+def _apply_streaming_gain(pcm: bytes, gain: float | None) -> bytes:
+    if not pcm or gain is None:
+        return pcm
+    return loudness.apply_gain_pcm(pcm, gain)
+
+
 def _trim_chunk_pcm(pcm: bytes,
                     prosody_exempt: bool = False,
                     prosody_kind: str = "clause") -> bytes:

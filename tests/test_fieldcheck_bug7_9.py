@@ -542,13 +542,17 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
     scripting: {
       executeScript: async (opts) => {
         calls.push(opts);
-        const frames = opts.target && opts.target.allFrames ? [topCtx, childCtx] : [topCtx];
+        const all = [topCtx, childCtx];
+        const frames = opts.target && opts.target.allFrames ? all
+          : (opts.target && opts.target.frameIds
+            ? opts.target.frameIds.map((id) => all[id]) : [topCtx]);
         const out = [];
         for (let i = 0; i < frames.length; i++) {
           const ctx = frames[i];
           if (opts.func) {
             ctx.win.__vyukAct = (opts.args || [])[0];
-            out.push({ result: undefined, frameId: i });
+            out.push({ result: undefined,
+              frameId: all.indexOf(ctx) });
           }
           if (opts.files) {
             const sb = {
@@ -559,7 +563,7 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
             };
             vm.createContext(sb);
             const res = vm.runInContext(actSrc, sb);
-            out.push({ result: res, frameId: i });
+            out.push({ result: res, frameId: all.indexOf(ctx) });
           }
         }
         return out;
@@ -584,7 +588,12 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
     hostListener({ v: 1, kind: 'act', command_id: 'c1', action: 'click', ref: 'el-0-9', by: 'ref' });
     await new Promise((r) => setTimeout(r, 50));
     const actCalls = calls.filter((c) => c.files);
-    check('ref click injects with allFrames', actCalls.length === 1 && actCalls[0].target.allFrames === true, JSON.stringify(actCalls.map((c) => c.target)));
+    check('ref click probes frames then acts in one frame',
+      actCalls.length === 3 &&
+      !actCalls[0].target.allFrames &&
+      actCalls[1].target.allFrames === true &&
+      JSON.stringify(actCalls[2].target.frameIds) === '[1]',
+      JSON.stringify(actCalls.map((c) => c.target)));
     const results = posted.filter((m) => m.kind === 'act-result' && m.command_id === 'c1');
     check('iframe ref-click returns ok', results.length === 1 && results[0].result && results[0].result.ok === true, JSON.stringify(results));
     check('iframe link actually clicked', framedLink.clicked === true);

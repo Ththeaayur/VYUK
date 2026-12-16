@@ -2394,7 +2394,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
                 point_target, "point", action=action, target=target, by=by,
                 confirm=True,
                 state_change=_click_is_state_change(name, text, role),
-                download=_click_is_download(name, text, target))
+                download=_click_is_download(name, text, target),
+                consequential=_click_is_consequential(name, text, target))
         return _ok({"action": action, "target": target,
                     "route": "cdp", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -2426,7 +2427,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
         return _cdp_click_with_verify(
             element, click_by, action=action, target=target, by=by,
             state_change=_click_is_state_change(name, text, role),
-            download=_click_is_download(name, text, target))
+            download=_click_is_download(name, text, target),
+                consequential=_click_is_consequential(name, text, target))
     if action == "type":
         if by in ("dom", "uia_name"):
             type_by = "label"
@@ -2507,9 +2509,16 @@ def _extension_act_result(result, *, action, target, by):
                                "the browser for that site, then "
                                "try again)")})
     if not result.get("ok"):
-        return _fail(str(result.get("error") or
-                         "the browser add-on refused the act"),
-                     rule="extension-act-failed")
+        error = str(result.get("error") or
+                    "the browser add-on refused the act")
+        if error.startswith("needs-confirm:"):
+            prompt = error.split(":", 1)[1].strip()
+            return _ok({"action": action, "target": target, "by": by,
+                        "route": "extension", "status": "ask",
+                        "announce": prompt,
+                        "report": (prompt + " - say yes to confirm "
+                                   "it in VYUK's window")})
+        return _fail(error, rule="extension-act-failed")
     status = str(result.get("status") or "").strip()
     report = str(result.get("report") or "").strip()
     if action == "click" and status == "clicked":
@@ -2656,7 +2665,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
                 {"action": "click", "by": "point", "point": point},
                 None, action=action, target=target, by=by,
                 state_change=_click_is_state_change(name, text, role),
-                download=_click_is_download(name, text, target))
+                download=_click_is_download(name, text, target),
+                consequential=_click_is_consequential(name, text, target))
         return _ok({"action": action, "target": target,
                     "route": "extension", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -2684,6 +2694,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
                          rule="extension-unknown-by")
         descriptor["action"] = "click"
         descriptor["by"] = by
+        if confirm_yes:
+            descriptor["confirmed"] = True
         # Scroll-into-view first: the element is scrolled to the
         # centre of the viewport before anything clicks it, so a
         # below-fold target is never clicked blind. A failed
@@ -2697,7 +2709,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
             descriptor, _extension_scroll_descriptor(descriptor, by),
             action=action, target=target, by=by,
             state_change=_click_is_state_change(name, text, role),
-            download=_click_is_download(name, text, target))
+            download=_click_is_download(name, text, target),
+                consequential=_click_is_consequential(name, text, target))
     if action == "type":
         if by in ("dom", "uia_name"):
             descriptor = {"name": (str(target or "").strip()
@@ -2972,6 +2985,18 @@ _DOWNLOAD_EXTS = (".exe", ".msi", ".dmg", ".pkg", ".zip", ".tgz",
                   ".pptx", ".mp3", ".mp4", ".mov")
 
 
+def _click_is_consequential(name="", text="", target=""):
+    hay = " ".join(str(v or "") for v in (name, text, target))
+    try:
+        from .desktop.browser_gates import _DANGEROUS_CLICK_RE
+    except Exception:
+        try:
+            from core.desktop.browser_gates import _DANGEROUS_CLICK_RE
+        except Exception:
+            return False
+    return bool(_DANGEROUS_CLICK_RE.search(hay))
+
+
 def _click_is_download(name="", text="", target=""):
     hay = " ".join(str(v or "") for v in (name, text, target))
     if re.search(r"\bdownload\b", hay, re.IGNORECASE):
@@ -3010,27 +3035,48 @@ def _downloads_new_files(before, after):
         if name not in before or before[name] != sig)
 
 
+_PARTIAL_DOWNLOAD_SUFFIXES = (
+    ".crdownload", ".part", ".partial", ".download", ".tmp")
+
+
+def _is_partial_download(name):
+    return str(name or "").lower().endswith(
+        _PARTIAL_DOWNLOAD_SUFFIXES)
+
+
 def _downloads_wait_for_new(before, directory, timeout_s=2.0):
     deadline = time.monotonic() + timeout_s
     while True:
         new = _downloads_new_files(
             before, _downloads_snapshot(directory))
-        if new:
-            return new
+        complete = [n for n in new if not _is_partial_download(n)]
+        if complete:
+            return complete
         if time.monotonic() >= deadline:
-            return []
+            return new
         time.sleep(0.25)
 
 
 def _download_outcome(result, before, directory):
     new = _downloads_wait_for_new(before, directory)
+    complete = [n for n in new if not _is_partial_download(n)]
+    if complete:
+        result["effect_seen"] = True
+        result["download"] = True
+        result["downloaded_file"] = complete[0]
+        result["report"] = (
+            (result.get("report") or "clicked it")
+            + " — the download finished: " + complete[0])
+        return result
     if new:
         result["effect_seen"] = True
         result["download"] = True
-        result["downloaded_file"] = new[0]
+        result["download_partial"] = new[0]
         result["report"] = (
             (result.get("report") or "clicked it")
-            + " — the download started: " + new[0])
+            + " — the download started but has not finished "
+              "yet (" + new[0] + " is still downloading), so "
+              "the file is not ready to use")
         return result
     result["effect_seen"] = None
     result["download"] = True
@@ -3402,7 +3448,8 @@ def _cdp_page_signature():
 
 def _extension_click_with_verify(descriptor, scroll_descriptor, *,
                                  action, target, by, state_change=False,
-                                 download=False, downloads_dir=None):
+                                 download=False, downloads_dir=None,
+                                 consequential=False):
     """An extension click with the verify loop: click, then check
     the page text changed. When the page provably did not change,
     retry ONCE with a fresh scroll + fresh live resolution (the
@@ -3451,6 +3498,14 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
     if download:
         return _download_outcome(
             result, downloads_before, downloads_dir or _downloads_dir())
+    if consequential:
+        result["effect_seen"] = False
+        result["report"] = (
+            (result.get("report") or "clicked it")
+            + " — the page looks unchanged, but that click was "
+              "consequential, so it was not clicked again; a "
+              "second click could repeat the action")
+        return result
     if scroll_descriptor is not None:
         _extension_send(scroll_descriptor)
     retry = _extension_act_result(
@@ -3477,7 +3532,8 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
 
 def _cdp_click_with_verify(element, click_by, *, action, target, by,
                            confirm=False, state_change=False,
-                           download=False, downloads_dir=None):
+                           download=False, downloads_dir=None,
+                           consequential=False):
     """A CDP click with the verify loop, same shape as the
     extension one: page-text signature before and after, one
     retry with a fresh resolution when nothing changed, and the
@@ -3517,6 +3573,14 @@ def _cdp_click_with_verify(element, click_by, *, action, target, by,
     if download:
         return _download_outcome(
             result, downloads_before, downloads_dir or _downloads_dir())
+    if consequential:
+        result["effect_seen"] = False
+        result["report"] = (
+            (result.get("report") or "clicked it")
+            + " — the page looks unchanged, but that click was "
+              "consequential, so it was not clicked again; a "
+              "second click could repeat the action")
+        return result
     retry = _cdp_click_outcome(
         _cdp_click(element, click_by, bool(confirm)),
         action=action, target=target, by=by)
@@ -3570,7 +3634,7 @@ def _verify_region_hash(x, y):
 
 
 def _visible_click_with_verify(x, y, *, route, target, download=False,
-                               downloads_dir=None):
+                               downloads_dir=None, consequential=False):
     """The sight/desktop visible click with the reliability
     loop, in order: DPI-resolve the point, bring its window
     forward, click, check the foreground window changed, retry
@@ -3658,6 +3722,14 @@ def _visible_click_with_verify(x, y, *, route, target, download=False,
                    "point": (px, py), "report": report}
         return _ok(_download_outcome(
             outcome, downloads_before, downloads_dir or _downloads_dir()))
+    if consequential:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": False,
+                    "report": (report + " - nothing visibly changed, "
+                               "but that click was consequential, "
+                               "so it was not clicked again; a "
+                               "second click could repeat the action")})
     attempted, brought, detail = bring_window_at_point_to_front(px, py)
     if attempted and not brought:
         return _ok({"action": "click", "target": target,
@@ -4328,7 +4400,8 @@ def click_anywhere(action, target="", by="dom", action_class="",
                 return _visible_click_with_verify(
                     int(x_text), int(y_text),
                     route=live_route, target=target,
-                    download=_click_is_download(name, text, target))
+                    download=_click_is_download(name, text, target),
+                consequential=_click_is_consequential(name, text, target))
             return _ok({"action": action, "target": target,
                         "route": live_route, "status": "ask",
                         "announce": RAW_COORDINATE_ANNOUNCE,

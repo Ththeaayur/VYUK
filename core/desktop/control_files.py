@@ -1,6 +1,8 @@
 """control_files concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
 import os
+import stat as _stat
+import unicodedata
 from .. import config_spec
 from .. import store_base
 import shutil
@@ -8,6 +10,7 @@ import threading
 from pathlib import Path
 from .. import tool_outcome as _outcome  # R1a: seam wiring (verify-after-act)
 from .control_base import (_DATA_DIR, _is_windows, _routed_backend, _truncate, _input_blocked)
+from ..plain_errors import plain_error_text
 
 
 _TRASH_MANIFEST_NAME = "trash_manifest.json"
@@ -20,6 +23,82 @@ _TRASH_LOCK = threading.Lock()
 
 
 _VYUK_DATA_MIGRATED = False
+
+
+def _lexists(path) -> bool:
+    return os.path.lexists(str(path))
+
+
+def _fold_name(name: str) -> str:
+    return unicodedata.normalize("NFC", str(name)).casefold()
+
+
+def _extended_path(path, windows=None) -> Path:
+    text = str(path)
+    if windows is None:
+        windows = _is_windows()
+    if not windows or len(text) < 240 or text.startswith("\\\\?\\"):
+        return Path(text)
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    if len(text) >= 3 and text[1] == ":" and text[2] in "\\/":
+        return Path("\\\\?\\" + text.replace("/", "\\"))
+    return Path(text)
+
+
+def _strip_extended(text: str) -> str:
+    return (str(text)
+            .replace("\\\\?\\UNC\\", "\\\\")
+            .replace("\\\\?\\", ""))
+
+
+def _same_file(a, b) -> bool:
+    try:
+        return os.path.samefile(str(a), str(b))
+    except OSError:
+        return False
+
+
+def _resolved(path) -> Path:
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(str(path)))
+
+
+def _fold_sibling(path: Path):
+    try:
+        entries = list(path.parent.iterdir())
+    except OSError:
+        return None
+    wanted = _fold_name(path.name)
+    for entry in entries:
+        if entry.name != path.name and _fold_name(entry.name) == wanted:
+            return entry
+    return None
+
+
+def _recreate_link(source: Path, dest: Path) -> None:
+    target = os.readlink(str(source))
+    is_dir_link = source.is_dir()
+    try:
+        os.symlink(target, str(dest), target_is_directory=is_dir_link)
+    except OSError:
+        if not (is_dir_link and _is_windows()):
+            raise
+        import _winapi
+
+        _winapi.CreateJunction(target, str(dest))
+
+
+def _rmtree(path: Path) -> None:
+    def _retry(func, target, _exc):
+        if os.path.islink(target):
+            raise
+        os.chmod(target, _stat.S_IRWXU)
+        func(target)
+
+    shutil.rmtree(str(path), onerror=_retry)
 
 
 def _vyuk_data_dir() -> Path:
@@ -227,22 +306,28 @@ def _move_to_central_trash(item: Path, kind: str) -> tuple:
     size = _trash_entry_size(item)
     now = datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y%m%d-%H%M%S-%f")
-    target = root / f"{item.stem}_{stamp}{item.suffix}"
+    suffix = item.suffix if len(item.suffix) <= 32 else ""
+    stem = item.stem if suffix else item.name
+    room = 240 - len(stamp) - len(suffix) - 8
+    if len(stem) > room:
+        stem = stem[:room]
+    target = root / f"{stem}_{stamp}{suffix}"
     counter = 1
-    while target.exists():
+    while _lexists(target):
         counter += 1
-        target = root / f"{item.stem}_{stamp}_{counter}{item.suffix}"
-    moved = Path(shutil.move(str(item), str(target)))
+        target = root / f"{stem}_{stamp}_{counter}{suffix}"
+    moved = Path(shutil.move(str(_extended_path(item)),
+                             str(_extended_path(target))))
     entry = {
-        "id": moved.name,
-        "original_path": str(item),
-        "trashed_name": moved.name,
+        "id": target.name,
+        "original_path": _strip_extended(str(item)),
+        "trashed_name": target.name,
         "deleted_at": now.isoformat(),
         "size": size,
         "kind": kind,
     }
     _append_trash_manifest(root, entry)
-    return moved, entry
+    return target, entry
 
 
 def _maybe_daily_purge() -> None:
@@ -318,9 +403,15 @@ def purge_central_trash(max_age_days: float = 30) -> int:
                                        or target.is_symlink()):
                 try:
                     if target.is_dir() and not target.is_symlink():
-                        shutil.rmtree(target)
+                        _rmtree(target)
                     else:
-                        target.unlink()
+                        try:
+                            target.unlink()
+                        except PermissionError:
+                            if target.is_symlink():
+                                raise
+                            target.chmod(_stat.S_IRWXU)
+                            target.unlink()
                 except OSError:
                     kept.append(entry)
                     continue
@@ -374,11 +465,20 @@ def restore_from_trash(identifier) -> str:
                 return (f"Refused: {dest} already exists — restoring "
                         "would overwrite it. Move or rename it first, "
                         "then restore.")
+            variant = _fold_sibling(dest)
+            if variant is not None:
+                return (f"Refused: {variant} already exists with a "
+                        "name that differs only by case or accents "
+                        f"from {dest} — restoring would collide with "
+                        "it on Windows. Move or rename it first, "
+                        "then restore.")
             try:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                moved = Path(shutil.move(str(trashed), str(dest)))
+                _extended_path(dest.parent).mkdir(parents=True, exist_ok=True)
+                shutil.move(str(_extended_path(trashed)),
+                            str(_extended_path(dest)))
+                moved = dest
             except Exception as e:  # noqa: BLE001
-                return f"Restore failed: {e}"
+                return f"Restore failed: {_strip_extended(str(e))}"
             entries.remove(entry)
             try:
                 _write_trash_manifest(root, entries)
@@ -402,10 +502,19 @@ def restore_from_trash(identifier) -> str:
                 return (f"Refused: {original} already exists — "
                         "restoring would overwrite it. Move or "
                         "rename it first, then restore.")
+            variant = _fold_sibling(original)
+            if variant is not None:
+                return (f"Refused: {variant} already exists with a "
+                        "name that differs only by case or accents "
+                        f"from {original} — restoring would collide "
+                        "with it on Windows. Move or rename it "
+                        "first, then restore.")
             try:
-                moved = Path(shutil.move(str(chosen), str(original)))
+                shutil.move(str(_extended_path(chosen)),
+                            str(_extended_path(original)))
+                moved = original
             except Exception as e:  # noqa: BLE001
-                return f"Restore failed: {e}"
+                return f"Restore failed: {_strip_extended(str(e))}"
             return (f"Restored {moved} from the legacy trash folder "
                     f"{legacy_dir}.")
     return (f"No trash entry found for '{ident}' — nothing was "
@@ -468,16 +577,22 @@ def purge_nova_trash(directory, max_age_days: float = 30) -> int:
             continue
         try:
             if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
+                _rmtree(entry)
             else:
-                entry.unlink()
+                try:
+                    entry.unlink()
+                except PermissionError:
+                    if entry.is_symlink():
+                        raise
+                    entry.chmod(_stat.S_IRWXU)
+                    entry.unlink()
             removed += 1
         except OSError:
             continue
     return removed
 
 
-def file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = ""):
+def _file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = ""):
     """File operations: list/find/copy/move/rename/create_folder/create_file/delete/info.
 
     v4.4 data-safety semantics (audit MAJOR): copy/move/rename never
@@ -504,17 +619,21 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
         return f"Unknown file action: '{action}'. Use one of: {', '.join(valid)}."
     if path is None or str(path) == "":
         return "File control needs a path."
-    src = Path(str(path)).expanduser()
+    src = _extended_path(Path(str(path)).expanduser())
     try:
         if action == "restore":
             result = restore_from_trash(str(path))
-            if result.startswith("Restored ") and src.exists():
+            if result.startswith("Restored ") and _lexists(src):
                 return _outcome.verified(
                     result, "restored path exists: %s" % src)
             return _outcome.failed(result, "trash restore refused")
         if action == "list":
-            if not src.exists():
+            if not _lexists(src):
                 return f"Path not found: {src}"
+            if src.is_symlink() and not src.exists():
+                return (f"{src} is a broken link to "
+                        f"{os.readlink(str(src))} — there is no "
+                        "folder to list.")
             if src.is_file():
                 return f"{src} is a file ({src.stat().st_size} bytes), not a folder."
             entries = sorted(src.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
@@ -522,7 +641,8 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                 return f"{src} is empty."
             lines = []
             for entry in entries[:100]:
-                kind = "DIR " if entry.is_dir() else "FILE"
+                kind = "LINK" if entry.is_symlink() else (
+                    "DIR " if entry.is_dir() else "FILE")
                 try:
                     size = entry.stat().st_size if entry.is_file() else 0
                 except OSError:
@@ -532,8 +652,12 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
             return f"Contents of {src} ({len(entries)} item(s)):\n" + "\n".join(lines) + suffix
 
         if action == "find":
-            if not src.exists():
+            if not _lexists(src):
                 return f"Path not found: {src}"
+            if src.is_symlink() and not src.exists():
+                return (f"{src} is a broken link to "
+                        f"{os.readlink(str(src))} — nothing was "
+                        "searched.")
             if src.is_file():
                 return f"{src} is a file, not a folder — 'find' searches inside a folder, so nothing was searched."
             glob_pattern = pattern or "*"
@@ -566,8 +690,13 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
             return header + "\n" + "\n".join(lines) + note
 
         if action == "info":
-            if not src.exists():
+            if not _lexists(src):
                 return f"Path not found: {src}"
+            if src.is_symlink():
+                target = os.readlink(str(src))
+                state = "exists" if src.exists() else "is missing"
+                return (f"{src}\nType: link\nPoints to: {target} "
+                        f"(target {state})")
             st = src.stat()
             import datetime
             modified = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
@@ -597,8 +726,17 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
             return f"{src}\nType: file\nSize: {st.st_size} bytes\nModified: {modified}"
 
         if action == "create_folder":
-            if src.exists() and not src.is_dir():
-                return f"Cannot create a folder at {src}: a file already exists there."
+            if src.is_symlink():
+                return _outcome.failed(
+                    f"Cannot create a folder at {src}: a link "
+                    f"already exists there pointing to "
+                    f"{os.readlink(str(src))}. Nothing was changed.",
+                    "link already exists")
+            if _lexists(src) and not src.is_dir():
+                return _outcome.failed(
+                    f"Cannot create a folder at {src}: a file "
+                    "already exists there. Nothing was changed.",
+                    "file already exists")
             src.mkdir(parents=True, exist_ok=True)
             # R1a: verify the folder is really there — mkdir with
             # exist_ok=True returns quietly even when it did nothing.
@@ -612,18 +750,38 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                 "folder missing after mkdir")
 
         if action == "create_file":
+            if src.is_symlink():
+                return _outcome.failed(
+                    f"A link already exists at {src} pointing to "
+                    f"{os.readlink(str(src))} — nothing was "
+                    "changed, and the link target was not written.",
+                    "link already exists")
             if src.is_dir():
                 return _outcome.failed(
                     f"Cannot create a file at {src}: a folder already exists there.",
                     "folder already exists")
-            if src.exists():
+            if _lexists(src):
                 return _outcome.failed(
                     f"A file already exists at {src} — nothing was changed. To replace its contents use write_file.",
                     "file already exists")
+            variant = _fold_sibling(src)
+            if variant is not None:
+                return _outcome.failed(
+                    f"{variant} already exists with a name that "
+                    "differs only by case or accents — creating "
+                    f"{src} would collide with it on Windows. "
+                    "Nothing was changed.",
+                    "folded name collision")
             try:
                 src.parent.mkdir(parents=True, exist_ok=True)
                 expected = (content or "").encode("utf-8")
-                src.write_bytes(expected)
+                fd = os.open(str(src),
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                             0o666)
+                try:
+                    os.write(fd, expected)
+                finally:
+                    os.close(fd)
             except Exception as e:  # noqa: BLE001
                 return _outcome.failed(
                     f"Could not create a file at {src}: {e}.",
@@ -640,128 +798,257 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
         if action in ("copy", "move", "rename"):
             if not destination:
                 return f"File '{action}' needs a destination."
-            if not src.exists():
-                # F-F501 (same hole as delete): the act did not
-                # happen, so the verdict is failed, not a plain
-                # string the receipts would read "succeeded".
+            if not _lexists(src):
                 return _outcome.failed(
                     f"Path not found: {src}", "source missing")
-            dest = Path(str(destination)).expanduser()
+            dest = _extended_path(Path(str(destination)).expanduser())
             verb = {"copy": "Copied", "move": "Moved", "rename": "Renamed"}[action]
-            src_is_dir = src.is_dir()
-            if not src_is_dir and os.path.abspath(src) == os.path.abspath(dest):
-                return f"Source and destination are the same file ({src}) — nothing to {action}."
-
-            # Per-item plan (v4.4): a folder is walked file by file so
-            # collisions are visible BEFORE anything is touched and
-            # every item's outcome can be reported — one copytree call
-            # used to silently merge/overwrite and dump raw errors.
-            if src_is_dir:
-                plan = []
-                empty_dirs = []
-                for root, dirs, files in os.walk(src):
-                    if not dirs and not files:
-                        empty_dirs.append(Path(root))
-                    for fname in files:
-                        s_file = Path(root) / fname
-                        plan.append((s_file, dest / s_file.relative_to(src)))
-            else:
-                plan = [(src, dest)]
-                empty_dirs = []
-
-            if not plan:  # empty folder
+            src_is_link = src.is_symlink()
+            src_is_dir = src.is_dir() and not src_is_link
+            if _lexists(dest) and _same_file(src, dest):
+                fold_rename = (
+                    action in ("move", "rename")
+                    and not dest.is_symlink()
+                    and os.path.abspath(src.parent) == os.path.abspath(dest.parent)
+                    and src.name != dest.name
+                    and _fold_name(src.name) == _fold_name(dest.name))
+                if not fold_rename:
+                    return _outcome.failed(
+                        f"Source and destination are the same "
+                        f"{'folder' if src_is_dir else 'file'} ({src}) "
+                        f"— nothing was {verb.lower()}.",
+                        "source and destination are the same")
+                temp = src.parent / (src.name + ".vyuk-rename-tmp")
+                counter = 1
+                while _lexists(temp):
+                    counter += 1
+                    temp = src.parent / (
+                        src.name + f".vyuk-rename-tmp-{counter}")
                 try:
-                    dest.mkdir(parents=True, exist_ok=True)
-                    for d in empty_dirs:
-                        (dest / d.relative_to(src)).mkdir(parents=True, exist_ok=True)
-                    if action in ("move", "rename"):
-                        shutil.rmtree(src)
-                    # R1a: verify the empty-folder act — the
-                    # destination exists, and a move's source is gone.
-                    if not dest.is_dir():
-                        return _outcome.failed(
-                            f"{verb} {src} -> {dest} (empty folder) — "
-                            "but the destination folder is not there "
-                            "afterwards.", "destination folder missing")
-                    if action in ("move", "rename"):
-                        gone, _gone = _outcome.file_absent(src)
-                        if not gone:
-                            return _outcome.failed(
-                                f"{verb} {src} -> {dest} (empty folder) "
-                                "— but the source folder is still "
-                                "there.", "source folder still present")
+                    os.rename(str(_extended_path(src)),
+                              str(_extended_path(temp)))
+                    try:
+                        os.rename(str(_extended_path(temp)),
+                                  str(_extended_path(dest)))
+                    except OSError:
+                        os.rename(str(_extended_path(temp)),
+                                  str(_extended_path(src)))
+                        raise
+                except OSError as e:
+                    return _outcome.failed(
+                        f"{verb} {src} -> {dest} failed: {plain_error_text(e)} "
+                        "The original name was kept where possible.",
+                        "case-only rename failed")
+                if _lexists(dest) and not _lexists(src):
                     return _outcome.verified(
-                        f"{verb} {src} -> {dest} (empty folder).",
-                        "empty folder verified at %s" % dest)
-                except Exception as e:  # noqa: BLE001
-                    return f"File operation '{action}' failed: {e}"
+                        f"{verb} {src} -> {dest}.",
+                        "renamed path verified at %s" % dest)
+                return _outcome.failed(
+                    f"{verb} {src} -> {dest} could not be confirmed.",
+                    "case-only rename unverified")
+            if src_is_dir:
+                src_resolved = _resolved(src)
+                dest_resolved = _resolved(dest)
+                if (dest_resolved == src_resolved
+                        or dest_resolved.is_relative_to(src_resolved)):
+                    return _outcome.failed(
+                        f"Refused: the destination {dest} is the source "
+                        f"folder {src} or inside it — {action} there "
+                        "would copy the folder into itself or delete "
+                        "the moved files with the emptied source. "
+                        "Nothing was changed.",
+                        "destination inside source")
+                if _lexists(dest) and not dest.is_dir():
+                    return _outcome.failed(
+                        f"Refused: {dest} already exists and is not a "
+                        f"folder, so the folder {src} cannot be "
+                        f"{verb.lower()} onto it. Nothing was changed.",
+                        "destination is not a folder")
+            elif _lexists(dest) and dest.is_dir() and not dest.is_symlink():
+                return _outcome.failed(
+                    f"Refused: {dest} is an existing folder, so "
+                    f"{src} cannot be {verb.lower()} onto it as a "
+                    "file. Name the destination file inside that "
+                    "folder instead. Nothing was changed.",
+                    "destination is a folder")
 
-            collisions = [(s, d) for (s, d) in plan if d.exists()]
-            if collisions and not overwrite:
-                first = collisions[0][1]
+            plan = []
+            empty_dirs = []
+            if src_is_link:
+                plan = [(src, dest, "link")]
+            elif src_is_dir:
+                for root, dirs, files in os.walk(src):
+                    root_path = Path(root)
+                    kept_dirs = []
+                    for dirname in dirs:
+                        entry = root_path / dirname
+                        if entry.is_symlink():
+                            plan.append((entry,
+                                         dest / entry.relative_to(src),
+                                         "link"))
+                        else:
+                            kept_dirs.append(dirname)
+                    dirs[:] = kept_dirs
+                    if not dirs and not files and root_path != src:
+                        empty_dirs.append(root_path)
+                    for fname in files:
+                        s_file = root_path / fname
+                        kind = "link" if s_file.is_symlink() else "file"
+                        plan.append((s_file,
+                                     dest / s_file.relative_to(src),
+                                     kind))
+                if not plan and not empty_dirs:
+                    empty_dirs = [src]
+            else:
+                plan = [(src, dest, "file")]
+
+            fold_seen = {}
+            fold_dupes = []
+            for s_file, d_file, _kind in plan:
+                key = _fold_name(str(d_file))
+                if key in fold_seen:
+                    fold_dupes.append((fold_seen[key], s_file, d_file))
+                else:
+                    fold_seen[key] = s_file
+            if fold_dupes:
+                shown = "; ".join(
+                    f"{a} and {b} both land on {d}"
+                    for a, b, d in fold_dupes)
+                return _outcome.failed(
+                    f"Refused: {len(fold_dupes)} destination name(s) "
+                    "collide when case and accents are folded, which "
+                    f"Windows treats as one file: {shown}. Nothing "
+                    "was changed.",
+                    "folded destination collision")
+
+            type_blocked = []
+            for s_file, d_file, _kind in plan:
+                if _lexists(d_file) and d_file.is_dir() \
+                        and not d_file.is_symlink():
+                    type_blocked.append(d_file)
+                    continue
+                ancestor = d_file.parent
+                while not _lexists(ancestor) and ancestor != ancestor.parent:
+                    ancestor = ancestor.parent
+                if _lexists(ancestor) and not ancestor.is_dir():
+                    type_blocked.append(ancestor)
+                    continue
+                probe = d_file.parent
+                while probe != probe.parent:
+                    variant = _fold_sibling(probe)
+                    if variant is not None and not variant.is_dir():
+                        type_blocked.append(variant)
+                        break
+                    if _lexists(probe):
+                        break
+                    probe = probe.parent
+            if type_blocked:
+                shown = "; ".join(str(p) for p in type_blocked)
+                return _outcome.failed(
+                    f"Refused: {len(type_blocked)} destination "
+                    f"path(s) are blocked by an existing file or "
+                    f"folder in the way: {shown}. Nothing was "
+                    "changed.",
+                    "destination type mismatch")
+
+            existing = {}
+            for s_file, d_file, _kind in plan:
+                if _lexists(d_file):
+                    existing[str(d_file)] = d_file
+                else:
+                    variant = _fold_sibling(d_file)
+                    if variant is not None and not (
+                            action in ("move", "rename")
+                            and os.path.abspath(variant)
+                            == os.path.abspath(s_file)):
+                        existing[str(d_file)] = variant
+            if existing and not overwrite:
+                first = next(iter(existing.values()))
                 try:
-                    first_size = first.stat().st_size
-                    size_txt = f" ({first_size} bytes)"
+                    size_txt = f" ({first.stat().st_size} bytes)" \
+                        if first.is_file() and not first.is_symlink() else ""
                 except OSError:
                     size_txt = ""
                 return (
-                    f"Refused: {action} would overwrite {len(collisions)} existing "
+                    f"Refused: {action} would overwrite {len(existing)} existing "
                     f"file(s) at the destination (first: {first}{size_txt}). "
                     "Nothing was changed. Say yes to confirm replacing "
                     "them in VYUK's window."
                 )
 
-            done = []       # (source, dest, bytes)
-            failed = []     # (filename, short reason)
+            if not plan:
+                try:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    for d in empty_dirs:
+                        (dest / d.relative_to(src)).mkdir(
+                            parents=True, exist_ok=True)
+                    if action in ("move", "rename"):
+                        _rmtree(src)
+                    if not dest.is_dir():
+                        return _outcome.failed(
+                            f"{verb} {src} -> {dest} (empty folder) — "
+                            "but the destination folder is not there "
+                            "afterwards.", "destination folder missing")
+                    if action in ("move", "rename") and _lexists(src):
+                        return _outcome.failed(
+                            f"{verb} {src} -> {dest} (empty folder) "
+                            "— but the source folder is still there.",
+                            "source folder still present")
+                    return _outcome.verified(
+                        f"{verb} {src} -> {dest} (empty folder).",
+                        "empty folder verified at %s" % dest)
+                except Exception as e:
+                    return _outcome.failed(
+                        f"File operation '{action}' failed: "
+                        f"{plain_error_text(e)}",
+                        "empty folder operation failed")
+
+            done = []
+            failed = []
+            transferred = []
             replaced = 0
-            rescued = []    # Paths overwrite victims were rescued to (H7)
-            for s_file, d_file in plan:
+            rescued = []
+            for s_file, d_file, kind in plan:
+                victim = existing.get(str(d_file))
+                src_hash = None
+                was_existing = victim is not None
+                rescued_to = None
                 try:
                     d_file.parent.mkdir(parents=True, exist_ok=True)
-                    was_existing = d_file.exists()
-                    rescued_to = None
-                    if was_existing and (d_file.is_file()
-                                         or d_file.is_symlink()):
-                        # v5.43 (H7): an approved overwrite no longer
-                        # destroys the victim — rescue it FIRST
-                        # (v5.48, programme item 27: into the central
-                        # trash, see _rescue_overwrite_victim). If
-                        # the rescue raises, this item fails below
-                        # and the victim stays exactly where it was.
-                        rescued_to = _rescue_overwrite_victim(d_file)
+                    if was_existing:
+                        rescued_to = _rescue_overwrite_victim(victim)
                         rescued.append(rescued_to)
-                    # R1a: capture the source's evidence BEFORE the
-                    # act — a move deletes the source, so after the
-                    # move there is nothing left to compare against.
-                    src_hash, _hash_reason = (None, "")
+                    src_hash = None
                     src_size = None
-                    if action in ("move", "rename"):
+                    link_target = None
+                    if kind == "link":
+                        link_target = os.readlink(str(s_file))
+                    elif action in ("move", "rename"):
                         src_hash, _hash_reason = _outcome.hash_file(s_file)
                         try:
                             src_size = s_file.stat().st_size
                         except OSError:
                             src_size = None
-                    if action == "copy":
-                        shutil.copy2(s_file, d_file)
+                    if kind == "link":
+                        _recreate_link(s_file, d_file)
+                        if action in ("move", "rename"):
+                            s_file.unlink()
+                    elif action == "copy":
+                        shutil.copy2(_extended_path(s_file),
+                                     _extended_path(d_file))
                     else:
-                        if was_existing and rescued_to is None:
-                            # Approved replacement of something that is
-                            # not a rescuable file (e.g. a folder in the
-                            # way — unlink raises and the item fails, as
-                            # before H7). Remove first so move behaves
-                            # identically on Windows/POSIX.
-                            d_file.unlink()
-                        shutil.move(str(s_file), str(d_file))
-                    # R1a: verify-after-act, per item. A copy is
-                    # byte-compared against the surviving source; a
-                    # move/rename is hash-compared against the
-                    # pre-move capture (size-compared when the hash
-                    # could not be read) AND the source must be gone.
-                    # A verification failure is a failed item, never
-                    # a success line — no rollback is attempted (a
-                    # rollback is a second act with its own risks;
-                    # the receipt names the item and the reason).
-                    if action == "copy":
+                        shutil.move(str(_extended_path(s_file)),
+                                    str(_extended_path(d_file)))
+                    if kind == "link":
+                        ok = d_file.is_symlink() and \
+                            os.readlink(str(d_file)) == link_target
+                        evidence = "link target verified at %s" % d_file
+                        if ok and action in ("move", "rename") \
+                                and _lexists(s_file):
+                            ok = False
+                            evidence = ("the source link is still at %s "
+                                        "after the move" % s_file)
+                    elif action == "copy":
                         ok, evidence = _outcome.file_copied(s_file, d_file)
                     else:
                         if src_hash:
@@ -772,63 +1059,126 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                                 dst_size = d_file.stat().st_size
                             except OSError:
                                 dst_size = -1
-                            if dst_size == src_size:
-                                ok, evidence = True, (
-                                    "%d bytes at %s (hash unreadable "
-                                    "before the move, size compared)"
-                                    % (dst_size, d_file))
-                            else:
-                                ok, evidence = False, (
-                                    "%s holds %d bytes, not the %d moved"
-                                    % (d_file, dst_size, src_size))
+                            ok = dst_size == src_size
+                            evidence = ("%d bytes at %s" % (dst_size, d_file)
+                                        if ok else
+                                        "%s holds %d bytes, not the %d moved"
+                                        % (d_file, dst_size, src_size))
                         else:
-                            ok, evidence = True, (
-                                "source hash and size unreadable before "
-                                "the move; absence check only")
-                        if ok:
-                            gone, _gone = _outcome.file_absent(s_file)
-                            if not gone:
-                                ok, evidence = (
-                                    False,
-                                    "the source is still at %s after "
-                                    "the move" % s_file)
+                            ok, evidence = True, "absence check only"
+                        if ok and _lexists(s_file):
+                            ok, evidence = False, (
+                                "the source is still at %s after the "
+                                "move" % s_file)
                     if not ok:
-                        failed.append((s_file.name,
-                                       "verification failed: %s" % evidence))
+                        if action in ("move", "rename") and kind == "file" \
+                                and _lexists(d_file) and _lexists(s_file) \
+                                and src_hash and _outcome.file_matches_hash(
+                                    d_file, src_hash)[0]:
+                            transferred.append((s_file, d_file))
+                            failed.append((s_file.name,
+                                           "copied to %s but the source "
+                                           "could not be removed; both "
+                                           "copies exist" % d_file))
+                        else:
+                            failed.append((s_file.name,
+                                           "verification failed: %s"
+                                           % evidence))
                         continue
                     if was_existing:
                         replaced += 1
                     try:
-                        size = d_file.stat().st_size
+                        size = d_file.stat().st_size \
+                            if kind == "file" else 0
                     except OSError:
                         size = 0
                     done.append((s_file, d_file, size))
-                except Exception as e:  # noqa: BLE001 — per-item: collect, don't dump
-                    failed.append((s_file.name, str(e)[:120]))
-            if action == "copy":
-                for d in empty_dirs:
-                    try:
-                        (dest / d.relative_to(src)).mkdir(parents=True, exist_ok=True)
-                    except Exception as e:  # noqa: BLE001
-                        failed.append((d.name, str(e)[:120]))
-            elif src_is_dir and not failed:
-                # Every file moved out — drop the emptied source tree.
-                # Tier 5 L12: the old ignore_errors=True could leave
-                # source remnants (locked file, permissions) while
-                # the function returned a verified Outcome claiming
-                # the move completed. Check the source is actually
-                # gone; leftovers fail the move honestly.
+                except Exception as e:
+                    dest_complete = False
+                    if kind == "link":
+                        dest_complete = d_file.is_symlink()
+                    elif _lexists(d_file) and not d_file.is_dir():
+                        if action == "copy":
+                            dest_complete = _outcome.file_copied(
+                                s_file, d_file)[0] if _lexists(s_file) \
+                                else False
+                        elif src_hash:
+                            dest_complete = _outcome.file_matches_hash(
+                                d_file, src_hash)[0]
+                    if dest_complete and action == "copy":
+                        if was_existing:
+                            replaced += 1
+                        try:
+                            size = d_file.stat().st_size \
+                                if kind == "file" else 0
+                        except OSError:
+                            size = 0
+                        done.append((s_file, d_file, size))
+                        continue
+                    if dest_complete and action in ("move", "rename"):
+                        if not _lexists(s_file):
+                            if was_existing:
+                                replaced += 1
+                            done.append((s_file, d_file, 0))
+                            continue
+                        removed_source = False
+                        if kind == "file" and not s_file.is_symlink():
+                            try:
+                                s_file.chmod(_stat.S_IRWXU)
+                                s_file.unlink()
+                                removed_source = not _lexists(s_file)
+                            except OSError:
+                                removed_source = False
+                        if removed_source:
+                            if was_existing:
+                                replaced += 1
+                            try:
+                                size = d_file.stat().st_size
+                            except OSError:
+                                size = 0
+                            done.append((s_file, d_file, size))
+                            continue
+                        transferred.append((s_file, d_file))
+                        failed.append((s_file.name,
+                                       "copied to %s but the source "
+                                       "could not be removed (%s); "
+                                       "both copies exist"
+                                       % (d_file, str(e)[:120])))
+                        continue
+                    partial_removed = False
+                    if _lexists(d_file) and not d_file.is_dir() \
+                            and (not was_existing or rescued_to is not None):
+                        try:
+                            d_file.unlink()
+                            partial_removed = True
+                        except OSError:
+                            partial_removed = False
+                    reason = plain_error_text(e)
+                    if partial_removed:
+                        reason += "; the partial destination was removed"
+                    failed.append((s_file.name, reason))
+            for d in empty_dirs:
                 try:
-                    shutil.rmtree(src)
-                except OSError as e:  # noqa: BLE001 — locked / permissions
+                    (dest / d.relative_to(src)).mkdir(
+                        parents=True, exist_ok=True)
+                except Exception as e:
+                    failed.append((str(d.relative_to(src)),
+                                   "empty folder could not be created "
+                                   "at the destination: %s"
+                                   % str(e)[:120]))
+            if src_is_dir and action in ("move", "rename") and not failed:
+                try:
+                    _rmtree(src)
+                except OSError as e:
                     failed.append((src.name,
+                                   "every file moved but the emptied "
                                    "source tree could not be removed: %s"
                                    % e))
                 else:
-                    if src.exists():
+                    if _lexists(src):
                         failed.append((src.name,
-                                       "source tree partly remains after "
-                                       "the move"))
+                                       "source tree partly remains "
+                                       "after the move"))
 
             if not src_is_dir and len(plan) == 1 and done and not failed:
                 msg = f"{verb} {done[0][0]} -> {done[0][1]}"
@@ -837,9 +1187,6 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                     if rescued:
                         msg += (f" (the previous file was moved to "
                                 f"{rescued[0]}, where it can be recovered)")
-                # R1a: the single-file success line is now a verified
-                # Outcome — the per-item loop above byte/hash-checked
-                # it before recording it as done.
                 return _outcome.verified(
                     msg + ".",
                     "%d bytes verified at %s" % (done[0][2], done[0][1]))
@@ -851,24 +1198,22 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
             if replaced:
                 parts.append(f"Replaced {replaced} existing file(s).")
             if rescued:
-                shown_rescue = ", ".join(str(p) for p in rescued[:3])
-                more_rescue = (f" and {len(rescued) - 3} more"
-                               if len(rescued) > 3 else "")
+                shown_rescue = ", ".join(str(p) for p in rescued)
                 parts.append(
                     f"The previous file(s) were moved to the central "
                     f"trash folder ({_trash_root()}) before being "
                     f"replaced, so they can be recovered: "
-                    f"{shown_rescue}{more_rescue}.")
+                    f"{shown_rescue}.")
             if failed:
-                shown_fail = "; ".join(f"{name} ({err})" for name, err in failed[:5])
-                more = f"; and {len(failed) - 5} more" if len(failed) > 5 else ""
-                parts.append(f"FAILED {len(failed)} item(s): {shown_fail}{more}.")
-                if not done:
+                shown_fail = "; ".join(
+                    f"{name} ({err})" for name, err in failed)
+                parts.append(f"FAILED {len(failed)} item(s): {shown_fail}.")
+                if not done and not transferred:
                     parts.append("Nothing was transferred.")
-            # R1a: the folder summary is a verified Outcome only when
-            # every item landed and verified; any failed item makes
-            # the whole return a failed Outcome (the message already
-            # names the failures — it never reads as a clean success).
+                elif transferred and not done:
+                    parts.append(
+                        "The destination copy named above is complete; "
+                        "only removing the source failed.")
             summary = " ".join(parts)
             if failed:
                 return _outcome.failed(
@@ -886,7 +1231,7 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                     "Say yes to confirm it in VYUK's window. Even then it is moved to the "
                     "central trash folder, not permanently deleted."
                 )
-            if not src.exists():
+            if not _lexists(src):
                 # F-F203: the delete did not happen, so the verdict
                 # is failed, not a plain string the receipts would
                 # read "succeeded". (The list/find/info not-found
@@ -919,8 +1264,8 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
             # the trashed copy must exist. A trash move that raised
             # already returned as a failure above; this catches the
             # case where it returned quietly without landing.
-            gone, _gone = _outcome.file_absent(src)
-            if gone and Path(moved_to).exists():
+            gone = not _lexists(src)
+            if gone and _lexists(moved_to):
                 return _outcome.verified(
                     f"Moved to trash folder (recoverable): {moved_to}",
                     "source gone; trashed copy at %s" % moved_to)
@@ -932,3 +1277,16 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
         return f"Unhandled file action: {action}"
     except Exception as e:  # noqa: BLE001
         return f"File operation '{action}' failed: {e}"
+
+
+def file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = ""):
+    result = _file_control(action, path, destination, pattern,
+                           confirm, overwrite, content)
+    if isinstance(result, _outcome.Outcome):
+        result.message = _strip_extended(result.message)
+        if result.evidence:
+            result.evidence = _strip_extended(result.evidence)
+        return result
+    if isinstance(result, str):
+        return _strip_extended(result)
+    return result

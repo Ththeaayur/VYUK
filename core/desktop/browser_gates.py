@@ -70,6 +70,92 @@ _DESTRUCTIVE_SUBMIT_RE = re.compile(
 )
 
 
+_SENSITIVE_AUTOCOMPLETE = frozenset({
+    "one-time-code", "current-password", "new-password",
+    "cc-number", "cc-csc", "cc-exp", "cc-exp-month",
+    "cc-exp-year",
+})
+
+
+_SENSITIVE_NAME_RE = re.compile(
+    r"(^|[^a-z0-9])(otp|one[-_ ]?time[-_ ]?(code|password|pin)|"
+    r"verification[-_ ]?code|security[-_ ]?code|passcode|"
+    r"cvv|cvc|card[-_ ]?(number|no)|cc[-_ ]?(number|num|csc)|"
+    r"pin)([^a-z0-9]|$)",
+    re.IGNORECASE,
+)
+
+
+def _sensitive_field_kind(attrs) -> str | None:
+    if not isinstance(attrs, dict):
+        return None
+    field_type = str(attrs.get("type") or "").strip().lower()
+    if field_type == "password":
+        return "password"
+    autocomplete = str(attrs.get("autocomplete") or "").strip().lower()
+    for token in autocomplete.split():
+        if token in _SENSITIVE_AUTOCOMPLETE:
+            return token
+    for key in ("name", "id", "aria-label", "placeholder"):
+        value = str(attrs.get(key) or "")
+        if value and _SENSITIVE_NAME_RE.search(value):
+            return "one-time code, PIN or payment field"
+        squashed = re.sub(r"[^a-z0-9]", "", value.lower())
+        if any(tok in squashed for tok in (
+                "onetimecode", "onetimepassword", "verificationcode",
+                "securitycode", "cardnumber", "ccnumber", "otpcode")):
+            return "one-time code, PIN or payment field"
+    return None
+
+
+_SENSITIVE_JS_FN = (
+    "const vyukSensitive = (el) => { try { "
+    "const type = (el.getAttribute('type') || '').toLowerCase(); "
+    "if (type === 'password') return 'password'; "
+    "const ac = (el.getAttribute('autocomplete') || '')"
+    ".toLowerCase().split(/\\s+/); "
+    "const tokens = ['one-time-code', 'current-password', "
+    "'new-password', 'cc-number', 'cc-csc', 'cc-exp', "
+    "'cc-exp-month', 'cc-exp-year']; "
+    "for (const t of ac) { if (tokens.indexOf(t) !== -1) return t; } "
+    "const hay = [el.getAttribute('name'), el.id, "
+    "el.getAttribute('aria-label'), el.getAttribute('placeholder')]"
+    ".filter(Boolean).join(' '); "
+    "const re = new RegExp('(^|[^a-z0-9])(otp|one[-_ ]?time"
+    "[-_ ]?(code|password|pin)|verification[-_ ]?code|"
+    "security[-_ ]?code|passcode|cvv|cvc|card[-_ ]?(number|no)|"
+    "cc[-_ ]?(number|num|csc)|pin)([^a-z0-9]|$)', 'i'); "
+    "if (re.test(hay)) return 'one-time code, PIN or payment field'; "
+    "const squash = hay.toLowerCase().replace(/[^a-z0-9]/g, ''); "
+    "const squashed = ['onetimecode', 'onetimepassword', "
+    "'verificationcode', 'securitycode', 'cardnumber', "
+    "'ccnumber', 'otpcode']; "
+    "for (const t of squashed) { "
+    "if (squash.indexOf(t) !== -1) "
+    "return 'one-time code, PIN or payment field'; } "
+    "return ''; } catch (e) { return ''; } }; "
+)
+
+
+_FOCUSED_SENSITIVE_JS = (
+    "() => { const el = document.activeElement; "
+    "if (!el || !el.getAttribute) return ''; "
+    + _SENSITIVE_JS_FN
+    + "return vyukSensitive(el); }"
+)
+
+
+def _field_sensitivity(loc):
+    attrs = {}
+    for name in ("type", "autocomplete", "name", "id",
+                 "aria-label", "placeholder"):
+        try:
+            attrs[name] = loc.get_attribute(name)
+        except Exception as exc:
+            return None, exc
+    return _sensitive_field_kind(attrs), None
+
+
 _ELEMENT_KIND_JS = (
     "/* VYUK-ELEMENT-KIND */ el => { try { "
     "if (!el) return {file: false, submit: false}; "
@@ -151,32 +237,38 @@ def _file_input_verdict(target: str, identity: str,
 
 
 _FORM_INTENT_JS = (
-    "el => { try { const form = (el && el.form) ? el.form : "
+    "el => { " + _SENSITIVE_JS_FN + "try { const form = (el && el.form) ? el.form : "
     "(el ? el.closest('form') : null); "
     "if (!form) return {found: false, has_form: false}; "
     "const btns = Array.from(form.querySelectorAll('button, "
     "input[type=submit], input[type=button]')).map(b => "
     "(b.innerText || b.value || b.getAttribute('aria-label') "
     "|| '')).join(' '); "
-    "return {found: true, has_form: true, "
+    "let sensitive = ''; "
+    "for (const f of form.querySelectorAll('input')) { "
+    "sensitive = vyukSensitive(f); if (sensitive) break; } "
+    "return {found: true, has_form: true, sensitive: sensitive, "
     "action: form.getAttribute('action') || '', buttons: btns}; } "
     "catch (e) { return {found: false, has_form: null}; } }"
 )
 
 
 _FOCUSED_FORM_INTENT_JS = (
-    "() => { try { const el = document.activeElement; "
+    "() => { " + _SENSITIVE_JS_FN
+    + "try { const el = document.activeElement; "
     "if (!el) return {found: false, has_form: false}; "
     "const form = el.form ? el.form : el.closest('form'); "
-    "const elText = (el.innerText || el.value || "
-    "el.getAttribute('aria-label') || ''); "
+    "const elText = (el.getAttribute('aria-label') || ''); "
     "if (!form) return {found: false, has_form: false, "
     "el_text: elText}; "
     "const btns = Array.from(form.querySelectorAll('button, "
     "input[type=submit], input[type=button]')).map(b => "
     "(b.innerText || b.value || b.getAttribute('aria-label') "
     "|| '')).join(' '); "
-    "return {found: true, has_form: true, "
+    "let sensitive = ''; "
+    "for (const f of form.querySelectorAll('input')) { "
+    "sensitive = vyukSensitive(f); if (sensitive) break; } "
+    "return {found: true, has_form: true, sensitive: sensitive, "
     "action: form.getAttribute('action') || '', buttons: btns, "
     "el_text: elText}; } "
     "catch (e) { return {found: false, has_form: null}; } }"
@@ -350,6 +442,10 @@ def _classify_submit_intent(page, loc=None, focused: bool = False,
                 and not submit_requested:
             return "benign", "no owning form", page_signals
         return "uninspectable", "the form could not be read", page_signals
+    if raw.get("sensitive"):
+        return ("dangerous",
+                "a form with a %s field" % str(raw["sensitive"])[:60],
+                page_signals)
     haystack = (" ".join([str(raw.get("buttons") or ""),
                           str(raw.get("action") or ""),
                           str(raw.get("el_text") or ""),

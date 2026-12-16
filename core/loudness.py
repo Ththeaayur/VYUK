@@ -207,6 +207,22 @@ def normalize_pcm(pcm: bytes,
                                 enabled=True)[0]
 
 
+def gain_for_pcm(pcm: bytes,
+                 target_dbfs: float = DEFAULT_TARGET_DBFS) -> float:
+    if not pcm:
+        return 1.0
+    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float64) / 32768.0
+    return gain_for_target(rms_dbfs(arr), target_dbfs)
+
+
+def apply_gain_pcm(pcm: bytes, gain: float) -> bytes:
+    if not pcm:
+        return pcm
+    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float64) / 32768.0
+    gained = soft_limit(arr * float(gain))
+    return (np.clip(gained, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+
+
 # ------------------------------------------------------------------ #
 # M-3: silence-edge trim + edge-silence measurement
 # ------------------------------------------------------------------ #

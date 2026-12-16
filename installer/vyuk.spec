@@ -720,6 +720,7 @@ a = Analysis(
         "voice_assistant.core.desktop.screen_watch",
         "voice_assistant.core.developer_telemetry_doctor",
         "voice_assistant.core.document_memory",
+        "voice_assistant.core.email_draft_store",
         "voice_assistant.core.failsafe",
         "voice_assistant.core.feedback_report",
         "voice_assistant.core.file_qa",

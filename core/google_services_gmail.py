@@ -102,7 +102,13 @@ def _render_message(svc, stub: dict, today: datetime.date,
     subject = _decode_mime(_header(headers, "Subject")).strip() or "(no subject)"
     when = _message_time(_header(headers, "Date"), today)
     lines = [f"• {sender} — {subject}" + (f" ({when})" if when else "")]
+    cc = _header(headers, "Cc").strip()
+    if cc:
+        lines.append(f"  Cc: {_decode_mime(cc)}")
     if stub_id and stub.get("id"):
+        rfc_id = _header(headers, "Message-ID").strip()
+        if rfc_id:
+            lines[0] += f" [message-id: {rfc_id}]"
         # The id is how the brain names THIS message later
         # (e.g. download_email_attachment) — #25.
         lines[0] += f" [id: {stub['id']}]"
@@ -146,6 +152,16 @@ def _list_messages(svc, query: str, limit: int):
                 result.get("nextPageToken"))
 
     walked = paginate(fetch_page, page_size=page_size, limit=limit)
+    seen_ids = set()
+    unique = []
+    for stub in walked["items"]:
+        sid = str((stub or {}).get("id") or "")
+        if sid and sid in seen_ids:
+            continue
+        if sid:
+            seen_ids.add(sid)
+        unique.append(stub)
+    walked = dict(walked, items=unique)
     purpose = "to read your mail"
     if not walked["complete"]:
         purpose += ("; only part of it loaded"
@@ -292,6 +308,24 @@ def unread_count(limit: int = 50) -> int:
     return len(stubs)
 
 
+def _decode_body_bytes(raw: bytes, part: dict) -> str:
+    charset = ""
+    for header in (part or {}).get("headers") or []:
+        if str(header.get("name") or "").lower() == "content-type":
+            for piece in str(header.get("value") or "").split(";"):
+                piece = piece.strip()
+                if piece.lower().startswith("charset="):
+                    charset = piece.split("=", 1)[1].strip().strip('"')
+    for encoding in (charset, "utf-8"):
+        if not encoding:
+            continue
+        try:
+            return raw.decode(encoding)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", "replace")
+
+
 def _message_body_text(svc, message_id: str) -> str:
     """A message's body as plain text (#25): the first
     text/plain part of the full payload, base64-decoded,
@@ -313,6 +347,7 @@ def _message_body_text(svc, message_id: str) -> str:
         return ""
     queue = [(msg or {}).get("payload") or {}]
     html_part = ""
+    html_part_owner = {}
     while queue:
         part = queue.pop(0)
         mime = (part.get("mimeType") or "").lower()
@@ -321,18 +356,20 @@ def _message_body_text(svc, message_id: str) -> str:
             try:
                 raw = base64.urlsafe_b64decode(
                     data_field + "=" * (-len(data_field) % 4))
-                text = " ".join(raw.decode("utf-8", "replace").split())
+                text = " ".join(_decode_body_bytes(
+                    raw, part).split())
             except Exception:  # noqa: BLE001
                 return ""
             return text[:600] + ("…" if len(text) > 600 else "")
         if data_field and mime == "text/html" and not html_part:
             html_part = data_field
+            html_part_owner = part
         queue.extend(part.get("parts") or [])
     if html_part:
         try:
             raw = base64.urlsafe_b64decode(
                 html_part + "=" * (-len(html_part) % 4))
-            text = raw.decode("utf-8", "replace")
+            text = _decode_body_bytes(raw, html_part_owner)
         except Exception:  # noqa: BLE001
             return ""
         text = html.unescape(
@@ -1007,7 +1044,12 @@ def _collect_attachments(part: dict, out: list) -> None:
         return
     body = part.get("body") or {}
     filename = (part.get("filename") or "").strip()
-    if filename and body.get("attachmentId"):
+    disposition = ""
+    for header in part.get("headers") or []:
+        if str(header.get("name") or "").lower() == "content-disposition":
+            disposition = str(header.get("value") or "").lower()
+    inline = disposition.startswith("inline")
+    if filename and body.get("attachmentId") and not inline:
         out.append({
             "filename": filename,
             "attachment_id": body["attachmentId"],
@@ -1204,9 +1246,44 @@ def download_attachment(message_id: str = "", filename: str = "",
     return _outcome.verified(result + ".", evidence)
 
 
+def _outgoing_header_error(to, cc, subject, in_reply_to):
+    for name, value in (("recipient", to), ("cc", cc),
+                        ("subject", subject),
+                        ("in_reply_to", in_reply_to)):
+        text = str(value or "")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            return (f"That {name} contains a line break or control "
+                    "character, so I did not send it - check it "
+                    "and try again.")
+    for name, value in (("recipient", to), ("cc", cc)):
+        for piece in str(value or "").split(","):
+            piece = piece.strip()
+            if not piece:
+                continue
+            _display, addr = parseaddr(piece)
+            local, sep, domain = addr.partition("@")
+            if not sep or not local or "." not in domain:
+                return (f"'{piece}' is not an email address, so I "
+                        "did not send it - resolve the name in "
+                        "contacts first.")
+    return None
+
+
+def _is_ambiguous_send_error(exc) -> bool:
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status is not None:
+        return False
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    text = " ".join(str(arg) for arg in getattr(exc, "args", ())).lower()
+    return any(marker in text for marker in (
+        "timeout", "timed out", "connection reset",
+        "connection aborted", "eof occurred", "broken pipe"))
+
+
 def send_email(to: str = "", subject: str = "", body: str = "",
                thread_id: str = "", in_reply_to: str = "",
-               attachments=None) -> str:
+               attachments=None, cc: str = "") -> str:
     """Sends an email through the user's Gmail (v5.2 — one of the
     two write tools).
 
@@ -1229,10 +1306,15 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     from pathlib import Path as _Path
 
     to = (to or "").strip()
+    cc = (cc or "").strip()
     subject = (subject or "").strip()
     body = body if isinstance(body, str) else str(body or "")
     if not to:
         return "I need an address to send that to — who should the email go to?"
+    header_error = _outgoing_header_error(to, cc, subject, in_reply_to)
+    if header_error is not None:
+        from . import tool_outcome as _outcome
+        return _outcome.failed(header_error, "bad email header")
     attach_paths = []
     if attachments is not None:
         if isinstance(attachments, str):
@@ -1253,6 +1335,11 @@ def send_email(to: str = "", subject: str = "", body: str = "",
                         " Gmail's 25 MB attachment ceiling."
                         % item.strip())
             attach_paths.append(path)
+        if sum(p.stat().st_size for p in attach_paths) \
+                > _ATTACHMENT_MAX_BYTES:
+            return ("those attachments together are larger than "
+                    "Gmail's 25 MB ceiling - send fewer or "
+                    "smaller files.")
     svc, failure = _write_service_or_failure(
         "gmail", "your mail", GMAIL_SEND_SCOPE, "sending")
     if svc is None:
@@ -1264,6 +1351,8 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         return _outcome.failed(failure, "gmail service unavailable")
     message = EmailMessage()
     message["To"] = to
+    if cc:
+        message["Cc"] = cc
     message["Subject"] = subject
     if in_reply_to:
         message["In-Reply-To"] = in_reply_to
@@ -1306,6 +1395,13 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         if _is_scope_error(e):
             return _outcome.failed(
                 _scope_missing_message("sending"), "scope missing")
+        if _is_ambiguous_send_error(e):
+            return _outcome.unverified(
+                "The connection dropped while sending, so that "
+                "email may have been sent - check your Sent "
+                "folder before sending it again, or it could "
+                f"go twice. ({_short(e)})",
+                "send outcome unknown")
         return _outcome.failed(
             f"Couldn't send that email just now ({_short(e)}).",
             "send failed")
@@ -1330,7 +1426,8 @@ def send_email(to: str = "", subject: str = "", body: str = "",
 
 
 def save_email_draft(to: str = "", subject: str = "", body: str = "",
-                     thread_id: str = "", in_reply_to: str = "") -> str:
+                     thread_id: str = "", in_reply_to: str = "",
+                     cc: str = "") -> str:
     """Saves a Gmail draft (Phase 14, 14a — D14-1: Gmail drafts,
     so the user can see and edit the draft from any device and an
     interrupted reply chain resumes from a real draft). A draft is
@@ -1347,16 +1444,23 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
     from email.message import EmailMessage
 
     to = (to or "").strip()
+    cc = (cc or "").strip()
     subject = (subject or "").strip()
     body = body if isinstance(body, str) else str(body or "")
     if not to:
         return "I need an address to save that draft for — who should the email go to?"
+    header_error = _outgoing_header_error(to, cc, subject, in_reply_to)
+    if header_error is not None:
+        from . import tool_outcome as _outcome
+        return _outcome.failed(header_error, "bad email header")
     svc, failure = _write_service_or_failure(
         "gmail", "your mail", GMAIL_COMPOSE_SCOPE, "saving a draft")
     if svc is None:
         return failure
     message = EmailMessage()
     message["To"] = to
+    if cc:
+        message["Cc"] = cc
     message["Subject"] = subject
     if in_reply_to:
         message["In-Reply-To"] = in_reply_to

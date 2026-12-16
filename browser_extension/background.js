@@ -293,6 +293,11 @@ async function dispatchAct(command) {
     } catch (err) {
       tab = null;
     }
+    if (!tab) {
+      actResultError(commandId,
+        'the tab that was observed has closed — nothing was done');
+      return;
+    }
   }
   if (!tab) {
     tab = await activeTab();
@@ -350,27 +355,61 @@ async function dispatchAct(command) {
     const isPoint = String(command.by || '').trim().toLowerCase() === 'point';
     const multiFrame = !isPoint && ((action === 'click' || action === 'type') ||
       (action === 'scroll' && (command.ref || command.selector || command.name)));
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id, allFrames: multiFrame },
-      func: (descriptor) => {
-        window.__vyukAct = descriptor;
-      },
-      args: [command],
-    });
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, allFrames: multiFrame },
-      files: ['act.js'],
-    });
-    const framed = (results || []).map((r) => r.result).filter(Boolean);
-    let result = null;
-    for (let i = 0; i < framed.length; i++) {
-      if (framed[i] && framed[i].ok === true) {
-        result = framed[i];
-        break;
-      }
+    async function runAct(target, descriptor) {
+      await chrome.scripting.executeScript({
+        target: target,
+        func: (desc) => {
+          window.__vyukAct = desc;
+        },
+        args: [descriptor],
+      });
+      const results = await chrome.scripting.executeScript({
+        target: target,
+        files: ['act.js'],
+      });
+      return (results || []).map((r) => ({
+        frameId: r.frameId,
+        result: r.result,
+      })).filter((r) => r.result);
     }
-    if (!result) {
-      result = framed[0] || null;
+    function isResolutionError(result) {
+      const error = String((result && result.error) || '');
+      return /no element|moved or changed|not visible|several elements|does not match|hidden element|nothing is under/.test(error);
+    }
+    let result = null;
+    if (!multiFrame) {
+      const framed = await runAct({ tabId: tab.id }, command);
+      result = framed.length ? framed[0].result : null;
+    } else {
+      const probe = Object.assign({}, command, { probe: true });
+      delete probe.text;
+      const mainProbe = await runAct({ tabId: tab.id }, probe);
+      const mainResult = mainProbe.length ? mainProbe[0].result : null;
+      if (mainResult && mainResult.ok === true) {
+        const framed = await runAct({ tabId: tab.id }, command);
+        result = framed.length ? framed[0].result : null;
+      } else if (mainResult && !isResolutionError(mainResult)) {
+        result = mainResult;
+      } else {
+        const probed = await runAct(
+          { tabId: tab.id, allFrames: true }, probe);
+        const resolved = probed.filter(
+          (r) => r.result && r.result.ok === true);
+        if (resolved.length > 1) {
+          actResultError(commandId,
+            'that element matches in more than one frame — ' +
+            'nothing was done; say which frame you mean');
+          return;
+        }
+        if (resolved.length === 1) {
+          const framed = await runAct(
+            { tabId: tab.id, frameIds: [resolved[0].frameId] },
+            command);
+          result = framed.length ? framed[0].result : null;
+        } else {
+          result = mainResult;
+        }
+      }
     }
     if (!result || typeof result !== 'object') {
       actResultError(commandId, 'the page act answered oddly — nothing was done');

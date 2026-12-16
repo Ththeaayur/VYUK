@@ -2,7 +2,7 @@
 
 import re
 from .. import injection  # Phase 3 D2a: injection stays flat in core/
-from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _short, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed to the 5 used names
+from .browser_session import (_active_page, _need_connection, _page_label, _short, _NO_ACTIVE_PAGE)
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
 
 
@@ -106,47 +106,20 @@ _PAGE_TEXT_EXCLUDING_FORMS_JS = """() => {
 
 
 def _page_text(page) -> str:
-    # Prefer the page's main content region when one exists — it skips
-    # nav bars, sidebars and footers. Short timeout: most pages have no
-    # <main>, and there's no point waiting 8s to discover that.
-    # Tier 5 C-L44: the extraction clones the region and strips
-    # every form subtree (textarea, select, input,
-    # contenteditable) before reading its text — the same
-    # exclusion as act.js doRead (C-H4). A plain innerText of
-    # the body/main would include the user's typed text.
     try:
         text = page.evaluate(_PAGE_TEXT_EXCLUDING_FORMS_JS) or ""
-        if isinstance(text, dict):
-            excluded = int(text.get("excluded") or 0)
-            text = str(text.get("text") or "")
-        else:
-            excluded, text = 0, str(text)
-        if text.strip():
-            if excluded:
-                text = text.rstrip() + (
-                    "\n[typed text in %d form field(s) was left out]"
-                    % excluded)
-            return text
-    except Exception:  # noqa: BLE001 — evaluate unavailable
-        pass
-    try:
-        text = page.locator(
-            'main, article, [role="main"]'
-        ).first.inner_text(timeout=1500) or ""
-        if text.strip():
-            return text
-    except Exception:  # noqa: BLE001 — no main region; use the body
-        pass
-    try:
-        return page.inner_text("body", timeout=_ELEMENT_TIMEOUT_MS) or ""
-    except Exception:  # noqa: BLE001 — fall back to JS extraction
-        try:
-            result = page.evaluate(_PAGE_TEXT_EXCLUDING_FORMS_JS) or ""
-        except Exception:  # noqa: BLE001 — nothing readable
-            return ""
-        if isinstance(result, dict):
-            return str(result.get("text") or "")
-        return str(result)
+    except Exception:
+        return ""
+    if isinstance(text, dict):
+        excluded = int(text.get("excluded") or 0)
+        text = str(text.get("text") or "")
+    else:
+        excluded, text = 0, str(text)
+    if text.strip() and excluded:
+        text = text.rstrip() + (
+            "\n[typed text in %d form field(s) was left out]"
+            % excluded)
+    return text
 
 
 def _fields_payload(page) -> tuple[list[str], int, bool]:

@@ -568,11 +568,12 @@ class _FakeCalendar:
             raise Exception("404 Not Found")
         return _Req(dict(event))
 
-    def insert(self, calendarId=None, body=None):
+    def insert(self, calendarId=None, body=None, **kwargs):
         self.inserted.append(dict(body or {}))
+        self.insert_kwargs = kwargs
         return _Req(dict(self.created_response))
 
-    def patch(self, calendarId=None, eventId=None, body=None):
+    def patch(self, calendarId=None, eventId=None, body=None, **kwargs):
         event = self.store.get(eventId)
         if event is None:
             raise Exception("404 Not Found")

@@ -289,14 +289,17 @@ class DstAndCalendarTests(_Base):
         self.assertEqual(s.get_all_reminders()[0]["fire_at"], "2026-03-09 08:00")
 
     def test_monthly_clamps_to_month_end(self):
-        # Jan 31 -> Feb 28 (2026 is not a leap year); the clamped
-        # day then becomes the schedule (Feb 28 -> Mar 28).
+        # Round 11 deliberate change: the anchor day is kept.
+        # Jan 31 -> Feb 28 (2026 is not a leap year) -> Mar 31,
+        # not Mar 28; the old clamp-becomes-schedule policy made
+        # sequential firing and an arithmetic jump disagree.
+        anchor = datetime.datetime(2026, 1, 31, 9, 0)
         nxt = _next_future_occurrence(_utc(2026, 1, 31, 9, 0), _utc(2026, 2, 15, 0, 0),
-                                      "monthly", UTC)
+                                      "monthly", UTC, anchor)
         self.assertEqual(nxt, _utc(2026, 2, 28, 9, 0))
-        nxt2 = _next_future_occurrence(_utc(2026, 2, 28, 9, 0), _utc(2026, 3, 15, 0, 0),
-                                       "monthly", UTC)
-        self.assertEqual(nxt2, _utc(2026, 3, 28, 9, 0))
+        nxt2 = _next_future_occurrence(nxt, _utc(2026, 3, 15, 0, 0),
+                                       "monthly", UTC, anchor)
+        self.assertEqual(nxt2, _utc(2026, 3, 31, 9, 0))
 
     def test_weekly_repeat(self):
         nxt = _next_future_occurrence(_utc(2026, 1, 5, 9, 0), _utc(2026, 1, 15, 10, 0),

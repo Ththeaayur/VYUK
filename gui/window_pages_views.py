@@ -3180,10 +3180,12 @@ class PagesViewsMixin:
                                    prefill: dict | None = None) -> None:
         """Compose (empty) or Reply (prefilled) in the one drawer.
 
-        The draft is local and in memory only — never auto-sent,
-        never auto-saved to the server, no persistence promised
-        (S-P3-06). It is labelled "Draft — not saved" in the
-        drawer. The draft VALUES live in _views_compose_values so
+        The draft autosaves on this device only (round 11) —
+        never auto-sent, never saved to the server, and never
+        written at all in private mode. A compose draft left
+        behind is restored when Compose reopens; sending or
+        discarding clears it. The draft VALUES live in
+        _views_compose_values so
         Back-to-edit and Retry rebuild the form with the user's
         words intact. Reply prefills To with the sender's address
         ONLY when the inbox actually carries one (a bare address);
@@ -3200,7 +3202,21 @@ class PagesViewsMixin:
         head = QLabel("Reply" if mode == "reply" else "Compose")
         head.setObjectName("sectionTitle")
         lay.addWidget(head)
-        draft_note = QLabel("Draft — not saved")
+        restored = None
+        if prefill is None and mode == "compose":
+            try:
+                from voice_assistant.core.gui_facade import (
+                    email_draft_store)
+
+                restored = email_draft_store.load_compose_draft()
+            except Exception:
+                restored = None
+            if restored:
+                prefill = restored
+        draft_note = QLabel(
+            "Draft restored — autosaved on this device only"
+            if restored else
+            "Draft — autosaves on this device only")
         draft_note.setObjectName("muted")
         lay.addWidget(draft_note)
         to_in = QLineEdit()
@@ -3275,6 +3291,9 @@ class PagesViewsMixin:
             "attach_list": attach_list, "receipt": receipt,
             "mode": mode,
             "current": current}
+        to_in.textChanged.connect(self._views_compose_autosave)
+        subject_in.textChanged.connect(self._views_compose_autosave)
+        body_in.textChanged.connect(self._views_compose_autosave)
         row = QHBoxLayout()
         send = QPushButton("Review and send")
         send.clicked.connect(self._views_compose_show_review)
@@ -3285,6 +3304,40 @@ class PagesViewsMixin:
         lay.addLayout(row)
         lay.addStretch(1)
         self._views_open_drawer(drawer, self._views_inbox_main)
+
+    def _views_compose_autosave(self, *_args) -> None:
+        if self._views_private_on():
+            return
+        timer = getattr(self, "_views_compose_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._views_compose_autosave_now)
+            self._views_compose_timer = timer
+        timer.start(800)
+
+    def _views_compose_autosave_now(self) -> None:
+        if self._views_private_on():
+            return
+        if not self._views_compose_draft:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                email_draft_store)
+
+            email_draft_store.save_compose_draft(
+                self._views_compose_values())
+        except Exception:
+            pass
+
+    def _views_compose_clear_saved(self) -> None:
+        try:
+            from voice_assistant.core.gui_facade import (
+                email_draft_store)
+
+            email_draft_store.clear_compose_draft()
+        except Exception:
+            pass
 
     def _views_compose_values(self) -> dict:
         """The draft values — from the live form widgets when the
@@ -3370,11 +3423,13 @@ class PagesViewsMixin:
             # destructive: the draft is not saved anywhere).
             if not HudDialog.confirm(
                     self, "Discard this draft?",
-                    "Discard this draft? It is not saved anywhere.",
+                    "Discard this draft? The autosaved copy on "
+                    "this device is deleted too.",
                     destructive=True):
                 return
         self._views_compose_draft = None
         self._views_compose_saved = None
+        self._views_compose_clear_saved()
         self._views_close_drawer(self._views_inbox_drawer,
                                  self._views_inbox_main)
 
@@ -3490,6 +3545,7 @@ class PagesViewsMixin:
         self._views_toast(str(result))
         self._views_compose_draft = None
         self._views_compose_saved = None
+        self._views_compose_clear_saved()
         self._views_close_drawer(self._views_inbox_drawer,
                                  self._views_inbox_main)
         self._refresh_inbox_page()

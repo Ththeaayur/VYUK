@@ -1,6 +1,8 @@
 # Skills split (Phase A): shared house helpers moved verbatim from core/skills_files_ops.py.
+import os
 import sys
 import threading
+import unicodedata
 from pathlib import Path
 
 
@@ -52,11 +54,29 @@ def _existing_file(path: str, what: str = "file") -> Path | None | str:
 # overwrite and never a phantom file. The set is bounded by the
 # number of files this process creates, the same order as the user's
 # own file count.
-_CLAIMED_PATHS: set[Path] = set()
+_CLAIMED_PATHS: set = set()
 _CLAIMED_LOCK = threading.Lock()
 
 
-def _non_clobbering(dest: Path, *, style: str = "parens") -> Path:
+def _fold_key(path) -> str:
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+
+def _name_taken(candidate: Path, claimed: set) -> bool:
+    if _fold_key(candidate) in claimed:
+        return True
+    if os.path.lexists(str(candidate)):
+        return True
+    try:
+        entries = list(candidate.parent.iterdir())
+    except OSError:
+        return False
+    wanted = _fold_key(candidate.name)
+    return any(_fold_key(entry.name) == wanted for entry in entries)
+
+
+def _non_clobbering(dest: Path, *, style: str = "parens",
+                    claimed: set | None = None) -> Path:
     """Return `dest`, or the first free variant — claimed for this
     process, so a second caller can never be handed the same name.
 
@@ -65,12 +85,15 @@ def _non_clobbering(dest: Path, *, style: str = "parens") -> Path:
     is wormhole's older scheme ('stem_1', 'stem_2', …), kept so a
     transfer still lands under the name its users and tests pin.
     The returned path is reserved, not created: the caller writes it.
-    Never the taken name."""
+    Never the taken name. A caller planning without writing (a dry
+    run) passes its own `claimed` set so previewing burns no names
+    in the process-wide claim."""
     if style not in ("parens", "underscore"):
         raise ValueError(f"unknown _non_clobbering style: {style!r}")
     with _CLAIMED_LOCK:
-        if dest not in _CLAIMED_PATHS and not dest.exists():
-            _CLAIMED_PATHS.add(dest)
+        claims = _CLAIMED_PATHS if claimed is None else claimed
+        if not _name_taken(dest, claims):
+            claims.add(_fold_key(dest))
             return dest
         counter = 2 if style == "parens" else 1
         while True:
@@ -80,8 +103,8 @@ def _non_clobbering(dest: Path, *, style: str = "parens") -> Path:
             else:
                 candidate = dest.with_name(
                     f"{dest.stem}_{counter}{dest.suffix}")
-            if candidate not in _CLAIMED_PATHS and not candidate.exists():
-                _CLAIMED_PATHS.add(candidate)
+            if not _name_taken(candidate, claims):
+                claims.add(_fold_key(candidate))
                 return candidate
             counter += 1
 

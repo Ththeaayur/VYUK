@@ -1832,6 +1832,10 @@ class DevicesPage(QWidget):
                         "error": err}
             try:
                 after = client.get_state(entity_id)
+                if not isinstance(after, dict) or str(
+                        after.get("entity_id") or "") != entity_id:
+                    return {"stage": "unconfirmed",
+                            "old_state": old_state}
                 new_state = str((after or {}).get("state") or "unknown")
             except Exception:  # noqa: BLE001 — the call landed, the
                 # confirm read failed: say exactly that.

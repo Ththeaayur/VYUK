@@ -40,7 +40,11 @@ _ELEMENT_JS_HELPERS = r"""
     // value as its element "name", and every input/textarea
     // value landed in snapshot rows. aria-label / innerText /
     // placeholder / title / alt only.
-    const cands = [el.getAttribute('aria-label'), el.innerText,
+    const tag = el.tagName.toLowerCase();
+    const editable = tag === 'textarea' || tag === 'input'
+      || el.isContentEditable;
+    const cands = [el.getAttribute('aria-label'),
+                   editable ? null : el.innerText,
                    el.getAttribute('placeholder'),
                    el.getAttribute('title'), el.getAttribute('alt')];
     for (const c of cands) {
@@ -539,22 +543,44 @@ def _scoped_locator(page, by: str, target: str):
 
 
 def _element_identity(loc) -> str:
-    """Best-effort identity of the RESOLVED element: visible text plus
-    the label-bearing attributes a dangerous label can hide behind
-    (a submit input's value, an icon button's aria-label, a link's
-    href…). The dangerous-click gate judges THIS, not the string the
-    model asked for."""
     parts: list[str] = []
+    field_type = ""
     try:
-        text = (loc.inner_text(timeout=1500) or "").strip()
-        if text:
-            parts.append(text)
-    except Exception:  # noqa: BLE001
-        pass
-    for attr in ("aria-label", "value", "title", "name", "id", "href", "type"):
+        field_type = str(loc.get_attribute("type") or "").strip().lower()
+    except Exception:
+        field_type = ""
+    editable = False
+    try:
+        shape = loc.evaluate(
+            "el => ({tag: (el.tagName || '').toLowerCase(), "
+            "editable: !!el.isContentEditable})")
+        if isinstance(shape, dict):
+            editable = bool(shape.get("editable")) or shape.get(
+                "tag") in ("textarea", "input", "select")
+    except Exception:
+        editable = False
+    if not editable and field_type not in (
+            "text", "password", "email", "tel",
+                          "number", "search", "url", "date",
+                          "time", "month", "week", "datetime-local",
+                          "color", "range", "file", "hidden"):
+        try:
+            text = (loc.inner_text(timeout=1500) or "").strip()
+            if text:
+                parts.append(text)
+        except Exception:
+            pass
+    for attr in ("aria-label", "title", "name", "id", "href", "type"):
         try:
             value = loc.get_attribute(attr)
-        except Exception:  # noqa: BLE001
+        except Exception:
+            value = None
+        if value:
+            parts.append(str(value))
+    if field_type in ("submit", "button", "reset", "image"):
+        try:
+            value = loc.get_attribute("value")
+        except Exception:
             value = None
         if value:
             parts.append(str(value))

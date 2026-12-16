@@ -2,9 +2,12 @@
 import os
 import shutil
 import struct
+import stat as _stat
 import subprocess
+import unicodedata
 from pathlib import Path
 # INTENTIONAL (skills split, bare-name rule): helper names used by these tools are imported from the helpers module.
+from .plain_errors import plain_error_text
 from .skills_files2_helpers import (
     _is_windows,
     _human_size,
@@ -265,6 +268,12 @@ def shred_file(path: str, passes: int = 1) -> str:
     if not path or not str(path).strip():
         return "Shredding needs the path of one file."
     target = Path(str(path)).expanduser()
+    if target.is_symlink():
+        return (f"'{target.name}' is a link to "
+                f"{os.readlink(str(target))} — shredding it would "
+                "destroy the real file it points at, so nothing "
+                "was shredded. Name the real file itself if that "
+                "is truly the target.")
     if not target.exists():
         return f"File not found: {target}"
     if target.is_dir():
@@ -274,6 +283,15 @@ def shred_file(path: str, passes: int = 1) -> str:
     if not target.is_file():
         return f"That's not a regular file, so it can't be shredded: {target}"
     size = target.stat().st_size
+    try:
+        links = target.stat().st_nlink
+    except OSError:
+        links = 1
+    if links and links > 1:
+        return (f"'{target.name}' has {links} names (hard links) "
+                "— shredding through this name would destroy the "
+                "contents under every other name too, so nothing "
+                "was shredded.")
     if size > _SHRED_MAX_BYTES:
         return (f"'{target.name}' is {_human_size(size)} — shredding refuses "
                 "files over 2 GB, because overwriting gigabytes of random "
@@ -400,6 +418,7 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
     # Inventory the source: relpath -> (size, mtime_ns). Symlinks are
     # skipped and counted, never followed.
     src_files: dict[str, Path] = {}
+    empty_dirs: list[str] = []
     symlinks_skipped = 0
     cap_hit = False
     for dirpath, dirnames, filenames in os.walk(src):
@@ -411,6 +430,8 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
             else:
                 kept_dirs.append(dirname)
         dirnames[:] = kept_dirs
+        if current != src and not kept_dirs and not filenames:
+            empty_dirs.append(current.relative_to(src).as_posix())
         for filename in filenames:
             if len(src_files) >= _SYNC_MAX_FILES:
                 cap_hit = True
@@ -427,6 +448,35 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
     copied_bytes = 0
     up_to_date = 0
     errors: list[str] = []
+    fold_groups: dict[str, list[str]] = {}
+    for rel in src_files:
+        key = unicodedata.normalize("NFC", rel).casefold()
+        fold_groups.setdefault(key, []).append(rel)
+    fold_blocked = set()
+    for rels in fold_groups.values():
+        if len(rels) > 1:
+            fold_blocked.update(rels)
+            errors.append(
+                "name collision when case and accents are folded "
+                "(Windows treats these as one file), none copied: "
+                + ", ".join(sorted(rels)))
+    dirs_created = 0
+    if not dry_run:
+        for rel in empty_dirs:
+            target_dir = dst / rel
+            try:
+                if os.path.lexists(str(target_dir)) \
+                        and not target_dir.is_dir():
+                    errors.append(
+                        f"{rel}: an existing file blocks the "
+                        "empty folder")
+                    continue
+                existed = target_dir.is_dir()
+                target_dir.mkdir(parents=True, exist_ok=True)
+                if not existed:
+                    dirs_created += 1
+            except OSError as e:
+                errors.append(f"{rel}: {plain_error_text(e)}")
     rescued: list[Path] = []  # overwrite victims rescued first (H7b)
     for rel, item in src_files.items():
         # B20: the per-file yield point — a Stop pressed
@@ -442,8 +492,30 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
                 f"request after {len(copied)} file(s) copied and "
                 f"{up_to_date} already up to date — the rest did "
                 "not run and no mirror deletes ran.")
+        if rel in fold_blocked:
+            continue
         dest_item = dst / rel
         try:
+            if os.path.lexists(str(dest_item)) and dest_item.is_dir() \
+                    and not dest_item.is_symlink():
+                errors.append(
+                    f"{rel}: a folder already exists at the "
+                    "destination, so the file was not copied "
+                    "into it")
+                continue
+            parent_probe = dest_item.parent
+            escaped = False
+            while parent_probe != dst and dst in parent_probe.parents:
+                if parent_probe.is_symlink():
+                    escaped = True
+                    break
+                parent_probe = parent_probe.parent
+            if escaped:
+                errors.append(
+                    f"{rel}: a destination folder on the way is "
+                    "a link pointing outside the destination, so "
+                    "the file was not copied through it")
+                continue
             if dest_item.is_file() and not dest_item.is_symlink():
                 src_stat = item.stat()
                 dst_stat = dest_item.stat()
@@ -453,7 +525,31 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
                     continue
             if not dry_run:
                 dest_item.parent.mkdir(parents=True, exist_ok=True)
-                if dest_item.is_file() or dest_item.is_symlink():
+                victim = None
+                if os.path.lexists(str(dest_item)):
+                    victim = dest_item
+                else:
+                    wanted = unicodedata.normalize(
+                        "NFC", dest_item.name).casefold()
+                    try:
+                        for entry in dest_item.parent.iterdir():
+                            if entry.name != dest_item.name and \
+                                    unicodedata.normalize(
+                                        "NFC", entry.name).casefold() \
+                                    == wanted:
+                                victim = entry
+                                break
+                    except OSError:
+                        victim = None
+                if victim is not None and victim.is_dir() and \
+                        not victim.is_symlink():
+                    errors.append(
+                        f"{rel}: a folder with a name differing "
+                        "only by case or accents blocks the "
+                        "destination")
+                    continue
+                if victim is not None and \
+                        (victim.is_file() or victim.is_symlink()):
                     # v5.44 (H7b): an overwrite here used to destroy
                     # the destination in place via copy2. Rescue the
                     # victim FIRST through the SAME helper
@@ -467,19 +563,31 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
                         from .desktop.control import _rescue_overwrite_victim  # Phase 3 D4a: control hub moved to core/desktop/
 
                         rescued.append(
-                            _rescue_overwrite_victim(dest_item))
+                            _rescue_overwrite_victim(victim))
                     except Exception as e:  # noqa: BLE001 — per-item
                         errors.append(
                             f"{rel}: could not rescue the existing "
                             f"file before overwriting it ({e})")
                         continue
-                shutil.copy2(item, dest_item)
-                # R1a: verify the copy by byte comparison — a copy
-                # whose bytes differ is an error, not a copied file.
+                try:
+                    shutil.copy2(item, dest_item)
+                except OSError:
+                    if os.path.lexists(str(dest_item)) and \
+                            not dest_item.is_dir():
+                        try:
+                            dest_item.unlink()
+                        except OSError:
+                            pass
+                    raise
                 _ok, _evidence = _outcome.file_copied(item, dest_item)
                 if not _ok:
+                    try:
+                        dest_item.unlink()
+                    except OSError:
+                        pass
                     errors.append(
-                        f"{rel}: verification failed: {_evidence}")
+                        f"{rel}: verification failed: {_evidence}; "
+                        "the partial destination was removed")
                     continue
             copied.append(rel)
             try:
@@ -540,7 +648,13 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
                 deleted += 1
                 continue
             try:
-                os.unlink(dst / rel)
+                try:
+                    os.unlink(dst / rel)
+                except PermissionError:
+                    if (dst / rel).is_symlink():
+                        raise
+                    (dst / rel).chmod(_stat.S_IRWXU)
+                    os.unlink(dst / rel)
                 # R1a: verify the mirror delete — the file must be gone.
                 _gone, _gone_reason = _outcome.file_absent(dst / rel)
                 if not _gone:
@@ -614,6 +728,10 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
             f"{len(extras)} destination file(s) aren't in the source "
             f"({shown}{more}) — left UNTOUCHED, because mirror_delete "
             "is off. Nothing is ever deleted unless mirror_delete=true.")
+    if dirs_created:
+        lines.append(
+            f"{dirs_created} empty folder(s) created at the "
+            "destination.")
     if symlinks_skipped:
         lines.append(f"{symlinks_skipped} symlink(s) in the source were skipped, not followed.")
     if cap_hit:
@@ -625,7 +743,7 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
             f"The destination scan also hit the {_SYNC_MAX_FILES}-file "
             "cap, so the extras list may be incomplete.")
     if errors:
-        lines.append(f"{len(errors)} error(s): " + "; ".join(errors[:3]))
+        lines.append(f"{len(errors)} error(s): " + "; ".join(errors))
     result = "\n".join(lines)
     if dry_run:
         return result  # a dry run changes nothing — plain string

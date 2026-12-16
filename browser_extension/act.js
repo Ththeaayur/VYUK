@@ -60,6 +60,81 @@
       String(el.getAttribute('type') || '').toLowerCase() === 'password';
   }
 
+  function sensitiveKind(el) {
+    if (!el || !el.getAttribute) {
+      return '';
+    }
+    var type = String(el.getAttribute('type') || '').toLowerCase();
+    if (type === 'password') {
+      return 'password';
+    }
+    var tokens = ['one-time-code', 'current-password',
+      'new-password', 'cc-number', 'cc-csc', 'cc-exp',
+      'cc-exp-month', 'cc-exp-year'];
+    var ac = String(el.getAttribute('autocomplete') || '')
+      .toLowerCase().split(/\s+/);
+    for (var i = 0; i < ac.length; i++) {
+      if (tokens.indexOf(ac[i]) !== -1) {
+        return ac[i];
+      }
+    }
+    var hay = [el.getAttribute('name'), el.id,
+      el.getAttribute('aria-label'), el.getAttribute('placeholder')]
+      .filter(Boolean).join(' ');
+    var re = new RegExp('(^|[^a-z0-9])(otp|one[-_ ]?time' +
+      '[-_ ]?(code|password|pin)|verification[-_ ]?code|' +
+      'security[-_ ]?code|passcode|cvv|cvc|card[-_ ]?(number|no)|' +
+      'cc[-_ ]?(number|num|csc)|pin)([^a-z0-9]|$)', 'i');
+    if (re.test(hay)) {
+      return 'one-time code, PIN or payment';
+    }
+    var squash = hay.toLowerCase().replace(/[^a-z0-9]/g, '');
+    var squashed = ['onetimecode', 'onetimepassword',
+      'verificationcode', 'securitycode', 'cardnumber',
+      'ccnumber', 'otpcode'];
+    for (var j = 0; j < squashed.length; j++) {
+      if (squash.indexOf(squashed[j]) !== -1) {
+        return 'one-time code, PIN or payment';
+      }
+    }
+    return '';
+  }
+
+  function formSensitiveKind(el) {
+    var form = null;
+    try {
+      form = el.form || (el.closest ? el.closest('form') : null);
+    } catch (err) {
+      form = null;
+    }
+    if (!form || !form.querySelectorAll) {
+      return '';
+    }
+    var inputs = form.querySelectorAll('input');
+    for (var i = 0; i < inputs.length; i++) {
+      var kind = sensitiveKind(inputs[i]);
+      if (kind) {
+        return kind;
+      }
+    }
+    return '';
+  }
+
+  function isSubmitControl(el) {
+    if (!el || !el.tagName) {
+      return false;
+    }
+    var tag = el.tagName.toUpperCase();
+    var type = String(el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'INPUT') {
+      return type === 'submit' || type === 'button';
+    }
+    if (tag === 'BUTTON') {
+      return type === 'submit' || type === '';
+    }
+    return false;
+  }
+
   function isCaptchaText(text) {
     var lowered = String(text || '').toLowerCase();
     return lowered.indexOf('captcha') !== -1 ||
@@ -276,6 +351,16 @@
     if (el.disabled === true) {
       return fail('that control is disabled — nothing was clicked');
     }
+    if (descriptor.probe === true) {
+      return done('resolved', elementName(el) || el.tagName.toLowerCase());
+    }
+    if (!descriptor.confirmed && isSubmitControl(el)) {
+      var formKind = formSensitiveKind(el);
+      if (formKind) {
+        return fail('needs-confirm: that submits a form with a ' +
+          formKind + ' field — confirm that exact submit first');
+      }
+    }
     try {
       el.scrollIntoView({ block: 'center', inline: 'center' });
     } catch (err) {
@@ -308,6 +393,14 @@
     var el = resolved.el;
     if (isPassword(el)) {
       return fail("that's a password field — passwords are yours to type, I won't (M-38)");
+    }
+    var kind = sensitiveKind(el);
+    if (kind) {
+      return fail("that's a " + kind + " field — passwords, PINs, " +
+        "one-time codes and payment details are yours to type, I won't");
+    }
+    if (descriptor.probe === true) {
+      return done('resolved', elementName(el) || el.tagName.toLowerCase());
     }
     var tag = el.tagName.toUpperCase();
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && el.isContentEditable !== true) {
@@ -436,9 +529,12 @@
     // login form (the CDP press path has this gate; the
     // extension path bypassed it).
     var target = document.activeElement || document.body;
-    if (isPassword(target) &&
-        /^(enter|return|numpadenter)$/i.test(key)) {
-      return fail("that's a password field — I won't press Enter there (it would submit the login form)");
+    var focusedKind = sensitiveKind(target);
+    if (focusedKind &&
+        (/^(enter|return|numpadenter)$/i.test(key) || key.length === 1)) {
+      return fail("that's a " + focusedKind + " field — I won't " +
+        "press keys there (passwords, PINs, one-time codes and " +
+        "payment details are yours to type)");
     }
     var target = document.activeElement || document.body;
     try {
@@ -463,6 +559,10 @@
       var resolved = resolveElement();
       if (resolved.error) {
         return fail(resolved.error);
+      }
+      if (descriptor.probe === true) {
+        return done('resolved',
+          elementName(resolved.el) || resolved.el.tagName.toLowerCase());
       }
       try {
         resolved.el.scrollIntoView({ block: 'center', inline: 'center' });

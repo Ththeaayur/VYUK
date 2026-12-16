@@ -1041,6 +1041,19 @@ class ToolRegistryExecDispatchMixin:
                 _release_claim()
                 return result
             if result.get("outcome_verified") is False:
+                _payload0 = result.get("result")
+                if (_str_spec is not None
+                        and result.get("outcome_kind") == "unverified"
+                        and isinstance(_payload0, str)
+                        and "may have been sent" in _payload0
+                        and _ledger is not None):
+                    try:
+                        _ledger.record_effect(_key, {
+                            "result": _payload0,
+                            "recorded_at": time.time()})
+                    except Exception:
+                        pass
+                    return result
                 _release_claim()
                 return result
             _payload = result.get("result")

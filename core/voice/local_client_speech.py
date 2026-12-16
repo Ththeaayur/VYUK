@@ -11,7 +11,7 @@ import queue
 import sys
 from ..config import (config)
 from .local_client_chunking import (_BREAK_NONE, _SSMD_BREAK_RE, _prosody_tag_units, _rechunk_for_speech, _rechunk_with_breaks)
-from .local_client_pcm import (_BARGE_FADE_SAMPLES, _CROSSFADE_SAMPLES, _float_to_pcm, _join_with_pause, _pause_sample_count, _pcm_edge_silence, _pcm_to_float, _utterance_loudness_pcm, _whisper_factor, whisper_active_now)
+from .local_client_pcm import (_BARGE_FADE_SAMPLES, _CROSSFADE_SAMPLES, _apply_streaming_gain, _float_to_pcm, _join_with_pause, _pause_sample_count, _pcm_edge_silence, _pcm_to_float, _streaming_loudness_gain, _whisper_factor, whisper_active_now)
 from .local_client_verbal import (_speech_text, _ssmd_display)
 
 
@@ -387,21 +387,23 @@ class LocalLiveSessionSpeechMixin:
         queue_ = self._speech_queue
         if queue_ is None:
             return
+        cancelled = False
         try:
             first_text, _mult, first_idx, first_brk = units[0]
-            queue_.put_nowait(
+            await queue_.put(
                 (first_pcm, len(first_text), first_idx, first_brk))
             for unit_text, unit_mult, unit_idx, unit_brk in units[1:]:
                 if not self._speaking or not self._running:
                     break
                 pcm = await synth(unit_text, unit_mult)
                 if pcm:
-                    queue_.put_nowait(
+                    await queue_.put(
                         (pcm, len(unit_text), unit_idx, unit_brk))
         except asyncio.CancelledError:
-            pass
+            cancelled = True
         finally:
-            queue_.put_nowait(None)
+            if not cancelled:
+                await queue_.put(None)
 
     async def _speak_chunked(self, units: list[tuple[str, float, int, int]],
                              sentences: list[tuple[str, str]]) -> bool:
@@ -434,18 +436,20 @@ class LocalLiveSessionSpeechMixin:
         The first played unit never gets a pause, whatever its
         break strength says. The Ollama stream is untouched.
 
-        Loudness (v5.51, M-2/M-3): on the builtin chain the
-        consumer now ASSEMBLES the whole utterance first — the
-        joins and pauses above applied segment by segment, with
+        Loudness (v5.51, M-2/M-3; streaming round 11): on the
+        builtin chain each segment plays as soon as it is
+        assembled — joins and pauses applied segment by segment,
         each pause credited by the silence the M-3-trimmed chunk
         edges already supply, so the total inter-chunk silence
-        still measures at the designed length — then passes the
-        assembled utterance through the RMS loudness standard
-        ONCE (_utterance_loudness_pcm), then plays the segments
-        in order, karaoke tags and barge-in checks per segment as
-        before. One gain per utterance is impossible once earlier
-        chunks are already playing; synthesis still overlaps
-        assembly through the producer task."""
+        still measures at the designed length. ONE gain still
+        covers the whole utterance, measured on the first
+        segment and applied unchanged to every later segment, so
+        chunk-to-chunk relative levels are preserved exactly and
+        sentence boundaries cannot pump; only the absolute level
+        can differ from a whole-utterance measurement. First
+        audio therefore waits for the first segment's synthesis,
+        not the whole reply's, and later synthesis overlaps
+        playback through the producer task."""
         if self._backend == "ollama":
             attempts = ((self._synthesize_piper, units),)
         else:
@@ -475,22 +479,17 @@ class LocalLiveSessionSpeechMixin:
             print(f"[LocalBrain] Spoke via {self._last_tts_rung}"
                   + (" (isolated Kokoro child)"
                      if self._last_tts_rung == "kokoro" else ""))
-            queue_: asyncio.Queue = asyncio.Queue()
+            queue_: asyncio.Queue = asyncio.Queue(maxsize=2)
             self._speech_queue = queue_
             producer = asyncio.create_task(
                 self._synth_producer(synth_units, synth, first_pcm)
             )
             completed = False
             heard_any = False
-            # v5.51 M-2: builtin segments are collected here in
-            # play order and played only after the assembly (and
-            # its single loudness pass) completes — see the
-            # docstring. The Ollama branch below still plays each
-            # chunk as it arrives, byte-identical to before.
-            assembled: list[tuple[bytes, int | None, int | None]] = []
-            prev_silence = 0  # trailing near-silence of the last
-            # assembled segment — part of the M-3 pause credit.
+            prev_silence = 0
             interrupted = False
+            stream_gain: float | None = None
+            gain_measured = False
             try:
                 while True:
                     item = await queue_.get()
@@ -506,15 +505,6 @@ class LocalLiveSessionSpeechMixin:
                         if heard_any and brk != _BREAK_NONE:
                             tail_pcm = self._flush_join_tail()
                             body_pcm = self._join_chunk(pcm)
-                            # v5.51 M-3: the trimmed chunk edges
-                            # already supply part of the designed
-                            # pause — credit the previous segment's
-                            # trailing pad, the withheld tail and
-                            # this body's leading pad against it, so
-                            # the total inter-chunk silence measures
-                            # at the designed pause for that break
-                            # strength (clause / sentence /
-                            # paragraph), not the pause plus pads.
                             credit = (
                                 prev_silence
                                 + _pcm_edge_silence(tail_pcm,
@@ -528,9 +518,17 @@ class LocalLiveSessionSpeechMixin:
                         else:
                             pcm = self._join_chunk(pcm)
                         if pcm:
-                            assembled.append((pcm, text_len, sent_idx))
                             prev_silence = _pcm_edge_silence(
                                 pcm, from_end=True)
+                            if not gain_measured:
+                                stream_gain = _streaming_loudness_gain(pcm)
+                                gain_measured = True
+                            self._karaoke_pending = (
+                                sent_idx, len(sentences),
+                                sentences[sent_idx][0])
+                            await self._play_pcm(
+                                _apply_streaming_gain(pcm, stream_gain),
+                                text_len=text_len)
                     elif pcm:
                         self._karaoke_pending = (
                             sent_idx, len(sentences),
@@ -547,30 +545,15 @@ class LocalLiveSessionSpeechMixin:
                 self._karaoke_pending = None
             if self._backend != "ollama":
                 if completed and not interrupted:
-                    # The reply ran to its end: the last withheld
-                    # tail joins the assembly so the final sentence
-                    # keeps its full length.
                     tail_pcm = self._flush_join_tail()
-                    if tail_pcm:
-                        assembled.append((tail_pcm, None, None))
-                    # v5.51 M-2: ONE loudness pass over the whole
-                    # assembled utterance — the choke point every
-                    # builtin chunked utterance passes exactly once.
-                    gained = _utterance_loudness_pcm(
-                        [seg for seg, _tl, _si in assembled])
-                    for (seg_pcm, seg_len, seg_idx), out_pcm in zip(
-                            assembled, gained):
-                        if not out_pcm:
-                            continue
-                        if not self._speaking or not self._running:
-                            break  # barge-in mid-playback: rest never plays
-                        if seg_idx is not None:
-                            self._karaoke_pending = (
-                                seg_idx, len(sentences),
-                                sentences[seg_idx][0])
-                        await self._play_pcm(out_pcm, text_len=seg_len)
+                    if tail_pcm and self._speaking and self._running:
+                        if not gain_measured:
+                            stream_gain = _streaming_loudness_gain(
+                                tail_pcm)
+                        await self._play_pcm(
+                            _apply_streaming_gain(tail_pcm, stream_gain))
                 else:
-                    self._join_tail = None  # barge-in: tail is discarded
+                    self._join_tail = None
             return True
 
         # No PCM voice: the system voice speaks directly, so stream

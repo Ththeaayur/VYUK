@@ -5,8 +5,10 @@
 # INTENTIONAL (media split): shared names live in skills_media_helpers.
 import hashlib
 import os
+import unicodedata
 from datetime import datetime
 from pathlib import Path
+from .plain_errors import plain_error_text
 from .skills_media_helpers import _NOT_WINDOWS, _existing_file, _human_size, _is_windows
 
 
@@ -213,12 +215,17 @@ def batch_rename(folder: str, find: str, replace: str, confirm: bool = False,
                 "that would move files out of the folder instead "
                 "of renaming them inside it.")
     try:
-        files = sorted((p for p in base.iterdir() if p.is_file()),
-                       key=lambda p: p.name.lower())
+        entries = sorted(base.iterdir(), key=lambda p: p.name.lower())
     except OSError as e:
         return f"Could not list the folder: {e}"
+    files = [p for p in entries if p.is_file()]
+    broken_links = [p for p in entries
+                    if p.is_symlink() and not p.exists()]
     plan: list[tuple[Path, str]] = []
+    blocked_names: dict[str, str] = {}
     matched_count = 0
+    reserved = {"con", "prn", "aux", "nul"} | {
+        f"{prefix}{n}" for prefix in ("com", "lpt") for n in range(1, 10)}
     for item in files:
         stem, ext = item.stem, item.suffix
         if needle in ext:
@@ -227,26 +234,53 @@ def batch_rename(folder: str, find: str, replace: str, confirm: bool = False,
             new_name = stem.replace(needle, swap) + ext
         else:
             continue
-        if new_name and new_name != item.name:
-            matched_count += 1
-            if len(plan) < _RENAME_CAP:
-                plan.append((item, new_name))
+        if new_name == item.name:
+            continue
+        matched_count += 1
+        if len(plan) >= _RENAME_CAP:
+            continue
+        plan.append((item, new_name))
+        reason = None
+        if not new_name.strip(" ."):
+            reason = "the new name would be empty"
+        elif new_name != new_name.rstrip(" ."):
+            reason = ("the new name ends with a space or dot, "
+                      "which Windows silently strips")
+        elif any(ch in new_name for ch in '<>:"|?*') or any(
+                ord(ch) < 32 for ch in new_name):
+            reason = "the new name contains a character Windows forbids"
+        elif Path(new_name).stem.casefold() in reserved:
+            reason = "the new name is a reserved Windows device name"
+        elif len(new_name) > 255:
+            reason = "the new name is longer than 255 characters"
+        if reason:
+            blocked_names[item.name] = reason
     if not plan:
         return f"No file names in {base} contain '{needle}' — nothing to rename."
     cap_note = ""
     if matched_count > len(plan):
         cap_note = (f" {matched_count} matched; planning the first {_RENAME_CAP} "
                     "— narrow the pattern to see and act on the rest.")
-    # Collision detection: a target that already exists (and isn't the
-    # file itself) or two files mapping to the same new name.
+    if broken_links:
+        cap_note += (f" {len(broken_links)} broken link(s) in the "
+                     "folder were left alone.")
+    def fold(name: str) -> str:
+        return unicodedata.normalize("NFC", name).casefold()
+
+    planned_sources = {fold(src.name) for src, _n in plan
+                       if src.name not in blocked_names}
     targets: dict[str, Path] = {}
-    collisions: dict[str, str] = {}
+    collisions: dict[str, str] = dict(blocked_names)
     for src, new_name in plan:
-        key = new_name.lower()
+        if src.name in collisions:
+            continue
+        key = fold(new_name)
         dest = base / new_name
         if key in targets:
             collisions[src.name] = f"'{new_name}' is also the target of '{targets[key].name}'"
-        elif dest.exists() and dest.resolve() != src.resolve():
+        elif os.path.lexists(str(dest)) and key not in planned_sources \
+                and not (dest.exists() and os.path.samefile(
+                    str(dest), str(src))):
             collisions[src.name] = f"'{new_name}' already exists"
         else:
             targets[key] = src
@@ -263,28 +297,45 @@ def batch_rename(folder: str, find: str, replace: str, confirm: bool = False,
                 + "\nSay yes to confirm it in VYUK's window to rename the unblocked files.")
     renamed = 0
     errors = []
-    for src, new_name in runnable:
-        # B20: the per-rename yield point — a Stop pressed
-        # mid-batch ends the loop here. Each os.rename is
-        # atomic, so renamed files are renamed and the rest
-        # are untouched; the message names how many ran.
-        if cancel_token is not None and cancel_token.cancelled:
-            from .funnel.tool_result import cancelled_result
-            return cancelled_result(
-                f"Renaming in {base} was cancelled at the user's "
-                f"request after {renamed} file(s) renamed — the "
-                "rest were not renamed.")
-        try:
-            os.rename(src, base / new_name)
-            renamed += 1
-        except OSError as e:
-            errors.append(f"{src.name}: {e}")
+    pending = list(runnable)
+    while pending:
+        pending_sources = {fold(src.name) for src, _n in pending}
+        ready = [(src, name) for src, name in pending
+                 if fold(name) not in pending_sources
+                 or fold(name) == fold(src.name)]
+        if not ready:
+            src, name = pending[0]
+            temp_name = src.name + ".vyuk-rename-tmp"
+            counter = 1
+            while os.path.lexists(str(base / temp_name)):
+                counter += 1
+                temp_name = src.name + f".vyuk-rename-tmp-{counter}"
+            try:
+                os.rename(src, base / temp_name)
+            except OSError as e:
+                errors.append(f"{src.name}: {plain_error_text(e)}")
+                pending.pop(0)
+                continue
+            pending[0] = (base / temp_name, name)
+            continue
+        for src, new_name in ready:
+            if cancel_token is not None and cancel_token.cancelled:
+                from .funnel.tool_result import cancelled_result
+                return cancelled_result(
+                    f"Renaming in {base} was cancelled at the user's "
+                    f"request after {renamed} file(s) renamed — the "
+                    "rest were not renamed.")
+            pending.remove((src, new_name))
+            try:
+                os.rename(src, base / new_name)
+                renamed += 1
+            except OSError as e:
+                errors.append(f"{src.name}: {e}")
     result = (f"Renamed {renamed} file(s) in {base}; "
               f"{len(collisions)} skipped (name collisions).{cap_note}")
     if errors:
-        result += f" {len(errors)} failed: " + "; ".join(errors[:5])
+        result += f" {len(errors)} failed: " + "; ".join(errors)
     return result + "\n" + "\n".join(lines)
-
 
 # SKILLS SPLIT PHASE A BATCH A21 INTENTIONAL: handlers keep their public
 # module path (core.skills_media) so the override allow-list in
