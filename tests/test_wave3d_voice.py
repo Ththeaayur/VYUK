@@ -43,6 +43,7 @@ import numpy as np
 import core.config as config
 import core.confirm_gate as confirm_gate
 from core import senses_log as _sl
+from core import injection
 from core.funnel.tools_registry import tools
 from core.memory import memory_files as _mf
 from core.memory.playbook_store import PlaybookStore
@@ -65,7 +66,13 @@ def _result(payload):
 
 
 def _json(payload):
-    return json.loads(_result(payload))
+    text = _result(payload)
+    if isinstance(text, str):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start > 0 and end > start:
+            text = text[start:end + 1]
+    return json.loads(text)
 
 
 class _TmpData(unittest.TestCase):
@@ -73,6 +80,7 @@ class _TmpData(unittest.TestCase):
     whose handlers read the real data dir."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name)
         # A Path, not a str: modules imported lazily after this
@@ -174,6 +182,7 @@ class TimelineRowsTests(_TmpData):
 
 class AdapterGraduationTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core.desktop import app_adapters as _aa
         from core.brain import task_learning as _tl
@@ -249,6 +258,7 @@ class AdapterGraduationTests(_TmpData):
 
 class ForgetPreferenceTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core.memory import learning as _learn
 
@@ -359,6 +369,7 @@ class OfflineRaceTests(unittest.TestCase):
 
 class TranscribeVideoTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core import meeting as _meeting
 
@@ -574,6 +585,7 @@ class _FakeYoutubeService:
 
 class YoutubeStudioTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core.phase20_tools import _PHASE20_INJECT
 
@@ -679,6 +691,7 @@ class _FakePc2pcScreenClient:
 
 class RemoteScreenTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         import core.phase21_tools as _p21
 
@@ -788,6 +801,7 @@ class _BossCapture:
 
 class MasteryRoundTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         import core.phase22_tools as _p22
         import core.skills_games as _sg
@@ -967,6 +981,7 @@ def _clicker_frame():
 
 class ClickerPageTests(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         import core.skills_games as _sg
         from tests.test_phase12_reflex_loop import (

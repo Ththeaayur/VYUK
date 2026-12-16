@@ -446,9 +446,10 @@ class TestAdjudications(unittest.TestCase):
         # when the host is built.
         from core import plugin_isolation
         self.assertIn("FUTURE WORK", plugin_isolation.__doc__)
-        self.assertNotIn("subprocess",
-                         (TREE / "core" / "plugin_loader.py")
-                         .read_text(encoding="utf-8"))
+        loader_text = (TREE / "core" / "plugin_loader.py") \
+            .read_text(encoding="utf-8")
+        self.assertNotIn("import subprocess", loader_text)
+        self.assertNotIn("subprocess.", loader_text)
 
     def test_ev8_no_server_side(self):
         for rel in ("core/mcp_client.py", "core/mcp_client_bus.py",

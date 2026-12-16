@@ -38,6 +38,7 @@ from unittest import mock
 
 import core.confirm_gate as confirm_gate
 from core import phone_link
+from core import injection
 from core import social_send as ss
 from core.funnel.tool_classification import tool_tier_static
 from core.funnel.tools_gate import _needs_confirmation
@@ -76,7 +77,13 @@ def _result(payload):
 
 
 def _json(payload):
-    return json.loads(_result(payload))
+    text = _result(payload)
+    if isinstance(text, str):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start > 0 and end > start:
+            text = text[start:end + 1]
+    return json.loads(text)
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +145,7 @@ def _contacts():
 
 class PhoneLinkStatusTests(unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         self._orig_inject = dict(phone_link._PHONE_LINK_INJECT)
         # An open call to Mum, started 12 minutes ago.
         row = {"id": 1, "direction": "out", "number": "447000111111",
@@ -211,6 +219,9 @@ class PhoneLinkStatusTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class ListContactsTests(unittest.TestCase):
+    def setUp(self):
+        injection.clear_taint(force=True)
+
     def _seed(self, people):
         """Seed the real contact-card store; returns the cleanup."""
         from core import skills_admin_schedules as schedules
@@ -290,6 +301,7 @@ class _SocialBase(unittest.TestCase):
     receipts chain, fake abuse counters, module seams."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         import core.record_family as rf
         from core import abuse_guard
 
@@ -364,6 +376,7 @@ class WhatsAppReadTests(_SocialBase):
     messages, read aloud."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         self._seed_contact("Wave4aMum", "phone: +44 7000 111111")
 
@@ -415,6 +428,7 @@ class TelegramSendTests(_SocialBase):
     (D-51: Telegram next; Messenger / Instagram deferred)."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         self._seed_contact("Wave4aPriya", "phone: +91 98765 43210")
 
@@ -508,6 +522,7 @@ class ConnectGoogleTests(unittest.TestCase):
     'already connected'."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         import core.config as _cfg_mod
         import core.google_services_token as _gst
         from core import audit_chain as _ac

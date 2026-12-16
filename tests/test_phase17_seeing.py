@@ -521,7 +521,7 @@ class ProvisionerFlipTestCase(unittest.TestCase):
                                   return_value=False):
             lines = vlm_assets.ensure_qwen3_vlm_assets(
                 lambda _line: None, consented=True)
-        self.assertTrue(any("integrity check" in line for line in lines))
+        self.assertTrue(any("arrived damaged" in line for line in lines))
         self.assertFalse(any("ready." in line for line in lines))
 
 

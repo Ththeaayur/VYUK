@@ -230,7 +230,8 @@ class TestHuntFixBriefingGeometry(WindowBase):
         from voice_assistant.core.gui_facade import (
             qsettings_get, qsettings_set, record_family as _rf)
         _priors = {}
-        for _key in ("onboarded", "first_run/guided_task_done"):
+        for _key in ("onboarded", "first_run/guided_task_done",
+                     "theme"):
             try:
                 _priors[_key] = qsettings_get(_key)
             except Exception:
@@ -245,6 +246,8 @@ class TestHuntFixBriefingGeometry(WindowBase):
             try:
                 _va_ms.record_once(
                     "first_task_completed", tool="notepad")
+                qsettings_set("theme", "Cyan")
+                window._apply_appearance()
                 qsettings_set("onboarded", True)
                 qsettings_set("first_run/guided_task_done", False)
                 window.resize(1280, 800)
@@ -252,6 +255,8 @@ class TestHuntFixBriefingGeometry(WindowBase):
                 _pump(0.5)
                 window._show_page(0)
                 _pump(0.5)
+                if window._briefing_expanded:
+                    window._toggle_briefing_card()
                 window._refresh_setup_cards()
                 _pump(0.5)
                 self.assertTrue(
@@ -630,6 +635,7 @@ class TestHuntFixMemoryCardQt(P2WindowBase):
 
     def test_card_renders_five_rows_not_nothing_learned(self):
         window = self.window
+        window._show_page(2)
         window._refresh_learned_facts()
         _pump(0.2)
         layout = window.learned_layout

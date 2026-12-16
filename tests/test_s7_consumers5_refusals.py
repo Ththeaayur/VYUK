@@ -380,7 +380,7 @@ SUCCESS_LINES = [
     ("journal_action",
      {"action": "compensate", "receipt_id": "e-1",
       "confirmed": True, "confirmed_by": "user"},
-     "No undo available for entry e-1 — the executor is never called."),
+     "No declared compensation for entry e-1 — the executor is never called."),
     ("journal_action",
      {"action": "plan", "receipt_id": "no-such-entry"},
      "No journal entry for receipt 'no-such-entry'."),

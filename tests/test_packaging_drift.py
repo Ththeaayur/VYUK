@@ -164,7 +164,9 @@ def derive_dynamic_imports(tree_root) -> set[str]:
                     if isinstance(arg, ast.Constant) and isinstance(
                             arg.value, str):
                         name = arg.value
-                        if name not in STD_LIB_EXCLUDE:
+                        if name.startswith("."):
+                            found.add(pkg + name)
+                        elif name not in STD_LIB_EXCLUDE:
                             found.add(_canonical(name))
         # 2. __import__ over a for-loop tuple of string literals
         #    (tools_handlers pack loops).
@@ -237,6 +239,54 @@ def derive_dynamic_imports(tree_root) -> set[str]:
                                 found.add("voice_assistant.core" + rel)
                             else:
                                 found.add(_canonical(rel))
+        for node in ast.walk(parsed):
+            if not isinstance(node, ast.Call):
+                continue
+            values = [kw.value for kw in node.keywords
+                      if kw.arg == "module"]
+            f = node.func
+            fname = f.attr if isinstance(f, ast.Attribute) else (
+                f.id if isinstance(f, ast.Name) else "")
+            if fname in ("_lazy_handler", "lazy_handler") and node.args:
+                values.append(node.args[0])
+            for value in values:
+                name = None
+                if isinstance(value, ast.Constant) and isinstance(
+                        value.value, str):
+                    name = value.value
+                elif isinstance(value, ast.JoinedStr):
+                    parts = []
+                    for piece in value.values:
+                        if isinstance(piece, ast.Constant) and \
+                                isinstance(piece.value, str):
+                            parts.append(piece.value)
+                        elif isinstance(piece, ast.FormattedValue) \
+                                and isinstance(piece.value, ast.Name) \
+                                and piece.value.id in (
+                                    "_pkg", "__package__"):
+                            parts.append(pkg)
+                        else:
+                            parts = None
+                            break
+                    if parts is not None:
+                        name = "".join(parts)
+                if name:
+                    found.add(_canonical(name))
+        if path.parent.name == "design_system" \
+                and path.name == "__init__.py":
+            for node in ast.walk(parsed):
+                if isinstance(node, ast.Assign) and any(
+                        isinstance(t, ast.Name) and t.id == "_LAZY"
+                        for t in node.targets):
+                    try:
+                        lazy = ast.literal_eval(node.value)
+                    except Exception:
+                        continue
+                    if isinstance(lazy, dict):
+                        for target in lazy.values():
+                            found.add(
+                                "voice_assistant.gui.design_system."
+                                + target)
     # 7. Optional third-party dynamic loads (pin the full known
     #    set so a future refactor that moves the literal out of
     #    a call cannot silently drop one).
@@ -582,6 +632,30 @@ class RuntimeDataFilesTests(unittest.TestCase):
         self.assertEqual(ungated, [],
                          "runtime data files missing from the "
                          f"runtime manifest gate: {ungated}")
+
+    def test_no_unstaged_data_files_under_core_or_gui(self):
+        exempt = {
+            "core/domain_routers_LICENCE.md",
+            "core/platform/PORTING.md",
+            "gui/design_system/DECISIONS.md",
+            "gui/design_system/LEDGER.md",
+        }
+        datas = set(spec_datas_paths(SPEC))
+        unstaged = []
+        for base in ("core", "gui"):
+            for path in sorted((TREE_ROOT / base).rglob("*")):
+                if not path.is_file() or path.suffix == ".py":
+                    continue
+                rel = path.relative_to(TREE_ROOT).as_posix()
+                if rel.startswith("gui/assets/") or rel in exempt:
+                    continue
+                if "__pycache__" in rel:
+                    continue
+                if rel not in datas:
+                    unstaged.append(rel)
+        self.assertEqual(unstaged, [],
+                         "data files under core/ or gui/ missing "
+                         f"from spec datas: {unstaged}")
 
     def test_game_denylist_path_frozen_aware(self):
         sys.path.insert(0, str(TREE_ROOT))

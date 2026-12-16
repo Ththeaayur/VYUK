@@ -1745,7 +1745,7 @@ class TestConnectDialogSignin(unittest.TestCase):
                       key_test_verdict("auth", "", "claude"))
         self.assertIn("xAI Grok",
                       key_test_verdict("network", "", "xai"))
-        self.assertIn("rejected by Google",
+        self.assertIn("Google rejected that key",
                       key_test_verdict("auth", ""))
 
     def test_diagnose_uses_the_provider_validator(self):

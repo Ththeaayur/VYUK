@@ -166,10 +166,10 @@ class ToolTierTests(unittest.TestCase):
         comps, manual = tc.risk_compensation(
             "file_control", {"action": "delete"}, "T2")
         self.assertEqual(comps, [])
-        self.assertIn("Recycle Bin", manual[0])
+        self.assertIn("central trash", manual[0])
         comps, manual = tc.risk_compensation("write_file", {}, "T2")
         self.assertEqual(comps, [])
-        self.assertIn("No automatic undo", manual[0])
+        self.assertIn("Undo can restore", manual[0])
         self.assertEqual(tc.risk_compensation("battery_health", {},
                                               "T0"), ([], []))
 
@@ -281,7 +281,7 @@ class ConfirmSummaryTests(unittest.TestCase):
         self.assertEqual(tool, "write_file")
         self.assertTrue(summary.startswith("Tier 2 — "),
                         summary)
-        self.assertIn("No automatic undo", summary)
+        self.assertIn("Undo can restore", summary)
         self.assertIn("path=/tmp/x.txt", summary)
 
     def test_t3_summary_names_destination_and_unsendable(self):
@@ -437,8 +437,7 @@ class JournalCompensationTests(unittest.TestCase):
         plan = journal.compensation_plan(entries[0])
         self.assertEqual(plan["status"], "no_undo_available")
         self.assertEqual(plan["manual_steps"], [
-            "No automatic undo exists for this action yet — "
-            "inspect what it changed and reverse it by hand."])
+            "Undo can restore the file's previous content."])
 
     def test_t3_execution_carries_the_unsendable_sentence(self):
         from core.desktop import action_journal as journal

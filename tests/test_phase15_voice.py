@@ -21,6 +21,7 @@ from PIL import Image
 import core.config as config
 import core.confirm_gate as confirm_gate
 from core import disk_index as di
+from core import injection
 from core import meeting
 from core import pc_fixer as pf
 from core import scheduled_agents as sa
@@ -78,6 +79,7 @@ class TestVoiceMeetingSummary(unittest.TestCase):
     ]
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name) / "data"
         self.data_dir.mkdir()
@@ -113,6 +115,9 @@ class TestVoiceMeetingSummary(unittest.TestCase):
 
 class TestVoiceYouTubeSummary(unittest.TestCase):
     """15.3b — \"summarize this YouTube video\" (captions leg)."""
+
+    def setUp(self):
+        injection.clear_taint(force=True)
 
     SEGMENTS = [
         {"start": 0.0, "end": 12.0,
@@ -153,6 +158,7 @@ class TestVoiceFixPc(unittest.TestCase):
     """15.2 — \"my WiFi isn't working\"."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name) / "data"
         self.data_dir.mkdir()
@@ -217,6 +223,7 @@ class TestVoiceAwayJob(unittest.TestCase):
     STEPS = [{"tool": "speak_text", "args": {"text": "tidy done"}}]
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name) / "data"
         self.data_dir.mkdir()
@@ -294,6 +301,7 @@ class TestVoicePhotoBirthday(unittest.TestCase):
     real photos indexed, real facts in the file store)."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name) / "data"
         self.data_dir.mkdir()
@@ -353,6 +361,7 @@ class TestVoiceIndexPhotos(unittest.TestCase):
     """
 
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name) / "data"
         self.data_dir.mkdir()

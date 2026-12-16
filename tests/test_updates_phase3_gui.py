@@ -684,6 +684,9 @@ class PauseCancelTests(_FakeRootBase):
         self.assertEqual(state, "staged", mixin.signals.stage)
         self._drive_stage(mixin)
         self.assertTrue(self._marker_path().is_file())
+        self._wait_for(
+            lambda: len(self.feed.zip_requests) >= 2,
+            what="resume request recorded by the feed")
         ranges = [start for start, _sent in self.feed.zip_requests]
         self.assertIn(part_size, ranges,
                       f"the resume request must Range from the "

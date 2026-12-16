@@ -261,6 +261,7 @@ class TestRun29SettingsCards(WindowBase):
         self.window._show_home_page()
         self.app.processEvents()
         self.window._home_news_done = False
+        self.window._home_news_last_try = 0.0
         t0 = time.monotonic()
         self.window._refresh_home_news()
         dt = (time.monotonic() - t0) * 1000
@@ -273,7 +274,7 @@ class TestRun29SettingsCards(WindowBase):
             time.sleep(0.1)
             self.app.processEvents()
             w = getattr(self.window, "_home_news_worker", None)
-            if w is not None and not w.isRunning():
+            if w is None or not w.isRunning():
                 break
         self.app.processEvents()
         heads = getattr(self.window, "_home_news_heads", [])

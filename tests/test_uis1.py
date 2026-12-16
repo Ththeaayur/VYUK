@@ -241,23 +241,14 @@ class TestStackUnchanged(unittest.TestCase):
         # System Pulse, Senses, Doctor), in the same order.
         # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): Notes /
         # Finance / Devices join at indices 12-14, in that order.
-        func = _func(_tree("window_shell_sidebar.py"), "_build_ui")
+        tree = _tree("window_shell_sidebar.py")
         builders = []
-        for call in _calls(func):
-            if isinstance(call.func, ast.Attribute) \
-                    and call.func.attr == "addWidget" and call.args:
-                inner = call.args[0]
-                if isinstance(inner, ast.Call) \
-                        and isinstance(inner.func, ast.Attribute) \
-                        and inner.func.attr == "_build_page_safely" \
-                        and len(inner.args) > 1 \
-                        and isinstance(inner.args[1], ast.Attribute) \
-                        and inner.args[1].attr.endswith("_page"):
-                    builders.append(inner.args[1].attr)
-                elif isinstance(inner, ast.Call) \
-                        and isinstance(inner.func, ast.Attribute) \
-                        and inner.func.attr.endswith("_page"):
-                    builders.append(inner.func.attr)
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "_PAGE_BUILDERS"
+                    for t in node.targets):
+                for entry in node.value.elts:
+                    builders.append(entry.elts[2].value)
         self.assertEqual(builders,
                          ["_build_assistant_page",
                           "_build_activity_page",

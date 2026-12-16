@@ -281,9 +281,12 @@ class TestFire(_BriefingCase):
         self.assertEqual(len(self.spoken), 1)
 
     def test_not_the_configured_minute(self):
-        out = self._fire(now=_NOW.replace(hour=7, minute=31))
+        out = self._fire(now=_NOW.replace(hour=7, minute=29))
         self.assertEqual(out["outcome"], "not_time")
         self.assertEqual(self.spoken, [])
+        out = self._fire(now=_NOW.replace(hour=7, minute=31))
+        self.assertEqual(out["outcome"], "spoken")
+        self.assertEqual(out["late_minutes"], 1)
 
     def test_disabled(self):
         self.settings.setValue("presence/briefing_enabled", False)
@@ -365,6 +368,7 @@ class TestMeetingWarnings(_BriefingCase):
         kw.setdefault("speak_fn", self._speak)
         kw.setdefault("state_path", self.warnings_path)
         kw.setdefault("activity_path", self.activity_path)
+        kw.setdefault("quiet_store_path", self.quiet_path)
         return mb.check_meeting_warnings(
             now=now, calendar_fn=lambda: list(events), **kw)
 
@@ -407,9 +411,9 @@ class TestMeetingWarnings(_BriefingCase):
         self.assertEqual(out["skipped_no_presence"], 1)
         out2 = self._warn(_NOW.replace(hour=10, minute=1), events)
         self.assertEqual(out2["missed"], ["Standup"])
-        line = mb.take_missed_meetings(self.warnings_path)
+        line = mb.take_missed_meetings(self.warnings_path, today=_NOW.date())
         self.assertIn("'Standup' started at 10:00.", line)
-        self.assertIsNone(mb.take_missed_meetings(self.warnings_path))
+        self.assertIsNone(mb.take_missed_meetings(self.warnings_path, today=_NOW.date()))
 
     def test_missed_meetings_collapse_to_one_line(self):
         events = [_event("A", _NOW.replace(hour=8, minute=0), "a"),
@@ -417,7 +421,7 @@ class TestMeetingWarnings(_BriefingCase):
                   _event("C", _NOW.replace(hour=9, minute=0), "c")]
         out = self._warn(_NOW.replace(hour=9, minute=5), events)
         self.assertEqual(sorted(out["missed"]), ["A", "B", "C"])
-        line = mb.take_missed_meetings(self.warnings_path)
+        line = mb.take_missed_meetings(self.warnings_path, today=_NOW.date())
         self.assertIn("3 meetings started", line)
         self.assertNotIn("B' started", line)
 

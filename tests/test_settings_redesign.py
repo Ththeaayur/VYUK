@@ -398,16 +398,16 @@ class VerdictTests(unittest.TestCase):
 
     def test_auth_names_the_fix(self):
         got = key_test_verdict("auth", "")
-        self.assertIn("rejected by Google", got)
-        self.assertIn("paste it again", got)
+        self.assertIn("Google rejected that key", got)
+        self.assertIn("Paste it again", got)
 
     def test_quota_names_the_limit(self):
         got = key_test_verdict("quota", "")
-        self.assertIn("quota", got.lower())
-        self.assertIn("Live usage limit", got)
+        self.assertIn("allowance is used up", got)
+        self.assertNotIn("quota", got.lower())
 
     def test_network_names_the_pc(self):
-        self.assertIn("Couldn't reach Google",
+        self.assertIn("could not reach Google",
                       key_test_verdict("network", ""))
 
     def test_model_bidi_names_live_voice(self):
@@ -418,7 +418,7 @@ class VerdictTests(unittest.TestCase):
 
     def test_model_wrong_name_names_the_model(self):
         got = key_test_verdict("model", "REST ok, Live failed: 404")
-        self.assertIn("voice model name is wrong", got)
+        self.assertIn("voice option is not available", got)
 
     def test_unknown_with_message_keeps_it(self):
         got = key_test_verdict("unknown", "boom")
@@ -866,15 +866,20 @@ class OnboardingPageTests(_StoreMixin):
         # sign-in" reports it — validate_token() answers without
         # touching the network, and the worker thread reports back
         # on the signal.
+        from voice_assistant.core.gui_facade import (
+            gemini_oauth as _oauth)
+
         dlg = self._dialog()
-        dlg.ob_btn_test_signin.click()
-        end = time.time() + 10
-        while time.time() < end:
-            _QA.instance().processEvents()
-            time.sleep(0.02)
-            if "Not signed in with Google yet." in \
-                    dlg.ob_signin_test_label.text():
-                break
+        with mock.patch.object(_oauth, "is_signed_in",
+                               return_value=False):
+            dlg.ob_btn_test_signin.click()
+            end = time.time() + 10
+            while time.time() < end:
+                _QA.instance().processEvents()
+                time.sleep(0.02)
+                if "Not signed in with Google yet." in \
+                        dlg.ob_signin_test_label.text():
+                    break
         self.assertIn("Not signed in with Google yet.",
                       dlg.ob_signin_test_label.text())
 

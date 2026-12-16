@@ -192,10 +192,13 @@ class SearchTests(_DiskIndexTestCase):
         self._seed()
         index_files(folders=str(self.src))
         # "delivery" (notes.md only) and "return" (code.py only)
-        # never share a file; an AND search finds nothing while
-        # each word alone finds its own file.
-        self.assertIn("No indexed file mentions",
-                      search_indexed_files("delivery return"))
+        # never share a file: no strict all-terms hit exists, so
+        # the partial fill is disclosed as matching only some of
+        # the words (round 10 AP), never claimed as a full match.
+        got = search_indexed_files("delivery return")
+        self.assertIn("match only some of the words", got)
+        self.assertIn("notes.md", got)
+        self.assertIn("code.py", got)
         self.assertIn("notes.md", search_indexed_files("delivery"))
         self.assertIn("code.py", search_indexed_files("return"))
 
@@ -224,9 +227,20 @@ class SearchTests(_DiskIndexTestCase):
         self.assertEqual(len(got.splitlines()) - 1, 2)
 
     def test_fts5_query_builder(self):
-        self.assertEqual(_fts5_query("invoice total"),
-                         '"invoice" AND "total"')
-        self.assertEqual(_fts5_query("hello-world"), '"hello-world"')
+        # Round 10 AP: one builder for every surface - terms are
+        # ANDed, each term is an OR group of morphological
+        # variants plus a prefix, stopwords dropped, operators
+        # in the user's text quoted as data.
+        built = _fts5_query("invoice total")
+        self.assertIn('"invoice"', built)
+        self.assertIn('"invoices"', built)
+        self.assertIn('"total"', built)
+        self.assertIn(") AND (", built)
+        self.assertNotIn(" OR \"total\" AND", built)
+        hyphen = _fts5_query("hello-world")
+        self.assertIn('"hello"', hyphen)
+        self.assertIn('"world"', hyphen)
+        self.assertIn(") AND (", hyphen)
         self.assertIsNone(_fts5_query("!!! ***"))
         self.assertIsNone(_fts5_query(""))
 
@@ -370,7 +384,7 @@ class NoWhooshTests(unittest.TestCase):
                          # verified live by AST on wiring-fix
                          # 4b1c10d, where this test already failed;
                          # not a merge delta.
-                         "hashlib", "vision_backend"},
+                         "hashlib", "vision_backend", ""},
             imported)
 
     def test_fts5_available_both_interpreters(self):

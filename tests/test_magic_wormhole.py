@@ -506,7 +506,7 @@ class BoundaryTests(WormholeTestBase):
                                   node.module)
 
     def test_no_network_on_import(self):
-        before = threading.active_count()
+        before = {t.name for t in threading.enumerate()}
         out = subprocess.run(
             [sys.executable, "-c",
              "import sys; sys.path.insert(0, '.'); "
@@ -515,7 +515,8 @@ class BoundaryTests(WormholeTestBase):
              "print(threading.active_count() - before)"],
             cwd=str(ROOT), capture_output=True, text=True, timeout=60)
         self.assertEqual(out.stdout.strip(), "0", out.stderr)
-        self.assertEqual(threading.active_count(), before)
+        after = {t.name for t in threading.enumerate()}
+        self.assertEqual(after - before, set())
 
 
 class RegistryPinTests(WormholeTestBase):

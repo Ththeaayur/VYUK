@@ -280,7 +280,7 @@ class ExecuteShapeTests(unittest.TestCase):
             out = reg.execute("unit_probe", {"count": count})
             self.assertEqual(out["status"], status)
             self.assertEqual(out["kind"], kind)
-            self.assertTrue(out["message"].startswith("Execution failed: "))
+            self.assertTrue(out["message"].startswith("That did not work. "))
 
     def test_timeout_leg_repeatable_after_baseline_restore(self):
         # Batch 5 (TEST-01): pins the restore-BEFORE rule

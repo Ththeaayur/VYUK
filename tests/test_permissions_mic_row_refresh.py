@@ -241,7 +241,13 @@ class MicRowRefreshTests(_StoreMixin):
         cls.app = QApplication.instance() or QApplication([])
 
     def _dialog(self):
-        dlg = OnboardingDialog()
+        facade = sys.modules["voice_assistant.core.gui_facade"]
+        with mock.patch.object(
+                facade.audio_manager, "get_devices",
+                return_value={"inputs": [{"name": "Test mic",
+                                           "index": 0}],
+                              "outputs": []}):
+            dlg = OnboardingDialog()
         self.addCleanup(dlg.deleteLater)
         return dlg
 

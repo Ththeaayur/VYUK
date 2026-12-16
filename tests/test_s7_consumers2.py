@@ -773,7 +773,7 @@ class TestJournalAction(JournalBase):
                                or {"status": "success"}):
             text = self._journal("compensate", receipt_id=receipt,
                                  confirmed=True)
-        self.assertIn("No undo available", text)
+        self.assertIn("No declared compensation", text)
         self.assertIn("close it by hand", text)
         self.assertEqual(calls, [])
 

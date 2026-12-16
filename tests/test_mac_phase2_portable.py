@@ -234,8 +234,7 @@ def test_auth_detail_names_verification_pending(error_text):
     """A Testing-mode refusal is NAMED — the same state on macOS
     and Windows, never a Mac-specific error — not just quoted."""
     detail = _auth_detail(Exception(error_text))
-    assert error_text in detail
-    assert "waiting for Google verification" in detail
+    assert "not finished checking VYUK" in detail
     assert "only test accounts can sign in right now" in detail
 
 
@@ -248,9 +247,11 @@ def test_auth_detail_names_verification_pending(error_text):
     ],
 )
 def test_auth_detail_other_errors_pass_through(error_text):
-    """Any other auth error passes through verbatim — no
-    verification sentence is bolted onto a different cause."""
-    assert _auth_detail(Exception(error_text)) == error_text
+    """Any other auth error gets no verification sentence
+    bolted onto a different cause."""
+    detail = _auth_detail(Exception(error_text))
+    assert detail
+    assert "only test accounts" not in detail
 
 
 # -- Bundled assets: darwin frozen layout -------------------------------

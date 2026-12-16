@@ -25,6 +25,7 @@ from unittest import mock
 
 import core.confirm_gate as confirm_gate
 from core import abuse_guard
+from core import injection
 from core import companion as comp
 from core import phone_link as pl
 from core.funnel.tool_classification import classify_call, tool_tier
@@ -202,6 +203,7 @@ class _FakeCompanion:
 
 class _TmpData(unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name)
         self._cfg = mock.patch("core.config.DATA_DIR",
@@ -532,6 +534,7 @@ class TestCompanionNotify(_TmpData):
 
 class TestVoicePhone(_TmpData):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         self._driver_patch = mock.patch.object(
             pl, "WindowsPhoneLinkDriver", _FakeDriver)

@@ -293,13 +293,17 @@ class KnowledgeSearchTests(unittest.TestCase):
         self.store.add_document("ex", "ex", "axb test")
         with mock.patch.object(kn, "fts5_available",
                                return_value=False):
+            # Round 10 AP: the query is tokenised on
+            # non-alphanumerics, so % and _ are punctuation,
+            # never LIKE wildcards: "100%" is the term 100 and
+            # matches both 100 documents; "a_b" is terms a+b.
             pct = self.store.search("100%")
             self.assertEqual([r["doc_id"] for r in pct["results"]],
-                             ["pct"])
+                             ["pct", "plain"])
             self.assertEqual(pct["lanes"], ["like_fallback"])
             under = self.store.search("a_b")
             self.assertEqual([r["doc_id"] for r in under["results"]],
-                             ["under"])
+                             ["under", "ex"])
 
     def test_embed_missing_reports_short_vector_list(self):
         self.store.add_document("d1", "one", "first passage")

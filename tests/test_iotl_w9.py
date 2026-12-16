@@ -39,6 +39,7 @@ import unittest
 from pathlib import Path
 
 from core import iotl as iotl_mod
+from core import injection
 from core import iotl_tools as iotl_tools
 from core import confirm_gate
 from core.funnel import tools_gate as gate  # Phase 3 F1 INTENTIONAL: tools_gate moved to core/funnel/
@@ -75,7 +76,13 @@ def _friendly_names():
 def _result(executed):
     if isinstance(executed, dict) and "result" in executed:
         value = executed["result"]
-        return json.loads(value) if isinstance(value, str) else value
+        if isinstance(value, str):
+            start = value.find("{")
+            end = value.rfind("}")
+            if start > 0 and end > start:
+                value = value[start:end + 1]
+            return json.loads(value)
+        return value
     return executed
 
 
@@ -299,6 +306,7 @@ class WiringTests(unittest.TestCase):
             "timestamp": "2026-10-26T22:00:00+05:30"}))
         self.assertEqual(state["kind"], "LOCAL_DEVICE_STATE")
         self.assertFalse(state["polled"])
+        injection.clear_taint(force=True)
         check = _result(tools.execute("iot_network_check", {
             "network_label": "home wifi"}))
         self.assertEqual(check["status"],

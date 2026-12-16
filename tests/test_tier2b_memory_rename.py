@@ -79,6 +79,7 @@ class TestRenameRefusedSaveKeepsOldFact(WindowBase):
                         self._orig_facade_store)
         self.addCleanup(setattr, wmw, "memory_store",
                         self._orig_wmw_store)
+        self.window._show_page(2)
         self.window._mem_editing_fact = dict(self.OLD)
         self.window.input_mem_k.setText("new key")
         self.window.input_mem_v.setText("new value")

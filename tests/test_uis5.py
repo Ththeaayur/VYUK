@@ -426,7 +426,7 @@ class TestKeyboard(unittest.TestCase):
             window = style_text[max(0, m.start() - 400):m.start()]
             self.assertTrue("QComboBox" in window or "QListWidget" in window,
                             "unscoped outline:none near: " + window[-80:])
-        self.assertNotIn("QTabBar", style_text)
+        self.assertIn("QTabBar::tab:focus", style_text)
 
 
 class TestMotionGates(unittest.TestCase):

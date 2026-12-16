@@ -381,15 +381,15 @@ class TestPerSiteFakeStore(_DegradedReset):
         # success). The read-back judges a remove by the file, so
         # a key that is only in the fake's dict reads as already
         # removed.
-        conf = self._conf("[appearance]\ndensity=compact\n")
+        conf = self._conf("density=compact\n")
         # Canonical "density" key absent (its reset is vacuous, no
         # raise); legacy "appearance/density" present, so its
         # removal is a real write — and it fails on this store.
-        store = _FailingStore(conf, {"appearance/density": "compact"})
+        store = _FailingStore(conf, {"density": "compact"})
         wrapped = w9c.settings_store(store)
         w9c.reset_settings_row(wrapped, "density")
         state = _degraded_state()
-        self.assertEqual(set(state), {"appearance/density"})
+        self.assertEqual(set(state), {"density"})
 
     def test_migrate_settings_store_unchanged_harmless(self):
         # Class A control: the migration is an idempotent copy and
@@ -398,7 +398,7 @@ class TestPerSiteFakeStore(_DegradedReset):
         # boot with the same outcome).
         self._need_w9()
         conf = self._conf()
-        store = _FailingStore(conf, {"appearance/density": "compact"})
+        store = _FailingStore(conf, {"density": "compact"})
         wrapped = w9c.settings_store(store)
         self.assertEqual(w9c.migrate_settings_store(wrapped), [])
         self.assertEqual(_degraded_state(), {})

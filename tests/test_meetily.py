@@ -33,6 +33,7 @@ from pathlib import Path
 from unittest import mock
 
 from core import capture_guard
+from core import injection
 from core import meeting as meeting_mod
 from core.funnel.tools_registry import tools  # GAPS-23 (F-V7): meeting tests run through the funnel
 from core.daily_meeting import MeetingGate, produce_meeting_notes
@@ -180,6 +181,7 @@ class TestMeetilyRegistration(unittest.TestCase):
 
 class TestMeetilySession(unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         set_session_provenance("user")
         self._tmp = tempfile.TemporaryDirectory()
         self._tmp_path = Path(self._tmp.name)
@@ -386,6 +388,7 @@ class TestMeetilySession(unittest.TestCase):
 
 class TestMeetilyTranscribeAudio(unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self._tmp_path = Path(self._tmp.name)
         self._data_patch = mock.patch.object(meeting_mod, "_DATA_DIR", self._tmp_path)
@@ -439,8 +442,10 @@ class TestMeetilyTranscribeAudio(unittest.TestCase):
     def test_transcribe_audio_refuses_paths(self):
         out = tools.execute("transcribe_audio", {"filename": "../secret.wav"})["result"]
         self.assertIn("just its file name", out)
+        injection.clear_taint(force=True)
         out = tools.execute("transcribe_audio", {"filename": "missing.wav"})["result"]
         self.assertIn("No recording named missing.wav", out)
+        injection.clear_taint(force=True)
         out = tools.execute("transcribe_audio", {"filename": "notes.txt"})["result"]
         self.assertIn("not a .wav", out)
 

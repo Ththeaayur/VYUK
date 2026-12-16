@@ -43,16 +43,18 @@ class TestBrainFailureLine(unittest.TestCase):
     def test_missing_model_file(self):
         line = _brain_failure_line(
             "model file not found: data/models/Qwen3-1.7B-Q4_K_M.gguf")
-        self.assertIn("model file isn't downloaded", line)
+        self.assertIn("model file is not downloaded yet", line)
 
     def test_unknown_error_stays_honest(self):
         line = _brain_failure_line("CUDA out of memory")
-        self.assertTrue(line.startswith("My on-PC brain couldn't start"))
+        self.assertTrue(line.startswith("My on-PC brain could not start"))
         self.assertNotIn("Something went wrong", line)
 
     def test_empty_error(self):
         line = _brain_failure_line("")
-        self.assertEqual(line, "My on-PC brain couldn't start.")
+        self.assertEqual(line, "My on-PC brain could not start. "
+                         "Press Connect to try again, or switch "
+                         "to the cloud brain in Settings.")
 
 
 class TestBrainUnavailableReply(unittest.TestCase):

@@ -464,7 +464,11 @@ class RecursiveProtectedTests(unittest.TestCase):
         found = disk_index.search_indexed_files("searchable")
         self.assertNotIn("SECRETVALUE123", found)
         self.assertNotIn("credentials", found)
-        self.assertIn("protected", found)
+        # Round 10 AP: no protected-hit count or wording - the
+        # answer for a secret-only term is the same shape as an
+        # absent term, so search is not a query oracle.
+        absent = disk_index.search_indexed_files("absenttermzz")
+        self.assertEqual(found, absent)
 
     def test_study_codebase_ebook_skip_protected(self):
         from core.creative_dev_social_t2 import (

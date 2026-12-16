@@ -272,9 +272,9 @@ class TestInteractionQt(unittest.TestCase):
             self.assertEqual(crit.call_count, 1)
             shown = crit.call_args[0][2]
             self.assertIn("Command 00", shown)
-            self.assertIn("kaboom", shown)
+            self.assertIn("Kaboom", shown)
             self.assertIn("Command 00", pal._last_action_error)
-            self.assertIn("kaboom", pal._last_action_error)
+            self.assertIn("Kaboom", pal._last_action_error)
             # A later success clears the record: the palette never
             # reports a failed action as done, nor a done action
             # as failed.

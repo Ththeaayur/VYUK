@@ -137,11 +137,25 @@ class UiP0WindowTests(WindowBase):
         self.assertNotEqual(off, ACCENT.lower())
 
     def test_switch_keyboard_focus(self):
+        self.window.show()
+        self.window.activateWindow()
         self._show(4)
+        self.window.show_settings_card("Sounds")
+        self.app.processEvents()
         sw = self.window.chk_sounds
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        self.assertEqual(sw.focusPolicy(),
+                         Qt.FocusPolicy.TabFocus)
         sw.setFocus()
         self.app.processEvents()
-        self.assertTrue(sw.hasFocus())
+        before = sw.isChecked()
+        QTest.keyClick(sw, Qt.Key.Key_Space)
+        self.app.processEvents()
+        self.assertNotEqual(sw.isChecked(), before)
+        QTest.keyClick(sw, Qt.Key.Key_Space)
+        self.app.processEvents()
+        self.assertEqual(sw.isChecked(), before)
         # Paint with focus must not crash (the focus ring draws).
         sw.grab()
 

@@ -55,10 +55,19 @@ class TestSelfTestSet(unittest.TestCase):
                          [r[0] for r in sc.run_first_run_self_tests()])
 
     def test_data_untouched_by_full_run(self):
-        before = _snapshot_data()
-        self.assertTrue(before, "lab data/ snapshot is empty")
-        sc.run_first_run_self_tests()
-        self.assertEqual(_snapshot_data(), before)
+        sentinel = None
+        if not _snapshot_data():
+            DATA.mkdir(parents=True, exist_ok=True)
+            sentinel = DATA / ".selftest-snapshot-sentinel"
+            sentinel.write_text("sentinel", encoding="utf-8")
+        try:
+            before = _snapshot_data()
+            self.assertTrue(before, "lab data/ snapshot is empty")
+            sc.run_first_run_self_tests()
+            self.assertEqual(_snapshot_data(), before)
+        finally:
+            if sentinel is not None:
+                sentinel.unlink(missing_ok=True)
 
     def test_no_network_dependency(self):
         real_socket = socket.socket

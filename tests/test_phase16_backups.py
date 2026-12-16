@@ -94,6 +94,7 @@ def _seed_data_dir(data_dir: Path, *, with_coverage=True):
     (data_dir / "milestones.jsonl").write_text(
         '{"event": "started"}\n', encoding="utf-8")
     if with_coverage:
+        import sqlite3 as _sqlite3
         (data_dir / "playbooks.json").write_text(
             '[{"name": "morning notes", "steps": []}]',
             encoding="utf-8")
@@ -107,7 +108,24 @@ def _seed_data_dir(data_dir: Path, *, with_coverage=True):
         (data_dir / "senses_timeline.jsonl").write_text(
             '{"ts": "2026-12-05T10:00:00Z", "kind": "battery", '
             '"message": "low"}\n', encoding="utf-8")
-        (data_dir / "disk_index.sqlite3").write_bytes(b"SQLITE-FAKE")
+        _idx = _sqlite3.connect(str(data_dir / "disk_index.sqlite3"))
+        _idx.execute("CREATE TABLE IF NOT EXISTS idx (k TEXT)")
+        _idx.commit()
+        _idx.close()
+        for _name in ("permission_grants.json",
+                      "permission_folders.json",
+                      "confirm_allowlist.json",
+                      "confirm_allowlist_paused.json",
+                      "browser_site_grants.json",
+                      "browser_denylist.json",
+                      "vision_exclusions.json",
+                      "scheduler_reminders.json",
+                      "people_graph.json", "profiles.json",
+                      "snippets.json", "routine_templates.json",
+                      "anticipation_routines.json"):
+            (data_dir / _name).write_text("{}", encoding="utf-8")
+        (data_dir / "always_allow_events.jsonl").write_text(
+            '{"event": "allow"}\n', encoding="utf-8")
         (data_dir / "disk_index_roots.json").write_text(
             '{"roots": []}', encoding="utf-8")
         # A live assistant.db (a valid, empty SQLite file — the

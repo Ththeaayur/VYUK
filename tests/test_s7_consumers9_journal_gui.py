@@ -392,8 +392,9 @@ class TestQtSurface(unittest.TestCase):
                     store_path=pathlib.Path(tmp) / "receipts.jsonl")
             self.assertFalse(result["ok"])
             self.assertTrue(result["unexpected"])
-            self.assertIn("/home/hatch/data/tool_receipts.jsonl",
-                          result["error"])
+            self.assertNotIn("/home/hatch/data/tool_receipts.jsonl",
+                             result["error"])
+            self.assertIn("tool_receipts.jsonl", result["error"])
             self.assertEqual(lst.count(), 1)
             self.assertEqual(lst.item(0).text(), "")
             widget = lst.itemWidget(lst.item(0))

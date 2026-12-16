@@ -93,6 +93,7 @@ class _TmpData(unittest.TestCase):
     whose handlers read the real data dir."""
 
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name)
@@ -203,11 +204,13 @@ class _StudyMixin:
             "folder": str(self.notes_dir)}))
         self.assertIn("Ingested 2 file(s)", speech)
         self.assertIn("biology.txt", speech)
+        injection.clear_taint(force=True)
         return speech
 
 
 class TestStudyVoice(_TmpData, _StudyMixin, unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         self._set_up_study()
 
@@ -254,6 +257,7 @@ class TestStudyVoice(_TmpData, _StudyMixin, unittest.TestCase):
 
         letter = _state_get("quiz_answer").strip()
         self.assertIn(letter, "ABCD")
+        injection.clear_taint(force=True)
         graded = _result(_call("flashcard_answer", {"guess": letter}))
         self.assertIn("Right —", graded)
 
@@ -296,6 +300,7 @@ class _FakeObserver:
 
 class TestTeachVoice(_TmpData, unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         self._obs_patch = mock.patch(
             "core.teach_observer.WindowsInputObserver", _FakeObserver)
@@ -453,7 +458,7 @@ class TestCrashVoice(_TmpData, unittest.TestCase):
         self._record()
         speech = _result(_call("report_last_crash", {}))
         self.assertIn("VYUK crashed last time", speech)
-        self.assertIn("TypeError", speech)
+        self.assertIn("an internal error", speech)
         self.assertIn("Nothing you said or did was recorded", speech)
         self.assertIn("send the crash report", speech.lower())
 
@@ -463,7 +468,7 @@ class TestCrashVoice(_TmpData, unittest.TestCase):
                      "core.brain.planner:run:45")
         speech = _result(_call("report_last_crash", {}))
         self.assertIn("crashed 2 times", speech)
-        self.assertIn("ValueError", speech)
+        self.assertIn("an internal error", speech)
 
     def test_report_last_crash_clean_when_nothing_crashed(self):
         speech = _result(_call("report_last_crash", {}))
@@ -583,6 +588,7 @@ class TestCoachVoice(_TmpData, unittest.TestCase):
 
 class TestFeedbackVoice(_TmpData, unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core.config import config as _config
 
@@ -658,6 +664,7 @@ class TestFeedbackVoice(_TmpData, unittest.TestCase):
 
 class TestEarlyUpdatesVoice(_TmpData, unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core.health import updater_policy as _up
 
@@ -702,6 +709,7 @@ class TestEarlyUpdatesVoice(_TmpData, unittest.TestCase):
 
 class TestHandedFileVoice(_TmpData, unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core import file_qa
 
@@ -808,6 +816,7 @@ class TestMissedApprovalsVoice(_TmpData, unittest.TestCase):
 
 class TestNewsHeadlinesVoice(unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         # Each test is a fresh user turn: a genuine user message
         # clears the standing taint (injection.clear_taint), and
@@ -915,6 +924,7 @@ class _FakeQSettings:
 
 class TestBootVoice(_TmpData, unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         super().setUp()
         from core import app_settings as _as
 

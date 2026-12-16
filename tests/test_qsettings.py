@@ -332,12 +332,14 @@ class W9MigrationTests(unittest.TestCase):
     def test_migrate_and_reset(self):
         _need_w9(self)
         from core import w9_wiring_chat as w9
-        fake = _FakeStore({"appearance/density": "compact"})
+        fake = _FakeStore({"density": "compact"})
         store = w9.settings_store(fake)
         migrated = w9.migrate_settings_store(store)
         self.assertEqual(migrated, ["density"])
-        self.assertEqual(cs.qsettings_get("density", settings=fake),
-                         "compact")
+        self.assertEqual(
+            cs.qsettings_get("appearance/density", settings=fake),
+            "compact")
+        self.assertEqual(store.read("density"), "compact")
         # Already migrated: never overwritten, nothing to do.
         self.assertEqual(w9.migrate_settings_store(store), [])
         w9.reset_settings_row(store, "density")

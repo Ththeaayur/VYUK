@@ -348,6 +348,10 @@ class WinMouseDuckTypeTests(unittest.TestCase):
 
 class ZeroReferencesTests(unittest.TestCase):
     def test_no_removed_library_string_in_any_py_file(self):
+        # Round 10 AQ: the one permitted occurrence is the
+        # plugin derived-capability detection map naming the
+        # library so a plugin importing it is gated as input.
+        # VYUK itself never imports or uses it anywhere.
         hits = []
         for root, _dirs, files in os.walk(_TREEROOT):
             if "__pycache__" in root:
@@ -359,7 +363,12 @@ class ZeroReferencesTests(unittest.TestCase):
                               errors="replace") as handle:
                         if _REMOVED in handle.read():
                             hits.append(os.path.relpath(path, _TREEROOT))
-        self.assertEqual(hits, [])
+        self.assertEqual(hits, ["core/plugin_loader.py"])
+        with open(os.path.join(_TREEROOT, "core", "plugin_loader.py"),
+                  encoding="utf-8") as handle:
+            lines = [line for line in handle if _REMOVED in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('"%s": "input"' % _REMOVED, lines[0])
 
     def test_no_removed_library_in_declarations(self):
         for rel in ("requirements.txt", "requirements.lock",

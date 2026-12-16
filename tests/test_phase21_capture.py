@@ -99,19 +99,17 @@ class TestCaptureSearch(_TempStore):
         notes_mod.notes("add", text="plumber came, tap fixed",
                         title="done")
 
-    def test_search_finds_by_keyword_newest_first(self):
+    def test_search_finds_by_keyword_title_first(self):
         self._seed()
         out = notes_mod.notes("search", query="plumber")
         self.assertIn("plumber", out)
         self.assertIn("(2)", out)
-        # Newest first: the "done" note (tap fixed) precedes the
-        # older "plumber" note.
         lines = out.splitlines()
-        done_at = next(i for i, ln in enumerate(lines)
-                       if ln.startswith("1. done"))
         plumber_at = next(i for i, ln in enumerate(lines)
-                          if ln.startswith("2. plumber"))
-        self.assertLess(done_at, plumber_at)
+                          if ln.startswith("1. plumber"))
+        done_at = next(i for i, ln in enumerate(lines)
+                       if ln.startswith("2. done"))
+        self.assertLess(plumber_at, done_at)
 
     def test_search_requires_every_word(self):
         self._seed()

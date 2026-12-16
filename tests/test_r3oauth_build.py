@@ -801,7 +801,7 @@ class OAuthValidateTests(_TokenMixin):
             oauth.build_bearer_client = real
         self.assertTrue(ok)
         self.assertEqual(kind, "ok")
-        self.assertIn("gemini-3.8-live", message)
+        self.assertIn("Sign-in works", message)
 
     def test_validate_model_when_live_not_supported(self):
         oauth = _flat_oauth()
@@ -815,7 +815,7 @@ class OAuthValidateTests(_TokenMixin):
             oauth.build_bearer_client = real
         self.assertFalse(ok)
         self.assertEqual(kind, "model")
-        self.assertIn("bidiGenerateContent", message)
+        self.assertIn("does not support live voice", message)
 
     def test_validate_auth_when_not_signed_in(self):
         oauth = _flat_oauth()

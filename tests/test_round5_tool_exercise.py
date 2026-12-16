@@ -36,8 +36,10 @@ class PlainHandlerErrorTests(unittest.TestCase):
         self.assertNotIn("Errno", text)
         self.assertLess(len(text), 220)
 
-    def test_empty_exception_names_the_type(self):
-        self.assertIn("ValueError", _plain_handler_error(ValueError()))
+    def test_empty_exception_is_plain(self):
+        text = _plain_handler_error(ValueError())
+        self.assertNotIn("ValueError", text)
+        self.assertIn("Try again", text)
 
     def test_funnel_message_is_plain(self):
         tools_gate.set_session_provenance("user")

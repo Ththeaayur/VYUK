@@ -1057,7 +1057,7 @@ class ActivityWindowTests(WindowBase):
         widget = in_progress.itemWidget(in_progress.item(0))
         lines = [lbl for lbl in widget.findChildren(QLabel)
                  if lbl.objectName() == "activityError"]
-        self.assertIn("ledger locked", lines[0].text())
+        self.assertIn("Ledger locked", lines[0].text())
 
     def test_unavailable_rows_carry_no_absolute_path(self):
         # Field-check fix #8 (U5 #32): a really corrupt ledger

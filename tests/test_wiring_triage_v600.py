@@ -330,11 +330,11 @@ class TestW9Chains(unittest.TestCase):
 
     def test_settings_migration(self):
         _need_w9(self)
-        stub = _StubSettings({"appearance/density": "compact"})
+        stub = _StubSettings({"density": "compact"})
         store = w9.settings_store(stub)
         migrated = w9.migrate_settings_store(store)
         self.assertEqual(migrated, ["density"])
-        self.assertEqual(stub.value("density"), "compact")
+        self.assertEqual(stub.value("appearance/density"), "compact")
         # Already migrated: never overwritten, nothing to do.
         self.assertEqual(w9.migrate_settings_store(store), [])
 

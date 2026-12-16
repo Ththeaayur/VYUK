@@ -179,12 +179,14 @@ def _preimport_w9():
 
 
 def _meters(window):
+    window._ensure_page(5)
     dials = window.pulse_page.dials  # noqa: SLF001 — probe
     return {k: dials[k]._base_color.name().upper()  # noqa: SLF001
             for k in ("cpu", "mem", "disk", "net", "battery")}
 
 
 def _charts(window):
+    window._ensure_page(6)
     senses = window.senses_page
     # _bar_color is stored as a plain hex string, not a QColor.
     return {

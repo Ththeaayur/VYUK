@@ -22,6 +22,7 @@ from unittest import mock
 
 import core.confirm_gate as confirm_gate
 from core import audit_chain as _chain
+from core import injection
 from core import disk_index as _di
 from core import senses_log as _sl
 from core.funnel.tool_classification import classify_call, tool_tier
@@ -47,6 +48,7 @@ def _result(payload):
 
 class _TmpData(unittest.TestCase):
     def setUp(self):
+        injection.clear_taint(force=True)
         self._tmp = tempfile.TemporaryDirectory()
         self.data_dir = Path(self._tmp.name)
         self._cfg = mock.patch("core.config.DATA_DIR",

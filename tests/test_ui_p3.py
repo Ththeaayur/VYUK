@@ -2079,6 +2079,7 @@ class TestContactsWorkspace(P3WindowBase):
         self.assertFalse(self.window._views_contacts_add.isVisible())
 
     def _open_contact(self, name):
+        self.window._show_page(10)
         self.window._on_views_contact_picked(name)
         _pump()
 

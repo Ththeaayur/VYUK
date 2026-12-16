@@ -177,7 +177,12 @@ class FunnelAndGateTests(unittest.TestCase):
         finally:
             knowledge.KnowledgeStore = real_cls
         self.assertEqual(result.get("status"), "success", result)
-        payload = json.loads(result["result"])
+        text = result["result"]
+        start = text.find("{")
+        end = text.rfind("}")
+        if start > 0 and end > start:
+            text = text[start:end + 1]
+        payload = json.loads(text)
         self.assertGreaterEqual(payload["matched"], 1)
         self.assertIn("doc-solar", payload["citations_from_log"])
 

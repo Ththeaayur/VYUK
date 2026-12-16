@@ -414,7 +414,7 @@ class TestFindFreeSlots(_CalBase):
         # precedent) — it must never read as a free day.
         self.assertIsInstance(out, str)
         self.assertNotIn("Free on", out)
-        self.assertIn("Couldn't read", out)
+        self.assertIn("could not read your calendar", out)
 
     def test_duration_clamped(self):
         self._serve([])

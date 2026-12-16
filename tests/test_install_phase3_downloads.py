@@ -216,7 +216,7 @@ class DownloadTransportTests(unittest.TestCase):
             err = self._dl("https://example.invalid/kokoro-v1.0.onnx",
                            dest, label="voice engine (Kokoro)")
         self.assertIsNotNone(err)
-        self.assertIn("integrity check", err)
+        self.assertIn("arrived damaged", err)
         self.assertFalse(dest.exists())
         self.assertFalse(dest.with_suffix(".onnx.part").exists())
 

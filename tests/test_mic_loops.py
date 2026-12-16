@@ -492,8 +492,9 @@ class VadTruthTests(unittest.TestCase):
     def test_energy_vad_counts_exact_threshold_as_speech(self):
         at = np.full(512, 400.0 / 32768.0, dtype=np.float32)
         below = np.full(512, 100.0 / 32768.0, dtype=np.float32)
-        self.assertTrue(EnergyVAD().is_speech(at))
-        self.assertFalse(EnergyVAD().is_speech(below))
+        vad = EnergyVAD(rms_threshold=400.0)
+        self.assertTrue(vad.is_speech(at))
+        self.assertFalse(vad.is_speech(below))
 
     def test_boot_turn_taking_beat_is_degraded_without_weights(self):
         from core.desktop.boot_sequence import _check_turn_taking

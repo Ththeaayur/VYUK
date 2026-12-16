@@ -206,6 +206,7 @@ class R3F1FlakeTests(WindowBase):
                 {"task_id": "x2", "kind": "task",
                  "state": "paused", "title": "Interrupted two"},
             ]}), encoding="utf-8")
+        self.window._show_page(1)
         self.assertEqual(
             self.window._run_startup_recovery_check(), 2)
         btn = self.window._activity_recovery_btn

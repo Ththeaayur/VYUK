@@ -53,7 +53,7 @@ def test_gui_friendly_error_distinguishes_causes():
     assert "sign-in has expired" in expired
     assert "key was rejected" not in expired
     assert _is_fatal_error("SIGN_IN_EXPIRED: expired") is True
-    assert "quota" in _friendly_error("ERROR: 429 quota")
+    assert "allowance is used up" in _friendly_error("ERROR: 429 quota")
     assert "internet connection" in _friendly_error(
         "ERROR: getaddrinfo failed")
     down = _friendly_error("ERROR: HTTP 503 service unavailable")
@@ -92,7 +92,8 @@ def test_refresh_unreachable_is_not_auth_expired():
     assert token._is_unreachable_refresh_error(
         Exception("invalid_grant")) is False
     message = _failure_message("unreachable", "dns failed", "your mail")
-    assert "couldn't reach Google" in message
+    assert "could not reach Google" in message
+    assert "dns" not in message.lower()
     assert "has not been removed" in message
     assert "expired" not in message
     assert "expired" in _failure_message("auth", "x", "your mail")
@@ -121,7 +122,7 @@ def test_load_credentials_offline_refresh_keeps_token_and_state(tmp_path):
         result, state, detail = token._load_credentials_detailed()
     assert result is None
     assert state == "unreachable"
-    assert "getaddrinfo" in detail
+    assert "could not reach Google" in detail
     delete.assert_not_called()
 
 
@@ -151,7 +152,7 @@ def test_google_api_failure_distinguishes_causes():
             super().__init__(text)
             self.code = code
 
-    assert "quota" in _google_api_failure(
+    assert "allowance" in _google_api_failure(
         HttpErr(429, "rateLimitExceeded"), "your mail")
     assert "sign-in has expired" in _google_api_failure(
         HttpErr(401, "unauthorized"), "your mail")
@@ -160,7 +161,7 @@ def test_google_api_failure_distinguishes_causes():
     assert "not your" in down
     off = _google_api_failure(
         ConnectionError("getaddrinfo failed"), "your calendar")
-    assert "couldn't reach Google" in off
+    assert "could not reach Google" in off
     assert "expired" not in off
 
 

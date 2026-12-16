@@ -67,6 +67,7 @@ class GuiExhaustiveWindowTests(WindowBase):
         self.window.resize(900, 600)
         self.window.show()
         self.app.processEvents()
+        self.window._show_page(4)
         for button in self.window.nav_buttons:
             self.assertTrue(button.accessibleName())
         for name, button in self.window.theme_buttons.items():
@@ -81,6 +82,8 @@ class GuiExhaustiveWindowTests(WindowBase):
 
     def test_saved_theme_pack_selection_applies(self):
         window = self.window
+        window._show_page(4)
+        self.app.processEvents()
         window.settings.setValue("theme_pack/name", "Round5")
         window.settings.setValue(
             "theme_pack/tokens",
@@ -117,7 +120,13 @@ class GuiExhaustiveWindowTests(WindowBase):
                 None, QEvent.Type.DeferredDelete)
             self.app.processEvents()
 
+        window._wait_home_fetch_workers(15000)
+        pump()
         for builder in (build_cost_dialog, build_today_dialog):
+            dialog, _widgets = builder(window)
+            dialog.finished.connect(dialog.deleteLater)
+            QTimer.singleShot(10, dialog.reject)
+            dialog.exec()
             pump()
             before = len(window.findChildren(QObject))
             for _ in range(3):
