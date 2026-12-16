@@ -459,7 +459,17 @@ def forget_fact(fact: str = "") -> str:
         return "Forget what? Tell me the fact to forget."
     try:
         store = _memory_store()
-        matches = store.search_facts(phrase) or []
+        from .memory.knowledge import _query_terms
+
+        terms = _query_terms(phrase)
+        matches = [
+            row for row in (store.get_all_facts() or [])
+            if terms and all(
+                term in (
+                    str(row.get("category") or "") + " "
+                    + str(row.get("key") or "") + " "
+                    + str(row.get("value") or "")).lower()
+                for term in terms)]
     except Exception as exc:  # noqa: BLE001
         return "I couldn't look up that fact just now (%s)." % exc
     if not matches:
@@ -471,7 +481,15 @@ def forget_fact(fact: str = "") -> str:
         try:
             if store.delete_fact(int(row.get("id"))):
                 forgotten += 1
-                shown.append(str(row.get("value") or row.get("key") or ""))
+                from .memory.memory import looks_like_credential
+
+                if looks_like_credential(row.get("key"),
+                                         row.get("value")):
+                    shown.append(
+                        str(row.get("key") or "a stored credential"))
+                else:
+                    shown.append(
+                        str(row.get("value") or row.get("key") or ""))
         except Exception:  # noqa: BLE001 — one bad row never blocks the rest
             continue
     if not forgotten:

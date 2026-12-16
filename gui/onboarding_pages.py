@@ -42,6 +42,7 @@ from voice_assistant.core.gui_facade import (
 from voice_assistant.core.gui_facade import LANGUAGES, set_preferred_language
 from voice_assistant.core.gui_facade import google_release as _google_release
 from voice_assistant.core.gui_facade import wizard_strings as _wizard_strings
+from .plain_error import plain_error_text
 from .style import (
     ACCENT,
     AMBER,
@@ -727,7 +728,7 @@ class PagesMixin:
                     message if ok else detail)
             except Exception as exc:  # noqa: BLE001
                 try:
-                    self.signin_completed.emit("unknown", str(exc))
+                    self.signin_completed.emit("unknown", plain_error_text(exc))
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -777,7 +778,7 @@ class PagesMixin:
 
                 _ok, kind, message = _oauth.validate_token()
             except Exception as exc:  # noqa: BLE001
-                kind, message = "unknown", str(exc)
+                kind, message = "unknown", plain_error_text(exc)
             self.signin_test_completed.emit(str(kind), str(message))
 
         threading.Thread(target=run, daemon=True).start()
@@ -805,7 +806,7 @@ class PagesMixin:
 
             message = _oauth.disconnect()
         except Exception as exc:  # noqa: BLE001
-            message = f"Couldn't sign out ({exc})."
+            message = f"Couldn't sign out. {plain_error_text(exc)}"
         self._refresh_signin_page()
         label = getattr(self, "ob_signin_status", None)
         if label is not None:
@@ -1062,13 +1063,21 @@ class PagesMixin:
         layout.addWidget(self._hearback_status)
         self.ob_mic_combo = QComboBox()
         self.ob_mic_combo.setAccessibleName("Microphone")
+        self._mic_inputs_known = False
+        self._mic_input_count = 0
         try:
             devs = audio_manager.get_devices()
-            self.ob_mic_combo.addItem("Default microphone", None)
-            for d in devs.get("inputs", []):
-                self.ob_mic_combo.addItem(f"{d['name']}", d["index"])
+            inputs = list(devs.get("inputs", []) or [])
+            self._mic_inputs_known = True
+            self._mic_input_count = len(inputs)
+            if inputs:
+                self.ob_mic_combo.addItem("Default microphone", None)
+                for d in inputs:
+                    self.ob_mic_combo.addItem(f"{d['name']}", d["index"])
+            else:
+                self.ob_mic_combo.addItem("No microphone found", None)
         except Exception:
-            pass
+            self.ob_mic_combo.addItem("Default microphone", None)
         self.ob_mic_combo.currentIndexChanged.connect(
             self._on_ob_mic_device_changed)
         layout.addWidget(self.ob_mic_combo)
@@ -1197,13 +1206,23 @@ class PagesMixin:
         # its handler already reports the honest nothing-recorded
         # state (including the switched-off hint), so disabling
         # it would hide the explanation.
+        no_mic = bool(getattr(self, "_mic_inputs_known", False)
+                      and not getattr(self, "_mic_input_count", 0))
+        self._mic_no_device = no_mic
         for attr in ("_audition_btn", "ob_mic_combo"):
             widget = getattr(self, attr, None)
             if widget is not None:
-                widget.setEnabled(usable)
+                widget.setEnabled(usable and not no_mic)
         status = getattr(self, "_mic_status", None)
         if status is not None:
-            if usable:
+            if no_mic:
+                status.setText(
+                    "No microphone was found on this PC, so voice "
+                    "cannot work yet. Plug one in or switch it on "
+                    "in Windows sound settings, then reopen setup "
+                    "to test it. You can finish setup now and type "
+                    "to VYUK instead.")
+            elif usable:
                 status.setText("Press Test microphone, then speak.")
             else:
                 # Never invite a press on the disabled Test
@@ -1212,7 +1231,7 @@ class PagesMixin:
                 status.setText("")
         off_note = getattr(self, "_mic_off_note", None)
         settings_btn = getattr(self, "_mic_settings_btn", None)
-        if not usable and not needed:
+        if not usable and not needed and not no_mic:
             if off_note is not None:
                 off_note.setText(
                     "The microphone is switched off. Switch it on "
@@ -1299,6 +1318,12 @@ class PagesMixin:
         the meter holds dark. It never plays a fake sample and
         never claims a level the mic did not produce."""
         active = self._audition_btn.isChecked()
+        if active and getattr(self, "_mic_no_device", False):
+            self._audition_btn.setChecked(False)
+            self._mic_status.setText(
+                "No microphone was found on this PC. Plug one in, "
+                "then reopen setup to test it.")
+            return
         self._audition_btn.setText("Stop test" if active else "Test microphone")
         if active:
             self._mic_status.setText("Listening… speak now.")
@@ -1524,8 +1549,10 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import save_env_setting
 
             save_env_setting("VOICE_NAME", picked)
-        except Exception:  # noqa: BLE001 — the in-process pick stands
-            pass
+        except Exception:  # noqa: BLE001
+            record = getattr(self, "_record_persist_failure", None)
+            if callable(record):
+                record("voice choice")
         try:
             config.voice_name = picked
         except Exception:  # noqa: BLE001 — the .env write stands
@@ -2178,7 +2205,9 @@ class PagesMixin:
         reads the same as a just-answered one."""
         if permission_id == "camera":
             if state == "granted":
-                return ("Done — the camera is already on. You can "
+                return ("Done — camera permission is already on. "
+                        "If no camera is connected, connect one "
+                        "before using it. You can "
                         "switch it off any time in Settings → "
                         "Permissions.")
             return ("The camera is switched off. You can switch it "
@@ -2292,7 +2321,7 @@ class PagesMixin:
         page.ask_result = "granted"
         self._record_walk_grant(permission_id, "durable")
         if permission_id == "camera":
-            _say("Done — the camera is on. You can switch it off "
+            _say("Done — camera permission is on. If no camera is connected, connect one before using it. You can switch it off "
                  "any time in Settings → Permissions.")
         elif permission_id == "screen":
             _say("Done — VYUK can keep what is on screen. You can "
@@ -2406,6 +2435,7 @@ class PagesMixin:
             "not a wait. VYUK already works while it finishes.")
         setup_note.setObjectName("muted")
         setup_note.setWordWrap(True)
+        self.setup_note = setup_note
         layout.addWidget(setup_note)
         self._setup_rows = {}
         for stage, name in (("ears", "Ears — speech recognition"),
@@ -2519,6 +2549,8 @@ class PagesMixin:
             pct = info.get("pct")
             if state == "done":
                 text = "✓ Done"
+            elif info.get("error"):
+                text = "Failed — retry in Settings, on the brain card"
             elif state == "paused":
                 text = "Paused"
             elif state in ("downloading", "partial"):
@@ -2557,11 +2589,42 @@ class PagesMixin:
             self.setup_progress.setValue(int(overall))
         if progress.get("complete"):
             self.setup_body.setText(self._setup_body_text(done=True))
+        note = getattr(self, "setup_note", None)
+        if note is not None:
+            top = progress.get("state")
+            any_error = any((by_stage.get(s) or {}).get("error")
+                            for s in rows)
+            if progress.get("complete"):
+                note.setText("Setup download finished.")
+            elif top in ("failed", "error") or any_error:
+                detail = str(progress.get("last_error") or "").strip()
+                note.setText(
+                    "Setup download failed"
+                    + (f": {detail}" if detail else "")
+                    + " Check your connection and free disk space, "
+                    "then retry it in Settings, on the brain card. "
+                    "You can finish setup now; the parts that need "
+                    "the download stay off until it lands.")
+            elif top == "paused":
+                note.setText(
+                    "Setup download paused — resume it in Settings, "
+                    "on the brain card. You can finish setup now.")
+            elif top == "downloading":
+                note.setText(
+                    "Downloading in the background — this is a "
+                    "status view, not a wait. VYUK already works "
+                    "while it finishes.")
+            else:
+                note.setText(
+                    "Setup download has not started yet — start it "
+                    "in Settings, on the brain card. You can finish "
+                    "setup now.")
         # P5: Pause shows only while a stage is actually
         # downloading — never on a finished or waiting page.
         pause = getattr(self, "btn_setup_pause", None)
         if pause is not None:
-            _running = (not progress.get("complete") and any(
+            _running = (progress.get("state") == "downloading"
+                        and not progress.get("complete") and any(
                 (by_stage.get(s) or {}).get("state")
                 in ("downloading", "partial")
                 for s in ("ears", "voice", "brain")))

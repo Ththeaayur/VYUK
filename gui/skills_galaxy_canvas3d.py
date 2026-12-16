@@ -29,6 +29,7 @@ except Exception:  # noqa: BLE001
     QOpenGLWidget = None  # type: ignore[assignment]
     _GL_AVAILABLE = False
 
+from .plain_error import plain_error_text
 from .skills_galaxy_data import (GalaxyData, GalaxyNode, _BACKDROP, _LABEL_HALO, _LABEL_HUB_PX,
     _LABEL_STAR_PX, _TEXT_MAIN, _TEXT_MUTED, _draw_label_halo, _draw_label_text,
     _node_tooltip, _plan_label_rects, group_color, layout_positions_3d, search_sets)
@@ -445,7 +446,7 @@ if _GL_AVAILABLE:
                 self._gl_ready = True
             except Exception as exc:  # noqa: BLE001
                 self._gl_failed = True
-                self._gl_error = str(exc)
+                self._gl_error = plain_error_text(exc)
 
         @property
         def gl_ready(self) -> bool:
@@ -611,7 +612,7 @@ if _GL_AVAILABLE:
                 # A paint failure must never take the app down with
                 # an unended painter — flag it; the container falls
                 # back to the 2D canvas instead.
-                self._note_gl_failure(f"paint: {exc}")
+                self._note_gl_failure(f"paint. {plain_error_text(exc)}")
             finally:
                 painter.end()
             if self._gl_failed:
@@ -627,7 +628,7 @@ if _GL_AVAILABLE:
             try:
                 self._paint_overlay(overlay)
             except Exception as exc:  # noqa: BLE001
-                self._note_gl_failure(f"overlay: {exc}")
+                self._note_gl_failure(f"overlay. {plain_error_text(exc)}")
             finally:
                 overlay.end()
 

@@ -390,6 +390,7 @@ class WakeWordDetector:
         self._custom_model_slug: str | None = None
         self._post_wake_marker = None
         self._post_wake_at = 0.0
+        self._post_wake_lock = threading.RLock()
 
     def set_sensitivity(self, sensitivity: float):
         """Re-aims the legacy-chain thresholds live (v5.17, Ears
@@ -458,6 +459,16 @@ class WakeWordDetector:
         else:
             print(f"[WakeWord] {detail}")
 
+    def _get_post_wake_lock(self):
+        lock = getattr(self, "_post_wake_lock", None)
+        if lock is None:
+            with WakeWordDetector._lock_creation_lock:
+                lock = getattr(self, "_post_wake_lock", None)
+                if lock is None:
+                    lock = threading.RLock()
+                    self._post_wake_lock = lock
+        return lock
+
     def _note_wake_fire(self, marker=None):
         if marker is None:
             try:
@@ -466,18 +477,21 @@ class WakeWordDetector:
                 marker = chunks[-1] if chunks else None
             except Exception:
                 marker = None
-        self._post_wake_marker = marker
-        self._post_wake_at = time.monotonic()
+        with self._get_post_wake_lock():
+            self._post_wake_marker = marker
+            self._post_wake_at = time.monotonic()
 
     def discard_post_wake(self):
-        self._post_wake_marker = None
-        self._post_wake_at = 0.0
+        with self._get_post_wake_lock():
+            self._post_wake_marker = None
+            self._post_wake_at = 0.0
 
     def take_post_wake_pcm(self, max_chunks: int = 40,
                            max_age_s: float = 3.0) -> list[bytes]:
-        marker = getattr(self, "_post_wake_marker", None)
-        fired_at = float(getattr(self, "_post_wake_at", 0.0) or 0.0)
-        self.discard_post_wake()
+        with self._get_post_wake_lock():
+            marker = getattr(self, "_post_wake_marker", None)
+            fired_at = float(getattr(self, "_post_wake_at", 0.0) or 0.0)
+            self.discard_post_wake()
         if marker is None or max_chunks <= 0:
             return []
         if time.monotonic() - fired_at > max_age_s:
@@ -519,6 +533,11 @@ class WakeWordDetector:
                     return
                 if _old is not threading.current_thread():
                     _old.join(timeout=1.0)
+                    if _old.is_alive():
+                        print("[WakeWord] Previous detector thread "
+                              "has not stopped; not starting a "
+                              "second detector loop.")
+                        return
             if self._running:
                 return
             self._running = True
@@ -542,8 +561,25 @@ class WakeWordDetector:
             if _old is not None and _old.is_alive() \
                     and _old is not threading.current_thread():
                 _old.join(timeout=1.0)
-            if getattr(self, "_thread", None) is _old:
+            if getattr(self, "_thread", None) is _old and (
+                    _old is None or not _old.is_alive()):
                 self._thread = None
+
+    def _fire_wake(self, gen, marker, cooldown_s) -> bool:
+        with self._get_lifecycle_lock():
+            if gen is not None and (
+                    not self._running or not self.enabled
+                    or gen != getattr(self, "_wake_gen", None)):
+                return False
+            self._note_wake_fire(marker)
+            self._cooldown_until = time.time() + cooldown_s
+            on_wake = self.on_wake
+        if on_wake:
+            try:
+                on_wake()
+            except Exception:
+                pass
+        return True
 
     def trigger_now(self):
         """Manually trigger wake-word activation."""
@@ -642,10 +678,7 @@ class WakeWordDetector:
                 # was built to close.
                 if _match_wake_phrase(text, self.wake_words):
                     print(f"[WakeWord] Keyword detected: '{text}'")
-                    self._cooldown_until = time.time() + 3.5
-                    self._note_wake_fire()
-                    if self.on_wake:
-                        self.on_wake()
+                    self._fire_wake(gen, None, 3.5)
             finally:
                 is_recognizing = False
 
@@ -702,6 +735,9 @@ class WakeWordDetector:
                 phrase = None
                 model_fired = False
                 for chunk in fresh:
+                    if gen is not None and gen != getattr(
+                            self, "_wake_gen", None):
+                        break
                     try:
                         pcm = _resample_int16(
                             np.asarray(chunk),
@@ -739,8 +775,6 @@ class WakeWordDetector:
                             pass
                 if phrase:
                     print(f"[WakeWord] Keyword detected (vosk): '{phrase}'")
-                    self._note_wake_fire(chunk)
-                    self._cooldown_until = time.time() + _WAKE_REFRACTORY_S
                     try:
                         spotter.reset()
                     except Exception:
@@ -755,16 +789,10 @@ class WakeWordDetector:
                             self._custom_scorer.reset()
                         except Exception:  # noqa: BLE001
                             pass
-                    if self.on_wake:
-                        try:
-                            self.on_wake()
-                        except Exception:
-                            pass
+                    self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S)
                 elif model_fired:
                     print("[WakeWord] Keyword detected (custom model): "
                           f"'{self._custom_model_slug}'")
-                    self._note_wake_fire(chunk)
-                    self._cooldown_until = time.time() + _WAKE_REFRACTORY_S
                     try:
                         spotter.reset()
                     except Exception:
@@ -774,11 +802,7 @@ class WakeWordDetector:
                         self._custom_scorer.reset()
                     except Exception:
                         pass
-                    if self.on_wake:
-                        try:
-                            self.on_wake()
-                        except Exception:
-                            pass
+                    self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S)
                 time.sleep(0.06)
                 continue
 
@@ -810,13 +834,7 @@ class WakeWordDetector:
                         if prior_avg < self.cadence_prior_max and recent_avg > self.cadence_recent_min:
                             # Distinct vocal onset detected
                             print(f"[WakeWord] Vocal cadence trigger detected (prior: {prior_avg:.2f}, burst: {recent_avg:.2f})")
-                            self._cooldown_until = time.time() + 4.0
-                            self._note_wake_fire()
-                            if self.on_wake:
-                                try:
-                                    self.on_wake()
-                                except Exception:
-                                    pass
+                            self._fire_wake(gen, None, 4.0)
 
             time.sleep(0.06)
 

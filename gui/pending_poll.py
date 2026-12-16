@@ -24,7 +24,9 @@ Both helpers live here so the fix is made once:
   ``gui.*`` and ``voice_assistant.gui.*`` package identities.
 """
 
+
 from __future__ import annotations
+from .plain_error import plain_error_text
 
 
 def stop_poll_timer(timer) -> None:
@@ -70,7 +72,7 @@ def show_worker_failure(window, action, exc) -> None:
         dialog.add_body(
             f"{action} could not finish — nothing was changed. "
             "Try the Review again, or check the Doctor page.")
-        dialog.add_details(f"{type(exc).__name__}: {exc}")
+        dialog.add_details(plain_error_text(exc))
         dialog.add_buttons([("ok", "OK", "accept", True, False)])
         dialog.show()
     except Exception:  # noqa: BLE001 — display failure is silent;

@@ -52,7 +52,9 @@ Boundaries, stated plainly:
   unknown class) — that is the only way out.
 """
 
+
 from __future__ import annotations
+from .plain_error import plain_error_text
 
 _MAX_ROWS = 50
 
@@ -189,7 +191,7 @@ def journal_row_details(row):
                      "Compensate selected to run them — it asks "
                      "first, and shows the leg's outcome.")
     else:
-        lines.append("No undo available — manual steps:")
+        lines.append("No declared compensation — manual steps:")
         for step in row.get("manual_steps") or []:
             lines.append(f"- {step}")
     if row.get("class") == "unknown":
@@ -506,7 +508,7 @@ def refresh_journal_list(list_widget, *, label_widget=None,
         _unavail_widget = activity_error_row_widget(
             list_widget, _unavail_item, error_line(
                 "Journal is unavailable right now.",
-                strip_absolute_paths(str(exc)) or None,
+                plain_error_text(exc),
                 "Reopen Activity to try again"))
         _unavail_item.setSizeHint(list_item_size_hint(_unavail_widget))
         list_widget.setItemWidget(_unavail_item, _unavail_widget)
@@ -515,7 +517,7 @@ def refresh_journal_list(list_widget, *, label_widget=None,
                 label_widget.setText("Journal")
             except Exception:  # noqa: BLE001 — label is cosmetic
                 pass
-        return {"ok": False, "error": str(exc), "repair_steps": [],
+        return {"ok": False, "error": plain_error_text(exc), "repair_steps": [],
                 "unexpected": True}
     _clear_list_item_widgets(list_widget)
     if not result.get("ok"):
@@ -782,7 +784,7 @@ def present_compensate(window, row, *, store_path=None, refresh=None,
                 confirmed_by="user")
         except Exception as exc:  # noqa: BLE001 — the worker
             outcome["text"] = (  # never breaks the GUI; the
-                f"Compensation could not run: {exc}")
+                f"Compensation could not run. {plain_error_text(exc)}")
         finally:
             done.set()
 

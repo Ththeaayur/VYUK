@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .pf_surfaces_helpers import _card, _muted
 
 
@@ -186,7 +187,7 @@ class PrivacyDashboardWidget(QWidget):
             self._render_facts()
             self._show_status(
                 f"Stored facts could not be listed "
-                f"({type(exc).__name__}). Next step: "
+                f". {plain_error_text(exc)} Next step: "
                 "press Refresh to try again, or open the "
                 "Doctor from Advanced.")
             return
@@ -274,9 +275,9 @@ class PrivacyDashboardWidget(QWidget):
         except Exception as exc:  # noqa: BLE001 — widget says so
             self._show_status(
                 f"That fact could not be deleted "
-                f"({type(exc).__name__}). Next step: press "
+                f". {plain_error_text(exc)} Next step: press "
                 "Refresh and try again.")
-            return {"deleted": False, "error": type(exc).__name__}
+            return {"deleted": False, "error": plain_error_text(exc)}
         # D-22: an api returning None must not raise
         # AttributeError in the slot — it reads as "not deleted".
         result = result or {}
@@ -309,7 +310,7 @@ class PrivacyDashboardWidget(QWidget):
             result = self.api["wipe"](confirm)
         except Exception as exc:  # noqa: BLE001 — widget says so
             self._show_status(
-                f"Wipe could not run ({type(exc).__name__}). "
+                f"Wipe could not run. {plain_error_text(exc)} "
                 "Nothing was deleted. Next step: press "
                 "Refresh and try again.")
             return
@@ -334,7 +335,7 @@ class PrivacyDashboardWidget(QWidget):
             self.export_view.setVisible(True)
             self.export_view.setText(
                 f"Milestone export could not run "
-                f"({type(exc).__name__}). Next step: press "
+                f". {plain_error_text(exc)} Next step: press "
                 "Refresh, then try the export again.")
             return
         # D-22: an api returning None must not raise

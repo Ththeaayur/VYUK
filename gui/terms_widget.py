@@ -59,6 +59,8 @@ if QT_AVAILABLE:
             super().__init__(parent)
             layout = QVBoxLayout(self)
             self.text_view = QTextEdit()
+            self.text_view.setAccessibleName("Terms")
+            self.text_view.setTabChangesFocus(True)
             self.text_view.setReadOnly(True)
             self.text_view.setPlainText(combined_text())
             layout.addWidget(self.text_view)

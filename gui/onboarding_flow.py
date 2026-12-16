@@ -17,6 +17,26 @@ from .style import AMBER
 class FlowMixin:
     """Stage/nav/persist flow for OnboardingDialog (GUI split #13)."""
 
+    def _record_persist_failure(self, label: str) -> None:
+        failures = getattr(self, "_persist_failures", None)
+        if not isinstance(failures, list):
+            failures = []
+            self._persist_failures = failures
+        if label not in failures:
+            failures.append(label)
+
+    def persist_failure_message(self) -> str:
+        failures = getattr(self, "_persist_failures", None) or []
+        if not failures:
+            return ""
+        return (
+            "Some setup choices could not be saved: "
+            + ", ".join(failures)
+            + ". They work for this run but will reset next time "
+            "VYUK opens. Check that your antivirus is not "
+            "blocking VYUK and that its folder is not read-only, "
+            "then set them again in Settings.")
+
     def _cloud_auth_ready(self) -> bool:
         return bool(gemini_oauth.is_signed_in())
 
@@ -126,7 +146,7 @@ class FlowMixin:
 
             save_env_setting("TOOL_PROFILE", profile)
         except Exception:  # noqa: BLE001
-            pass
+            self._record_persist_failure("tool profile")
         config.tool_profile = profile
 
     def _persist_theme_choice(self):
@@ -166,7 +186,7 @@ class FlowMixin:
 
             save_env_setting("USER_NAME", name)
         except Exception:  # noqa: BLE001
-            pass
+            self._record_persist_failure("your name")
         config.user_name = name
 
     def _persist_home_city_choice(self):
@@ -184,7 +204,7 @@ class FlowMixin:
 
             save_env_setting("VYUK_HOME_CITY", city)
         except Exception:  # noqa: BLE001
-            pass
+            self._record_persist_failure("home city")
         try:
             from voice_assistant.core.gui_facade import qsettings_set
 
@@ -432,7 +452,7 @@ class FlowMixin:
 
             save_env_setting("BRAIN_ENGINE", engine)
         except Exception:  # noqa: BLE001
-            pass
+            self._record_persist_failure("brain choice")
         config.brain_engine = engine
     def _persist_sound_choice(self):
         """D12: the permissions stage's sound opt-in becomes the

@@ -80,6 +80,10 @@ def quiet_gate_for_watchers(now=None, store_path=None) -> tuple[bool, str]:
 
 _DAILY_STARTUP_DONE = False
 
+_DAILY_STARTUP_STORE = None
+
+ALARM_STARTUP_GRACE = datetime.timedelta(minutes=30)
+
 _LAST_DAILY_TICK: dict = {"fired": [], "missed": [], "store": None}
 
 _DAILY_ON_FIRE: Optional[Callable] = None
@@ -104,8 +108,9 @@ def register_daily_alarm_handlers(on_fire=None, on_missed=None) -> None:
 def reset_daily_state() -> None:
     """Test seam: re-arm the start-up missed pass and clear the
     last-tick report."""
-    global _DAILY_STARTUP_DONE, _LAST_DAILY_TICK
+    global _DAILY_STARTUP_DONE, _DAILY_STARTUP_STORE, _LAST_DAILY_TICK
     _DAILY_STARTUP_DONE = False
+    _DAILY_STARTUP_STORE = None
     _LAST_DAILY_TICK = {"fired": [], "missed": [], "store": None}
 
 def last_daily_tick_report() -> dict:
@@ -145,24 +150,32 @@ def cancel_daily_alarm(alarm_id, store_path=None) -> bool:
 def daily_tick(now=None, store_path=None) -> dict:
     """One daily tick, called by the live RoutineScheduler tick.
 
-    First tick in a process runs the start-up pass FIRST:
-    pending alarms whose time already passed while the
-    assistant was down are marked "missed" and REPORTED (in
-    this report + to the on_missed handler when registered) —
-    never silently fired late, never dropped. Every tick then
-    fires due alarms (persisted as fired BEFORE the report, so
-    a crash cannot re-fire them) and hands each to the on_fire
-    handler when registered. With no store file present this
-    is an empty report — a default install pays one missing-
-    file read per routine tick and nothing else."""
-    global _DAILY_STARTUP_DONE, _LAST_DAILY_TICK
+    First tick in a process (per store) runs the start-up pass
+    FIRST: pending alarms whose time passed while the assistant
+    was down by more than ALARM_STARTUP_GRACE are marked
+    "missed" and REPORTED (in this report + to the on_missed
+    handler when registered) — never silently fired hours late,
+    never dropped. One due inside the grace window fires on
+    this tick, late, with the lateness disclosed in the report
+    (late_by_seconds) — the same disclosure a sleep/wake late
+    fire gets, so restart and sleep never tell different
+    stories. Every tick then fires due alarms (persisted as
+    fired BEFORE the report, so a crash cannot re-fire them)
+    and hands each to the on_fire handler when registered.
+    With no store file present this is an empty report — a
+    default install pays one missing-file read per routine
+    tick and nothing else."""
+    global _DAILY_STARTUP_DONE, _DAILY_STARTUP_STORE, _LAST_DAILY_TICK
     moment = now or datetime.datetime.now()
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
     path = str(daily_store_path(store_path))
     store = daily.AlarmStore(path)
     newly_missed = []
-    if not _DAILY_STARTUP_DONE:
+    if not _DAILY_STARTUP_DONE or _DAILY_STARTUP_STORE != path:
         _DAILY_STARTUP_DONE = True
-        newly_missed = store.check_missed(moment)
+        _DAILY_STARTUP_STORE = path
+        newly_missed = store.check_missed(moment, grace=ALARM_STARTUP_GRACE)
         for alarm in newly_missed:
             if _DAILY_ON_MISSED is not None:
                 try:
@@ -176,13 +189,15 @@ def daily_tick(now=None, store_path=None) -> dict:
                 _DAILY_ON_FIRE(alarm)
             except Exception:  # noqa: BLE001
                 pass
-    # Missed alarms are RE-REPORTED on every tick until
-    # dismissed (the store still holds them as "missed"); only
-    # newly-missed ones ping the handler, so an undismissed
-    # missed alarm does not spam the handler every tick.
     missed_report = store.list("missed")
+    fired_rows = []
+    for alarm in fired:
+        row = alarm.to_dict()
+        row["late_by_seconds"] = max(
+            0, int((moment - alarm.fire_at).total_seconds()))
+        fired_rows.append(row)
     _LAST_DAILY_TICK = {
-        "fired": [a.to_dict() for a in fired],
+        "fired": fired_rows,
         "missed": [a.to_dict() for a in missed_report],
         "store": path}
     return last_daily_tick_report()

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 # INTENTIONAL: cross-module imports (proxy -> model; acyclic).
+from ..plain_errors import plain_error_text
 from .local_assets_model import _size, model_tier_for
 
 WAKE_MODEL_NAME = "vosk-model-small-en-us-0.15"
@@ -606,9 +607,9 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             return "CANCELLED"
         if total > 0 and downloaded != total:
             # Short read: keep the .part so the next attempt resumes.
-            err_text = (f"download of {label} failed: incomplete transfer "
-                        f"({downloaded} of {total} bytes) — "
-                        "it will resume next time")
+            err_text = (f"The {label} download stopped before "
+                        "it finished. It will resume next "
+                        "time.")
             if progress_asset:
                 _la._progress_update(progress_asset, done=downloaded,  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
                                  state="error", error=err_text)
@@ -639,9 +640,8 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             except OSError:
                 pass
             err_text = (
-                f"download of {label} failed: the downloaded file "
-                "failed its integrity check (SHA-256 mismatch) — the "
-                "corrupt file was removed; downloading again is safe"
+                f"The {label} download arrived damaged, so "
+                "the bad file was removed. Download it again."
             )
             if progress_asset:
                 _la._progress_update(progress_asset, done=downloaded,  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
@@ -689,7 +689,8 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                                   _range_retried=True)
         # The .part (if any bytes landed) is deliberately KEPT: it is
         # the resume state the next attempt continues from.
-        err_text = f"download of {label} failed: {e}"
+        err_text = (f"The {label} download did not finish. "
+                        + plain_error_text(e))
         if progress_asset:
             if cancelled():
                 _la._progress_update(  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)

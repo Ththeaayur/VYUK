@@ -38,6 +38,7 @@ except Exception:  # noqa: BLE001
         QOpenGLVertexArrayObject = None
     QOpenGLWidget = None  # type: ignore[assignment]
 
+from .plain_error import plain_error_text
 from .memory_web_graph import (GraphData, GraphNode, _fact_epoch, build_graph, relax_step_3d, seed_positions_3d)
 from .memory_web_canvas2d import (MemoryWeb2DCanvas)
 from .memory_web_glconsts import (_GL_FLOAT, _LINE_FS, _LINE_VS, _POINT_FS, _POINT_VS)
@@ -611,7 +612,7 @@ class _MemoryWeb3DCoreMixin:
                 self._gl_ready = True
             except Exception as exc:  # noqa: BLE001
                 self._gl_failed = True
-                self._gl_error = str(exc)
+                self._gl_error = plain_error_text(exc)
 
         @property
         def gl_ready(self) -> bool:

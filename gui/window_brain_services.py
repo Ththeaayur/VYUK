@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import VERSION
@@ -70,7 +71,7 @@ class BrainServicesMixin:
                     result = _be.disable_browser_control()
                 except Exception as exc:  # noqa: BLE001
                     result = {"state": "failed",
-                              "message": f"Couldn't detach ({exc})."}
+                              "message": f"Couldn't detach. {plain_error_text(exc)}"}
                 try:
                     self.signals.browser_enable_completed.emit(
                         json.dumps(result))
@@ -151,7 +152,7 @@ class BrainServicesMixin:
                 result = _be.enable_browser_control()
             except Exception as exc:  # noqa: BLE001
                 result = {"state": "failed",
-                          "message": f"Couldn't enable browser control ({exc})."}
+                          "message": f"Couldn't enable browser control. {plain_error_text(exc)}"}
             try:
                 self.signals.browser_enable_completed.emit(
                     json.dumps(result))
@@ -189,7 +190,7 @@ class BrainServicesMixin:
                         confirm=True)
             except Exception as exc:  # noqa: BLE001
                 result = {"state": "failed",
-                          "message": f"Couldn't start Chrome ({exc})."}
+                          "message": f"Couldn't start Chrome. {plain_error_text(exc)}"}
             try:
                 self.signals.browser_enable_completed.emit(
                     json.dumps(result))
@@ -384,7 +385,7 @@ class BrainServicesMixin:
             note = (f"Exported {written} audit record(s) to {path}")
         except Exception as exc:  # noqa: BLE001 — no module yet
             note = ("No audit records to export yet — the audit "
-                    f"log isn't available ({exc}).")
+                    f"log isn't available. {plain_error_text(exc)}")
         if label is not None:
             label.setText(note)
             label.setVisible(True)
@@ -748,7 +749,7 @@ class BrainServicesMixin:
                     state = str(result.get("state", "error"))
                     payload = str(result.get("message", ""))
                 except Exception as exc:  # noqa: BLE001
-                    state, payload = "error", str(exc)
+                    state, payload = "error", plain_error_text(exc)
                 self.signals.update_stage_completed.emit(state, payload)
 
             threading.Thread(target=run_stage, daemon=True).start()
@@ -785,7 +786,7 @@ class BrainServicesMixin:
                 import json as _json
                 payload = _json.dumps(result)
             except Exception as exc:  # noqa: BLE001
-                state, payload = "error", str(exc)
+                state, payload = "error", plain_error_text(exc)
             self.signals.update_check_completed.emit(state, payload)
 
         threading.Thread(target=run_check, daemon=True).start()
@@ -970,7 +971,7 @@ class BrainServicesMixin:
         try:
             result = _pol.set_cohort_opt_in("early", bool(checked))
         except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "reason": str(exc)}
+            result = {"ok": False, "reason": plain_error_text(exc)}
         if not isinstance(result, dict) or not result.get("ok"):
             reason = (result.get("reason") if isinstance(result, dict)
                       else None) or "couldn't save the setting"
@@ -1188,7 +1189,7 @@ class BrainServicesMixin:
             from voice_assistant.core.gui_facade import updater
             res = updater.rollback_to_previous(reason=reason)
         except Exception as exc:  # noqa: BLE001
-            res = {"state": "error", "message": str(exc)}
+            res = {"state": "error", "message": plain_error_text(exc)}
         state = str(res.get("state", "error"))
         if label is None:
             return
@@ -1220,7 +1221,7 @@ class BrainServicesMixin:
             from voice_assistant.core.gui_facade import updater
             res = updater.discard_staged_update()
         except Exception as exc:  # noqa: BLE001
-            res = {"state": "error", "message": str(exc)}
+            res = {"state": "error", "message": plain_error_text(exc)}
         state = str(res.get("state", "error"))
         if label is None:
             return
@@ -1289,7 +1290,7 @@ class BrainServicesMixin:
             res = uninstaller_mac.request_uninstall(
                 delete_data=delete_box.isChecked())
         except Exception as exc:  # noqa: BLE001
-            res = {"state": "error", "message": str(exc)}
+            res = {"state": "error", "message": plain_error_text(exc)}
         state = str(res.get("state", "error"))
         if state == "uninstall_requested":
             # The detached helper waits a couple of seconds for
@@ -1591,7 +1592,7 @@ class BrainServicesMixin:
             try:
                 result = module.connect_all()
             except Exception as exc:  # noqa: BLE001
-                result = f"Couldn't connect: {exc}"
+                result = f"Couldn't connect. {plain_error_text(exc)}"
             self.signals.world_status.emit(str(result))
 
         threading.Thread(target=run, daemon=True).start()
@@ -1614,7 +1615,7 @@ class BrainServicesMixin:
             try:
                 result = module.reconnect()
             except Exception as exc:  # noqa: BLE001
-                result = f"Couldn't reconnect: {exc}"
+                result = f"Couldn't reconnect. {plain_error_text(exc)}"
             self.signals.world_status.emit(str(result))
 
         threading.Thread(target=run, daemon=True).start()
@@ -1637,7 +1638,7 @@ class BrainServicesMixin:
             try:
                 result = module.connect(scopes=module.BYOK_SCOPES)
             except Exception as exc:  # noqa: BLE001
-                result = f"Couldn't connect: {exc}"
+                result = f"Couldn't connect. {plain_error_text(exc)}"
             self.signals.world_status.emit(str(result))
 
         threading.Thread(target=run, daemon=True).start()
@@ -1669,7 +1670,7 @@ class BrainServicesMixin:
                 result = "%s %s" % (result,
                                     privacy_copy.DATA_IS_A_FOLDER)
             except Exception as exc:  # noqa: BLE001
-                result = f"Couldn't disconnect: {exc}"
+                result = f"Couldn't disconnect. {plain_error_text(exc)}"
             self.signals.world_status.emit(str(result))
 
         threading.Thread(target=run, daemon=True).start()

@@ -19,6 +19,7 @@ bottom.
 """
 
 from __future__ import annotations
+from .plain_error import plain_error_text
 
 __all__ = ["memory_summary", "delete_memory_fact",
            "render_memory_text", "build_memory_dialog"]
@@ -52,7 +53,7 @@ def memory_summary(db_path=None, limit=100):
             mem = fn(limit=int(limit))
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "facts": [], "episodes": [],
-                "excluded": 0, "error": str(exc)}
+                "excluded": 0, "error": plain_error_text(exc)}
     if not isinstance(mem, dict):
         return {"available": False, "facts": [], "episodes": [],
                 "excluded": 0, "error": "read_memory() did not "
@@ -83,7 +84,7 @@ def delete_memory_fact(fact_id, db_path=None):
             else MemoryStore()
         ok = bool(store.delete_fact(fact_id))
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "fact_id": fact_id, "error": str(exc)}
+        return {"ok": False, "fact_id": fact_id, "error": plain_error_text(exc)}
     return {"ok": ok, "fact_id": fact_id,
             "error": None if ok else "fact not found"}
 
@@ -150,6 +151,7 @@ def build_memory_dialog(parent=None, db_path=None):
     status.setWordWrap(True)
     lay.addWidget(status)
     view = QListWidget()
+    view.setAccessibleName("What I remember about you")
     lay.addWidget(view, stretch=1)
     btn_row = QHBoxLayout()
     btn_row.addStretch(1)

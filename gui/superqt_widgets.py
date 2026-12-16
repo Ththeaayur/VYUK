@@ -23,6 +23,7 @@ Permissive, commercial-compatible as an OPTIONAL dependency.
 
 from __future__ import annotations
 
+from .plain_error import plain_error_text
 import importlib
 
 MODULE_VERSION = "5.64.0"
@@ -46,7 +47,7 @@ def superqt_available() -> dict:
                   "reason": "ok"}
     except Exception as exc:  # missing, broken, or no Qt backend
         result = {"available": False, "version": None,
-                  "reason": f"superqt-unavailable: {exc.__class__.__name__}"}
+                  "reason": "That extra widget set is not available. " + plain_error_text(exc)}
     _probe_cache = result
     return dict(result)
 
@@ -84,7 +85,9 @@ if _QT_AVAILABLE:
             self._min, self._max = minimum, maximum
             layout = QVBoxLayout(self)
             self.low_slider = QSlider(Qt.Orientation.Horizontal, self)
+            self.low_slider.setAccessibleName("Range low end")
             self.high_slider = QSlider(Qt.Orientation.Horizontal, self)
+            self.high_slider.setAccessibleName("Range high end")
             for slider in (self.low_slider, self.high_slider):
                 slider.setRange(minimum, maximum)
             self.low_slider.setValue(minimum)

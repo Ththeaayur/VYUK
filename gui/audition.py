@@ -40,6 +40,7 @@ reason — never an exception, never a substitute sound.
 
 from __future__ import annotations
 
+from .plain_error import plain_error_text
 import json
 import math
 from pathlib import Path
@@ -255,7 +256,7 @@ class KenneyAudition:
         except Exception as exc:  # noqa: BLE001
             return {"played": False, "name": name, "moment": moment,
                     "gain_db": match_gain_dbfs(rms),
-                    "reason": f"playback failed: {exc}"}
+                    "reason": f"playback failed. {plain_error_text(exc)}"}
         return {"played": True, "name": name, "moment": moment,
                 "gain_db": round(match_gain_dbfs(rms), 2),
                 "reason": "played (audition only — not product audio)"}

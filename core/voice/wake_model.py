@@ -47,6 +47,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import store_base
+
 from .wake_features import (
     FEATURE_DIM,
     N_MELS,
@@ -272,8 +274,8 @@ class WakeModel:
         digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
         card.sha256 = digest
         card.created_at = time.strftime("%Y-%m-%dT%H:%M:%S")
-        card_path.write_text(json.dumps(card.to_dict(), indent=2),
-                             encoding="utf-8")
+        store_base.save_json_store(
+            card_path, card.to_dict(), expect=dict, indent=2)
         self.card = card
         return model_path, card_path
 
@@ -371,7 +373,8 @@ def set_active(slug: str, threshold: float | None = None,
                if threshold is not None else _DEFAULT_THRESHOLD,
                "set_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     path = directory / _ACTIVE_FILENAME
-    path.write_text(json.dumps(pointer, indent=2), encoding="utf-8")
+    store_base.save_json_store(
+        path, pointer, expect=dict, indent=2)
     reread = json.loads(path.read_text(encoding="utf-8"))
     if reread.get("slug") != slug:
         raise ValueError("active pointer did not survive its own write")

@@ -5,6 +5,7 @@ report verbatim, for the DoctorPage widget. Moved verbatim from
 doctor_page.py; DoctorPage imports _DoctorWorker from here.
 """
 
+from .plain_error import plain_error_text
 import contextlib
 import io
 import re
@@ -187,7 +188,7 @@ class _DoctorWorker(QThread):
                 import doctor as _doctor
         except Exception as exc:  # noqa: BLE001 — the page reports it
             if not self.isInterruptionRequested():
-                self.done.emit({"ok": False, "error": str(exc)})
+                self.done.emit({"ok": False, "error": plain_error_text(exc)})
             return
         payload = self._run_subprocess(_doctor)
         if payload is None:
@@ -351,10 +352,11 @@ class _DoctorWorker(QThread):
                         doctor_mod.report(
                             "FAIL", f"Doctor check: {check.__name__}",
                             "the check itself ran into a problem "
-                            f"and couldn't finish ({type(exc).__name__}: "
-                            f"{exc})",
-                            "this is a problem in doctor.py itself — "
-                            "please report it with this line")
+                            "and could not finish. "
+                            + plain_error_text(exc),
+                            "restart VYUK and run Doctor again; "
+                            "if it keeps happening, contact "
+                            "vyuk.support@gmail.com")
             text = buf.getvalue()
             counts, findings = _parse_report(text)
             # Fix round (F-P4-02): the fallback runs the checks
@@ -368,4 +370,4 @@ class _DoctorWorker(QThread):
             return {"ok": True, "text": text, "counts": counts,
                     "check_counts": _cc, "findings": findings}
         except Exception as exc:  # noqa: BLE001 — the page reports it
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": plain_error_text(exc)}

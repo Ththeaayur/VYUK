@@ -67,9 +67,31 @@ _PORTABILITY_CONFIG_FIELDS = (
     "voice_name", "brain_engine", "preferred_language",
     "voice_auto_switch", "tts_loudness_enabled",
     "tts_loudness_target_dbfs", "kokoro_voice", "local_backend",
+    "assistant_name", "reply_verbosity", "tool_profile",
+    "user_name", "home_city", "calendar_quiet_enabled",
+    "hud_profile", "briefing_speed", "cloud_provider",
+    "groq_model", "groq_monthly_cap_usd",
+    "openai_model", "openai_monthly_cap_usd",
+    "claude_model", "claude_monthly_cap_usd",
+    "xai_model", "xai_monthly_cap_usd",
+    "mistral_model", "mistral_monthly_cap_usd",
+    "deepseek_model", "deepseek_monthly_cap_usd",
+    "vyuk_cost_daily_cap_usd", "vyuk_cost_monthly_cap_usd",
+    "vyuk_cost_per_turn_cap_usd",
+    "wake_sensitivity", "wake_phrase_alt", "listen_timeout_s",
+    "ack_enabled", "private_mode", "feedback_reporting_enabled",
+    "pronunciations_json", "whisper_hours_enabled",
+    "whisper_start", "whisper_end", "whisper_factor",
+    "kokoro_speed", "transcription_profile",
 )
 _PORTABILITY_QSETTINGS_FIELDS = (
     "theme", "orb_style", "sounds_family", "watchers_enabled",
+    "density", "appearance_font_scale",
+    "appearance_follow_windows", "motion_reduced",
+    "sounds_enabled", "sounds_volume", "suggestions_enabled",
+    "presence_briefing_enabled", "presence_briefing_time",
+    "ears_ptt_mode", "skills_pinned", "telemetry_enabled",
+    "theme_pack_name", "calendar_view", "memory_view",
 )
 CONFIG_BACKED_KEYS = tuple(
     _ENV_KEY_FOR_FIELD[f] for f in _PORTABILITY_CONFIG_FIELDS)

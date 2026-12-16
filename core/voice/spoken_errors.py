@@ -39,19 +39,26 @@ from typing import Any
 # spam; the same thing keeps the same name everywhere.
 _KIND_LINES = {
     "validation": (
-        "That request wasn't in quite the right shape, "
-        "so nothing was run."),
-    "unavailable": "That isn't available right now.",
-    "refused": "I can't do that one — it's blocked for safety.",
+        "I could not use that request as it was, so nothing "
+        "was run. Tell me the detail again and I will retry."),
+    "unavailable": (
+        "That is not available right now. Try again later, "
+        "or ask me for another way."),
+    "refused": (
+        "I cannot do that one because it is blocked for "
+        "safety. Ask me for a safer way instead."),
     "not_confirmed": (
-        "That needed your OK in VYUK's window, and it didn't "
-        "get it, so I didn't run it."),
-    "timeout": "That took too long, so I stopped.",
+        "That needed your OK in VYUK's window, and it did "
+        "not get it, so I did not run it. Ask again when you "
+        "are ready to approve it."),
+    "timeout": (
+        "That took too long, so I stopped. Check it is "
+        "ready, then ask me again."),
     "handler_error": (
-        "Something went wrong with that — "
-        "I've noted what happened."),
+        "Something went wrong with that, so I stopped. "
+        "Ask me again; if it keeps happening, restart VYUK."),
     "budget": (
-        "I've taken a lot of steps just now, so I stopped "
+        "I have taken a lot of steps just now, so I stopped "
         "there. Ask me again in a moment."),
 }
 
@@ -91,6 +98,13 @@ def spoken_line_for_raw_text(text: str | None) -> str | None:
     _result_to_text rendering, spoken verbatim by a direct
     path) is replaced by the generic butler line. Anything
     else returns None — the caller's text is untouched."""
-    if text and str(text).lstrip().startswith("Error:"):
-        return GENERIC_LINE
+    if text:
+        stripped = str(text).lstrip()
+        low = stripped.lower()
+        if (stripped.startswith("Error:")
+                or stripped.startswith("Execution failed:")
+                or low.startswith("traceback")
+                or "[errno" in low
+                or "[winerror" in low):
+            return GENERIC_LINE
     return None

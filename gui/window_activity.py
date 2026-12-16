@@ -1,3 +1,4 @@
+from .plain_error import plain_error_text
 """Activity feed + egress ledger surfaces (v5.56, Wave 2,
 Stream F): PF-2 activity history with undo, PF-23 egress
 ledger — the user-facing companions to Stream E's record
@@ -149,10 +150,10 @@ def _read(fn_name, limit):
             raw = fn()
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "entries": [],
-                    "error": str(exc)}
+                    "error": plain_error_text(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "entries": [],
-                "error": str(exc)}
+                "error": plain_error_text(exc)}
     if not isinstance(raw, (list, tuple)):
         return {"available": False, "entries": [],
                 "error": f"{fn_name}() did not return a list"}
@@ -207,10 +208,10 @@ def unified_feed(limit=50, include=None):
             raw = mod.read_unified()
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "entries": [],
-                    "error": str(exc)}
+                    "error": plain_error_text(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "entries": [],
-                "error": str(exc)}
+                "error": plain_error_text(exc)}
     if not isinstance(raw, (list, tuple)):
         return {"available": False, "entries": [],
                 "error": "read_unified() did not return a list"}
@@ -250,7 +251,7 @@ def chain_status():
                 "error": None}
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "verified": None,
-                "error": str(exc)}
+                "error": plain_error_text(exc)}
 
 
 def undo_available():
@@ -310,10 +311,10 @@ def perform_undo(action_id):
                         result = fn(action_id)
                     except Exception as exc:  # noqa: BLE001
                         return {"ok": False, "action_id": action_id,
-                                "error": str(exc)}
+                                "error": plain_error_text(exc)}
                 except Exception as exc:  # noqa: BLE001
                     return {"ok": False, "action_id": action_id,
-                            "error": str(exc)}
+                            "error": plain_error_text(exc)}
                 # The executor's own verdict propagates: a
                 # one-shot undo already spent (or never
                 # registered) reports ok False from
@@ -333,7 +334,7 @@ def perform_undo(action_id):
                 "reason": "no_undo_executor"}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "action_id": action_id,
-                "error": str(exc)}
+                "error": plain_error_text(exc)}
 
 
 def render_feed_text(feed):
@@ -389,6 +390,7 @@ def _build_list_dialog(parent, title, read_fn):
     status.setWordWrap(True)
     lay.addWidget(status)
     view = QListWidget()
+    view.setAccessibleName(title)
     lay.addWidget(view, stretch=1)
     btn_row = QHBoxLayout()
     btn_row.addStretch(1)

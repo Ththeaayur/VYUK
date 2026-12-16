@@ -281,6 +281,7 @@ if _QT_AVAILABLE:
             search_row.addWidget(self.search, stretch=1)
             layout.addLayout(search_row)
             self.list_widget = QListWidget(self)
+            self.list_widget.setAccessibleName("Matching commands")
             self.list_widget.setObjectName("summonList")
             self.list_widget.setFrameShape(QListWidget.Shape.NoFrame)
             self.list_widget.setSpacing(2)

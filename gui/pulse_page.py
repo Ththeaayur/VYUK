@@ -825,6 +825,7 @@ class PulsePage(QWidget):
         # working; the table is the surface now.
         self._top_proc_labels: list = []
         self.top_procs_table = QTableWidget(0, 3)
+        self.top_procs_table.setAccessibleName("Top processes")
         self.top_procs_table.setHorizontalHeaderLabels(
             ["Process", "CPU", "Memory"])
         self.top_procs_table.horizontalHeader().setSectionResizeMode(

@@ -3,6 +3,7 @@ heads-up, routines/plans refresh.
 
 Split from gui/window_memory.py (GUI split #12 batch 2, move only).
 """
+from .plain_error import plain_error_text
 import asyncio
 import datetime
 import json
@@ -90,7 +91,7 @@ class MemoryRoutinesMixin:
                 scheduled_agents as _sa)
             report = _sa.scheduled_agents(action="run_routine", name=name)
         except Exception as exc:  # noqa: BLE001
-            report = {"ok": False, "reason": str(exc)}
+            report = {"ok": False, "reason": plain_error_text(exc)}
         self.signals.routine_result.emit(
             self._format_routine_report(name, report))
 
@@ -128,7 +129,8 @@ class MemoryRoutinesMixin:
         if not name:
             return
         if self.worker and self.worker.loop and live_session.is_connected:
-            flat_name = " ".join(name.split()).replace("'", "")
+            flat_name = " ".join(name.split()).replace(
+                "'", "").replace("[", "").replace("]", "")
             injected = (
                 "[Notice, not from the user: a scheduled routine "
                 f"is due. Run the routine named '{flat_name}' "
@@ -144,7 +146,7 @@ class MemoryRoutinesMixin:
                 # of leaving the "asking" line as the last word.
                 self._add_system(
                     f"⏰ Routine '{name}' — the live send failed "
-                    f"({exc}); running it directly instead.")
+                    f". {plain_error_text(exc)} Running it directly instead.")
                 threading.Thread(
                     target=self._run_routine_headless, args=(name,),
                     daemon=True).start()
@@ -167,7 +169,7 @@ class MemoryRoutinesMixin:
                 try:
                     done_future.result()
                 except Exception as exc:  # noqa: BLE001
-                    failed = str(exc)
+                    failed = plain_error_text(exc)
                 if failed is None:
                     try:
                         if not live_session.is_connected:
@@ -203,7 +205,7 @@ class MemoryRoutinesMixin:
 
             summary = str(run_routine(name) or "")
         except Exception as exc:  # noqa: BLE001
-            summary = f"Could not run routine '{name}': {exc}"
+            summary = f"Could not run routine '{name}'. {plain_error_text(exc)}"
         lines = summary.splitlines()
         first = lines[0] if lines else summary
         self.signals.routine_result.emit(
@@ -287,7 +289,11 @@ class MemoryRoutinesMixin:
         mention it — in chat, and out loud (through the watcher
         speech path) while she's connected. Each event is announced
         once, ever: the seen-set persists across restarts in
-        data/heads_up_seen.json. `now` is injectable for tests."""
+        data/heads_up_seen.json and is saved before the announce,
+        so a crash cannot repeat it. Quiet hours hold the
+        heads-up unmarked — it announces when quiet ends inside
+        the window instead of speaking through quiet hours.
+        `now` is injectable for tests."""
         try:
             if not bool(qsettings_get("watchers/enabled", settings=self.settings)):
                 return
@@ -298,11 +304,18 @@ class MemoryRoutinesMixin:
                 return
             now = now or datetime.datetime.now().astimezone()
             try:
+                from voice_assistant.core.gui_facade import (
+                    w7_wiring_daily as _wd)
+                allowed, _reason = _wd.notify_allowed(now)
+            except Exception:  # noqa: BLE001 — a dead gate is a closed gate
+                return
+            if not allowed:
+                return
+            try:
                 events = module.next_events(within_hours=2, limit=10)
             except Exception:  # noqa: BLE001
                 return
             seen = self._load_heads_up_seen()
-            changed = False
             for event in events or []:
                 if not isinstance(event, dict) or event.get("all_day"):
                     continue
@@ -318,7 +331,7 @@ class MemoryRoutinesMixin:
                 if key in seen:
                     continue
                 seen.add(key)
-                changed = True
+                self._save_heads_up_seen()
                 title = str(event.get("title") or "").strip() or "Event"
                 unit = "minute" if round(minutes) == 1 else "minutes"
                 message = (
@@ -339,8 +352,6 @@ class MemoryRoutinesMixin:
                         _refresh("calendar_heads_up")
                 except Exception:  # noqa: BLE001
                     pass
-            if changed:
-                self._save_heads_up_seen()
         except Exception:  # noqa: BLE001
             pass
 

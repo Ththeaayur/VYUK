@@ -6,6 +6,7 @@ from typing import Any
 import json
 from pathlib import Path  # FIX (skills split B14, caught by import-completeness proof): taught_dir/_taught_path use Path.
 # Module-level imports travel verbatim with the units that use them.
+from . import store_base
 from .brain import teach  # Phase 3 B1b: teach moved to core/brain/
 # INTENTIONAL (skills split B14): cross-part names from funnel/registry (P3).
 from .w8_wiring_funnel import funnel_tool_executor
@@ -49,10 +50,9 @@ def record_taught_sequence(name: str, raw_steps, pattern=None,
     path. Returns the TaughtSequence."""
     sequence = teach.record(name, raw_steps, pattern=pattern)
     path = _taught_path(name, directory)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sequence.to_dict(), indent=1,
-                               sort_keys=True) + "\n",
-                    encoding="utf-8")
+    store_base.save_json_store(
+        path, sequence.to_dict(), expect=dict,
+        indent=1, sort_keys=True)
     return sequence
 
 

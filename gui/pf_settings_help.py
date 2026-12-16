@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from PySide6.QtWidgets import QLabel, QLineEdit, QVBoxLayout, QWidget
 
+from .plain_error import plain_error_text
 from .pf_surfaces_helpers import _card, _muted, _status_label
 
 
@@ -143,7 +144,7 @@ def load_shortcut_rows():
         return rows, ""
     except Exception as exc:  # noqa: BLE001 — the widget says so
         return [], (f"The shortcut list could not be loaded "
-                    f"({type(exc).__name__}).")
+                    f". {plain_error_text(exc)} Press Refresh to try again.")
 
 
 class SettingsExplainedWidget(QWidget):

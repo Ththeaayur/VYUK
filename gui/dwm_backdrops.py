@@ -85,6 +85,7 @@ No telemetry, no network, stdlib only (``ctypes`` + ``sys``).
 
 from __future__ import annotations
 
+from .plain_error import plain_error_text
 import re
 import sys
 from dataclasses import dataclass, field
@@ -351,7 +352,7 @@ def apply_backdrop(target, role: str, *, border_color=None,
             hwnd=0,
             trigger=trigger,
             reason="invalid backdrop target: no DWM attribute was set",
-            error=f"{type(exc).__name__}: {exc}",
+            error=plain_error_text(exc),
         )
     base = {
         "platform": sys.platform,
@@ -437,7 +438,7 @@ def apply_backdrop(target, role: str, *, border_color=None,
             reason="DWM call raised instead of returning an HRESULT"
                    + (f"; already applied: {', '.join(applied_steps)}"
                       if partial else ""),
-            error=f"{type(exc).__name__}: {exc}",
+            error=plain_error_text(exc),
             **base,
         )
     return BackdropResult(

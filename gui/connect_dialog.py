@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
 
 def key_test_verdict(kind: str, message: str,
@@ -59,41 +60,53 @@ def key_test_verdict(kind: str, message: str,
     if kind == "ok":
         return message or "Key works — connected."
     if kind == "model":
-        if provider == "gemini" and "bidi" in message.lower():
-            return ("Key works for normal requests, but Google refused "
-                    "it for live voice (not supported for "
-                    "bidiGenerateContent) — try another voice model, "
-                    "or a key from a project with the Gemini API "
-                    "enabled.")
+        if provider == "gemini" and ("live voice" in message.lower()
+                                     or "bidi" in message.lower()):
+            return ("Key works for normal requests, but Google "
+                    "refused it for live voice. Pick another "
+                    "voice option, or sign in again.")
         if provider == "gemini":
-            return ("Key works, but the voice model name is wrong — VYUK "
-                    "will auto-try alternates when you connect.")
-        return message or "Key works, but the model name is wrong."
+            return ("Key works, but that voice option is not "
+                    "available. VYUK will try another when you "
+                    "connect.")
+        return message or ("Key works, but that voice option "
+                           "is not available. Pick another in "
+                           "Settings.")
     if kind == "auth":
+        if "not signed in" in message.lower():
+            return ("Not signed in with Google yet. Sign in, "
+                    "then test again.")
         if provider == "gemini":
-            return ("That key was rejected by Google — check it in AI "
-                    "Studio and paste it again.")
-        return (f"That key was rejected by {display} — check it and "
-                "paste it again.")
+            return ("Google rejected that key. Paste it again "
+                    "carefully, or sign in with Google instead.")
+        return (f"{display} rejected that key. Paste it again "
+                "carefully.")
     if kind == "network":
-        return f"Couldn't reach {display} from this PC."
+        return (f"VYUK could not reach {display} from this "
+                "PC. Check the internet connection, then test "
+                "again.")
     if kind == "quota":
         if provider == "gemini":
-            return ("Google refused with a quota / rate limit — this key "
-                    "has hit its Live usage limit for now. Wait a while, "
-                    "or use the on-device brain meanwhile.")
-        return (f"{display} refused with a quota / rate limit — this key "
-                "has hit its usage limit for now. Wait a while, or check "
-                "the key's usage limits.")
+            return ("The cloud voice allowance is used up for "
+                    "now. Wait a while, or use the on-device "
+                    "brain meanwhile.")
+        return (f"The {display} allowance is used up for now. "
+                "Wait a while, or check the key in Settings.")
     if kind == "library":
         if provider == "gemini":
-            return ("The Google library isn't installed here, so the key "
-                    "can't be tested — it will be checked when you connect.")
-        return ("The key check isn't available in this build — the key "
-                "will be checked when you connect.")
+            return ("Part of VYUK needed for the cloud brain "
+                    "is missing, so the key cannot be tested "
+                    "here. Reinstall VYUK, then test again.")
+        return ("The key check is not available in this "
+                "build. Reinstall VYUK, then test again.")
     if message:
-        return f"Couldn't verify the key — {message[:160]}"
-    return "Couldn't verify the key."
+        from .plain_error import sanitize_error_text
+
+        clean = sanitize_error_text(message, limit=160)
+        if clean:
+            return "VYUK could not verify the key. " + clean
+    return ("VYUK could not verify the key. Check the "
+            "connection, then test again.")
 
 
 def diagnose_key(key: str, provider: str = "gemini"):
@@ -125,17 +138,15 @@ def diagnose_key(key: str, provider: str = "gemini"):
         rest, live = report["rest"], report["live"]
         if rest["status"] == "pass" and live["status"] == "pass":
             return ("ok",
-                    f"Key works \u2713 — REST passed, Live passed for "
-                    f"'{_config.model_name}'. Tier: unknown (Google "
-                    "does not expose it).")
+                    "Key works. Live voice works with this key.")
         if live["status"] == "fail":
-            return live["kind"], (f"REST: {rest['detail']} "
-                                  f"Live: {live['detail']}")
+            return live["kind"], (f"{rest['detail']} "
+                                  f"{live['detail']}")
         if rest["status"] == "fail":
             return rest["kind"], rest["detail"]
         return "unknown", report["summary"] + " " + live["detail"]
     except Exception as exc:  # noqa: BLE001 — a broken probe is unknown
-        return "unknown", str(exc)
+        return "unknown", plain_error_text(exc)
 
 
 class ConnectDialog(HudDialog):
@@ -309,7 +320,7 @@ class ConnectDialog(HudDialog):
                     "ok" if ok else kind,
                     message if ok else detail)
             except Exception as exc:  # noqa: BLE001
-                self.signin_completed.emit("unknown", str(exc))
+                self.signin_completed.emit("unknown", plain_error_text(exc))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -346,7 +357,7 @@ class ConnectDialog(HudDialog):
 
                 _ok, kind, message = _oauth.validate_token()
             except Exception as exc:  # noqa: BLE001
-                kind, message = "unknown", str(exc)
+                kind, message = "unknown", plain_error_text(exc)
             self.signin_test_completed.emit(str(kind), str(message))
 
         threading.Thread(target=run, daemon=True).start()
@@ -371,7 +382,7 @@ class ConnectDialog(HudDialog):
 
             message = _oauth.disconnect()
         except Exception as exc:  # noqa: BLE001
-            message = f"Couldn't sign out ({exc})."
+            message = f"Couldn't sign out. {plain_error_text(exc)}"
         self._refresh()
         label = getattr(self, "signin_status", None)
         if label is not None:

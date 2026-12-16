@@ -47,6 +47,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 
 # Command Deck Phase E: the overview paints from the token palette.
+from .plain_error import plain_error_text
 from .design_system.palette import luminance
 from .style import ACCENT_2, AMBER, BG, OK, SURFACE_L1, TEXT, TEXT_MUTED
 from PySide6.QtWidgets import (
@@ -78,7 +79,7 @@ def probe_pyqtgraph() -> dict:
                 "version": getattr(pyqtgraph, "__version__", "unknown"),
                 "error": None}
     except Exception as exc:  # noqa: BLE001 — probe must never raise
-        return {"available": False, "version": None, "error": str(exc)}
+        return {"available": False, "version": None, "error": plain_error_text(exc)}
 
 
 # ---------------------------------------------------------------- data
@@ -413,6 +414,7 @@ class OverviewPanel(QWidget):
         self.duration_strip = DurationStrip()
         self._layout.addWidget(self.duration_strip)
         self.activity_list = QListWidget()
+        self.activity_list.setAccessibleName("Recent activity")
         self._layout.addWidget(self.activity_list)
         # E-F209: the plotted series, kept so a recolour can re-plot
         # them (pyqtgraph path); the first series follows the theme

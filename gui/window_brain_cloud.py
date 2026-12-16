@@ -4,6 +4,7 @@ Part of the composed BrainMixin in gui/window_brain.py;
 methods moved verbatim from there.
 """
 
+from .plain_error import plain_error_text, sanitize_error_text
 import threading
 from PySide6.QtWidgets import (
     QDialog,
@@ -351,7 +352,7 @@ class BrainCloudMixin:
                 config.save_api_key(key)
             except Exception as exc:  # noqa: BLE001
                 if label is not None:
-                    label.setText(f"Couldn't save that key — {exc}")
+                    label.setText(f"Couldn't save that key. {plain_error_text(exc)}")
                 return
             if field is not None:
                 field.clear()
@@ -372,7 +373,7 @@ class BrainCloudMixin:
 
             result = _save(provider, key)
         except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "reason": str(exc),
+            result = {"ok": False, "reason": plain_error_text(exc),
                       "provider": provider}
         if not (isinstance(result, dict) and result.get("ok")):
             reason = (result.get("reason", "could not store the key")
@@ -448,7 +449,7 @@ class BrainCloudMixin:
 
             result = _delete(provider)
         except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "reason": str(exc),
+            result = {"ok": False, "reason": plain_error_text(exc),
                       "provider": provider}
         if isinstance(result, dict) and result.get("ok"):
             self._byok_notify(f"Removed the {display} key.")
@@ -499,7 +500,7 @@ class BrainCloudMixin:
                 _save_env(cap_env, "")
             except Exception as exc:  # noqa: BLE001
                 self._byok_notify(
-                    f"Couldn't clear the {display} cap — {exc}")
+                    f"Couldn't clear the {display} cap. {plain_error_text(exc)}")
                 return
             self._refresh_byok_row(provider)
             return
@@ -522,7 +523,7 @@ class BrainCloudMixin:
             _save_env(cap_env, str(value))
         except Exception as exc:  # noqa: BLE001
             self._byok_notify(
-                f"Couldn't save the {display} cap — {exc}")
+                f"Couldn't save the {display} cap. {plain_error_text(exc)}")
             return
         self._refresh_byok_row(provider)
 
@@ -554,7 +555,7 @@ class BrainCloudMixin:
         except Exception as exc:  # noqa: BLE001
             self._byok_notify(
                 f"Couldn't save the {self._byok_display(provider)} "
-                f"model — {exc}")
+                f"model. {plain_error_text(exc)}")
 
     def _sync_byok_model_combo(self, provider):
         """Point the model picker at the stored active model. A
@@ -594,8 +595,8 @@ class BrainCloudMixin:
 
             meter = _meter(provider)
         except Exception as exc:  # noqa: BLE001
-            return (f"Couldn't read this month's {display} spend — "
-                    f"{exc}")
+            return (f"Couldn't read this month's {display} spend. "
+                    + plain_error_text(exc))
         if not isinstance(meter, dict) or meter.get("error"):
             detail = (meter.get("error") if isinstance(meter, dict)
                       else "no meter")
@@ -698,7 +699,7 @@ class BrainCloudMixin:
             try:
                 _ok, kind, message = _validate(provider, key)
             except Exception as exc:  # noqa: BLE001
-                kind, message = "unknown", str(exc)
+                kind, message = "unknown", plain_error_text(exc)
             try:
                 self.signals.byok_key_test_completed.emit(
                     provider, str(kind), str(message))
@@ -880,19 +881,18 @@ class BrainCloudMixin:
                 from voice_assistant.core.gui_facade import cloud_diag as _cd
                 report = _cd.diagnose_cloud(key, model)
             except Exception as exc:  # noqa: BLE001
-                kind, message = "unknown", str(exc)
+                kind, message = "unknown", plain_error_text(exc)
             else:
                 rest, live = report["rest"], report["live"]
                 if (rest["status"] == "pass"
                         and live["status"] == "pass"):
                     kind = "ok"
-                    message = (f"Key works \u2713 — REST passed, Live "
-                               f"passed for '{model}'. Tier: unknown "
-                               "(Google does not expose it).")
+                    message = ("Key works. Live voice works "
+                               "with this key.")
                 elif live["status"] == "fail":
                     kind = live["kind"]
-                    message = (f"REST: {rest['detail']} "
-                               f"Live: {live['detail']}")
+                    message = (f"{rest['detail']} "
+                               f"{live['detail']}")
                 elif rest["status"] == "fail":
                     kind = rest["kind"]
                     message = rest["detail"]
@@ -918,42 +918,50 @@ class BrainCloudMixin:
             # cloud diagnostic ("REST passed, Live passed ..."),
             # not the old single-door line.
             label.setText((message or "").strip()
-                          or f"Key works ✓ — model '{config.model_name}' is available.")
+                          or "Key works. Live voice works with "
+                          "this key.")
         elif kind == "model":
-            if "bidi" in (message or "").lower():
+            if "live voice" in (message or "").lower():
                 label.setText(
-                    "Key works for normal requests, but Google refused "
-                    "it for live voice (not supported for "
-                    "bidiGenerateContent) — try another voice model, "
-                    "or a key from a project with the Gemini API "
-                    "enabled.")
+                    "Key works for normal requests, but Google "
+                    "refused it for live voice. Pick another "
+                    "voice option, or sign in again.")
             else:
                 label.setText(
-                    "Key works, but the voice model name is wrong — VYUK "
-                    "will auto-try alternates when you connect.")
+                    "Key works, but that voice option is not "
+                    "available. VYUK will try another when you "
+                    "connect.")
         elif kind == "quota":
             # Fix 5: a quota refusal is its own verdict — it used
             # to read as "couldn't verify the key" (or "auth").
             label.setText(
-                "Google refused with a quota / rate limit — this key "
-                "has hit its Live usage limit for now. Wait a while, "
-                "or use the on-device brain meanwhile.")
+                "The cloud voice allowance is used up for now. "
+                "Wait a while, or use the on-device brain "
+                "meanwhile.")
         elif kind == "auth":
             label.setText(
-                "That key was rejected by Google — check it in AI "
-                "Studio and paste it again.")
+                "Google rejected that key. Paste it again "
+                "carefully, or sign in with Google instead.")
         elif kind == "network":
-            label.setText("Couldn't reach Google from this PC.")
+            label.setText(
+                "VYUK could not reach Google from this PC. "
+                "Check the internet connection, then test "
+                "again.")
         elif kind == "library":
             label.setText(
-                "The Google library isn't installed here, so the key "
-                "can't be tested — it will be checked when you connect.")
+                "Part of VYUK needed for the cloud brain is "
+                "missing, so the key cannot be tested here. "
+                "Reinstall VYUK, then test again.")
         else:
             detail = (message or "").strip()
             if detail:
-                label.setText(f"Couldn't verify the key — {detail[:160]}")
+                label.setText(
+                    "VYUK could not verify the key. "
+                    + sanitize_error_text(detail, limit=160))
             else:
-                label.setText("Couldn't verify the key.")
+                label.setText(
+                    "VYUK could not verify the key. Check the "
+                    "connection, then test again.")
 
     def _refresh_gemini_signin_row(self):
         """Syncs the Settings Gemini sign-in row with the stored
@@ -1032,7 +1040,7 @@ class BrainCloudMixin:
                     "" if ok else detail)
             except Exception as exc:  # noqa: BLE001
                 self.signals.gemini_signin_completed.emit(
-                    "unknown", str(exc))
+                    "unknown", plain_error_text(exc))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -1056,7 +1064,7 @@ class BrainCloudMixin:
 
             message = _oauth.disconnect()
         except Exception as exc:  # noqa: BLE001
-            message = f"Couldn't sign out ({exc})."
+            message = f"Couldn't sign out. {plain_error_text(exc)}"
         self._refresh_gemini_signin_row()
         status = getattr(self, "gemini_signin_status", None)
         if status is not None:

@@ -94,6 +94,7 @@ class CommandRadar(QDialog):
         chips.addStretch(1)
         layout.addLayout(chips)
         self._results = QListWidget()
+        self._results.setAccessibleName("Search results")
         self._results.itemDoubleClicked.connect(self._on_activated)
         layout.addWidget(self._results)
         self._preview = QLabel("")

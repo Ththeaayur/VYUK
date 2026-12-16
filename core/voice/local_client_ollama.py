@@ -4,7 +4,8 @@
 import asyncio
 import json
 from typing import Any
-from ..async_executor import run_blocking_in_context
+from ..async_executor import (
+    LOCAL_TOOL_SERIALIZE_KEY, run_blocking_in_context)
 from ..config import config
 from ..memory import episodes
 from ..brain import planner
@@ -176,7 +177,8 @@ class LocalLiveSessionOllamaMixin:
                         progress_break = True
                         break
                     result = await run_blocking_in_context(
-                        tools.execute, name, args)
+                        tools.execute, name, args,
+                        serialize_key=LOCAL_TOOL_SERIALIZE_KEY)
                     prev_signature = signature  # only EXECUTED calls count
                     if self.on_tool_call:
                         self.on_tool_call(name, args, result)

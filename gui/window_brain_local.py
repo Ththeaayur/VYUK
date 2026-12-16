@@ -4,6 +4,7 @@ Part of the composed BrainMixin in gui/window_brain.py;
 methods moved verbatim from there.
 """
 
+from .plain_error import plain_display_text, plain_error_text
 import threading
 import time
 from PySide6.QtCore import (
@@ -24,7 +25,7 @@ class BrainLocalMixin:
         try:
             from voice_assistant.core.gui_facade import downloads
         except Exception as exc:  # noqa: BLE001
-            self._set_brain_status(f"ERROR: on-PC brain unavailable — {exc}")
+            self._set_brain_status(f"ERROR: on-PC brain unavailable. {plain_error_text(exc)}")
             return
         # Session-design Fix C: pressing this button IS the consent
         # — record it before starting, so the brain gate in
@@ -54,7 +55,7 @@ class BrainLocalMixin:
         try:
             started = downloads.start(progress, done)
         except Exception as exc:  # noqa: BLE001
-            self._set_brain_status(f"ERROR: download failed to start — {exc}")
+            self._set_brain_status(f"ERROR: download failed to start. {plain_error_text(exc)}")
             return
         if not started:
             self._set_brain_status("A download is already running.")
@@ -113,7 +114,9 @@ class BrainLocalMixin:
             except Exception:  # noqa: BLE001
                 err = None
             if err:
-                self.pack_error_label.setText(f"Last download problem: {err}")
+                self.pack_error_label.setText(
+                    "Last download problem. "
+                    + plain_display_text(err))
                 self.pack_error_label.setVisible(True)
             else:
                 self.pack_error_label.setVisible(False)
@@ -410,7 +413,7 @@ class BrainLocalMixin:
 
             result = remove_offline_pack()
         except Exception as exc:  # noqa: BLE001
-            result = f"ERROR: could not remove her on-PC brain files — {exc}"
+            result = f"ERROR: could not remove her on-PC brain files. {plain_error_text(exc)}"
         self._set_brain_status(str(result))
         self._refresh_pack_storage()
         # v5.23: an explicit removal is also a choice — don't let

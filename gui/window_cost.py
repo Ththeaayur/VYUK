@@ -16,6 +16,7 @@ bottom.
 """
 
 from __future__ import annotations
+from .plain_error import plain_error_text
 
 __all__ = ["cost_summary", "render_cost_text", "build_cost_dialog"]
 
@@ -51,7 +52,7 @@ def cost_summary(db_path=None, limit=20):
             ledger.close()
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "summary": {}, "recent_turns": [],
-                "error": str(exc)}
+                "error": plain_error_text(exc)}
     return {"available": True, "summary": summary,
             "recent_turns": turns, "error": None}
 
@@ -192,6 +193,7 @@ def build_cost_dialog(parent=None, db_path=None):
     content.addWidget(brains_card)
     turns_card = Card(title="Recent turns")
     turns_table = QTableWidget(0, 4)
+    turns_table.setAccessibleName("Recent turns")
     turns_table.setHorizontalHeaderLabels(
         ["Day", "Brain · model", "Tokens", "Cost"])
     turns_table.horizontalHeader().setSectionResizeMode(

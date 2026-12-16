@@ -630,6 +630,7 @@ QSlider::handle:horizontal:hover {
     background: #FFFFFF; border: 1px solid rgba(0, 0, 0, 130);
 }
 QSlider::handle:horizontal:pressed { background: ${ACCENT}; }
+QSlider::handle:horizontal:focus { border: ${FOCUS_BORDER}; }
 QSlider::sub-page:horizontal { background: ${ACCENT}; border-radius: 2px; }
 QCheckBox { spacing: 8px; }
 QCheckBox::indicator {
@@ -664,6 +665,11 @@ QRadioButton::indicator:disabled {
     background: rgba(255, 255, 255, 8);
     border: 1px solid rgba(255, 255, 255, 12);
 }
+QRadioButton::indicator:focus { border: ${FOCUS_BORDER}; }
+QListWidget:focus, QTableWidget:focus, QTreeWidget:focus,
+QTextEdit:focus, QPlainTextEdit:focus, QTextBrowser:focus,
+QToolButton:focus { border: ${FOCUS_BORDER}; }
+QTabBar::tab:focus { border: ${FOCUS_BORDER}; }
 
 /* ================= menus, tooltips, headers ================= */
 /* Phase C foundation (guide §8): menus and tooltips on solid
@@ -775,6 +781,17 @@ QDialog QPushButton#chipBtn {
     border-radius: ${RADIUS_LG}px; padding: 8px 14px; font-size: 12px;
 }
 QDialog QCheckBox { color: ${TEXT}; }
+QDialog QPushButton:focus { border: ${FOCUS_BORDER}; }
+QDialog QCheckBox::indicator:focus { border: ${FOCUS_BORDER}; }
+QDialog QRadioButton::indicator:focus { border: ${FOCUS_BORDER}; }
+QDialog QListWidget:focus, QDialog QPlainTextEdit:focus,
+QDialog QTextEdit:focus, QDialog QLineEdit:focus,
+QDialog QComboBox:focus, QDialog QSpinBox:focus,
+QDialog QTimeEdit:focus, QDialog QDateEdit:focus,
+QDialog QDateTimeEdit:focus, QDialog QTableWidget:focus {
+    border: ${FOCUS_BORDER};
+}
+QDialog QSlider::handle:horizontal:focus { border: ${FOCUS_BORDER}; }
 """).substitute(_TOKENS)
 
 

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_display_text, plain_error_text
 from .design_system.cards import Card
 from .design_system.dialogs import HudDialog
 from .design_system.flowlayout import FlowLayout
@@ -181,7 +182,7 @@ class _RepairWorker(QThread):
                 "ok": False, "evidence": "no repair was supplied"}
         except Exception as exc:  # noqa: BLE001 — a repair that
             # raises reports, never crashes the page
-            result = {"ok": False, "evidence": f"repair raised: {exc}"}
+            result = {"ok": False, "evidence": f"repair raised. {plain_error_text(exc)}"}
         self.done.emit(dict(result))
 
 
@@ -514,6 +515,8 @@ class DoctorPage(QWidget):
         self.report_toggle.clicked.connect(self._on_report_toggled)
         layout.addWidget(self.report_toggle)
         self.report_view = QTextEdit()
+        self.report_view.setAccessibleName("Doctor report")
+        self.report_view.setTabChangesFocus(True)
         self.report_view.setReadOnly(True)
         self.report_view.setFontFamily("monospace")
         # QTextEdit keeps its own white base colour (PREMIUM_STYLE
@@ -745,7 +748,7 @@ class DoctorPage(QWidget):
                     f"{result.get('reason') or result.get('errors')}")
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
-                self.ext_result.setText(f"{verb} failed: {exc}")
+                self.ext_result.setText(f"{verb} failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
         self._refresh_ext_status()
@@ -895,7 +898,7 @@ class DoctorPage(QWidget):
                     f"Re-arm refused: {result.get('reason', 'unknown')}")
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
-                self.resilience_result.setText(f"Re-arm failed: {exc}")
+                self.resilience_result.setText(f"Re-arm failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
         self._refresh_resilience_status()
@@ -930,7 +933,7 @@ class DoctorPage(QWidget):
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self.resilience_result.setText(
-                    f"Failsafe reset failed: {exc}")
+                    f"Failsafe reset failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
         self._refresh_resilience_status()
@@ -965,7 +968,7 @@ class DoctorPage(QWidget):
                     f"{note}")
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
-                self.resilience_result.setText(f"Undo failed: {exc}")
+                self.resilience_result.setText(f"Undo failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
         self._refresh_resilience_status()
@@ -1002,7 +1005,7 @@ class DoctorPage(QWidget):
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self.dev_posture_result.setText(
-                    f"Posture report unavailable: {exc}")
+                    f"Posture report unavailable. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -1154,16 +1157,18 @@ class DoctorPage(QWidget):
             self.hero_title.setText("Doctor couldn't run")
             self.hero_title.setStyleSheet(
                 "font-size: 20px; font-weight: 600; color: %s;" % _BROKEN)
-            err = str(payload.get("error", "unknown"))
+            err = plain_display_text(
+                str(payload.get("error", "")))
             self.hero_counts.setText(
-                f"Doctor couldn't finish: {err[:120]} "
+                f"Doctor could not finish. {err} "
                 "Press Run again to retry.")
             if payload.get("text"):
                 self.report_view.setPlainText(payload["text"])
                 self._last_report_text = str(payload["text"])
             else:
                 self.report_view.setPlainText(
-                    "Doctor run failed: %s" % err)
+                    "Doctor could not finish. " + err
+                    + " Press Run again to retry.")
             return
         # Fix round (F-P4-02, parent ruling 2026-11-26): the hero
         # counts CHECKS — one outcome per check, the worst verdict
@@ -1655,7 +1660,7 @@ class DoctorPage(QWidget):
                     action()
                 except Exception as exc:  # noqa: BLE001 — report,
                     label.setText(  # never raise.
-                        f"Couldn't open that page: {exc}")
+                        f"Couldn't open that page. {plain_error_text(exc)}")
                     label.show()
 
             btn.clicked.connect(_on_nav_clicked)
@@ -1747,7 +1752,7 @@ class DoctorPage(QWidget):
                                     "timed out after 10 minutes"}
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False,
-                        "evidence": f"pip could not start: {exc}"}
+                        "evidence": f"pip could not start. {plain_error_text(exc)}"}
             if proc.returncode == 0:
                 return {"ok": True,
                         "evidence": f"Installed {spec['spec']}"}
@@ -1799,7 +1804,7 @@ class DoctorPage(QWidget):
         except Exception as exc:  # noqa: BLE001
             return {"ok": False,
                     "evidence": f"could not resolve the receipt "
-                                f"store: {exc}"}
+                                f"store. {plain_error_text(exc)}"}
         if not store.is_file():
             return {"ok": False,
                     "evidence": "the receipt store is already gone "
@@ -1811,8 +1816,8 @@ class DoctorPage(QWidget):
             store.unlink()
         except Exception as exc:  # noqa: BLE001
             return {"ok": False,
-                    "evidence": f"back-up failed, nothing removed: "
-                                f"{exc}"}
+                    "evidence": "back-up failed, nothing removed. "
+                                + plain_error_text(exc)}
         return {"ok": True,
                 "evidence": f"Backed up to {backup.name} and removed "
                             "the corrupt store — VYUK recreates it "
@@ -1897,7 +1902,7 @@ class DoctorPage(QWidget):
         try:
             from voice_assistant.core.gui_facade import downloads
         except Exception as exc:  # noqa: BLE001
-            result_label.setText(f"Download failed to start: {exc}")
+            result_label.setText(f"Download failed to start. {plain_error_text(exc)}")
             self._repair_running = False
             button.setEnabled(True)
             button.setText(spec["verb"])
@@ -1922,7 +1927,7 @@ class DoctorPage(QWidget):
         try:
             started = downloads.start(progress, done)
         except Exception as exc:  # noqa: BLE001
-            result_label.setText(f"Download failed to start: {exc}")
+            result_label.setText(f"Download failed to start. {plain_error_text(exc)}")
             self._repair_running = False
             button.setEnabled(True)
             button.setText(spec["verb"])
@@ -1984,7 +1989,7 @@ class DoctorPage(QWidget):
             _label = getattr(self._window, "_w10_doctor_status", None)
             status = str(_label.text() or "") if _label is not None else ""
         except Exception as exc:  # noqa: BLE001
-            status = f"Install verify failed: {exc}"
+            status = f"Install verify failed. {plain_error_text(exc)}"
         result_label.setText(
             status or "Verify install ran — see the Distribution "
                      "& repair card below.")
@@ -1999,7 +2004,7 @@ class DoctorPage(QWidget):
             _label = getattr(self._window, "_w10_doctor_status", None)
             status = str(_label.text() or "") if _label is not None else ""
         except Exception as exc:  # noqa: BLE001
-            status = f"Repair failed: {exc}"
+            status = f"Repair failed. {plain_error_text(exc)}"
         result_label.setText(
             status or "Repair ran — see the Distribution "
                      "& repair card below.")
@@ -2043,7 +2048,7 @@ class DoctorPage(QWidget):
                 fh.write(_redact_report_text(self._last_report_text))
             self.export_result.setText(f"Report exported to {path}.")
         except Exception as exc:  # noqa: BLE001
-            self.export_result.setText(f"Export failed: {exc}")
+            self.export_result.setText(f"Export failed. {plain_error_text(exc)}")
 
     def _on_send_diagnostics(self):
         """Phase 18 §6b (installer plan D-DIST-3): preview, then
@@ -2115,6 +2120,8 @@ class DoctorPage(QWidget):
             "version, Doctor summary and ledger excerpt, nothing "
             "else. Save it as a file you can send to support.")
         view = QTextEdit()
+        view.setAccessibleName("Support report preview")
+        view.setTabChangesFocus(True)
         view.setReadOnly(True)
         view.setPlainText(preview)
         dialog.content_layout().addWidget(view)

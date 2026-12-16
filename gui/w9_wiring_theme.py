@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .plain_error import plain_error_text
 
 # GAPS-15 (2026-11-13): moved from core/ to gui/ — this module
 # builds Qt widgets / stylesheets / panels, which is GUI work
@@ -158,7 +159,7 @@ def apply_window_backdrop(window, role: str = "main") -> dict:
         result = _backdrop.on_theme_changed(window, role)
     except Exception as exc:  # noqa: BLE001 — chrome must not break boot
         return {"applied": False, "role": role,
-                "reason": f"apply-failed: {exc.__class__.__name__}"}
+                "reason": "That theme could not be applied. " + plain_error_text(exc)}
     return {"applied": bool(result.applied), "role": role,
             "reason": result.reason}
 

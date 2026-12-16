@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .pf_surfaces_helpers import _card, _muted
 
 
@@ -487,7 +488,7 @@ def apply_permission_changes(entries, desired, how="Settings"):
         pg.register_mic_teardown(audio_manager.stop)
         teardown = "ok"
     except Exception as exc:  # noqa: BLE001 — never break Apply
-        teardown = f"skipped: {exc}"
+        teardown = f"skipped. {plain_error_text(exc)}"
     results = {}
     for pid, want in desired.items():
         if want not in (PERMISSION_GRANTED, PERMISSION_DENIED):
@@ -506,7 +507,7 @@ def apply_permission_changes(entries, desired, how="Settings"):
             written = False
             results[pid] = {
                 "ok": False, "old": old, "new": old,
-                "error": f"write failed: {exc}"}
+                "error": f"write failed. {plain_error_text(exc)}"}
             continue
         try:
             new = pg.get_state(pid)
@@ -808,6 +809,7 @@ class PermissionsWidget(QWidget):
             "Starting folders are Downloads and Documents; "
             "add more below.")
         self.folder_list = QListWidget()
+        self.folder_list.setAccessibleName("Folders VYUK may use")
         folders_layout.addWidget(self.folder_list)
         folder_row = QHBoxLayout()
         self.folder_input = QLineEdit()
@@ -1015,7 +1017,7 @@ class PermissionsWidget(QWidget):
             before = set()
             self.folder_feedback.setVisible(True)
             self.folder_feedback.setText(
-                f"Could not add that folder: {exc}")
+                f"Could not add that folder. {plain_error_text(exc)}")
             return
         self.folder_feedback.setVisible(True)
         if not ok:
@@ -1042,7 +1044,7 @@ class PermissionsWidget(QWidget):
         except Exception as exc:  # noqa: BLE001 — report, not crash
             self.folder_feedback.setVisible(True)
             self.folder_feedback.setText(
-                f"Could not remove that folder: {exc}")
+                f"Could not remove that folder. {plain_error_text(exc)}")
             return
         self.folder_feedback.setVisible(True)
         if ok:

@@ -84,6 +84,7 @@ from voice_assistant.core.gui_facade import browser_enable as _be
 from voice_assistant.core.gui_facade import first_run_asks as _asks
 from voice_assistant.core.gui_facade import settings_voice as _sv
 
+from .plain_error import plain_error_text
 from . import pf_permissions as _pfp
 
 #: Result states that mean "connected, verified by a status read".
@@ -355,7 +356,7 @@ class BrowserConnectWidget(QWidget):
                 result = fn()
             except Exception as exc:  # noqa: BLE001 — a broken run is a state, never a crash
                 result = {"state": "failed",
-                          "message": f"Couldn't connect the browser ({exc})."}
+                          "message": f"Couldn't connect the browser. {plain_error_text(exc)}"}
             self._emit_result(result)
 
         threading.Thread(target=run, daemon=True).start()
@@ -378,7 +379,7 @@ class BrowserConnectWidget(QWidget):
         except Exception as exc:  # noqa: BLE001 — a failed flip says so
             return {"state": "failed",
                     "message": ("Couldn't switch the browser on in "
-                                f"Settings ({exc}) — try Settings → "
+                                f"Settings. {plain_error_text(exc)} — try Settings → "
                                 "Permissions.")}
         if "browser" in (record.get("failed") or {}):
             return {"state": "failed",
@@ -476,7 +477,7 @@ class BrowserConnectWidget(QWidget):
         except Exception as exc:  # noqa: BLE001 — a failed flip says so
             return {"state": "failed",
                     "message": ("Couldn't switch the browser on in "
-                                f"Settings ({exc}) — try Settings → "
+                                f"Settings. {plain_error_text(exc)} — try Settings → "
                                 "Permissions.")}
         if "browser" in (record.get("failed") or {}):
             return {"state": "failed",
@@ -488,13 +489,13 @@ class BrowserConnectWidget(QWidget):
         except Exception as exc:  # noqa: BLE001 — a failed flip says so
             return {"state": "failed",
                     "message": ("Couldn't turn browser control on "
-                                f"({exc}). Try again from Settings → "
+                                f". {plain_error_text(exc)} Try again from Settings → "
                                 "Browser control.")}
         try:
             return dict(_be.enable_browser_control())
         except Exception as exc:  # noqa: BLE001 — enable must answer
             return {"state": "failed",
-                    "message": f"Couldn't enable browser control ({exc})."}
+                    "message": f"Couldn't enable browser control. {plain_error_text(exc)}"}
 
     def _on_connect_clicked(self) -> None:
         """One tap, extension-first (Phase 3): the add-on flow
@@ -647,7 +648,7 @@ class BrowserConnectWidget(QWidget):
                         confirm=True)
             except Exception as exc:  # noqa: BLE001
                 result = {"state": "failed",
-                          "message": f"Couldn't start Chrome ({exc})."}
+                          "message": f"Couldn't start Chrome. {plain_error_text(exc)}"}
             return dict(result)
 
         self._run_in_thread(run)

@@ -4,7 +4,8 @@
 import asyncio
 import functools
 from typing import Any
-from ..async_executor import run_blocking_in_context
+from ..async_executor import (
+    LOCAL_TOOL_SERIALIZE_KEY, run_blocking_in_context)
 from ..config import config
 from .. import config_spec
 from ..funnel.tools_registry import tools
@@ -428,7 +429,9 @@ class LocalLiveSessionBuiltinMixin:
                         _binv = _envelope.from_local_call(bname, bargs)
                         bresult = (await run_blocking_in_context(
                             _envelope.execute_envelope,
-                            _binv, tools.execute)).to_funnel()
+                            _binv, tools.execute,
+                            serialize_key=LOCAL_TOOL_SERIALIZE_KEY)
+                                   ).to_funnel()
                         # Audit A5: contract statuses, not just
                         # legacy "error".
                         from ..funnel.tool_result import (  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: tool_result moved to core/funnel/
@@ -690,7 +693,9 @@ class LocalLiveSessionBuiltinMixin:
                     _linv = _envelope.from_local_call(name, args)
                     result = (await run_blocking_in_context(
                         _envelope.execute_envelope,
-                        _linv, tools.execute)).to_funnel()
+                        _linv, tools.execute,
+                        serialize_key=LOCAL_TOOL_SERIALIZE_KEY)
+                              ).to_funnel()
                 # v5.29: an INVENTED tool name used to fall into the
                 # success path below — execute() reports it as a
                 # plain error result, so the turn counted it as a

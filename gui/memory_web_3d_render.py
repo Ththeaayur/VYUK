@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QVector4D,
     QWheelEvent,
 )
+from .plain_error import plain_error_text
 from .style import (
     ACCENT,
     ACCENT_2,
@@ -278,7 +279,7 @@ class _MemoryWeb3DRenderMixin:
                 # A paint failure must never take the app down with
                 # an unended painter — flag it and let the container
                 # fall back to the 2D canvas instead.
-                self._note_gl_failure(f"paint: {exc}")
+                self._note_gl_failure(f"paint. {plain_error_text(exc)}")
             finally:
                 painter.end()
             if self._gl_failed:
@@ -294,7 +295,7 @@ class _MemoryWeb3DRenderMixin:
             try:
                 self._paint_overlay(overlay)
             except Exception as exc:  # noqa: BLE001
-                self._note_gl_failure(f"overlay: {exc}")
+                self._note_gl_failure(f"overlay. {plain_error_text(exc)}")
             finally:
                 overlay.end()
 

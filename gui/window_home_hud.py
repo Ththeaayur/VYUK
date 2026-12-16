@@ -53,17 +53,20 @@ import datetime
 import html as _html
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QObject,
     QPoint,
     QPropertyAnimation,
     QRect,
     QSize,
     Qt,
     QTimer,
+    Signal,
 )
 from PySide6.QtGui import (
     QBrush,
@@ -90,6 +93,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .breakpoints import (
     hud_chat_for,
     hud_columns_for,
@@ -265,6 +269,39 @@ def _resolved() -> dict:
             }
 
 
+class _HomeFetchWorker(QObject):
+    finished = Signal()
+
+    def __init__(self, job, default=None):
+        super().__init__()
+        self._job = job
+        self.result = default
+        self._thread = None
+
+    def start(self):
+        self._thread = threading.Thread(
+            target=self._run, daemon=True,
+            name="vyuk-home-fetch")
+        self._thread.start()
+
+    def _run(self):
+        try:
+            self.result = self._job()
+        except Exception:
+            pass
+        self.finished.emit()
+
+    def isRunning(self):
+        return bool(self._thread and self._thread.is_alive())
+
+    def wait(self, timeout_ms=None):
+        if self._thread is None:
+            return True
+        self._thread.join(
+            None if timeout_ms is None else timeout_ms / 1000)
+        return not self._thread.is_alive()
+
+
 class MicLevelArc(QWidget):
     """Ring around the composer mic button (H-32).
 
@@ -357,6 +394,23 @@ class _HomeNewsBlock(QWidget):
 
 class HomeHudMixin:
     """Phase 1 Home HUD. Mixed in FIRST in ShellMixin's bases."""
+
+    def _track_home_fetch_worker(self, worker):
+        workers = getattr(self, "_home_fetch_workers", None)
+        if workers is None:
+            workers = self._home_fetch_workers = set()
+        workers.add(worker)
+        worker.finished.connect(
+            lambda: workers.discard(worker))
+        return worker
+
+    def _wait_home_fetch_workers(self, timeout_ms=3000):
+        workers = list(getattr(self, "_home_fetch_workers", ()))
+        for worker in workers:
+            try:
+                worker.wait(timeout_ms)
+            except Exception:
+                pass
 
     # -- _build_assistant_page wrapper ----------------------------------
     def _build_assistant_page(self):  # noqa: N802 - Qt naming
@@ -2370,45 +2424,35 @@ class HomeHudMixin:
                 return
         except Exception:
             pass
-        try:
-            from PySide6.QtCore import QThread as _QT
-        except Exception:  # noqa: BLE001
-            return
+        def _fetch_greeting():
+            meetings = unread = approvals = 0
+            try:
+                from voice_assistant.core.gui_facade import (
+                    google_services_calendar as _cal)
+                events = _cal.next_events(within_hours=24, limit=20)
+                meetings = len(events or [])
+            except Exception:
+                meetings = 0
+            try:
+                from voice_assistant.core.gui_facade import (
+                    unread_count as _unread_count)
+                unread = int(_unread_count())
+            except Exception:
+                unread = 0
+            try:
+                from voice_assistant.gui.pending_approval import (
+                    pending_approvals_count)
+                approvals = int(pending_approvals_count())
+            except Exception:
+                approvals = 0
+            return (meetings, unread, approvals)
 
-        class _FetchGreeting(_QT):
-            def __init__(self):
-                super().__init__()
-                self.result = (0, 0, 0)
-
-            def run(self):  # noqa: N802 - Qt naming
-                meetings = unread = approvals = 0
-                try:
-                    from voice_assistant.core.gui_facade import (
-                        google_services_calendar as _cal)
-                    events = _cal.next_events(within_hours=24, limit=20)
-                    meetings = len(events or [])
-                except Exception:  # noqa: BLE001
-                    meetings = 0
-                try:
-                    from voice_assistant.core.gui_facade import (
-                        unread_count as _unread_count)
-                    unread = int(_unread_count())
-                except Exception:  # noqa: BLE001
-                    unread = 0
-                try:
-                    # UI Phase 2 (P2-02): the ONE shared count — the
-                    # Review queue's length — never a local sum.
-                    from voice_assistant.gui.pending_approval import (
-                        pending_approvals_count)
-                    approvals = int(pending_approvals_count())
-                except Exception:  # noqa: BLE001
-                    approvals = 0
-                self.result = (meetings, unread, approvals)
-
-        _worker = _FetchGreeting()
+        _worker = self._track_home_fetch_worker(
+            _HomeFetchWorker(_fetch_greeting, (0, 0, 0)))
         _worker.finished.connect(
             lambda: self._on_home_greeting_done(_worker),
             Qt.QueuedConnection)
+        _worker.finished.connect(_worker.deleteLater)
         _worker.start()
         self._home_greeting_worker = _worker
         self._home_greeting_started = time.monotonic()
@@ -2424,6 +2468,7 @@ class HomeHudMixin:
         if worker is not getattr(
                 self, "_home_greeting_worker", None):
             return
+        self._home_greeting_worker = None
         greeting = getattr(self, "home_greeting", None)
         if greeting is None:
             return
@@ -2720,30 +2765,20 @@ class HomeHudMixin:
     def _fetch_home_weather(self, city: str):
         """One-shot weather fetch on a worker thread; the block
         shows the honest 'unavailable' line on any failure."""
-        try:
-            from PySide6.QtCore import QThread as _QT
-        except Exception:  # noqa: BLE001
-            return
+        def _fetch_weather():
+            try:
+                from voice_assistant.core.gui_facade import (
+                    home_feeds as _home_feeds)
+                return _home_feeds.weather_for_city(city)
+            except Exception as e:
+                return {"ok": False, "error": plain_error_text(e)}
 
-        class _Fetch(_QT):
-            def __init__(self, city):
-                super().__init__()
-                self.city = city
-                self.result = None
-
-            def run(self):  # noqa: N802 - Qt naming
-                try:
-                    from voice_assistant.core.gui_facade import (
-                        home_feeds as _home_feeds)
-                    self.result = _home_feeds.weather_for_city(
-                        self.city)
-                except Exception as e:  # noqa: BLE001
-                    self.result = {"ok": False, "error": str(e)}
-
-        worker = _Fetch(city)
+        worker = self._track_home_fetch_worker(
+            _HomeFetchWorker(_fetch_weather))
         worker.finished.connect(
             lambda: self._on_home_weather_done(worker),
             Qt.QueuedConnection)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
         self._home_weather_worker = worker
 
@@ -2751,6 +2786,7 @@ class HomeHudMixin:
         if worker is not getattr(
                 self, "_home_weather_worker", None):
             return
+        self._home_weather_worker = None
         result = getattr(worker, "result", None) or {}
         temp = getattr(self, "_home_weather_temp", None)
         glyph = getattr(self, "_home_weather_glyph", None)
@@ -2889,31 +2925,17 @@ class HomeHudMixin:
         _loading.setWordWrap(True)
         _lay.addWidget(_loading)
         self._home_news_loading = _loading
-        try:
-            from PySide6.QtCore import QThread as _QT
-        except Exception:  # noqa: BLE001
-            _loading.setText("News unavailable.")
-            return
+        def _fetch_news():
+            from voice_assistant.core.gui_facade import (
+                home_feeds as _home_feeds)
+            return _home_feeds.fetch_news_headlines(limit=3) or []
 
-        class _FetchNews(_QT):
-            def __init__(self):
-                super().__init__()
-                self.result = None
-
-            def run(self):  # noqa: N802 - Qt naming
-                try:
-                    from voice_assistant.core.gui_facade import (
-                        home_feeds as _home_feeds)
-                    self.result = (
-                        _home_feeds.fetch_news_headlines(limit=3)
-                        or [])
-                except Exception:  # noqa: BLE001
-                    self.result = None
-
-        _worker = _FetchNews()
+        _worker = self._track_home_fetch_worker(
+            _HomeFetchWorker(_fetch_news))
         _worker.finished.connect(
             lambda: self._on_home_news_done(_worker),
             Qt.QueuedConnection)
+        _worker.finished.connect(_worker.deleteLater)
         _worker.start()
         self._home_news_worker = _worker
 
@@ -2930,6 +2952,7 @@ class HomeHudMixin:
         if worker is not getattr(
                 self, "_home_news_worker", None):
             return
+        self._home_news_worker = None
         block = getattr(self, "_home_news_block", None)
         if block is None:
             return
@@ -4962,7 +4985,8 @@ class HomeHudMixin:
                 task_id, bool(approved), live_coordinator=None,
                 ledger=TaskLedger())
         except Exception as e:  # noqa: BLE001
-            result = {"status": "error", "message": str(e)}
+            result = {"status": "error",
+                      "message": plain_error_text(e)}
         try:
             if hasattr(self, "_refresh_activity_tabs"):
                 self._refresh_activity_tabs()

@@ -375,9 +375,11 @@ class HudDialog(QDialog):
     # ------------------------------------------------------------ standard shapes
     @classmethod
     def _notice(cls, parent, title, text, severity, eyebrow=None):
+        from ..plain_error import plain_display_text
+
         dialog = cls(parent, title=title, eyebrow=eyebrow, severity=severity)
         dialog.add_title(title, eyebrow=eyebrow)
-        dialog.add_body(text)
+        dialog.add_body(plain_display_text(text))
         dialog.add_buttons([("ok", "OK", "accept", True, False)])
         dialog.finished.connect(dialog.deleteLater)
         dialog.exec()

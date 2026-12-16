@@ -587,6 +587,7 @@ class MemoryLearnedMixin:
 
     def _refresh_reminders(self):
         if not hasattr(self, "reminders_list"):
+            self._refresh_briefing_from_reminders()
             return
         self.reminders_list.clear()
         # GAPS-28 (G-V1): the reminder read and the summary string

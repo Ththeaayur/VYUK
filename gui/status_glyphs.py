@@ -29,6 +29,7 @@ import xml.etree.ElementTree as ET
 # Command Deck Phase E: glyph colours are the token palette (D2:
 # listening and speaking are both cyan; the glyph shape, not the
 # colour, tells them apart).
+from .plain_error import plain_error_text
 from .style import ACCENT, ACCENT_2, DANGER, OK, TEXT, TEXT_MUTED
 
 MODULE_VERSION = "5.64.0"
@@ -134,7 +135,7 @@ def validate_glyph(name: str) -> dict:
         ET.fromstring(svg)
     except ET.ParseError as exc:
         return {"name": name, "valid": False,
-                "reasons": [f"xml-parse-error: {exc}"]}
+                "reasons": [f"xml-parse-error. {plain_error_text(exc)}"]}
     lowered = svg.lower()
     if "<script" in lowered:
         reasons.append("script-element")

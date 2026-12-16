@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .plain_error import plain_error_text
 from .selftest_checks import (
     SELFTEST_CHECK_NAMES,
     run_first_run_self_tests as _default_checks,
@@ -59,7 +60,7 @@ class _SelfTestWorker(QThread):
         except Exception as exc:  # noqa: BLE001 — a broken runner
             # is a FAULT row, never a crash and never a pass.
             results = [("Self-test runner", False,
-                        f"could not run: {exc}")]
+                        f"could not run. {plain_error_text(exc)}")]
         self.done.emit(results)
 
 

@@ -211,6 +211,7 @@ class PagesActivityMixin:
         brief_lbl = QLabel("Every day at")
         brief_lbl.setObjectName("muted")
         self.spin_brief_hour = QSpinBox()
+        self.spin_brief_hour.setAccessibleName("Briefing hour")
         self.spin_brief_hour.setRange(0, 23)
         self.spin_brief_hour.setValue(8)
         self.spin_brief_hour.setSuffix(":00")
@@ -277,6 +278,7 @@ class PagesActivityMixin:
         # widget (WidgetShortcut: it fires while a timeline row
         # holds focus, never from anywhere else on the window).
         self.reminders_list = QListWidget(content)
+        self.reminders_list.setAccessibleName("Reminders")
         self.reminders_list.setObjectName("activityList")
         self.reminders_list.setVisible(False)
         self.reminders_list.itemSelectionChanged.connect(
@@ -314,6 +316,7 @@ class PagesActivityMixin:
         self.input_reminder_msg = QLineEdit()
         self.input_reminder_msg.setPlaceholderText("Remind me to…")
         self.input_reminder_min = QSpinBox()
+        self.input_reminder_min.setAccessibleName("Reminder delay in minutes")
         self.input_reminder_min.setRange(1, 1440)
         self.input_reminder_min.setValue(5)
         self.input_reminder_min.setSuffix(" min")
@@ -753,6 +756,7 @@ class PagesActivityMixin:
         _pending_row.addWidget(self._activity_missed_btn)
         _ip_layout.addWidget(_pending_wrap)
         self._activity_in_progress_list = QListWidget()
+        self._activity_in_progress_list.setAccessibleName("In progress")
         self._activity_in_progress_list.setObjectName("activityList")
         self._activity_in_progress_list.viewport().setAutoFillBackground(
             False)
@@ -778,6 +782,7 @@ class PagesActivityMixin:
         self._activity_journal_label.setObjectName("needsAttentionHeader")
         _ip_layout.addWidget(self._activity_journal_label)
         self._activity_journal_list = QListWidget()
+        self._activity_journal_list.setAccessibleName("Journal, needs attention")
         self._activity_journal_list.setObjectName("activityList")
         self._activity_journal_list.viewport().setAutoFillBackground(
             False)
@@ -895,6 +900,7 @@ class PagesActivityMixin:
         _hist_filter_row.addWidget(self._history_time)
         _h_layout.addLayout(_hist_filter_row)
         self._activity_history_list = QListWidget()
+        self._activity_history_list.setAccessibleName("Activity history")
         self._activity_history_list.setObjectName("activityList")
         self._activity_history_list.viewport().setAutoFillBackground(
             False)
@@ -952,6 +958,7 @@ class PagesActivityMixin:
         _ml_filter_row.addWidget(self._mission_log_time)
         _ml_layout.addLayout(_ml_filter_row)
         self._mission_log_list = QListWidget()
+        self._mission_log_list.setAccessibleName("Mission log")
         self._mission_log_list.setObjectName("activityList")
         self._mission_log_list.viewport().setAutoFillBackground(False)
         self._mission_log_list.setSizeAdjustPolicy(
@@ -973,6 +980,8 @@ class PagesActivityMixin:
         self._mission_log_trace.setObjectName("missionLogTrace")
         _detail_layout.addWidget(self._mission_log_trace)
         self._mission_log_detail = QTextEdit()
+        self._mission_log_detail.setAccessibleName("Mission log detail")
+        self._mission_log_detail.setTabChangesFocus(True)
         self._mission_log_detail.setReadOnly(True)
         self._mission_log_detail.setObjectName("missionLogDetail")
         # Dark pane, same scoped-stylesheet precedent as the

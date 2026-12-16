@@ -62,6 +62,8 @@ class BootCheck:
     def line(self) -> str:
         """The rendered line: 'LINK · Ready' or 'LINK · FAULT: …'."""
         if self.ok:
+            if self.detail:
+                return f"{self.name} · Ready — {self.detail}"
             return f"{self.name} · Ready"
         return f"{self.name} · FAULT: {self.detail}"
 
@@ -167,7 +169,7 @@ def run_boot_checks(settings_get=None, config_obj=None,
     else:
         mic = BootCheck("MIC", False, "No microphone detected")
     if _voice_ready(config_obj):
-        voice = BootCheck("VOICE", True, "Voice ready")
+        voice = BootCheck("VOICE", True, "Configured voice present")
     else:
         voice = BootCheck("VOICE", False, "No voice ready yet")
     ordered = {"LINK": link, "MIC": mic, "VOICE": voice, "MODE": mode}

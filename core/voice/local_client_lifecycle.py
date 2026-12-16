@@ -53,19 +53,34 @@ def _brain_failure_line(error: str) -> str:
             or "cannot find the path" in low
             or "no module named 'llama_cpp'" in low
             or "no module named \"llama_cpp\"" in low):
-        return ("My on-PC brain couldn't start — its engine files "
-                "are missing from the install.")
+        return ("My on-PC brain could not start because its "
+                "engine files are missing from the install. "
+                "Reinstall VYUK, or switch to the cloud brain "
+                "in Settings.")
     if "model" in low and ("not found" in low or "no such" in low):
-        return ("My on-PC brain couldn't start — its model file "
-                "isn't downloaded yet.")
+        return ("My on-PC brain could not start because its "
+                "model file is not downloaded yet. Open "
+                "Settings and download it, or switch to the "
+                "cloud brain.")
     if "cuda" in low or "vulkan" in low or "gpu" in low:
-        return ("My on-PC brain couldn't start — the graphics-card "
-                "load failed.")
+        return ("My on-PC brain could not start on the "
+                "graphics card. Restart VYUK; if it keeps "
+                "happening, switch to the cloud brain in "
+                "Settings.")
+    from ..plain_errors import sanitize_error_text
+
     first = (error or "").strip().splitlines()[0:1]
-    detail = first[0].strip()[:160] if first else ""
+    detail = sanitize_error_text(
+        first[0].strip() if first else "", limit=160)
     if detail:
-        return f"My on-PC brain couldn't start — {detail}"
-    return "My on-PC brain couldn't start."
+        if detail[-1] not in ".!?":
+            detail += "."
+        return ("My on-PC brain could not start. " + detail
+                + " Press Connect to try again, or switch to "
+                "the cloud brain in Settings.")
+    return ("My on-PC brain could not start. Press Connect "
+            "to try again, or switch to the cloud brain in "
+            "Settings.")
 
 
 def _cloud_brain_available() -> bool:
@@ -275,6 +290,8 @@ class LocalLiveSessionLifecycleMixin:
         # sets it so a disconnect mid-download pauses the downloads
         # (their .part files resume on the next connect).
         self._setup_cancel = threading.Event()
+        self._session_gen = int(getattr(self, "_session_gen", 0)) + 1
+        _gen = self._session_gen
         # Session-design Fix A: fresh brain-failure record each
         # Connect — a transient failure last time never disables
         # the brain this time; the background load retries it.
@@ -299,6 +316,8 @@ class LocalLiveSessionLifecycleMixin:
             if self._llama is not None:
                 self.connected_model = str(local_assets.model_path())
 
+        if _gen != getattr(self, "_session_gen", None):
+            return
         await self._run_session(audio_manager)
 
     async def _check_ollama(self) -> bool:
@@ -402,6 +421,9 @@ class LocalLiveSessionLifecycleMixin:
         # hear, speak, and say plainly what is wrong. Fix B: a
         # helper session (cloud-text ears/voice) never loads a
         # brain at all — no task, no load, no coupling.
+        if getattr(self, "_setup_cancel", None) is not None and \
+                self._setup_cancel.is_set():
+            return False
         if getattr(self, "_brain_required", True):
             self._notify_status(
                 "SETUP: Loading her brain in the background — "
@@ -699,6 +721,7 @@ class LocalLiveSessionLifecycleMixin:
             self._notify_status("DISCONNECTED")
 
     def stop(self):
+        self._session_gen = int(getattr(self, "_session_gen", 0)) + 1
         self._running = False
         _bump_epoch("local stop")  # v5.48 (programme item 20)
         # B-R1-3s: the session's Kokoro child dies with the

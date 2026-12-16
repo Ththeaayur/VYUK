@@ -73,7 +73,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from voice_assistant.core.gui_facade import skill_search
+try:
+    from voice_assistant.core.gui_facade import skill_search
+except ImportError:
+    from core.gui_facade import skill_search
 
 # GUI split #2 INTENTIONAL: data half moved verbatim to
 # skills_catalog_data.py; the widget imports the tables, roles and
@@ -434,6 +437,7 @@ class SkillsCatalogWidget(QWidget):
         layout.addWidget(self.search_input)
 
         self.skills_list = QListWidget()
+        self.skills_list.setAccessibleName("Skills")
         self.skills_list.setObjectName("skillsList")
         self._delegate = _CatalogueDelegate(self.skills_list)
         self.skills_list.setItemDelegate(self._delegate)

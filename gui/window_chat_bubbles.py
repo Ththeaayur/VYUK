@@ -1066,6 +1066,9 @@ class ChatBubblesMixin:
         toast for call sites that must not yank the user to Home.
         """
         from .design_system import HudToast
+        from .plain_error import plain_display_text
+
+        text = plain_display_text(text)
         old = getattr(self, "_active_toast", None)
         if old is not None:
             try:

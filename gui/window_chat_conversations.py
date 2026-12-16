@@ -106,6 +106,7 @@ class ConversationsDialog(QDialog):
         layout.addWidget(self._search)
 
         self._list = QListWidget()
+        self._list.setAccessibleName("Conversations")
         self._list.setObjectName("conversationsList")
         # Double-click opens the day, so it must not also start
         # an edit — edits start only from the Rename button

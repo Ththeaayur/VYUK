@@ -513,6 +513,9 @@ def parse_sdp(body) -> dict:
 # ---------------------------------------------------------------------------
 
 _DTMF_EVENTS = "0123456789*#ABCD"
+_RTP_MAX_AUDIO_FRAMES = 1500
+_RTP_MAX_DTMF_DIGITS = 256
+_RTP_MAX_SEEN_DTMF = 1024
 
 
 def rtp_pack(payload_type: int, seq: int, timestamp: int, ssrc: int,
@@ -552,8 +555,10 @@ class RTPSession:
         self.dtmf = []       # list of digit chars, in order
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self._thread = None
-        self._seen_dtmf_end = set()
+        self._closed = False
+        self._seen_dtmf_end = {}
         self._connected_peer = None
 
     def _send(self, data: bytes):
@@ -585,15 +590,29 @@ class RTPSession:
         return "127.0.0.1"
 
     def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._recv_loop,
-                                            daemon=True)
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            if self._closed:
+                self.sock = socket.socket(socket.AF_INET,
+                                          socket.SOCK_DGRAM)
+                self.sock.settimeout(0.2)
+                self.sock.bind(("0.0.0.0", 0))
+                self.local_port = self.sock.getsockname()[1]
+                self._connected_peer = None
+                self._closed = False
+            self._stop = threading.Event()
+            self._thread = threading.Thread(
+                target=self._recv_loop,
+                args=(self._stop, self.sock), daemon=True)
             self._thread.start()
 
-    def _recv_loop(self):
-        while not self._stop.is_set():
+    def _recv_loop(self, stop=None, sock=None):
+        stop = stop if stop is not None else self._stop
+        sock = sock if sock is not None else self.sock
+        while not stop.is_set():
             try:
-                data, _addr = self.sock.recvfrom(2048)
+                data, _addr = sock.recvfrom(2048)
             except socket.timeout:
                 continue
             except OSError:
@@ -610,12 +629,19 @@ class RTPSession:
                     with self._lock:
                         # One digit per event (the end packet is the
                         # reliable one; duplicates are dropped).
-                        if (event, payload[2:4]) not in self._seen_dtmf_end:
-                            self._seen_dtmf_end.add((event, payload[2:4]))
+                        seen_key = (event, payload[2:4])
+                        if seen_key not in self._seen_dtmf_end:
+                            self._seen_dtmf_end[seen_key] = True
+                            while len(self._seen_dtmf_end) \
+                                    > _RTP_MAX_SEEN_DTMF:
+                                self._seen_dtmf_end.pop(
+                                    next(iter(self._seen_dtmf_end)))
                             self.dtmf.append(digit)
+                            del self.dtmf[:-_RTP_MAX_DTMF_DIGITS]
             elif pt == _RTP_PAYLOAD_PCMU and payload:
                 with self._lock:
                     self.audio.append(payload)
+                    del self.audio[:-_RTP_MAX_AUDIO_FRAMES]
 
     def send_pcmu(self, pcmu: bytes, pace=True):
         """Send mu-law audio in 160-byte (20 ms) frames. `pace`
@@ -676,14 +702,22 @@ class RTPSession:
         return digits
 
     def close(self):
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-            self._thread = None
+        with self._lifecycle_lock:
+            self._closed = True
+            self._stop.set()
+            thread = self._thread
+            sock = self.sock
+        if thread is not None \
+                and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
         try:
-            self.sock.close()
+            sock.close()
         except OSError:
             pass
+        with self._lifecycle_lock:
+            if self._thread is thread and (
+                    thread is None or not thread.is_alive()):
+                self._thread = None
 
 # ---------------------------------------------------------------------------
 # Speech: render (Kokoro TTS -> 8 kHz mu-law) and transcribe (Gemini)
@@ -1020,6 +1054,16 @@ def _new_call_id(local_ip):
     return "%s@%s" % (uuid.uuid4().hex, local_ip)
 
 
+def _cseq_key(value):
+    parts = str(value or "").split()
+    if len(parts) != 2:
+        return None
+    try:
+        return int(parts[0]), parts[1].upper()
+    except ValueError:
+        return None
+
+
 class SIPUA:
     """One SIP user agent: a UDP socket, an RTP session, and the
     dialog state. `sock_factory` returns a bound UDP socket (the
@@ -1090,12 +1134,18 @@ class SIPUA:
 
     def _send_and_wait(self, raw, peer, want_final=True,
                        timeout_s=None):
-        """Send one request and wait for a response. Provisional
-        (1xx) responses are skipped when want_final. Inbound
+        """Send one request and wait for its response. Provisional
+        (1xx) responses are skipped when want_final. A response
+        whose Call-ID or CSeq does not match the request sent is
+        stale (an earlier transaction answering late) and is
+        ignored, never taken as this request's answer. Inbound
         requests arriving while waiting (an INVITE during a
         registration refresh) are queued in pending_requests for
         the listener loop instead of being dropped. Returns
         (SIPMessage, addr) or (None, None) on timeout / garbage."""
+        request = parse_sip(raw)
+        want_call_id = request.header("call-id") if request else ""
+        want_cseq = _cseq_key(request.header("cseq")) if request else None
         self._send(raw, peer)
         wait = _SIP_TIMEOUT_S if timeout_s is None else timeout_s
         deadline = time.monotonic() + wait
@@ -1112,6 +1162,11 @@ class SIPUA:
                 continue
             if not msg.is_response:
                 self.pending_requests.append((msg, addr))
+                continue
+            if want_call_id and msg.header("call-id") != want_call_id:
+                continue
+            if want_cseq is not None \
+                    and _cseq_key(msg.header("cseq")) != want_cseq:
                 continue
             if want_final and 100 <= msg.status < 200:
                 continue
@@ -1364,14 +1419,14 @@ class SIPUA:
         except OSError:
             return False, "could not send REFER"
         # The REFER response arrives on the same socket; wait for it.
-        resp, _addr = self._wait_response(dialog)
+        resp, _addr = self._wait_response(dialog, cseq, "REFER")
         if resp is None:
             return False, "no answer to REFER (timeout)"
         if resp.status in (200, 202):
             return True, ""
         return False, "the trunk refused the transfer (%d)" % resp.status
 
-    def _wait_response(self, dialog):
+    def _wait_response(self, dialog, cseq=None, method=None):
         deadline = time.monotonic() + _SIP_TIMEOUT_S
         while time.monotonic() < deadline:
             try:
@@ -1382,8 +1437,14 @@ class SIPUA:
             except OSError:
                 return None, None
             msg = parse_sip(data)
-            if msg is not None and msg.is_response:
-                return msg, addr
+            if msg is None or not msg.is_response:
+                continue
+            if msg.header("call-id") != dialog.get("call_id"):
+                continue
+            if cseq is not None and _cseq_key(msg.header("cseq")) \
+                    != (cseq, str(method or "").upper()):
+                continue
+            return msg, addr
         return None, None
 
 
@@ -1836,26 +1897,39 @@ class VoiceAgentStore:
 _LISTENER = {"thread": None, "stop": None, "ua": None, "trunk": None,
              "agent_id": None, "busy": False, "started": None,
              "calls": 0, "next_refresh_at": None,
-             "last_refresh_error": ""}
+             "last_refresh_error": "", "generation": 0}
+_LISTENER_LOCK = threading.Lock()
 
 
-def _refresh_registration_if_due(ua, trunk, now=None):
+def _listener_current(generation):
+    return generation is None \
+        or _LISTENER.get("generation", 0) == generation
+
+
+def _refresh_registration_if_due(ua, trunk, now=None, generation=None):
     """Re-register before the granted expiry when due. Returns
     True when a refresh was attempted. A failed refresh keeps
     the old expiry clock running (so status turns lapsed when
     it passes, never silently running) and schedules a retry
-    inside the remaining window when there is one."""
+    inside the remaining window when there is one. A loop from
+    a superseded listener generation never touches the live
+    listener's schedule."""
+    if not _listener_current(generation):
+        return False
     moment = time.monotonic() if now is None else now
     due = _LISTENER.get("next_refresh_at")
     if due is None:
         due = ua.refresh_due_at()
-        _LISTENER["next_refresh_at"] = due
+        if _listener_current(generation):
+            _LISTENER["next_refresh_at"] = due
     if due is None or moment < due:
         return False
     try:
         ok, reason = ua.register(trunk)
     except Exception as exc:
         ok, reason = False, "re-registration failed (%s)" % exc
+    if not _listener_current(generation):
+        return True
     if ok:
         _LISTENER["next_refresh_at"] = ua.refresh_due_at()
         _LISTENER["last_refresh_error"] = ""
@@ -1893,20 +1967,25 @@ def listener_status(now=None):
 
 
 def _serve_loop(stop_event, ua, trunk, agent_id, store,
-                _renderer=None, _opener=None):
+                _renderer=None, _opener=None, generation=None):
     """The listener thread: reads SIP messages off the UA socket.
     On INVITE, answers with the agent's flow (or 486 when busy).
     Between calls it re-registers before the granted expiry, so
     inbound keeps working past the first hour; a refresh due
-    during a call runs as soon as the call ends."""
+    during a call runs as soon as the call ends. Busy and call
+    counts are published only while this loop's generation is
+    the live listener, so a superseded loop cannot corrupt a
+    newer listener's state."""
+    busy = False
     ua.sock.settimeout(0.5)
     while not stop_event.is_set():
         if ua.pending_requests:
             msg, addr = ua.pending_requests.pop(0)
         else:
-            if not _LISTENER.get("busy"):
+            if not busy:
                 try:
-                    _refresh_registration_if_due(ua, trunk)
+                    _refresh_registration_if_due(
+                        ua, trunk, generation=generation)
                 except Exception:
                     pass
                 ua.sock.settimeout(0.5)
@@ -1927,20 +2006,24 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
                 except OSError:
                     pass
             continue
-        if _LISTENER.get("busy"):
+        if busy:
             try:
                 ua._send(
                     build_sip_response(486, "Busy Here", msg, []), addr)
             except OSError:
                 pass
             continue
-        _LISTENER["busy"] = True
+        busy = True
+        if _listener_current(generation):
+            _LISTENER["busy"] = True
         try:
             _handle_inbound(ua, trunk, agent_id, msg, addr, store,
                             _renderer, _opener)
         finally:
-            _LISTENER["busy"] = False
-            _LISTENER["calls"] = _LISTENER.get("calls", 0) + 1
+            busy = False
+            if _listener_current(generation):
+                _LISTENER["busy"] = False
+                _LISTENER["calls"] = _LISTENER.get("calls", 0) + 1
 
 def _handle_inbound(ua, trunk, agent_id, request, addr, store,
                     _renderer=None, _opener=None):
@@ -2031,7 +2114,9 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
             data, _a = ua.sock.recvfrom(65535)
             ack = parse_sip(data)
             if ack is not None and not ack.is_response \
-                    and ack.method == "ACK":
+                    and ack.method == "ACK" \
+                    and ack.header("call-id") \
+                    == request.header("call-id"):
                 break
     except (socket.timeout, OSError):
         pass
@@ -2092,61 +2177,93 @@ def start_listener(trunk, agent_id, store, _sock_factory=None,
     """Register to the trunk and start answering inbound calls.
     The registration is refreshed before its granted expiry for
     as long as the listener runs. Returns (True, "") or
-    (False, reason)."""
-    if _LISTENER.get("thread") is not None \
-            and _LISTENER["thread"].is_alive():
-        return False, "the listener is already running"
-    ua = SIPUA(sock_factory=_sock_factory)
-    ok, reason = ua.register(trunk)
-    if not ok:
-        ua.close()
-        return False, reason
-    stop_event = threading.Event()
-    _LISTENER.update({"thread": None, "stop": stop_event, "ua": ua,
-                      "trunk": trunk, "agent_id": agent_id,
-                      "busy": False, "started": time.time(),
-                      "calls": 0,
-                      "next_refresh_at": ua.refresh_due_at(),
-                      "last_refresh_error": ""})
-    thread = threading.Thread(
-        target=_serve_loop,
-        args=(stop_event, ua, trunk, agent_id, store, _renderer, _opener),
-        daemon=True)
-    _LISTENER["thread"] = thread
-    thread.start()
-    return True, ""
+    (False, reason). The lifecycle lock is held across the
+    check, the registration and the thread start, so two
+    concurrent starts can never both register, and a start can
+    never overlap a stop that is still finishing."""
+    with _LISTENER_LOCK:
+        thread = _LISTENER.get("thread")
+        if thread is not None and thread.is_alive():
+            return False, "the listener is already running"
+        old_ua = _LISTENER.get("ua")
+        old_trunk = _LISTENER.get("trunk")
+        if old_ua is not None:
+            if old_trunk is not None:
+                old_ua.deregister(old_trunk)
+            old_ua.close()
+            _LISTENER.update({"thread": None, "stop": None, "ua": None,
+                              "trunk": None, "agent_id": None,
+                              "busy": False, "started": None,
+                              "next_refresh_at": None,
+                              "last_refresh_error": ""})
+        generation = _LISTENER.get("generation", 0) + 1
+        ua = SIPUA(sock_factory=_sock_factory)
+        ok, reason = ua.register(trunk)
+        if not ok:
+            ua.close()
+            return False, reason
+        stop_event = threading.Event()
+        _LISTENER.update({"thread": None, "stop": stop_event, "ua": ua,
+                          "trunk": trunk, "agent_id": agent_id,
+                          "busy": False, "started": time.time(),
+                          "calls": 0,
+                          "next_refresh_at": ua.refresh_due_at(),
+                          "last_refresh_error": "",
+                          "generation": generation})
+        thread = threading.Thread(
+            target=_serve_loop,
+            args=(stop_event, ua, trunk, agent_id, store, _renderer,
+                  _opener, generation),
+            daemon=True)
+        _LISTENER["thread"] = thread
+        thread.start()
+        return True, ""
 
 
 def stop_listener():
     """Stop the listener and remove its SIP registration
     (Expires 0) so the trunk stops routing inbound calls here.
-    The trunk dict, password included, is dropped with it."""
-    thread = _LISTENER.get("thread")
-    ua = _LISTENER.get("ua")
-    trunk = _LISTENER.get("trunk")
-    cleared = {"thread": None, "stop": None, "ua": None,
-               "trunk": None, "agent_id": None, "busy": False,
-               "started": None, "next_refresh_at": None,
-               "last_refresh_error": ""}
-    if thread is None or not thread.is_alive():
-        if ua is not None and trunk is not None:
-            ua.deregister(trunk)
+    The trunk dict, password included, is dropped with it.
+    When a call is still in progress the stop is refused
+    honestly: the sockets stay open under the live call, the
+    listener state stays intact, and the caller retries once
+    the call ends. The stop event stays set, so the loop
+    exits as soon as the call finishes."""
+    with _LISTENER_LOCK:
+        thread = _LISTENER.get("thread")
+        ua = _LISTENER.get("ua")
+        trunk = _LISTENER.get("trunk")
+        cleared = {"thread": None, "stop": None, "ua": None,
+                   "trunk": None, "agent_id": None, "busy": False,
+                   "started": None, "next_refresh_at": None,
+                   "last_refresh_error": "",
+                   "generation": _LISTENER.get("generation", 0) + 1}
+        if thread is None or not thread.is_alive():
+            if ua is not None and trunk is not None:
+                ua.deregister(trunk)
+            if ua is not None:
+                ua.close()
+            _LISTENER.update(cleared)
+            return True, "the listener was not running"
+        stop_event = _LISTENER.get("stop")
+        if stop_event is not None:
+            stop_event.set()
+        thread.join(timeout=3.0)
+        if thread.is_alive():
+            return False, (
+                "the listener is still on a call, so it was not "
+                "stopped; try stop again when the call ends")
+        note = ""
+        if ua is not None:
+            if trunk is not None:
+                ok, reason = ua.deregister(trunk)
+                if not ok:
+                    note = (" Deregistration did not confirm (%s); the "
+                            "trunk registration expires on its own."
+                            % reason)
             ua.close()
         _LISTENER.update(cleared)
-        return True, "the listener was not running"
-    _LISTENER["stop"].set()
-    thread.join(timeout=3.0)
-    note = ""
-    if ua is not None:
-        if trunk is not None:
-            ok, reason = ua.deregister(trunk)
-            if not ok:
-                note = (" Deregistration did not confirm (%s); the "
-                        "trunk registration expires on its own."
-                        % reason)
-        ua.close()
-    _LISTENER.update(cleared)
-    return True, "the listener stopped" + note
+        return True, "the listener stopped" + note
 # ---------------------------------------------------------------------------
 # The funnel handler
 # ---------------------------------------------------------------------------

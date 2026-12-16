@@ -166,6 +166,16 @@ _FIRST_RUN_STEPS = (
 _FIRST_RUN_STEP_IDS = tuple(s[0] for s in _FIRST_RUN_STEPS)
 
 
+class _LazyFeatureCards:
+    def __init__(self):
+        self._cards = None
+
+    def __get__(self, obj, objtype=None):
+        if self._cards is None:
+            self._cards = _feature_cards()
+        return self._cards
+
+
 class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
     # B6: the permissions page's "Open Settings → Permissions"
     # button asks the main window to show the Permissions page
@@ -186,7 +196,7 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
     onboarding_flow.FlowMixin.
     """
 
-    FEATURE_CARDS = _feature_cards()
+    FEATURE_CARDS = _LazyFeatureCards()
 
     # P5: the step table, also as a class attribute so the flow
     # mixin can read it without a circular import.

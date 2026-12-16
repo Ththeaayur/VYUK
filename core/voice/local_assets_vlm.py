@@ -3,6 +3,7 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from ..plain_errors import plain_error_text
 from ..config import config  # Phase 3 V2: config stays flat
 from .. import config_spec
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_model).
@@ -271,23 +272,23 @@ def _download_one(url: str, dest: Path, label: str, expected_sha: str,
     if err == "CANCELLED":
         return "CANCELLED"
     if err is not None:
-        return f"ERROR: {err} (source: {url})"
+        return f"ERROR: {err}"
     try:
         if sha256_of(dest) != expected_sha:
             try:
                 dest.unlink()
             except OSError:
                 pass
-            return (f"ERROR: download of {label} failed: it failed "
-                    "its integrity check (SHA-256 mismatch) — the "
-                    "corrupt file was removed; downloading again is "
-                    f"safe (source: {url})")
+            return (f"ERROR: The {label} download arrived "
+                    "damaged, so the bad file was removed. "
+                    "Download it again.")
     except Exception as exc:  # noqa: BLE001 — a broken check is an error
-        return f"ERROR: integrity check for {label} failed: {exc}"
+        return (f"ERROR: VYUK could not check the {label} "
+                "download. " + plain_error_text(exc))
     return None
 
 
-def ensure_qwen3_vlm_assets(progress_cb: Callable[[str], None],
+def _ensure_qwen3_vlm_assets_impl(progress_cb: Callable[[str], None],
                             cancel_event: threading.Event | None = None,
                             consented: bool = False) -> list[str]:
     """Downloads the Qwen3-VL-2B pair when missing — the R-17.1
@@ -352,7 +353,7 @@ def ensure_qwen3_vlm_assets(progress_cb: Callable[[str], None],
     return lines
 
 
-def ensure_granite_assets(progress_cb: Callable[[str], None],
+def _ensure_granite_assets_impl(progress_cb: Callable[[str], None],
                           cancel_event: threading.Event | None = None,
                           consented: bool = False) -> list[str]:
     """Downloads the Granite-Docling-258M ONNX snapshot when
@@ -422,13 +423,13 @@ def ensure_granite_assets(progress_cb: Callable[[str], None],
                 emit("Download paused — it will resume where it left off.")
                 return lines
             if err is not None:
-                emit(f"ERROR: {err} (source: {GRANITE_REPO})")
+                emit(f"ERROR: {err}")
                 return lines
         try:
             _json.loads(dest.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001 — an unreadable meta file is an error
-            emit(f"ERROR: document reader meta file {rel} is not valid "
-                 f"JSON ({exc}) — re-downloading it may help")
+            emit("ERROR: Part of the document reader arrived "
+                 "damaged. Download it again.")
             return lines
     try:
         from ..vision_backend import granite_ready as _ready
@@ -539,9 +540,10 @@ def request_vlm_download(kind: str = "qwen3",
     except Exception as exc:  # noqa: BLE001 — a download that cannot start is "failed", never a crash
         with _vlm_download_lock:
             _vlm_download_state[kind] = {"status": "failed",
-                                         "error": str(exc)}
+                                         "error": plain_error_text(exc)}
         return {"started": False, "status": "failed",
-                "reason": f"vision download could not start: {exc}"}
+                "reason": "Vision download could not start. "
+                          + plain_error_text(exc)}
 
 
 def ensure_vlm_assets(progress_cb: Callable[[str], None],
@@ -575,3 +577,23 @@ def _fetch_vlm_model(emit: Callable[[str], None],
             ensure_vlm_assets(emit, cancel_event)
     except Exception:  # noqa: BLE001 — the VLM is an extra, never a blocker
         pass
+
+
+_QWEN3_ENSURE_LOCK = threading.Lock()
+_GRANITE_ENSURE_LOCK = threading.Lock()
+
+
+def ensure_qwen3_vlm_assets(progress_cb: Callable[[str], None],
+                            cancel_event: threading.Event | None = None,
+                            consented: bool = False) -> list[str]:
+    with _QWEN3_ENSURE_LOCK:
+        return _ensure_qwen3_vlm_assets_impl(
+            progress_cb, cancel_event, consented=consented)
+
+
+def ensure_granite_assets(progress_cb: Callable[[str], None],
+                          cancel_event: threading.Event | None = None,
+                          consented: bool = False) -> list[str]:
+    with _GRANITE_ENSURE_LOCK:
+        return _ensure_granite_assets_impl(
+            progress_cb, cancel_event, consented=consented)

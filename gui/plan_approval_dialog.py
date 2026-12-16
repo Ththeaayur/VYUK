@@ -93,6 +93,7 @@ def build_plan_approval_dialog(window, task_title, preview):
         run_label.setStyleSheet("font-size: 13px; font-weight: 600;")
         layout.addWidget(run_label)
         plan_list = QListWidget()
+        plan_list.setAccessibleName("Actions that run without asking again")
         for entry in approvable:
             label = str(entry.get("label") or entry.get("tool") or "")
             summary = str(entry.get("summary") or "")

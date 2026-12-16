@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 from voice_assistant.core.gui_facade import confirm_gate
 from voice_assistant.core.gui_facade import live_session
+from .plain_error import plain_error_text
 from .design_system.empty import EmptyState
 from .design_system.panels import HudPanel
 from .design_system.progress import SegmentBar
@@ -385,7 +386,7 @@ class MemoryActivityMixin:
             records = TaskLedger().all_records()
         except Exception as exc:  # noqa: BLE001 — the page still builds
             records = None
-            load_error = str(exc)
+            load_error = plain_error_text(exc)
         # UI Phase 6: QListWidget.clear() drops the items but NOT
         # their item widgets — a resolved approval card (or any
         # row) survived every refresh as a hidden orphan parented
@@ -728,11 +729,11 @@ class MemoryActivityMixin:
                     _journal_list.clear()
                     _journal_list.addItem("● " + error_line(
                         "Journal is unavailable right now.",
-                        str(exc) or None,
+                        plain_error_text(exc),
                         "Reopen Activity to try again"))
                 except Exception:  # noqa: BLE001 — never raises
                     pass  # into the refresh.
-                _journal_result = {"ok": False, "error": str(exc)}
+                _journal_result = {"ok": False, "error": plain_error_text(exc)}
             # Build 2: the journal rows changed, so the contextual
             # buttons and the hint line re-derive from the fresh
             # list (the selection signal may not fire when nothing
@@ -2267,7 +2268,7 @@ class MemoryActivityMixin:
                     line)))
             summary = str(report or "")
         except Exception as exc:  # noqa: BLE001
-            summary = f"Could not resume plan {plan_id}: {exc}"
+            summary = f"Could not resume plan {plan_id}. {plain_error_text(exc)}"
         lines = summary.splitlines()
         last = lines[-1] if lines else summary
         self.signals.routine_result.emit(f"Plan {plan_id}: {last}")
@@ -2409,7 +2410,7 @@ class MemoryActivityMixin:
 
             result = str(planner.save_routine(name, list(actions or []), schedule=text))
         except Exception as exc:  # noqa: BLE001
-            result = f"Could not save routine '{name}': {exc}"
+            result = f"Could not save routine '{name}'. {plain_error_text(exc)}"
         if result.startswith("Could not save"):
             if feedback is not None:
                 feedback.setText(result)
@@ -2458,7 +2459,7 @@ class MemoryActivityMixin:
                     "failed to write data/routines.json.")
                 return
         except Exception as exc:  # noqa: BLE001
-            self._add_system(f"Could not clear the schedule for '{name}': {exc}")
+            self._add_system(f"Could not clear the schedule for '{name}'. {plain_error_text(exc)}")
             return
         self._add_system(f"Schedule cleared for '{name}' — it now runs on demand.")
         self._refresh_routines()
@@ -2492,6 +2493,6 @@ class MemoryActivityMixin:
 
             planner.delete_routine(name)
         except Exception as exc:  # noqa: BLE001
-            self._add_system(f"Could not delete routine '{name}': {exc}")
+            self._add_system(f"Could not delete routine '{name}'. {plain_error_text(exc)}")
             return
         self._refresh_routines()

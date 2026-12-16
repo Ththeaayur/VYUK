@@ -81,6 +81,9 @@ class WatcherEngineLifecycleMixin:
         self._network_changed_quiet = bool(network_changed_quiet)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
+        self._emit_lock = threading.Lock()
+        self._generation = 0
 
         self._last_emitted: dict[tuple[str, str], datetime] = {}
 
@@ -173,33 +176,40 @@ class WatcherEngineLifecycleMixin:
         self._net_down_times: list[datetime] = []
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop_event.clear()
-        self._stopped = False
-        _set_live_engine(self)
-        self._thread = threading.Thread(
-            target=self._loop, name="WatcherEngine", daemon=True
-        )
-        self._thread.start()
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._generation += 1
+            self._stop_event = threading.Event()
+            self._stopped = False
+            _set_live_engine(self)
+            self._thread = threading.Thread(
+                target=self._loop,
+                args=(self._stop_event, self._generation),
+                name="WatcherEngine", daemon=True
+            )
+            self._thread.start()
 
     def stop(self) -> None:
-        self._stopped = True
-        _clear_live_engine(self)
-        self._stop_event.set()
-        thread, self._thread = self._thread, None
-        if thread is not None:
+        with self._lifecycle_lock:
+            self._generation += 1
+            self._stopped = True
+            _clear_live_engine(self)
+            self._stop_event.set()
+            thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
 
-    def _loop(self) -> None:
-        while not self._stop_event.is_set():
+    def _loop(self, stop_event=None, generation=None) -> None:
+        stop_event = stop_event or self._stop_event
+        while not stop_event.is_set():
             try:
-                self.tick()
+                self.tick(_generation=generation)
             except Exception as e:  # noqa: BLE001 — tick() shouldn't raise, but the loop must outlive anything
                 print(f"[Watchers] tick failed: {e}")
             # N10 (v5.45): the wait is state-dependent — fast while
             # any watcher is mid-confirmation, steady when clear.
-            self._stop_event.wait(self.current_poll_seconds())
+            stop_event.wait(self.current_poll_seconds())
 
     def current_poll_seconds(self) -> float:
         """N10 (v5.45): the interval the loop should wait NOW —
@@ -348,10 +358,11 @@ class WatcherEngineLifecycleMixin:
                 pass
         now = self._now_fn()
         key = (kind, message)
-        last = self._last_emitted.get(key)
-        if last is not None and (now - last).total_seconds() < SUPPRESS_SECONDS:
-            return False
-        self._last_emitted[key] = now
+        with self._emit_lock:
+            last = self._last_emitted.get(key)
+            if last is not None and (now - last).total_seconds() < SUPPRESS_SECONDS:
+                return False
+            self._last_emitted[key] = now
         # N7 (v5.45): a delivered notice's structured measurement
         # is recorded for the timeline append that follows it.
         if value is not None:
@@ -363,7 +374,7 @@ class WatcherEngineLifecycleMixin:
             print(f"[Watchers] on_event for '{kind}' failed: {e}")
         return True
 
-    def tick(self) -> list:
+    def tick(self, _generation=None) -> list:
         """ONE poll of all watchers. Never raises. Returns the list
         of (kind, message) events emitted during this poll."""
         # Heartbeat (v5.42): count + timestamp every tick, and
@@ -372,8 +383,9 @@ class WatcherEngineLifecycleMixin:
         try:
             self._tick_count += 1
             self._last_tick_at = self._now_fn()
-            self._stopped = False
-            _set_live_engine(self)
+            if _generation is None or _generation == self._generation:
+                self._stopped = False
+                _set_live_engine(self)
         except Exception:  # noqa: BLE001 — tracking must never raise
             pass
         out: list = []

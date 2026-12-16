@@ -21,6 +21,7 @@ from PySide6.QtCore import (
 from PySide6.QtWidgets import QApplication
 from voice_assistant.core.gui_facade import hotkey_daemon  # Phase 3 D3: moved to core/desktop/
 from voice_assistant.core.gui_facade import live_session  # Phase 3 B2h: brain hub moved to core/brain/brain.py
+from .plain_error import plain_error_text
 from .mini_orb import MiniOrb
 from .status_strip import StatusStrip
 from voice_assistant.core.gui_facade import qsettings_get, qsettings_set
@@ -159,7 +160,7 @@ class MemoryPresenceMixin:
                 else:
                     engine.stop()
             except Exception as exc:  # noqa: BLE001
-                print(f"[Watchers] toggle failed: {exc}")
+                print(f"[Watchers] toggle failed. {plain_error_text(exc)}")
         self._set_presence_status(
             "VYUK will quietly keep an eye on things for you." if enabled
             else "Notices off — VYUK won't watch in the background.")
@@ -260,7 +261,7 @@ class MemoryPresenceMixin:
                 "Daily nudge off — it will not ask again.")
         except Exception as exc:  # noqa: BLE001 — report, then put the toggle back
             self._set_presence_status(
-                f"Daily nudge change failed: {exc}")
+                f"Daily nudge change failed. {plain_error_text(exc)}")
             try:
                 self.chk_nudge.blockSignals(True)
                 self.chk_nudge.setChecked(not enabled)
@@ -296,7 +297,7 @@ class MemoryPresenceMixin:
                 raise RuntimeError(result.get("reason", "unknown error"))
         except Exception as exc:  # noqa: BLE001 — report, never silent
             self._set_presence_status(
-                f"Daily nudge time change failed: {exc}")
+                f"Daily nudge time change failed. {plain_error_text(exc)}")
 
     def _sync_mini_orb_presentation(self):
         """Push the current mute / private / reduced-motion state
@@ -624,7 +625,7 @@ class MemoryPresenceMixin:
         try:
             strip = StatusStrip()
         except Exception as exc:  # noqa: BLE001
-            print(f"[Presence] status strip unavailable: {exc}")
+            print(f"[Presence] status strip unavailable. {plain_error_text(exc)}")
             self.vitals_strip = None
             return None
         self.vitals_strip = strip
@@ -700,7 +701,7 @@ class MemoryPresenceMixin:
                 "ok": False,
                 "visible": False,
                 "text": "",
-                "error": f"The status strip failed ({exc}).",
+                "error": f"The status strip failed. {plain_error_text(exc)}",
             }
         done = getattr(self, "_strip_sink_done", None)
         if done is not None:
@@ -1986,7 +1987,7 @@ class MemoryPresenceMixin:
             return {"handled": False, "said": []}
         except Exception as exc:  # noqa: BLE001 — never break a turn
             print(f"[Presence] mini-orb voice dispatch failed: {exc!r}")
-            return {"handled": False, "said": [], "error": str(exc)}
+            return {"handled": False, "said": [], "error": plain_error_text(exc)}
 
     def _mini_orb_voice_dispatch_now(self, action, arg=None) -> dict:
         """The dispatch itself, on the GUI thread. The capture list
@@ -2072,5 +2073,5 @@ class MemoryPresenceMixin:
             sched.start()
             self._routine_scheduler = sched
         except Exception as exc:  # noqa: BLE001
-            print(f"[Presence] routine scheduler unavailable: {exc}")
+            print(f"[Presence] routine scheduler unavailable. {plain_error_text(exc)}")
             self._routine_scheduler = None

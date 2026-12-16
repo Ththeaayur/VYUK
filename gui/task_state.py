@@ -586,6 +586,9 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     }
 
 
+_ROW_CLASS = None
+
+
 def instrument_row(parent=None):
     """Shared one-line row shell (Screen 3 Activity): a QWidget
     that re-elides its title label on resize. The caller sets
@@ -595,30 +598,31 @@ def instrument_row(parent=None):
     so this module stays importable (and its pure mapping
     executable) without a Qt runtime.
     """
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QFontMetrics
-    from PySide6.QtWidgets import QWidget
+    global _ROW_CLASS
+    if _ROW_CLASS is None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtWidgets import QWidget
 
-    class _Row(QWidget):
-        """One-line instrument row; re-elides the title on resize."""
+        class _Row(QWidget):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._title_lbl = None
+                self._title_full = ""
 
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self._title_lbl = None
-            self._title_full = ""
+            def resizeEvent(self, event):
+                super().resizeEvent(event)
+                label = self._title_lbl
+                if label is None or label.width() <= 0:
+                    return
+                elided = QFontMetrics(label.font()).elidedText(
+                    self._title_full, Qt.TextElideMode.ElideRight,
+                    label.width())
+                if elided != label.text():
+                    label.setText(elided)
 
-        def resizeEvent(self, event):
-            super().resizeEvent(event)
-            label = self._title_lbl
-            if label is None or label.width() <= 0:
-                return
-            elided = QFontMetrics(label.font()).elidedText(
-                self._title_full, Qt.TextElideMode.ElideRight,
-                label.width())
-            if elided != label.text():
-                label.setText(elided)
-
-    return _Row(parent)
+        _ROW_CLASS = _Row
+    return _ROW_CLASS(parent)
 
 
 # QListWidget::item carries 8px top + 8px bottom padding

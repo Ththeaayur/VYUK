@@ -507,6 +507,7 @@ class SensesPage(QWidget):
         self.wifi_radar = _WifiRadar()
         wifi_layout.addWidget(self.wifi_radar)
         self.wifi_list = QListWidget()
+        self.wifi_list.setAccessibleName("Wi-Fi networks")
         self.wifi_list.setMinimumHeight(110)
         # Fix round (O-1, 2026-11-26): the list stays hidden until
         # the first scan completes — before that the card is its
@@ -567,6 +568,7 @@ class SensesPage(QWidget):
         self.timeline_count_label.setObjectName("muted")
         tl_layout.addWidget(self.timeline_count_label)
         self.timeline_list = QListWidget()
+        self.timeline_list.setAccessibleName("Environment timeline")
         self.timeline_list.setMinimumHeight(110)
         tl_layout.addWidget(self.timeline_list)
         column.addWidget(tl_frame)

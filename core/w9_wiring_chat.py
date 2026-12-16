@@ -108,7 +108,7 @@ def note_chat_message(window, who: str, text: str, message_id: str = ""):
 # legacy value into the canonical key ONLY when the canonical key
 # is absent, and never overwrites a canonical value.
 _LEGACY_SETTINGS_KEYS = {
-    "density": "appearance/density",
+    "density": "density",
 }
 
 
