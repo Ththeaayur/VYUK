@@ -293,6 +293,7 @@ class CompanionHostOriginTests(unittest.TestCase):
     def refusal(self, headers):
         handler = comp._CompanionHandler.__new__(
             comp._CompanionHandler)
+        handler.client_address = ("192.168.1.9", 54321)
         msg = Message()
         for key, value in headers.items():
             msg[key] = value

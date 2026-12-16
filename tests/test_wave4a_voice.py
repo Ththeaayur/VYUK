@@ -406,7 +406,8 @@ class WhatsAppReadTests(_SocialBase):
             "action": "read", "recipient": "Wave4aMum",
             "platform": "whatsapp"}, approve=True))
         self.assertFalse(out.get("ok"))
-        self.assertIn("does not show Wave4aMum", out["reason"])
+        self.assertIn("shows a different number than Wave4aMum's",
+                      out["reason"])
 
     def test_read_unreadable_screen_refuses(self):
         self.screen = ""

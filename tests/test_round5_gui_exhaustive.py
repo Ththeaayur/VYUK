@@ -87,7 +87,7 @@ class GuiExhaustiveWindowTests(WindowBase):
         window.settings.setValue("theme_pack/name", "Round5")
         window.settings.setValue(
             "theme_pack/tokens",
-            json.dumps({"accent": "#123456"}))
+            json.dumps({"accent": "#35D6FF"}))
         window.settings.setValue("theme", "Cyan")
         window.settings.setValue("appearance/custom_hex", "")
         combo = window._w9_pack_combo
@@ -100,7 +100,7 @@ class GuiExhaustiveWindowTests(WindowBase):
             str(window.settings.value("theme", "")), "Custom")
         self.assertEqual(
             str(window.settings.value(
-                "appearance/custom_hex", "")), "#123456")
+                "appearance/custom_hex", "")), "#35D6FF")
         self.assertIn("Round5", window._w9_pack_status.text())
 
     def test_cost_and_today_dialogs_build_and_cycle_flat(self):

@@ -173,7 +173,9 @@ class TestConfirmationArgsViews(_RotTwomutBase):
                 "extra": "untouched"}
         view = _confirmation_args("send_email", args)
         self.assertEqual(
-            view, {"to": "a@b.c", "subject": "s", "body": "b"})
+            view, {"to": "a@b.c", "subject": "s",
+                   "body": "— VYUK, an AI assistant messaging "
+                           "for my owner.\nb"})
         self.assertIsNot(view, args)
         view["rule_of_two"] = "would-be mutation"
         self.assertNotIn("rule_of_two", args)

@@ -598,7 +598,12 @@ class SendTests(_Base):
         out = self._verify(draft)
         self.assertEqual(out.get("outcome"), "done")
         # A fresh prepare (new draft, created after the receipt)
-        # is a new message with a new confirm — it sends.
+        # is a new message with a new confirm — the minute
+        # throttle passes it. The identical text is a duplicate
+        # second send, so it first needs the re-confirm prepare.
+        draft2 = self._prepare()
+        self.assertTrue(ss._load_state().get("reconfirm_pending"))
+        self.assertFalse(self._open(draft2).get("ok"))
         draft2 = self._prepare()
         self.assertTrue(self._open(draft2).get("ok"))
         out, calls = self._send(draft2)

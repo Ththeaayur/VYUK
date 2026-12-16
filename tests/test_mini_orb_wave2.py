@@ -606,8 +606,10 @@ class GestureTensionTests(unittest.TestCase):
 
     def test_drag_over_desktop_is_a_plain_move(self):
         # A drag ending over no window at all is a move, not a point.
-        self._drag_to(2000, 100)
-        self.assertEqual(self.orb.pos(), QPoint(2000, 100))
+        # Below both fake windows (they end at y=500), on screen so
+        # the round-12 drag heal does not clamp it elsewhere.
+        self._drag_to(200, 550)
+        self.assertEqual(self.orb.pos(), QPoint(200, 550))
         self.assertEqual(self.calls["candidates"], [])
         self.assertIsNone(self.orb.pointer_target)
 

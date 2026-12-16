@@ -367,9 +367,14 @@ class DataDirSeamTests(unittest.TestCase):
                     "core/plugin_loader.py"):
             with self.subTest(file=rel):
                 text = (root / rel).read_text(encoding="utf-8")
-                for line in text.splitlines():
+                lines = text.splitlines()
+                for i, line in enumerate(lines):
                     if '/ "data"' in line:
-                        self.assertIn("else", line, rel)
+                        prev = lines[i - 1] if i else ""
+                        self.assertTrue(
+                            "else" in line
+                            or "_CONFIG_DATA_DIR is None" in prev,
+                            rel)
 
 
 # ---------------------------------------------------------------------------

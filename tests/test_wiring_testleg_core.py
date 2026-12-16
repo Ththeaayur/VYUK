@@ -788,7 +788,7 @@ class LiveNetworkTests(_Base):
         # not a product regression, so it passes here.
         self.assertTrue("Weather in London:" in body
                         or "Could not" in body
-                        or "Weather fetch failed:" in body, body)
+                        or "Weather fetch failed" in body, body)
 
     def test_web_search(self):
         out = self.call("web_search",

@@ -702,10 +702,14 @@ class ShellFrameMixin(ShellBootMixin):
         try:
             frame = self.frameGeometry()
             visible = 0
+            best_top_gap = None
             for screen in QGuiApplication.screens():
                 inter = screen.availableGeometry().intersected(frame)
-                visible = max(visible, inter.width() * inter.height())
-            if visible >= 200 * 120:
+                area = inter.width() * inter.height()
+                if area > visible:
+                    visible = area
+                    best_top_gap = inter.y() - frame.y()
+            if visible >= 200 * 120 and (best_top_gap or 0) <= 48:
                 return
             screen = QGuiApplication.primaryScreen()
             if screen is None:
@@ -768,6 +772,16 @@ class ShellFrameMixin(ShellBootMixin):
                 handle.screenChanged.connect(self._on_screen_changed)
         except Exception:  # noqa: BLE001 — a display nicety
             pass  # must never break startup
+        try:
+            app = QGuiApplication.instance()
+            if app is not None:
+                for signal in (app.screenRemoved, app.screenAdded,
+                               app.primaryScreenChanged):
+                    signal.connect(
+                        lambda *_: QTimer.singleShot(
+                            0, self._clamp_to_visible_screen))
+        except Exception:
+            pass
 
 
     def _on_screen_changed(self, screen=None):

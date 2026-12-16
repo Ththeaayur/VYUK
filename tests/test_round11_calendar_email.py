@@ -335,6 +335,18 @@ class _FakeCalendarService:
 
 
 class InviteTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from core import abuse_guard
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        orig = abuse_guard.counters_path
+        abuse_guard.counters_path = (
+            lambda: Path(self._tmp.name) / "counters.json")
+        self.addCleanup(
+            setattr, abuse_guard, "counters_path", orig)
+
     def test_create_with_guests_sends_invites_and_dedupes(self):
         svc = _FakeCalendarService()
         with mock.patch.object(
@@ -424,6 +436,18 @@ def _b64(raw):
 
 
 class EmailTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from core import abuse_guard
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        orig = abuse_guard.counters_path
+        abuse_guard.counters_path = (
+            lambda: Path(self._tmp.name) / "counters.json")
+        self.addCleanup(
+            setattr, abuse_guard, "counters_path", orig)
+
     def _serve(self, api):
         svc = _FakeGmail(api)
         patcher = mock.patch.object(

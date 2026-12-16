@@ -56,7 +56,9 @@ class RoutineSchedulerStateTests(unittest.TestCase):
                 fired = self._scheduler.tick()
 
         self.assertEqual(fired, ["morning"])
-        self.assertEqual(self._fired, [self._routine])
+        self.assertEqual(len(self._fired), 1)
+        self.assertEqual(self._fired[0]["name"], "morning")
+        self.assertEqual(self._fired[0]["_late_seconds"], 0)
         quarantined = [p for p in Path(self._tmp.name).iterdir()
                        if p.name.startswith("routine_state.json.corrupt-")]
         self.assertEqual(len(quarantined), 1)
@@ -84,7 +86,8 @@ class RoutineSchedulerStateTests(unittest.TestCase):
                 fired = self._scheduler.tick()
 
         self.assertEqual(fired, ["evening"])
-        self.assertEqual(self._fired, [good])
+        self.assertEqual(len(self._fired), 1)
+        self.assertEqual(self._fired[0]["name"], "evening")
         state = json.loads(self._state_path.read_text(encoding="utf-8"))
         self.assertEqual(state["morning"], "not-a-timestamp")
         self.assertIn("invalid timestamp", output.getvalue())

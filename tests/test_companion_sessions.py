@@ -586,6 +586,17 @@ class CheckBeforeDispatchTests(unittest.TestCase):
 
 # ------------------------------------------------------------- tail wiring
 class TailWiringTests(unittest.TestCase):
+    def setUp(self):
+        from core.config import config as _config
+        from core.funnel import kill_chain as _kc
+        engine = mock.patch.object(_config, "brain_engine", "gemini")
+        frozen = mock.patch.object(_kc, "brain_frozen",
+                                   return_value=False)
+        engine.start()
+        frozen.start()
+        self.addCleanup(engine.stop)
+        self.addCleanup(frozen.stop)
+
     def _brains_pair(self):
         groq = _FakeGroq("YES")
         local = _FakeLocalBuiltin("YES")

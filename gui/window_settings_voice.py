@@ -237,6 +237,13 @@ class SettingsVoiceMixin:
             mic, "Wake word sensitivity", 50, 200,
             int(round(float(getattr(config, "wake_sensitivity", 1.0) or 1.0) * 100)),
             lambda v: f"{v}%", self._on_wake_sens_changed)
+        wake_sens_lbl = QLabel(
+            "Sensitivity tunes the fallback listener only. The "
+            "main wake spotter always needs the exact phrase, "
+            "so this slider cannot make it keener.")
+        wake_sens_lbl.setObjectName("muted")
+        wake_sens_lbl.setWordWrap(True)
+        mic.addWidget(wake_sens_lbl)
         wake_phrase_lbl = QLabel("Extra wake phrase (optional)")
         wake_phrase_lbl.setObjectName("muted")
         mic.addWidget(wake_phrase_lbl)

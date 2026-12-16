@@ -585,6 +585,7 @@ a = Analysis(
         "voice_assistant.core.platform",
         "voice_assistant.core.plugin_loader",
         "voice_assistant.core.presence",
+        "voice_assistant.core.profiles",
         "voice_assistant.core.resilience.resilience_clock",
         "voice_assistant.core.resilience.resilience_connectivity",
         "voice_assistant.core.resilience.resilience_durability",

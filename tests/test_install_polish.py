@@ -63,6 +63,8 @@ def _sparse(path: Path, size: int) -> None:
     reads zeros and fails honestly."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as fh:
+        if path.suffix == ".gguf" and size >= 4:
+            fh.write(b"GGUF")
         if size > 0:
             fh.seek(size - 1)
             fh.write(b"\0")
