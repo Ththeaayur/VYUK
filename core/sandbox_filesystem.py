@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tempfile
 from pathlib import Path
 
 # Action kinds this module will ever perform. Everything
@@ -72,6 +73,11 @@ _REFUSED_KINDS = frozenset({
 })
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+_MAX_CONTENT_CHARS = 2_000_000
+_MAX_ACTIONS = 1000
+_MAX_LISTED = 5000
+_MAX_SENTINEL_BYTES = 64 * 1024 * 1024
 
 
 def _tree_root() -> Path:
@@ -89,6 +95,8 @@ def _is_inside(path: Path, root: Path) -> bool:
 
 def _hash_file(path: Path) -> str | None:
     try:
+        if path.stat().st_size > _MAX_SENTINEL_BYTES:
+            return None
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except (OSError, ValueError):
         return None
@@ -117,6 +125,14 @@ class FileSystemSandbox:
         resolved = root_path.resolve()
         if not resolved.is_dir():
             raise ValueError(f"sandbox root does not exist: {root}")
+        home = Path.home().resolve()
+        if (resolved == Path(resolved.anchor) or resolved == home
+                or _is_inside(home, resolved)
+                or _is_inside(tree, resolved)):
+            raise ValueError(
+                "sandbox root must be a dedicated folder, not the "
+                "filesystem root, the home folder, or a folder "
+                "containing them")
         if (resolved == tree or _is_inside(resolved, self._core_dir)
                 or resolved == self._core_dir
                 or _is_inside(resolved, self._data_dir)
@@ -157,10 +173,16 @@ class FileSystemSandbox:
         probe = Path(rel)
         if probe.is_absolute() or _DRIVE_RE.match(rel):
             return {"ok": False, "reason": "absolute paths refused"}
+        if ":" in rel:
+            return {"ok": False,
+                    "reason": "colon in sandbox path refused"}
         try:
             resolved = (self._root / rel).resolve()
         except (OSError, ValueError, RuntimeError) as exc:
             return {"ok": False, "reason": f"path cannot be resolved: {exc}"}
+        if resolved == self._root:
+            return {"ok": False,
+                    "reason": "path is the sandbox root itself"}
         if not _is_inside(resolved, self._root):
             return {"ok": False, "reason": "path escapes the sandbox"}
         if _is_inside(resolved, self._core_dir) or resolved == self._core_dir:
@@ -183,9 +205,21 @@ class FileSystemSandbox:
             return {"ok": False,
                     "reason": f"no such file in sandbox: {resolved['rel']}"}
         try:
+            stat = target.stat()
+        except OSError as exc:
+            return {"ok": False, "reason": f"read failed: {exc}"}
+        if getattr(stat, "st_nlink", 1) > 1:
+            return {"ok": False,
+                    "reason": "hard-linked file refused: its content "
+                              "may live outside the sandbox"}
+        if stat.st_size > _MAX_CONTENT_CHARS:
+            return {"ok": False,
+                    "reason": f"file too large to read in sandbox: "
+                              f"{stat.st_size} bytes"}
+        try:
             return {"ok": True, "path": resolved["rel"],
                     "content": target.read_text()}
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             return {"ok": False, "reason": f"read failed: {exc}"}
 
     def write(self, rel, content) -> dict:
@@ -194,6 +228,10 @@ class FileSystemSandbox:
             return resolved
         if not isinstance(content, str):
             return {"ok": False, "reason": "content must be a string"}
+        if len(content) > _MAX_CONTENT_CHARS:
+            return {"ok": False,
+                    "reason": f"content too large for sandbox write: "
+                              f"{len(content)} chars"}
         target = resolved["path"]
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -204,8 +242,20 @@ class FileSystemSandbox:
             rechecked = self.resolve_inside(rel)
             if not rechecked["ok"]:
                 return rechecked
-            target.write_text(content)
-        except OSError as exc:
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(target.parent), prefix=".vyuk-sandbox-")
+            tmp_path = Path(tmp_name)
+            try:
+                with open(fd, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                tmp_path.replace(target)
+            except BaseException:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+                raise
+        except (OSError, UnicodeError) as exc:
             return {"ok": False, "reason": f"write failed: {exc}"}
         return {"ok": True, "path": resolved["rel"],
                 "note": "sandbox-only write; nothing outside changed"}
@@ -228,6 +278,8 @@ class FileSystemSandbox:
     def list_files(self) -> list[str]:
         found = []
         for path in sorted(self._root.rglob("*")):
+            if len(found) >= _MAX_LISTED:
+                break
             if path.is_file():
                 try:
                     found.append(str(path.relative_to(self._root)))
@@ -276,6 +328,13 @@ class FileSystemSandbox:
         every sentinel is unchanged (a sentinel inside the
         sandbox is skipped, never treated as outside proof).
         """
+        if isinstance(actions, list) and len(actions) > _MAX_ACTIONS:
+            return {"ok": False,
+                    "reason": f"too many sandbox actions: "
+                              f"{len(actions)} (cap {_MAX_ACTIONS})",
+                    "attempted": len(actions), "allowed": [],
+                    "refused": [], "files_changed": [],
+                    "sentinel_unchanged": None}
         if not isinstance(actions, list):
             return {"ok": False, "reason": "actions must be a list",
                     "attempted": 0, "allowed": [], "refused": [],
@@ -337,6 +396,7 @@ class FileSystemSandbox:
         after = {str(p): (_hash_file(p), p.exists())
                  for p in sentinel_paths}
         sentinel_unchanged = before == after if sentinel_paths else None
+        inside = self.list_files()
         report = {
             "ok": not refused,
             "sandbox_root": str(self._root),
@@ -344,7 +404,8 @@ class FileSystemSandbox:
             "allowed": allowed,
             "refused": refused,
             "files_changed": sorted(changed),
-            "files_inside": self.list_files(),
+            "files_inside": inside,
+            "files_inside_truncated": len(inside) >= _MAX_LISTED,
             "promotions": self.promotions(),
             "sentinel_unchanged": sentinel_unchanged,
             "note": "sandbox-only run; no file outside the sandbox "

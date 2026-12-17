@@ -7,6 +7,7 @@ import random
 from .skills_photo2_helpers import (
     _as_int,
     _has_alpha,
+    _inherit_metadata,
     _join_alpha,
     _load_oriented,
     _load_pil,
@@ -300,7 +301,7 @@ def kaleidoscope_image(path: str, segments: int = 8,
     notes.append(f"{count} mirror segments.")
     dest = _resolve_output(target, output,
                            f"{target.stem}_kaleidoscope.png")
-    final, save_notes = _save_result(Image, result, dest, "PNG")
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, "PNG")
     if final is None:
         return save_notes
     return _result_line("Kaleidoscoped", target, old_size, result.size,
@@ -371,7 +372,7 @@ def duotone_image(path: str, shadow: str = "#1a1a40",
         notes.append("Transparency was preserved untouched.")
     dest = _resolve_output(target, output,
                            f"{target.stem}_duotone{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Duotoned", target, old_size, result.size,
@@ -423,7 +424,7 @@ def pixelate_image(path: str, pixel_size: int = 12,
              f"({width // block}×{height // block} of them)."]
     dest = _resolve_output(target, output,
                            f"{target.stem}_pixelated{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Pixelated", target, old_size, result.size,
@@ -534,7 +535,7 @@ def glitch_image(path: str, shift: int = 12, seed: int = 0,
                      "the picture.")
     dest = _resolve_output(target, output,
                            f"{target.stem}_glitch{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Glitched", target, old_size, result.size,

@@ -111,24 +111,42 @@ def model_url_for(filename: str) -> str | None:
     return found[1]["url"] if found else None
 
 
+def _valid_ram_gb(value) -> float | None:
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    ram = float(value)
+    if not math.isfinite(ram) or ram <= 0:
+        return None
+    return ram
+
+
 def total_ram_gb() -> float | None:
     """Total physical RAM in GB via psutil, or None when unknown
-    (psutil missing or the total unreadable). Never raises."""
+    (psutil missing or the total unreadable). Never raises. A
+    broken reading (zero, negative, NaN, infinite, non-numeric)
+    is unknown, never a size: NaN comparisons are all false, so
+    an unvalidated NaN used to fall through every tier rule to
+    the Quality brain on a machine of unknown size."""
     try:
         import psutil
 
-        return psutil.virtual_memory().total / 1_000_000_000
+        total = _valid_ram_gb(psutil.virtual_memory().total)
+        return total / 1_000_000_000 if total is not None else None
     except Exception:  # noqa: BLE001 — sizing must never break setup
         return None
 
 
 def auto_tier_for_ram(ram_gb: float | None) -> str:
-    """The RAM-sized default tier (pure; rules in the section header)."""
-    if ram_gb is None:
+    """The RAM-sized default tier (pure; rules in the section header).
+    An invalid figure reads as unknown (balanced), never quality."""
+    ram = _valid_ram_gb(ram_gb)
+    if ram is None:
         return "balanced"
-    if ram_gb <= 10:
+    if ram <= 10:
         return "lite"
-    if ram_gb <= 20:
+    if ram <= 20:
         return "balanced"
     return "quality"
 
@@ -153,9 +171,19 @@ def _cpu_probe(budget_s: float = CPU_PROBE_BUDGET_S) -> dict:
     {"iters": int, "seconds": float}. The count is a rough speed
     signal, only ever compared against itself on this machine —
     never a benchmark score. Never raises; zero iterations is
-    the honest "could not run", never a fabricated number."""
+    the honest "could not run", never a fabricated number. The
+    budget is validated and clamped: a NaN or infinite budget
+    never satisfies the elapsed check and would probe forever,
+    so a broken budget reads as the default and any budget is
+    capped at 5 s (the whole first-run measurement budget)."""
+    import math
     import time
 
+    if isinstance(budget_s, bool) \
+            or not isinstance(budget_s, (int, float)) \
+            or not math.isfinite(float(budget_s)):
+        budget_s = CPU_PROBE_BUDGET_S
+    budget_s = min(max(float(budget_s), 0.0), 5.0)
     start = time.perf_counter()
     iters = 0
     x = 0
@@ -225,11 +253,23 @@ def measure_machine_profile(
         cores = os.cpu_count()
     except Exception:  # noqa: BLE001 — unknown cores, not an error
         cores = None
+    if isinstance(cores, bool) or not isinstance(cores, int) \
+            or cores < 1:
+        cores = None
     probe = _cpu_probe(cpu_budget_s)
     try:
-        disk_free = shutil.disk_usage(
+        import math
+
+        raw_free = shutil.disk_usage(
             Path(data_dir) if data_dir is not None
-            else DATA_DIR).free / 1_000_000_000
+            else DATA_DIR).free
+        if isinstance(raw_free, bool) \
+                or not isinstance(raw_free, (int, float)) \
+                or not math.isfinite(float(raw_free)) \
+                or raw_free < 0:
+            disk_free = None
+        else:
+            disk_free = float(raw_free) / 1_000_000_000
     except Exception:  # noqa: BLE001 — unknown disk, not an error
         disk_free = None
     try:
@@ -311,17 +351,28 @@ def machine_profile_needs_refresh(profile: dict | None = None,
         profile = read_machine_profile(data_dir=data_dir)
     if not isinstance(profile, dict):
         return True
+    stored_ram = _valid_ram_gb(profile.get("ram_gb"))
+    stored_cores = profile.get("cpu_cores")
+    if profile.get("ram_gb") is not None and stored_ram is None:
+        return True
+    if stored_cores is not None and (
+            isinstance(stored_cores, bool)
+            or not isinstance(stored_cores, int)
+            or stored_cores < 1):
+        return True
     ram_gb = total_ram_gb()
-    stored_ram = profile.get("ram_gb")
-    if ram_gb is not None and isinstance(stored_ram, (int, float)):
+    if ram_gb is not None and stored_ram is not None:
         if abs(ram_gb - stored_ram) > 1.0:
             return True
     try:
         cores = os.cpu_count()
     except Exception:  # noqa: BLE001 — unknown cores: no refresh
         cores = None
-    if cores is not None and profile.get("cpu_cores") is not None:
-        if cores != profile.get("cpu_cores"):
+    if isinstance(cores, bool) or not isinstance(cores, int) \
+            or cores < 1:
+        cores = None
+    if cores is not None and stored_cores is not None:
+        if cores != stored_cores:
             return True
     return False
 
@@ -334,16 +385,22 @@ def machine_profile_sentence(profile: dict | None) -> str:
     if not isinstance(profile, dict):
         return ("This PC hasn't been measured yet — it measures "
                 "on first run.")
-    ram = profile.get("ram_gb")
+    ram = _valid_ram_gb(profile.get("ram_gb"))
     ram_part = (f"{round(ram)} GB RAM"
-                if isinstance(ram, (int, float)) else "RAM unknown")
+                if ram is not None else "RAM unknown")
     cores = profile.get("cpu_cores")
+    if isinstance(cores, bool) or not isinstance(cores, int) \
+            or cores < 1:
+        cores = None
     cores_part = (f"{cores} core" + ("s" if cores != 1 else "")
-                  if isinstance(cores, int) else "cores unknown")
-    gpu = str(profile.get("gpu") or "").strip()
+                  if cores is not None else "cores unknown")
+    gpu_raw = profile.get("gpu")
+    gpu = gpu_raw.strip() if isinstance(gpu_raw, str) else ""
     gpu_part = (f"dedicated graphics ({gpu})" if gpu
                 else "no dedicated graphics")
-    tier = str(profile.get("local_tier") or "balanced")
+    tier = profile.get("local_tier")
+    if tier not in MODEL_TIERS:
+        tier = "balanced"
     tier_part = f"running the {tier.capitalize()} brain"
     return f"{ram_part}, {cores_part}, {gpu_part} — {tier_part}."
 

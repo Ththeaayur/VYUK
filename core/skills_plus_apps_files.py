@@ -11,6 +11,8 @@ import time
 # INTENTIONAL: names shared by several impl groups live in the
 # helpers module (plan section 2 P3(c)); imported here so each
 # moved function resolves its bare names in this module.
+from .pdf_common import form_fields, open_pdf_reader
+from .plain_errors import plain_error_text
 from .skills_plus_helpers import _NOT_WINDOWS, _human_size, _is_windows
 # Mac Phase 6 Group D: the darwin branch routes through the shared
 # Mac seam (core/skills_mac.py) — CUPS (lp/lpq) for printing.
@@ -461,6 +463,11 @@ def print_file(path: str):
         return f"File not found: {target}"
     if not target.is_file():
         return f"That's a folder, not a file — printing needs a file: {target}"
+    from .funnel.tools_gate_paths import _is_protected_path
+
+    if _is_protected_path(str(target)):
+        return ("That file is protected (credentials, keys or app "
+                "secrets), so I will not send it to a printer.")
     if _is_macos():
         ok, detail = lp_print(str(target))
         if not ok:
@@ -476,13 +483,15 @@ def print_file(path: str):
     if not _is_windows() or not hasattr(os, "startfile"):
         return ("Printing uses the Windows 'print' action for the file type — "
                 f"{_NOT_WINDOWS}")
+    from . import tool_outcome as _outcome
+    before_ids = _outcome.print_queue_job_ids()
     try:
-        os.startfile(str(target), "print")  # noqa: S606 — Windows-only verb, guarded above
-    except Exception as e:  # noqa: BLE001
+        os.startfile(str(target), "print")
+    except Exception as e:
         return (f"Windows could not print '{target.name}': {e}. "
                 "Some file types have no print action — open the file and print from its app instead.")
-    from . import tool_outcome as _outcome  # Fix 7: verify a queued job
-    _ok, _evidence = _outcome.print_job_queued(target.name)
+    _ok, _evidence = _outcome.print_job_queued(
+        target.name, exclude_job_ids=before_ids)
     if _ok:
         return _outcome.verified(
             "Sent '%s' to the default printer — %s."
@@ -501,6 +510,17 @@ def print_file(path: str):
         _evidence)
 
 
+def _whole_page_arg(value, fallback):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
 def read_pdf_text(path: str, max_pages: int = 10,
                   start_page: int = 1) -> str:
     """Extract the text of a PDF (~6000 chars): max_pages pages
@@ -513,58 +533,111 @@ def read_pdf_text(path: str, max_pages: int = 10,
     if not target.is_file():
         return f"That's a folder, not a file: {target}"
     try:
-        from pypdf import PdfReader
+        import pypdf
     except ImportError:
-        return ("Reading PDFs isn't available in this build of VYUK — "
+        return ("Reading PDFs isn't available in this build of VYUK \u2014 "
                 "the PDF part didn't make it into the package.")
-    try:
-        reader = PdfReader(str(target))
-    except Exception as e:  # noqa: BLE001
-        return f"That file couldn't be opened as a PDF: {e}"
-    if getattr(reader, "is_encrypted", False):
+    reader, enc_note, error = open_pdf_reader(pypdf, target)
+    if error == "encrypted":
         return "That PDF is password-protected, so its text can't be read."
-    total_pages = len(reader.pages)
+    if error:
+        return f"That file couldn't be opened as a PDF: {error.split(': ', 1)[-1]}"
     try:
-        pages_to_read = max(1, min(int(max_pages), 50))
-    except (TypeError, ValueError):
-        pages_to_read = 10
-    try:
-        first_page = max(1, int(start_page))
-    except (TypeError, ValueError):
-        first_page = 1
+        total_pages = len(reader.pages)
+    except Exception as e:
+        return (f"That file couldn't be opened as a PDF: "
+                f"{plain_error_text(e)}")
+    if total_pages == 0:
+        return f"'{target.name}' has no pages, so there is no text to read."
+    pages_arg = _whole_page_arg(max_pages, 10)
+    if pages_arg is None:
+        return ("max_pages must be a whole number of pages "
+                "(1 to 50).")
+    pages_to_read = max(1, min(pages_arg, 50))
+    first_arg = _whole_page_arg(start_page, 1)
+    if first_arg is None:
+        return "start_page must be a whole page number (1 or more)."
+    first_page = max(1, first_arg)
     if first_page > total_pages:
-        return (f"'{target.name}' has {total_pages} page(s) — there "
+        return (f"'{target.name}' has {total_pages} page(s) \u2014 there "
                 f"is no page {first_page} to start from.")
     window = reader.pages[first_page - 1:
                           first_page - 1 + pages_to_read]
     last_page = first_page - 1 + len(window)
     chunks: list[str] = []
-    for page in window:
+    empty_pages: list[int] = []
+    failed_pages: list[int] = []
+    collected = 0
+    for offset, page in enumerate(window):
+        page_no = first_page + offset
         try:
-            chunks.append(page.extract_text() or "")
-        except Exception:  # noqa: BLE001 — one bad page shouldn't sink the rest
-            chunks.append("")
+            chunk = page.extract_text() or ""
+        except Exception:
+            failed_pages.append(page_no)
+            continue
+        if not chunk.strip():
+            empty_pages.append(page_no)
+            continue
+        chunks.append(chunk)
+        collected += len(chunk)
+        if collected > 12000:
+            break
     text = "\n".join(chunks).strip()
-    if not text:
-        if first_page > 1:
-            return (f"Pages {first_page}–{last_page} of "
-                    f"'{target.name}' have no readable text — they "
-                    "may be scanned images rather than real text "
-                    "(OCR would be needed).")
-        return (f"'{target.name}' has no readable text — it may be scanned images "
-                "rather than real text (OCR would be needed).")
-    limit = 6000
+    fields = form_fields(reader)
+    filled = {k: v for k, v in fields.items() if v}
+    field_lines = []
+    if filled:
+        shown = list(filled.items())[:20]
+        field_lines = [f"{k}: {v}" for k, v in shown]
+        if len(filled) > len(shown):
+            field_lines.append(
+                f"(+{len(filled) - len(shown)} more filled fields)")
     notes = []
+    if enc_note:
+        notes.append(enc_note)
+    if empty_pages:
+        notes.append(
+            f"page(s) {', '.join(str(n) for n in empty_pages[:10])} "
+            "carry no text (scanned images or blank pages), so "
+            "nothing was read from them")
+    if failed_pages:
+        notes.append(
+            f"page(s) {', '.join(str(n) for n in failed_pages[:10])} "
+            "had text that couldn't be extracted")
+    if not text and not field_lines:
+        scope = (f"Pages {first_page}\u2013{last_page} of "
+                 f"'{target.name}'" if first_page > 1 or last_page < total_pages
+                 else f"'{target.name}'")
+        if failed_pages and not empty_pages:
+            return (f"{scope} could not be read: text extraction "
+                    "failed on every page in the window.")
+        extra = (" " + "; ".join(notes) + ".") if notes else ""
+        return (f"{scope} has no readable text \u2014 it may be "
+                "scanned images rather than real text (OCR would "
+                f"be needed).{extra}")
+    limit = 6000
+    truncated = False
     if len(text) > limit:
         text = text[:limit]
-        notes.append(f"showing the first {limit} characters")
-    if first_page > 1:
-        notes.append(f"read pages {first_page}–{last_page} of "
-                     f"{total_pages} pages")
-    elif total_pages > pages_to_read:
-        notes.append(f"read {pages_to_read} of {total_pages} pages")
-    suffix = f"\n... [truncated — {'; '.join(notes)}]" if notes else ""
-    return f"Text of '{target.name}' ({total_pages} page(s)):\n{text}{suffix}"
+        truncated = True
+    read_notes = []
+    if truncated:
+        read_notes.append(f"showing the first {limit} characters")
+    if first_page > 1 or last_page < total_pages:
+        read_notes.append(
+            f"read pages {first_page}\u2013{last_page} of "
+            f"{total_pages} pages")
+    suffix = ""
+    if read_notes:
+        suffix = f"\n... [{'; '.join(read_notes)}]"
+    body = text
+    if field_lines:
+        body = (body + "\n" if body else "") + (
+            "Filled form fields:\n" + "\n".join(field_lines))
+    if notes:
+        suffix += "\nNote: " + "; ".join(notes) + "."
+    return f"Text of '{target.name}' ({total_pages} page(s)):\n{body}{suffix}"
+
 
 # ---------------------------------------------------------------------------
 # FIND — search for files by name across the usual places

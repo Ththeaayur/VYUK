@@ -34,6 +34,9 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
+import re
+import unicodedata
 
 # INTENTIONAL: cross-part names — list functions resolve these bare
 # names in their defining module's globals, so they are imported here,
@@ -49,6 +52,7 @@ _MAX_TEXT_CHARS = 2000
 _MAX_ITEM_CHARS = 200
 _MAX_NOTE_CHARS = 500
 
+_LIST_CAP = 50
 _NOTES_CATEGORY = "notes"
 _WISHLIST_CATEGORY = "wishlist"
 _WATCHLIST_CATEGORY = "watchlist"
@@ -57,6 +61,19 @@ _GOALS_CATEGORY = "goals"
 
 def _today_iso() -> str:
     return datetime.date.today().isoformat()
+
+
+def _identity_key(name) -> str:
+    text = unicodedata.normalize("NFC", str(name or ""))
+    return " ".join(text.casefold().split())
+
+
+def _known_names(entries: list, field: str) -> str:
+    names = [str(e[field]) for e in entries]
+    shown = ", ".join(names[:20])
+    if len(names) > 20:
+        shown += f", and {len(names) - 20} more"
+    return shown
 
 
 def _new_note_key(existing_keys) -> str:
@@ -91,11 +108,18 @@ def _by_index(entries: list, index, what: str):
     """The entry at 1-based `index`, or (None, error-line). The
     list order is the store order, so an index from the last
     list is valid until the store changes."""
+    if isinstance(index, bool):
+        return None, (f"That needs the {what}'s number from the "
+                      f"list, e.g. 1.")
     try:
-        n = int(float(index))
+        value = float(index)
     except (TypeError, ValueError):
         return None, (f"That needs the {what}'s number from the "
                       f"list, e.g. 1.")
+    if not math.isfinite(value) or value != int(value):
+        return None, (f"That needs the {what}'s whole number "
+                      f"from the list, e.g. 1.")
+    n = int(value)
     if n < 1 or n > len(entries):
         if not entries:
             return None, f"There is nothing on the {what} list yet."
@@ -126,16 +150,23 @@ def _load_notes() -> tuple[list, int]:
             stored = json.loads(fact.get("value") or "")
             if not isinstance(stored, dict):
                 raise ValueError("not a note")
-            text = str(stored["text"])
-            if not text.strip():
+            text = stored["text"]
+            if not isinstance(text, str) or not text.strip():
                 raise ValueError("empty note")
+            for field in ("title", "added", "edited", "context"):
+                value = stored.get(field)
+                if value is not None and not isinstance(value, str):
+                    raise ValueError(f"note {field} is not text")
+            pinned = stored.get("pinned")
+            if pinned is not None and not isinstance(pinned, bool):
+                raise ValueError("note pinned is not a boolean")
             entries.append({
                 "id": fact.get("id"),
                 "key": str(fact.get("key") or ""),
                 "title": str(stored.get("title") or ""),
                 "text": text,
                 "added": str(stored.get("added") or ""),
-                "pinned": bool(stored.get("pinned")),
+                "pinned": bool(pinned),
                 "edited": str(stored.get("edited") or ""),
                 # Phase 21 §4: the foreground app/window the note
                 # was taken in — one field, back-compat "" for
@@ -148,14 +179,27 @@ def _load_notes() -> tuple[list, int]:
     return entries, broken
 
 
-def _note_line(entry: dict, n: int) -> str:
+def _note_line(entry: dict, n: int, duplicate_title: bool = False) -> str:
     head = entry["title"] or entry["text"].splitlines()[0][:60]
     line = f"{n}. {head} ({entry['added']})"
+    if duplicate_title:
+        excerpt = " ".join(entry["text"].split())[:60]
+        if excerpt and excerpt != head:
+            line += f" - {excerpt}"
     # Phase 21 §4: the capture context rides the list line, so a
     # note is findable by what was on screen when it was taken.
     if entry.get("context"):
         line += f" — {entry['context']}"
     return line
+
+
+def _duplicate_title_keys(entries: list) -> set:
+    counts: dict[str, int] = {}
+    for entry in entries:
+        key = _identity_key(entry.get("title") or "")
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return {key for key, count in counts.items() if count > 1}
 
 
 def _foreground_context() -> str:
@@ -189,26 +233,48 @@ def _search_notes(entries: list, query: str) -> list:
     then total hits, then newest."""
     from .memory.knowledge import _query_terms, _stem_word
 
-    terms = _query_terms(query)
-    if not terms:
+    tags = {tag.casefold() for tag in re.findall(
+        r"#([A-Za-z0-9][A-Za-z0-9_-]*)", str(query or ""))}
+    plain_query = re.sub(
+        r"#[A-Za-z0-9][A-Za-z0-9_-]*", " ", str(query or ""))
+    terms = _query_terms(plain_query)
+    if not terms and not tags:
         return []
+    stem_cache: dict[str, str] = {}
+
+    def stemmed(text):
+        out = set()
+        for token in _query_terms(text):
+            stem = stem_cache.get(token)
+            if stem is None:
+                stem = _stem_word(token)
+                stem_cache[token] = stem
+            out.add(stem)
+        return out
+
     stems = [_stem_word(term) for term in terms]
     scored = []
     for position, entry in enumerate(entries):
-        title = str(entry.get("title", "") or "")
-        body = str(entry.get("text", "") or "")
-        context = str(entry.get("context", "") or "")
-        title_tokens = [_stem_word(t) for t in _query_terms(title)]
-        body_tokens = [_stem_word(t) for t in _query_terms(body)]
-        context_tokens = [
-            _stem_word(t) for t in _query_terms(context)]
-        all_tokens = title_tokens + body_tokens + context_tokens
-        if not all(stem in all_tokens for stem in stems):
+        title_tokens = stemmed(str(entry.get("title", "") or ""))
+        body_tokens = stemmed(str(entry.get("text", "") or ""))
+        context_tokens = stemmed(
+            str(entry.get("context", "") or ""))
+        field_sets = (title_tokens, body_tokens, context_tokens)
+        if tags:
+            found = {tag.casefold() for tag in re.findall(
+                r"#([A-Za-z0-9][A-Za-z0-9_-]*)",
+                " ".join(str(entry.get(field, "") or "")
+                         for field in ("title", "text", "context")))}
+            if not tags <= found:
+                continue
+        if not all(any(stem in field for field in field_sets)
+                   for stem in stems):
             continue
         title_hits = sum(
             1 for stem in stems if stem in title_tokens)
         total_hits = sum(
-            all_tokens.count(stem) for stem in stems)
+            1 for stem in stems for field in field_sets
+            if stem in field)
         scored.append((-title_hits, -total_hits, position, entry))
     scored.sort(key=lambda item: item[:3])
     return [entry for _t, _h, _p, entry in scored]
@@ -243,8 +309,16 @@ def notes(action: str = "", text: str = "", title: str = "",
             return ("No notes yet. Take one with notes, action "
                     f"'add' and the text.{broken_note}")
         lines = [f"Notes ({len(entries)}):"]
-        lines += [_note_line(e, n + 1)
-                  for n, e in enumerate(entries)]
+        dupes = _duplicate_title_keys(entries)
+        lines += [_note_line(
+                      e, n + 1,
+                      _identity_key(e.get("title") or "") in dupes)
+                  for n, e in enumerate(entries[:_LIST_CAP])]
+        if len(entries) > _LIST_CAP:
+            lines.append(
+                f"...and {len(entries) - _LIST_CAP} more notes "
+                "not shown - search notes by word to find "
+                "older ones.")
         if broken:
             lines.append(broken_note.strip())
         return "\n".join(lines)
@@ -257,16 +331,24 @@ def notes(action: str = "", text: str = "", title: str = "",
                     f"{broken_note}")
         lines = [f"Notes about '{' '.join(str(query or '').split())}' "
                  f"({len(hits)}):"]
-        lines += [_note_line(e, n + 1)
+        dupes = _duplicate_title_keys(hits)
+        lines += [_note_line(
+                      e, n + 1,
+                      _identity_key(e.get("title") or "") in dupes)
                   for n, e in enumerate(hits[:5])]
+        if len(hits) > 5:
+            lines.append(
+                f"Showing the first 5 of {len(hits)} matches - "
+                "add a word to narrow the search.")
         return "\n".join(lines)
     if action in ("read", "remove"):
         entry, err = _by_index(entries, index, "note")
         if entry is None:
             return err
+        number = entries.index(entry) + 1
         if action == "read":
             head = entry["title"]
-            out = f"Note {index} ({entry['added']}):\n"
+            out = f"Note {number} ({entry['added']}):\n"
             if head:
                 out += f"{head}\n"
             if entry.get("context"):
@@ -284,7 +366,7 @@ def notes(action: str = "", text: str = "", title: str = "",
         if not gone:
             return ("I tried to remove that note but it's still "
                     "there — nothing was claimed.")
-        return (f"Removed note {index}"
+        return (f"Removed note {number}"
                 f" ('{entry['title'] or entry['text'][:40]}').")
     # action == "add"
     clean = _clean_note_text(text)
@@ -324,6 +406,13 @@ def notes(action: str = "", text: str = "", title: str = "",
     if not saved:
         return ("I tried to take that note but couldn't confirm "
                 "it stuck — nothing was claimed.")
+    same_title = sum(
+        1 for e in after
+        if _identity_key(e.get("title") or "") == _identity_key(head))
+    if same_title > 1:
+        return (f"Noted: '{head}'. {same_title} notes now share "
+                "that title; the list shows an excerpt to tell "
+                "them apart.")
     return f"Noted: '{head}'."
 
 
@@ -349,6 +438,7 @@ def _note_stored_json(entry: dict) -> str:
         "added": entry.get("added", ""),
         "pinned": bool(entry.get("pinned")),
         "edited": entry.get("edited", ""),
+        "context": entry.get("context", ""),
     })
 
 
@@ -440,9 +530,17 @@ def _edit_note_by_key(key: str, title: str,
         saved = None
     if (saved is None or saved["text"] != clean
             or saved["edited"] != payload["edited"]
-            or saved["pinned"] != bool(entry.get("pinned"))):
+            or saved["pinned"] != bool(entry.get("pinned"))
+            or saved.get("context", "") != entry.get("context", "")):
         return False, ("I tried to save that edit but couldn't "
                        "confirm it stuck — the old note is untouched.")
+    same_title = sum(
+        1 for e in after
+        if _identity_key(e.get("title") or "") == _identity_key(head))
+    if same_title > 1:
+        return True, (f"Saved '{head}'. {same_title} notes now "
+                      "share that title; the list shows an excerpt "
+                      "to tell them apart.")
     return True, f"Saved '{head}'."
 
 
@@ -490,12 +588,16 @@ def _load_wishlist() -> tuple[list, int]:
             stored = json.loads(fact.get("value") or "")
             if not isinstance(stored, dict):
                 raise ValueError("not a wishlist item")
-            item = str(stored["item"])
-            if not item.strip():
+            item = stored["item"]
+            if not isinstance(item, str) or not item.strip():
                 raise ValueError("empty item")
             price = stored.get("price")
-            price = float(price) if price is not None else None
-            if price is not None and price <= 0:
+            if isinstance(price, bool):
+                price = None
+            else:
+                price = float(price) if price is not None else None
+            if price is not None and (
+                    not math.isfinite(price) or price <= 0):
                 price = None
             entries.append({
                 "id": fact.get("id"),
@@ -512,9 +614,9 @@ def _load_wishlist() -> tuple[list, int]:
 
 
 def _find_wishlist(entries: list, item: str):
-    wanted = (item or "").strip().lower()
+    wanted = _identity_key(item)
     for entry in entries:
-        if entry["item"].strip().lower() == wanted:
+        if _identity_key(entry["item"]) == wanted:
             return entry
     return None
 
@@ -553,7 +655,11 @@ def wishlist(action: str = "", item: str = "", price=0,
                     f"wishlist, action 'add' and the item."
                     f"{broken_note}")
         lines = [f"Wishlist ({len(entries)}):"]
-        lines += [_wishlist_line(e) for e in entries]
+        lines += [_wishlist_line(e) for e in entries[:_LIST_CAP]]
+        if len(entries) > _LIST_CAP:
+            lines.append(
+                f"...and {len(entries) - _LIST_CAP} more items "
+                "not shown.")
         if broken:
             lines.append(broken_note.strip())
         return "\n".join(lines)
@@ -570,6 +676,9 @@ def wishlist(action: str = "", item: str = "", price=0,
                     "wishlist.")
         value = _coerce_float(price)
         price_note = ""
+        if value is None and price not in (0, "", None):
+            price_note = (" The price could not be read as a "
+                          "number, so it wasn't saved.")
         if value is not None and value <= 0:
             # Tier 7 A-L10: a negative price used to vanish
             # silently from the stored item and the "Price noted"
@@ -582,7 +691,7 @@ def wishlist(action: str = "", item: str = "", price=0,
             value = None
         try:
             _store().save_fact(
-                _WISHLIST_CATEGORY, clean.lower(),
+                _WISHLIST_CATEGORY, _identity_key(clean),
                 json.dumps({"item": clean, "price": value,
                             "note": " ".join(
                                 str(note or "").split())
@@ -606,7 +715,7 @@ def wishlist(action: str = "", item: str = "", price=0,
         return result
     # action == "remove"
     if existing is None:
-        known = (", ".join(e["item"] for e in entries)
+        known = (_known_names(entries, "item")
                  if entries else "")
         extra = (f" On the list: {known}." if known else
                  " The list is empty.")
@@ -643,8 +752,8 @@ def _load_watchlist() -> tuple[list, int]:
             stored = json.loads(fact.get("value") or "")
             if not isinstance(stored, dict):
                 raise ValueError("not a watchlist title")
-            title = str(stored["title"])
-            if not title.strip():
+            title = stored["title"]
+            if not isinstance(title, str) or not title.strip():
                 raise ValueError("empty title")
             status = str(stored.get("status") or "to_watch")
             if status not in ("to_watch", "watched"):
@@ -670,9 +779,9 @@ def _load_watchlist() -> tuple[list, int]:
 
 
 def _find_watch(entries: list, title: str):
-    wanted = (title or "").strip().lower()
+    wanted = _identity_key(title)
     for entry in entries:
-        if entry["title"].strip().lower() == wanted:
+        if _identity_key(entry["title"]) == wanted:
             return entry
     return None
 
@@ -694,7 +803,8 @@ def _save_watch(entry: dict) -> bool:
     worked."""
     try:
         return bool(_store().save_fact(
-            _WATCHLIST_CATEGORY, entry["title"].lower(),
+            _WATCHLIST_CATEGORY,
+            entry.get("key") or _identity_key(entry["title"]),
             json.dumps({"title": entry["title"],
                         "kind": entry["kind"],
                         "status": entry["status"],
@@ -734,16 +844,24 @@ def watchlist(action: str = "", title: str = "", kind: str = "",
         queued = [e for e in entries if e["status"] == "to_watch"]
         watched = [e for e in entries if e["status"] == "watched"]
         lines = [f"Watchlist ({len(entries)}):"]
+        shown = 0
         if queued:
             lines.append("To watch:")
-            lines += [_watch_line(e) for e in queued]
-        if watched:
+            lines += [_watch_line(e)
+                      for e in queued[:_LIST_CAP]]
+            shown += min(len(queued), _LIST_CAP)
+        if watched and shown < _LIST_CAP:
             lines.append("Watched:")
-            for entry in watched:
+            for entry in watched[:_LIST_CAP - shown]:
                 line = _watch_line(entry)
                 if entry["watched"]:
                     line += f" (watched {entry['watched']})"
                 lines.append(line)
+                shown += 1
+        if len(entries) > shown:
+            lines.append(
+                f"...and {len(entries) - shown} more titles "
+                "not shown.")
         if broken:
             lines.append(broken_note.strip())
         return "\n".join(lines)
@@ -756,7 +874,7 @@ def watchlist(action: str = "", title: str = "", kind: str = "",
     existing = _find_watch(entries, clean)
     if action == "mark_watched":
         if existing is None:
-            known = (", ".join(e["title"] for e in entries)
+            known = (_known_names(entries, "title")
                      if entries else "")
             extra = (f" On the list: {known}." if known else
                      " The list is empty.")
@@ -794,7 +912,7 @@ def watchlist(action: str = "", title: str = "", kind: str = "",
                     "it out.")
         try:
             _store().save_fact(
-                _WATCHLIST_CATEGORY, clean.lower(),
+                _WATCHLIST_CATEGORY, _identity_key(clean),
                 json.dumps({"title": clean, "kind": key,
                             "status": "to_watch",
                             "note": " ".join(
@@ -817,7 +935,7 @@ def watchlist(action: str = "", title: str = "", kind: str = "",
         return f"Added '{clean}'{by} to your watchlist."
     # action == "remove"
     if existing is None:
-        known = (", ".join(e["title"] for e in entries)
+        known = (_known_names(entries, "title")
                  if entries else "")
         extra = (f" On the list: {known}." if known else
                  " The list is empty.")
@@ -853,14 +971,20 @@ def _load_goals() -> tuple[list, int]:
             stored = json.loads(fact.get("value") or "")
             if not isinstance(stored, dict):
                 raise ValueError("not a goal")
-            name = str(stored["name"])
-            if not name.strip():
+            name = stored["name"]
+            if not isinstance(name, str) or not name.strip():
                 raise ValueError("empty name")
+            if isinstance(stored["target"], bool):
+                raise ValueError("target must be a number")
             target = float(stored["target"])
-            if target <= 0:
+            if not math.isfinite(target) or target <= 0:
                 raise ValueError("target must be positive")
             progress = stored.get("progress")
+            if isinstance(progress, bool):
+                raise ValueError("progress must be a number")
             progress = float(progress) if progress is not None else 0.0
+            if not math.isfinite(progress):
+                raise ValueError("progress must be finite")
             if progress < 0:
                 progress = 0.0
             entries.append({
@@ -879,9 +1003,9 @@ def _load_goals() -> tuple[list, int]:
 
 
 def _find_goal(entries: list, name: str):
-    wanted = (name or "").strip().lower()
+    wanted = _identity_key(name)
     for entry in entries:
-        if entry["name"].strip().lower() == wanted:
+        if _identity_key(entry["name"]) == wanted:
             return entry
     return None
 
@@ -903,7 +1027,8 @@ def _save_goal(entry: dict) -> bool:
     landed bool — Tier 7, same reason as _save_watch."""
     try:
         return bool(_store().save_fact(
-            _GOALS_CATEGORY, entry["name"].lower(),
+            _GOALS_CATEGORY,
+            entry.get("key") or _identity_key(entry["name"]),
             json.dumps({"name": entry["name"],
                         "target": entry["target"],
                         "unit": entry["unit"],
@@ -940,7 +1065,11 @@ def goal_tracker(action: str = "", name: str = "", target=0,
                     f"action 'add', a name and a target."
                     f"{broken_note}")
         lines = [f"Goals ({len(entries)}):"]
-        lines += [_goal_line(e) for e in entries]
+        lines += [_goal_line(e) for e in entries[:_LIST_CAP]]
+        if len(entries) > _LIST_CAP:
+            lines.append(
+                f"...and {len(entries) - _LIST_CAP} more goals "
+                "not shown.")
         if broken:
             lines.append(broken_note.strip())
         return "\n".join(lines)
@@ -979,7 +1108,7 @@ def goal_tracker(action: str = "", name: str = "", target=0,
                 f"{value:g}{unit_text}.")
     # action == "update" / "remove"
     if existing is None:
-        known = (", ".join(e["name"] for e in entries)
+        known = (_known_names(entries, "name")
                  if entries else "")
         extra = (f" Your goals: {known}." if known else
                  " You have no goals yet.")

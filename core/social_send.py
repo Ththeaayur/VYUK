@@ -227,22 +227,13 @@ def state_path() -> Path:
 
 def normalize_number(raw) -> str | None:
     """Digits-only international number (no '+'), or None when the
-    input is not a phone number: 7–15 digits after stripping
-    spaces, dashes, parentheses and dots. A leading '+' is allowed
-    and dropped (wa.me takes digits only)."""
-    if raw is None:
-        return None
-    text = re.sub(r"[\s\-().]", "", str(raw).strip())
-    if text.startswith("+"):
-        text = text[1:]
-    if not text or not all(ch.isdecimal() for ch in text):
-        return None
-    import unicodedata
+    input is not a phone number: 7-15 digits after stripping
+    spaces, dashes, parentheses and dots. A leading '+' or '00'
+    international prefix is allowed and dropped (wa.me takes
+    digits only)."""
+    from .skills_admin_helpers import phone_digits
 
-    text = "".join(str(unicodedata.digit(ch)) for ch in text)
-    if not 7 <= len(text) <= 15:
-        return None
-    return text
+    return phone_digits(raw)
 
 
 def looks_like_number(raw) -> bool:
@@ -655,16 +646,14 @@ def _load_contact_cards():
 
 
 def _phone_from_detail(detail: str) -> str | None:
-    """The phone number in one contact detail, or None. Accepts
-    the labelled form ('phone: +91 …') and a bare number-shaped
-    detail; anything else is not a phone number."""
-    text = str(detail or "").strip()
-    if not text:
-        return None
-    lowered = text.lower()
-    if lowered.startswith("phone:"):
-        text = text[len("phone:"):].strip()
-    return normalize_number(text)
+    """The phone number in one contact detail, or None. The
+    labelled forms ('phone:', 'mobile:', 'whatsapp:' ...,
+    space before the colon tolerated) and a bare
+    number-shaped detail count; anything else is not a phone
+    number."""
+    from .skills_admin_helpers import phone_from_detail
+
+    return phone_from_detail(detail)
 
 
 def resolve_recipient(recipient, contacts_loader=None):
@@ -693,32 +682,38 @@ def resolve_recipient(recipient, contacts_loader=None):
             else _load_contact_cards()
     except Exception as exc:  # noqa: BLE001 — contacts unreadable
         return None, "could not read the contact cards: %s" % exc
+    from .skills_admin_helpers import person_key, same_phone
+
     persons: dict[str, str] = {}
     for person, _detail in cards:
-        key = person.strip().casefold()
+        key = person_key(person)
         if key:
             persons.setdefault(key, person.strip())
-    if given.casefold() not in persons:
+    if person_key(given) not in persons:
         return None, ("no contact called '%s' — save their number "
                       "first with contact_card" % given)
-    name = persons[given.casefold()]
-    # Ambiguity is caught by the numbers below: two cards for the
-    # same name with different numbers refuse (a name is not a
-    # unique key in the contact store).
-    numbers = set()
+    name = persons[person_key(given)]
+    numbers = []
     for person, detail in cards:
-        if person.strip().casefold() != given.casefold():
+        if person_key(person) != person_key(given):
             continue
         number = _phone_from_detail(detail)
-        if number is not None:
-            numbers.add(number)
+        if number is None:
+            continue
+        for index, known in enumerate(numbers):
+            if same_phone(number, known):
+                if len(number) > len(known):
+                    numbers[index] = number
+                break
+        else:
+            numbers.append(number)
     if not numbers:
         return None, ("'%s' has no phone number on file — save one "
                       "first with contact_card ('phone: …')" % name)
     if len(numbers) > 1:
         return None, ("'%s' has more than one phone number on file "
                       "— say which one to use" % name)
-    return name, next(iter(numbers))
+    return name, numbers[0]
 
 
 # ---------------------------------------------------------------------------

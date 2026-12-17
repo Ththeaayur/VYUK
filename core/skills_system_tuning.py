@@ -67,10 +67,11 @@ def _mic_control_mac(act: str, level) -> str:
         if level is None:
             return ("Setting the input level needs a level — pass "
                     "level as a percentage from 0 to 100.")
-        try:
-            wanted = int(level)
-        except (TypeError, ValueError):
-            return (f"That input level isn't a number: "
+        from .number_parse import parse_whole_number
+
+        wanted = parse_whole_number(level)
+        if wanted is None:
+            return (f"That input level isn't a whole number: "
                     f"'{level}'. Give a percentage from 0 to 100.")
         clamped = max(0, min(100, wanted))
         if not osascript_set_input_volume(clamped):
@@ -143,10 +144,25 @@ def _pycaw_mic_volume():
 
 
 def _mic_state(volume) -> tuple[bool, int]:
-    """(muted, input level %) read live from the endpoint."""
-    muted = bool(volume.GetMute())
-    level = round(float(volume.GetMasterVolumeLevelScalar()) * 100)
-    return muted, level
+    raw_muted = volume.GetMute()
+    if isinstance(raw_muted, bool):
+        muted = raw_muted
+    elif isinstance(raw_muted, int) and raw_muted in (0, 1):
+        muted = bool(raw_muted)
+    else:
+        raise ValueError(
+            "the microphone reported an unreadable mute state")
+    scalar = volume.GetMasterVolumeLevelScalar()
+    if isinstance(scalar, bool) or not isinstance(scalar, (int, float)):
+        raise ValueError(
+            "the microphone reported an unreadable input level")
+    scalar = float(scalar)
+    if scalar != scalar or scalar in (float("inf"), float("-inf")) \
+            or not 0.0 <= scalar <= 1.0:
+        raise ValueError(
+            "the microphone reported an input level outside "
+            "the possible range")
+    return muted, round(scalar * 100)
 
 
 def mic_control(action: str = "status", level=None,
@@ -161,11 +177,13 @@ def mic_control(action: str = "status", level=None,
     the input level is the mic level, and mute is input volume 0
     (macOS exposes no separate input-mute flag). Unmute restores
     the level VYUK last saw, or 50% when it never saw one."""
-    act = (action or "status").strip().lower()
+    act = action.strip().lower() if isinstance(action, str) else ""
+    if not act and (action is None or isinstance(action, str)):
+        act = "status"
     if act not in ("status", "mute", "unmute", "toggle", "set_level"):
         return (f"Unknown microphone action: '{action}'. "
                 "Use one of: status, mute, unmute, toggle, set_level.")
-    if act != "status" and not confirm:
+    if act != "status" and confirm is not True:
         return ("Changing the microphone needs the user's OK in VYUK's window - "
                 "unmuting it (or changing its level) makes it live. "
                 "Say yes to confirm it in VYUK's window.")
@@ -194,10 +212,11 @@ def mic_control(action: str = "status", level=None,
         if wanted_level is None:
             return ("Setting the input level needs a level — pass "
                     "level as a percentage from 0 to 100.")
-        try:
-            wanted = int(wanted_level)
-        except (TypeError, ValueError):
-            return (f"That input level isn't a number: "
+        from .number_parse import parse_whole_number
+
+        wanted = parse_whole_number(wanted_level)
+        if wanted is None:
+            return (f"That input level isn't a whole number: "
                     f"'{wanted_level}'. Give a percentage from 0 to 100.")
         clamped = max(0, min(100, wanted))
         try:

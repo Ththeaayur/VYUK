@@ -1161,6 +1161,11 @@ class GeminiLiveSessionReceiveMixin:
                         if getattr(server_content, "turn_complete", False):
                             self._reply_stop_requested = False
                             self._reply_turn_active = False
+                            if server_content.interrupted:
+                                _lat = getattr(
+                                    self, "_turn_latency", None)
+                                if _lat is not None:
+                                    _lat.note_interrupted()
                             self._finalize_turn_latency()
 
                         # Interruption detection: user started speaking while model was outputting

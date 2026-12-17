@@ -1,6 +1,7 @@
 import datetime
 import json
 import re
+import unicodedata
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +46,105 @@ def _fmt_amount(value: float) -> str:
 def _clean(text) -> str:
     """Collapse whitespace in a free-text field."""
     return " ".join(str(text or "").split())
+
+
+def person_key(name) -> str:
+    """The identity key for a contact name: NFC, casefolded,
+    whitespace collapsed. Composed and decomposed spellings of
+    the same name are one person; for plain ASCII names this
+    equals the old lower() key, so stored keys do not move."""
+    text = unicodedata.normalize("NFC", str(name or ""))
+    return " ".join(text.casefold().split())
+
+
+_PHONE_LABELS = ("phone", "mobile", "whatsapp", "tel", "cell",
+                 "telephone", "number")
+_EMAIL_LABELS = ("email", "e-mail", "mail")
+_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+")
+
+
+def detail_value(detail, labels):
+    """The value after a recognised 'label:' prefix, or None.
+    The label match tolerates case and space before the colon
+    ('Phone : +91 ...'), the shapes people actually type."""
+    text = str(detail or "").strip()
+    match = re.match(r"([A-Za-z][A-Za-z-]*)\s*:\s*(.*)$", text,
+                     re.DOTALL)
+    if match and match.group(1).casefold() in labels:
+        return match.group(2).strip()
+    return None
+
+
+def phone_digits(raw):
+    """Digits-only international number, or None. Strips
+    separators and a leading '+' or '00' international prefix;
+    7-15 digits must remain. A trunk '0' is kept: the country
+    is not guessed."""
+    if raw is None:
+        return None
+    text = re.sub(r"[\s\-().]", "", str(raw).strip())
+    if text.startswith("+"):
+        text = text[1:]
+    elif text.startswith("00") and len(text) > 9:
+        text = text[2:]
+    if not text or not all(ch.isdecimal() for ch in text):
+        return None
+    text = "".join(str(unicodedata.digit(ch)) for ch in text)
+    if not 7 <= len(text) <= 15:
+        return None
+    return text
+
+
+def same_phone(one, other) -> bool:
+    """True when two digit strings are the same subscriber:
+    equal, or one is the other with a country/trunk prefix
+    (the shorter, at least 9 digits, is a suffix of the
+    longer). '+91 98110 12345', '09811012345' and
+    '0091 9811012345' are one number, not three."""
+    if not one or not other:
+        return False
+    if one == other:
+        return True
+    short, long = sorted((one, other), key=len)
+    return len(short) >= 9 and long.endswith(short.lstrip("0")) \
+        and len(short.lstrip("0")) >= 9
+
+
+def phone_from_detail(detail):
+    """The phone digits in one contact detail, or None. The
+    labelled forms ('phone:', 'mobile:', 'whatsapp:' ...) and
+    a bare number-shaped detail count; a trailing note in
+    brackets ('+91 ... (home)') does not hide the number."""
+    text = str(detail or "").strip()
+    if not text:
+        return None
+    value = detail_value(text, _PHONE_LABELS)
+    if value is None:
+        if re.match(r"[A-Za-z][A-Za-z-]*\s*:", text):
+            return None
+        value = text
+    digits = phone_digits(value)
+    if digits is not None:
+        return digits
+    if value[:1].isdigit() or value.startswith("+"):
+        match = re.match(r"\+?[\d][\d\s\-().]{5,}\d", value)
+        if match:
+            return phone_digits(match.group(0))
+    return None
+
+
+def email_from_detail(detail):
+    """The validated email address in one contact detail, or
+    None. A labelled detail whose value is not an address is
+    not an email, however it is labelled."""
+    value = detail_value(detail, _EMAIL_LABELS)
+    if value is None:
+        return None
+    match = _EMAIL_RE.fullmatch(value.strip().strip("<>"))
+    return match.group(0) if match else None
 
 
 def _parse_date(text):
@@ -110,7 +210,13 @@ def _store():
 
 def _facts(category: str) -> list:
     """Every stored fact in one category ({id, key, value, ...})."""
-    return [f for f in _store().get_all_facts()
+    store = _store()
+    by_category = getattr(store, "get_facts_by_category", None)
+    if callable(by_category):
+        facts = by_category(category)
+        if isinstance(facts, list):
+            return facts
+    return [f for f in store.get_all_facts()
             if f.get("category") == category]
 
 

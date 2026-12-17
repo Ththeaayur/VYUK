@@ -46,8 +46,17 @@ class AudioDevicesMicMixin:
 
     @staticmethod
     def get_devices() -> dict[str, list[dict[str, Any]]]:
-        """Returns lists of available, usable input and output audio devices."""
-        devices = sd.query_devices()
+        """Returns lists of available, usable input and output audio
+        devices. Never raises: a machine with no audio subsystem
+        at all (PortAudio itself failing to enumerate) reads as
+        no devices, so first-run surfaces name the missing mic /
+        speaker instead of crashing on the enumeration. A
+        malformed entry (no name, non-numeric channels) is
+        skipped, never fatal to the whole list."""
+        try:
+            devices = list(sd.query_devices())
+        except Exception:  # noqa: BLE001 — no audio subsystem: no devices
+            return {"inputs": [], "outputs": []}
         try:
             hostapis = list(sd.query_hostapis())
         except Exception:  # noqa: BLE001 — stubbed sounddevice in tests may omit query_hostapis
@@ -55,12 +64,30 @@ class AudioDevicesMicMixin:
         inputs = []
         outputs = []
         for i, dev in enumerate(devices):
-            if is_unusable_audio_device(dev, hostapis):
+            try:
+                if not isinstance(dev, dict):
+                    dev = dict(dev)
+                if is_unusable_audio_device(dev, hostapis):
+                    continue
+                name = dev.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                in_ch = dev.get("max_input_channels", 0)
+                out_ch = dev.get("max_output_channels", 0)
+                if isinstance(in_ch, bool) \
+                        or not isinstance(in_ch, (int, float)):
+                    in_ch = 0
+                if isinstance(out_ch, bool) \
+                        or not isinstance(out_ch, (int, float)):
+                    out_ch = 0
+                if in_ch > 0:
+                    inputs.append({"index": i, "name": name,
+                                   "channels": int(in_ch)})
+                if out_ch > 0:
+                    outputs.append({"index": i, "name": name,
+                                    "channels": int(out_ch)})
+            except Exception:  # noqa: BLE001 — one bad entry, not the list
                 continue
-            if dev.get("max_input_channels", 0) > 0:
-                inputs.append({"index": i, "name": dev["name"], "channels": dev["max_input_channels"]})
-            if dev.get("max_output_channels", 0) > 0:
-                outputs.append({"index": i, "name": dev["name"], "channels": dev["max_output_channels"]})
         return {"inputs": inputs, "outputs": outputs}
 
     @staticmethod

@@ -9,7 +9,12 @@ which is no longer true):
 * TIME. All datetimes are normalized to aware UTC at the scheduler
   boundary and stored/compared as UTC. A naive datetime is assumed
   to be in the scheduler's timezone (system local time by default,
-  overridable in the constructor for tests). An aware datetime is
+  overridable in the constructor for tests). The default zone is
+  resolved on every operation, never captured at construction:
+  the singleton is built at import, and a user who travels or
+  changes the Windows timezone mid-session gets naive times read
+  and displayed in the new local zone, with repeat anchors
+  keeping their wall time there. An aware datetime is
   converted to UTC. Naive and aware values are therefore never
   compared against each other, and an aware datetime can never
   raise TypeError inside the scheduler. Displayed fire times
@@ -445,12 +450,22 @@ class ProactiveScheduler:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self.on_trigger: Callable[[str, str], None] | None = None  # (label, message)
-        self._tz = tz if tz is not None else _default_tz()
+        self._pinned_tz = tz
         self._now_fn = now_fn
         self._loaded = False
         self._loaded_path = None
         self._explicit_store_path = (
             Path(store_path) if store_path is not None else None)
+
+    @property
+    def _tz(self) -> datetime.tzinfo:
+        if self._pinned_tz is not None:
+            return self._pinned_tz
+        return _default_tz()
+
+    @_tz.setter
+    def _tz(self, value) -> None:
+        self._pinned_tz = value
 
     @property
     def _store_path(self) -> Path:

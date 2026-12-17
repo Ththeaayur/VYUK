@@ -23,8 +23,14 @@ Wiring: the parent registers this pack via register_all(registry)
 — this module never touches the registry singleton itself.
 """
 
+import math
 import sys
 from pathlib import Path
+from .pdf_common import (
+    carry_metadata, close_reader, copy_attachments, form_fields,
+    open_pdf_reader,
+)
+from .plain_errors import plain_error_text
 from .skills_files2_helpers import _non_clobbering
 
 # ---------------------------------------------------------------------------
@@ -95,6 +101,148 @@ def _suffix_note(dest: Path, final: Path) -> str:
             f"'{final.name}' was used.")
 
 
+def _strict_int(value, name: str):
+    if isinstance(value, bool):
+        return f"{name} must be a whole number (got {value!r})."
+    if isinstance(value, float):
+        if not math.isfinite(value) or value != int(value):
+            return f"{name} must be a whole number (got {value!r})."
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return f"{name} must be a whole number (got {value!r})."
+
+
+def _gps_present(image) -> bool:
+    try:
+        exif = image.getexif()
+        return bool(exif and exif.get_ifd(0x8825))
+    except Exception:
+        return False
+
+
+def _record_source(image, target) -> None:
+    try:
+        info = image.info
+        info["_vyuk_src_gps"] = 1 if _gps_present(image) else 0
+        info["_vyuk_src_exif"] = 1 if image.getexif() else 0
+        info["_vyuk_src_icc"] = 1 if info.get("icc_profile") else 0
+        try:
+            info["_vyuk_src_text"] = len(getattr(image, "text", None) or {})
+        except Exception:
+            info["_vyuk_src_text"] = 0
+        suffix = target.suffix.lower().lstrip(".").upper()
+        suffix = {"JPG": "JPEG", "TIF": "TIFF"}.get(suffix, suffix)
+        actual = (image.format or "").upper()
+        info["_vyuk_src_mismatch"] = 1 if (
+            suffix and actual and suffix != actual) else 0
+    except Exception:
+        pass
+
+
+def _carry_exif(image):
+    raw = (getattr(image, "info", None) or {}).get("exif")
+    if not raw:
+        return None
+    try:
+        from PIL import Image as _PILImage
+
+        exif = _PILImage.Exif()
+        exif.load(raw)
+        exif[274] = 1
+        return exif.tobytes()
+    except Exception:
+        return None
+
+
+def _metadata_notes(image, pil_format, carried_exif, carried_icc):
+    notes = []
+    info = getattr(image, "info", None) or {}
+    if info.get("_vyuk_src_mismatch"):
+        notes.append(
+            "The original file's contents are not the format its "
+            "name claims; the copy is saved as "
+            f"{pil_format} as named.")
+    if info.get("_vyuk_src_exif") and carried_exif:
+        if info.get("_vyuk_src_gps"):
+            notes.append(
+                "The original's EXIF details, including its GPS "
+                "location, were carried into the copy - run "
+                "strip_image_metadata on it before sharing if "
+                "that matters.")
+        else:
+            notes.append(
+                "The original's EXIF details (such as the date "
+                "taken) were carried into the copy.")
+    elif info.get("_vyuk_src_exif") and not carried_exif:
+        notes.append(
+            f"{pil_format} cannot carry EXIF, so the copy has "
+            "none of the original's date/location details.")
+    if info.get("_vyuk_src_icc") and not carried_icc:
+        notes.append(
+            "The original's ICC colour profile could not be "
+            f"carried into {pil_format}, so colours may shift "
+            "slightly in some viewers.")
+    src_text = int(info.get("_vyuk_src_text", 0) or 0)
+    if src_text:
+        notes.append(
+            f"The original's {src_text} embedded text chunk(s) "
+            "were not carried into the copy.")
+    return notes
+
+
+def _prepare_save(Image, image, pil_format, keep_cmyk=False):
+    notes = []
+    to_save = image
+    cmyk_converted = False
+    deep_converted = False
+    if pil_format in ("JPEG", "BMP"):
+        if _has_alpha(to_save):
+            to_save = _flatten_on_white(Image, to_save)
+            notes.append(
+                f"{pil_format} can't hold transparency, so the "
+                "image was flattened onto white.")
+        elif to_save.mode not in ("RGB", "L") and not (
+                to_save.mode == "CMYK" and keep_cmyk):
+            deep_converted = to_save.mode in ("I", "I;16", "F")
+            cmyk_converted = to_save.mode == "CMYK"
+            to_save = to_save.convert("RGB")
+    elif pil_format in ("PNG", "WEBP", "GIF") and to_save.mode == "CMYK":
+        to_save = to_save.convert("RGB")
+        cmyk_converted = True
+    elif pil_format == "WEBP" and to_save.mode in ("I", "I;16", "F"):
+        to_save = to_save.convert("RGB")
+        deep_converted = True
+    if cmyk_converted:
+        notes.append(
+            f"The original is CMYK (print colours); {pil_format} "
+            "holds RGB, so the colours were converted and may "
+            "shift slightly.")
+    if deep_converted:
+        notes.append(
+            "The original carries more than 8 bits per channel; "
+            f"{pil_format} holds 8, so the extra depth was "
+            "reduced.")
+    save_kwargs = {}
+    if pil_format in ("JPEG", "PNG", "WEBP", "TIFF"):
+        exif_bytes = _carry_exif(image)
+        if exif_bytes is not None:
+            save_kwargs["exif"] = exif_bytes
+        icc_bytes = (getattr(image, "info", None) or {}).get("icc_profile")
+        if icc_bytes and not cmyk_converted:
+            save_kwargs["icc_profile"] = icc_bytes
+    notes.extend(_metadata_notes(
+        image, pil_format, "exif" in save_kwargs,
+        "icc_profile" in save_kwargs))
+    try:
+        for key in [k for k in to_save.info if k.startswith("_vyuk_")]:
+            del to_save.info[key]
+    except Exception:
+        pass
+    return to_save, save_kwargs, notes
+
+
 def _open_oriented(Image, target: Path):
     """Open an image and bake in its EXIF orientation.
 
@@ -111,16 +259,24 @@ def _open_oriented(Image, target: Path):
         frames = getattr(image, "n_frames", 1) or 1
         image.load()
     except Exception as e:  # noqa: BLE001
+        if "decompression bomb" in str(e):
+            return None, f"'{target.name}' is over the 100-megapixel safety cap, so it was not loaded. Nothing was written."
         return None, (f"Could not read '{target.name}' as an image: {e}. "
                       "The file may be corrupt or in a format Pillow "
                       "doesn't support.")
+    _record_source(image, target)
+    markers = {k: v for k, v in image.info.items()
+               if k.startswith("_vyuk_")}
+    source_format = image.format
     try:
         from PIL import ImageOps
 
         image = ImageOps.exif_transpose(image)
+        image.format = source_format
     except Exception:  # noqa: BLE001 — no usable EXIF: work with stored pixels
         pass
     try:
+        image.info.update(markers)
         image.info["_vyuk_frames"] = frames
     except Exception:  # noqa: BLE001
         pass
@@ -164,12 +320,15 @@ def resize_image(path: str, width: int = 0, height: int = 0,
     target = _existing_file(path, "image file")
     if isinstance(target, str):
         return target
-    try:
-        width = int(width or 0)
-        height = int(height or 0)
-        scale_percent = int(scale_percent or 0)
-    except (TypeError, ValueError):
-        return "Width, height and scale_percent must be whole numbers."
+    width = _strict_int(width or 0, "width")
+    if isinstance(width, str):
+        return width
+    height = _strict_int(height or 0, "height")
+    if isinstance(height, str):
+        return height
+    scale_percent = _strict_int(scale_percent or 0, "scale_percent")
+    if isinstance(scale_percent, str):
+        return scale_percent
     if width < 0 or height < 0 or scale_percent < 0:
         return "Sizes can't be negative — give a width, a height, or a scale_percent."
     if scale_percent and (width or height):
@@ -205,20 +364,48 @@ def resize_image(path: str, width: int = 0, height: int = 0,
     if new_w > _MAX_SIDE or new_h > _MAX_SIDE:
         return (f"That would make the picture {new_w}×{new_h} — over the "
                 f"{_MAX_SIDE}-pixel-per-side limit, so nothing was written.")
-    try:
-        resized = image.resize((new_w, new_h), _lanczos(Image))
-    except Exception as e:  # noqa: BLE001
-        return f"Could not resize '{target.name}': {e}"
+    if new_w * new_h > 100000000:
+        return (f"That would make the picture {new_w}x{new_h} - over "
+                "the 100-megapixel safety cap, so nothing was "
+                "written.")
     if output and str(output).strip():
         dest = Path(str(output)).expanduser()
     else:
         dest = target.with_name(f"{target.stem}_resized{target.suffix}")
-    final = _non_clobbering(dest)
+    pil_format = image.format or "PNG"
+    format_note = ""
+    if dest.suffix:
+        try:
+            Image.init()
+            named_format = Image.EXTENSION.get(dest.suffix.lower())
+        except Exception:
+            named_format = None
+        if named_format is None:
+            return (
+                f"The output name '{dest.name}' ends in "
+                f"'{dest.suffix}', which is not an image format "
+                "VYUK can write - name it .jpg, .png, .webp, .bmp, "
+                ".gif or .tiff so the file opens as what it is. "
+                "Nothing was written.")
+        if named_format != pil_format:
+            format_note = (
+                f"The output name asks for {named_format}, so the "
+                f"copy was saved as {named_format} instead of the "
+                f"original {pil_format}.")
+        pil_format = named_format
     try:
-        if final.suffix:
-            resized.save(final)
-        else:  # no extension to infer from — keep the source format
-            resized.save(final, format=image.format or "PNG")
+        resized = image.resize((new_w, new_h), _lanczos(Image))
+    except Exception as e:  # noqa: BLE001
+        return f"Could not resize '{target.name}': {plain_error_text(e)}"
+    final = _non_clobbering(dest)
+    to_save, save_kwargs, save_notes = _prepare_save(
+        Image, resized, pil_format,
+        keep_cmyk=pil_format == (image.format or ""))
+    if format_note:
+        save_notes.insert(0, format_note)
+    try:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        to_save.save(final, format=pil_format, **save_kwargs)
     except Exception as e:  # noqa: BLE001
         try:
             if final.exists():
@@ -239,6 +426,7 @@ def resize_image(path: str, width: int = 0, height: int = 0,
         lines.append(
             f"The source is animated ({frames} frames); only the "
             "first frame was resized.")
+    lines.extend(save_notes)
     note = _suffix_note(dest, final)
     if note:
         lines.append(note.strip())
@@ -282,9 +470,8 @@ def convert_image(path: str, format: str, output: str = "",
     if fmt_key not in _FORMATS:
         return ("That output format isn't supported — pick one of: "
                 "png, jpg, webp, bmp.")
-    try:
-        q = int(quality or 0)
-    except (TypeError, ValueError):
+    q = _strict_int(quality or 0, "quality")
+    if isinstance(q, str):
         return "quality must be a whole number between 1 and 95 (0 = encoder default)."
     if q and not 1 <= q <= 95:
         return f"quality must be between 1 and 95 (got {q}); 0 = encoder default."
@@ -296,27 +483,32 @@ def convert_image(path: str, format: str, output: str = "",
     if err:
         return err
     frames = image.info.get("_vyuk_frames", 1)
-    notes: list[str] = []
-    if pil_format in ("JPEG", "BMP"):
-        if _has_alpha(image):
-            image = _flatten_on_white(Image, image)
-            notes.append(
-                f"{pil_format} can't hold transparency, so the image "
-                "was flattened onto white.")
-        elif image.mode not in ("RGB", "L"):
-            image = image.convert("RGB")
-    elif image.mode == "CMYK":
-        image = image.convert("RGB")
     if output and str(output).strip():
         dest = Path(str(output)).expanduser()
+        if dest.suffix:
+            try:
+                Image.init()
+                named_format = Image.EXTENSION.get(dest.suffix.lower())
+            except Exception:
+                named_format = None
+            if named_format != pil_format:
+                return (
+                    f"The output name '{dest.name}' says "
+                    f"{named_format or dest.suffix} but the "
+                    f"conversion asked for {pil_format} - the file "
+                    "would not open as what its name claims. Name "
+                    f"it with a {extension} ending, or convert to "
+                    "the format the name asks for. Nothing was "
+                    "written.")
     else:
         dest = target.with_name(f"{target.stem}{extension}")
     final = _non_clobbering(dest)
-    save_kwargs: dict = {}
+    to_save, save_kwargs, notes = _prepare_save(Image, image, pil_format)
     if q and pil_format in ("JPEG", "WEBP"):
         save_kwargs["quality"] = q
     try:
-        image.save(final, format=pil_format, **save_kwargs)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        to_save.save(final, format=pil_format, **save_kwargs)
     except Exception as e:  # noqa: BLE001
         try:
             if final.exists():
@@ -431,17 +623,17 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
     pypdf, err = _load_pypdf()
     if err:
         return err
-    try:
-        reader = pypdf.PdfReader(str(target))
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}' couldn't be read as a PDF: {e}"
-    if reader.is_encrypted:
-        return (f"'{target.name}' is encrypted (password-protected) — "
+    reader, enc_note, error = open_pdf_reader(pypdf, target)
+    if error == "encrypted":
+        return (f"'{target.name}' is encrypted (password-protected) \u2014 "
                 "it can't be split without the password.")
+    if error:
+        return error
     try:
         total = len(reader.pages)
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}' couldn't be read as a PDF: {e}"
+    except Exception as e:
+        return (f"'{target.name}' couldn't be read as a PDF: "
+                f"{plain_error_text(e)}")
     if total == 0:
         return f"'{target.name}' has no pages to split."
     plan = _parse_page_spec(pages, total)
@@ -466,8 +658,9 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
     try:
         for indexes, label in plan:
             writer = pypdf.PdfWriter()
-            for index in indexes:
-                writer.add_page(reader.pages[index])
+            writer.append(reader, pages=list(indexes))
+            carry_metadata(writer, [reader], [target.name])
+            copy_attachments(writer, [reader])
             dest = out_dir / f"{target.stem}_{label}.pdf"
             final = _non_clobbering(dest)
             with open(final, "wb") as handle:
@@ -475,8 +668,8 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
             writer.close()
             written += len(indexes)
             written_files.append((final, len(indexes)))
-    except Exception as e:  # noqa: BLE001
-        return (f"The split failed partway: {e}. "
+    except Exception as e:
+        return (f"The split failed partway: {plain_error_text(e)}. "
                 f"{len(written_files)} file(s) were already written to "
                 f"{out_dir} — check there before retrying.")
     if written != planned:
@@ -503,8 +696,8 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
         except Exception as e:  # noqa: BLE001
             return (f"The split wrote {len(written_files)} part file(s) "
                     f"but '{final.name}' could not be re-opened to "
-                    f"verify it: {e}. Treat the output files as "
-                    "suspect.")
+                    f"verify it: {plain_error_text(e)}. Treat the "
+                    "output files as suspect.")
         if part_pages != count:
             return (f"The split wrote {len(written_files)} part file(s) "
                     f"but '{final.name}' holds {part_pages} page(s) "
@@ -512,6 +705,11 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
                     "Treat the output files as suspect.")
     lines = [f"Split '{target.name}' ({total} pages) into "
              f"{len(written_files)} file(s) in {out_dir}:"]
+    if enc_note:
+        lines.append(enc_note)
+    if form_fields(reader):
+        lines.append("Form fields on the split pages were "
+                     "preserved in each part that holds them.")
     for final, count in written_files:
         lines.append(f"  {final} — {count} page{'s' if count != 1 else ''}")
     return _outcome.verified(

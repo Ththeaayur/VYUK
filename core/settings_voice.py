@@ -335,15 +335,9 @@ def _validate_value(key: str, value: str):
                       f"Choices: "
                       + ", ".join(v for v, _ in roster) + ".")
     if key == "language":
-        from .languages import LANGUAGES, language_by_code
+        from .languages import LANGUAGES, language_by_name
 
-        entry = language_by_code(value)
-        if entry is None:
-            text = value.strip().lower()
-            hits = [e for e in LANGUAGES
-                    if text == e.display.lower()
-                    or text in e.label.lower()]
-            entry = hits[0] if len(hits) == 1 else None
+        entry = language_by_name(value)
         if entry is None:
             return None, (f"'{value}' doesn't name one language "
                           "unambiguously. Choices: "
@@ -452,6 +446,11 @@ def confirm_proposal(proposal_id: str) -> str:
     _PENDING = None
     from . import app_settings as _as
 
+    try:
+        proposal = dict(proposal)
+        proposal["old"] = _as._current(proposal["key"])
+    except Exception:  # noqa: BLE001
+        pass
     result = _as.set_setting(proposal["key"], proposal["new"])
     text = str(result or "")
     if "unchanged" in text or "Couldn't" in text \
@@ -529,13 +528,23 @@ def undo_last_change() -> str:
         _LAST_CHANGE = None
         return ("Nothing to undo — either nothing changed by voice "
                 "yet, or the minute has passed.")
-    _LAST_CHANGE = None
     from . import app_settings as _as
 
+    try:
+        current = _as._current(change["key"])
+    except Exception:  # noqa: BLE001
+        current = change["new"]
+    if current != change["new"]:
+        _LAST_CHANGE = None
+        return (f"I couldn't undo it — {change['label']} was "
+                f"changed again since, to {current}, so undoing "
+                "would overwrite the newer value.")
+    _LAST_CHANGE = None
     result = _as.set_setting(change["key"], change["old"])
     text = str(result or "")
     if "unchanged" in text or "Couldn't" in text \
             or "isn't" in text or "doesn't" in text:
+        _LAST_CHANGE = change
         return (f"I couldn't undo it — {text}")
     _record("app_settings",
             {"action": "set", "setting": change["key"],

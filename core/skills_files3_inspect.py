@@ -6,6 +6,11 @@
 import os
 import re
 from pathlib import Path
+from .pdf_common import (
+    attachment_items, carry_metadata, clean_pdf_text, close_reader,
+    copy_attachments, form_fields, open_pdf_reader, outline_count,
+)
+from .plain_errors import plain_error_text
 from .skills_files3_helpers import (
     _HASH_CHUNK,
     _human_size,
@@ -260,8 +265,16 @@ def strip_image_metadata(path: str, output: str = "") -> str:
         return err
     try:
         image = Image.open(target)
+        if image.size[0] * image.size[1] > 100000000:
+            return (f"'{target.name}' is {image.size[0]}x"
+                    f"{image.size[1]} pixels - over the "
+                    "100-megapixel safety cap, so it was not "
+                    "loaded. Nothing was written.")
+        frames = int(getattr(image, "n_frames", 1) or 1)
         image.load()
     except Exception as e:  # noqa: BLE001
+        if "decompression bomb" in str(e):
+            return f"'{target.name}' is over the 100-megapixel safety cap, so it was not loaded. Nothing was written."
         return (f"Could not read '{target.name}' as an image: {e}. "
                 "The file may be corrupt or in a format Pillow "
                 "doesn't support.")
@@ -273,6 +286,17 @@ def strip_image_metadata(path: str, output: str = "") -> str:
         text_chunks = len(getattr(image, "text", None) or {})
     except Exception:  # noqa: BLE001
         text_chunks = 0
+    try:
+        with open(target, "rb") as _handle:
+            xmp_present = b"ns.adobe.com/xap" in _handle.read(1048576)
+    except Exception:
+        xmp_present = False
+    if not xmp_present:
+        try:
+            xmp_present = "XML:com.adobe.xmp" in (
+                getattr(image, "text", None) or {})
+        except Exception:
+            xmp_present = False
     # Bake the EXIF orientation into the pixels FIRST (the v4.7
     # rule) — strip the tag without baking it and portrait photos
     # come out lying on their side.
@@ -302,16 +326,53 @@ def strip_image_metadata(path: str, output: str = "") -> str:
                 clean.putpalette(palette)
         except Exception:  # noqa: BLE001
             pass
+        if "transparency" in oriented.info:
+            clean.info["transparency"] = oriented.info["transparency"]
     if output and str(output).strip():
         dest = Path(str(output)).expanduser()
     else:
         dest = target.with_name(f"{target.stem}_clean{target.suffix}")
+    pil_format = image.format or oriented.format or "PNG"
+    format_note = ""
+    if dest.suffix:
+        try:
+            Image.init()
+            named_format = Image.EXTENSION.get(dest.suffix.lower())
+        except Exception:
+            named_format = None
+        if named_format is None:
+            return (
+                f"The output name '{dest.name}' ends in "
+                f"'{dest.suffix}', which is not an image format "
+                "VYUK can write - name it .jpg, .png, .webp, .bmp, "
+                ".gif or .tiff so the file opens as what it is. "
+                "Nothing was written.")
+        if named_format != pil_format:
+            format_note = (
+                f"The output name asks for {named_format}, so the "
+                f"copy was saved as {named_format} instead of the "
+                f"original {pil_format}. ")
+        pil_format = named_format
+    if pil_format in ("JPEG", "BMP") and clean.mode in ("RGBA", "LA", "P"):
+        background = Image.new("RGB", clean.size, (255, 255, 255))
+        rgba = clean.convert("RGBA")
+        background.paste(rgba, mask=rgba.split()[-1])
+        clean = background
+        format_note += (
+            f"{pil_format} can't hold transparency, so the "
+            "image was flattened onto white. ")
+    elif pil_format in ("JPEG", "BMP", "PNG", "WEBP") and clean.mode == "CMYK":
+        clean = clean.convert("RGB")
+        format_note += (
+            "The original is CMYK (print colours); "
+            f"{pil_format} holds RGB, so the colours were "
+            "converted and may shift slightly. ")
+    elif pil_format == "JPEG" and clean.mode not in ("RGB", "L"):
+        clean = clean.convert("RGB")
     final = _non_clobbering(dest)
     try:
-        if final.suffix:
-            clean.save(final)
-        else:  # no extension to infer from — keep the source format
-            clean.save(final, format=oriented.format or "PNG")
+        final.parent.mkdir(parents=True, exist_ok=True)
+        clean.save(final, format=pil_format)
     except Exception as e:  # noqa: BLE001
         try:
             if final.exists():
@@ -329,6 +390,8 @@ def strip_image_metadata(path: str, output: str = "") -> str:
     if text_chunks:
         removed.append(f"{text_chunks} embedded text chunk"
                        f"{'s' if text_chunks != 1 else ''}")
+    if xmp_present:
+        removed.append("XMP metadata packet")
     width, height = clean.size
     if removed:
         summary = (f"Removed: {'; '.join(removed)}. ")
@@ -361,6 +424,12 @@ def strip_image_metadata(path: str, output: str = "") -> str:
         if left_text:
             leftovers.append(
                 f"{left_text} text chunk{'s' if left_text != 1 else ''}")
+        try:
+            with open(final, "rb") as _handle:
+                if b"ns.adobe.com/xap" in _handle.read(1048576):
+                    leftovers.append("an XMP packet")
+        except Exception:
+            pass
         if leftovers:
             verify = (f" Verification by re-reading the copy found "
                       f"{' and '.join(leftovers)} still present — "
@@ -371,9 +440,15 @@ def strip_image_metadata(path: str, output: str = "") -> str:
     except Exception:  # noqa: BLE001
         verify = (" (The copy couldn't be re-read to verify the "
                   "metadata is gone.)")
+    animated_note = ""
+    if frames > 1:
+        animated_note = (
+            f"The source is animated ({frames} frames); only "
+            "the first frame is in the copy. ")
     return (f"Saved a metadata-free copy of '{target.name}' "
             f"({width}×{height}) to {final} "
             f"({_human_size(final.stat().st_size)}). {summary}{baked}"
+            f"{format_note}{animated_note}"
             f"The original is untouched.{_suffix_note(dest, final)}"
             f"{verify}")
 
@@ -405,22 +480,19 @@ def pdf_info(path: str) -> str:
     pypdf, err = _load_pypdf()
     if err:
         return err
-    try:
-        reader = pypdf.PdfReader(str(target))
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}' couldn't be read as a PDF: {e}"
+    reader, enc_note, error = open_pdf_reader(pypdf, target)
     header = (f"'{target.name}': PDF {version or 'version unknown'}, "
               f"{_human_size(file_size)} on disk.")
-    if reader.is_encrypted:
-        # The header is all an encrypted document will tell us
-        # without its password — page count and metadata stay shut.
-        return (f"{header} Encrypted: yes — a password is needed to "
+    if error == "encrypted":
+        return (f"{header} Encrypted: yes \u2014 a password is needed to "
                 "open it, so the page count and document details "
                 "can't be read.")
+    if error:
+        return error
     try:
         total = len(reader.pages)
-    except Exception as e:  # noqa: BLE001
-        return f"{header} Its pages couldn't be read: {e}"
+    except Exception as e:
+        return f"{header} Its pages couldn't be read: {plain_error_text(e)}"
     lines = [header]
     facts = f"{total} page{'s' if total != 1 else ''}."
     if total:
@@ -442,14 +514,14 @@ def pdf_info(path: str) -> str:
             if value is None:
                 return ""
             if isinstance(value, (list, tuple)):
-                return ", ".join(
-                    str(v).strip() for v in value if str(v).strip())
+                return clean_pdf_text(", ".join(
+                    str(v).strip() for v in value if str(v).strip()))
             if hasattr(value, "strftime"):
                 try:
                     return value.strftime("%Y-%m-%d %H:%M")
                 except Exception:  # noqa: BLE001
                     return str(value).strip()
-            return str(value).strip()
+            return clean_pdf_text(value)
 
         shown = []
         for label, attr in (("Title", "title"),
@@ -468,7 +540,28 @@ def pdf_info(path: str) -> str:
                 shown.append(f"{label}: '{value}'")
         if shown:
             lines.append(". ".join(shown) + ".")
-    lines.append("Not encrypted.")
+    fields = form_fields(reader)
+    if fields:
+        names = ", ".join(list(fields)[:10])
+        more = (f" (+{len(fields) - 10} more)"
+                if len(fields) > 10 else "")
+        lines.append(f"Form fields: {len(fields)} ({names}{more}).")
+    attachments = attachment_items(reader)
+    if attachments:
+        names = ", ".join(clean_pdf_text(n, cap=80)
+                          for n, _d in attachments[:10])
+        more = (f" (+{len(attachments) - 10} more)"
+                if len(attachments) > 10 else "")
+        lines.append(
+            f"Embedded attachments: {len(attachments)} "
+            f"({names}{more}).")
+    marks = outline_count(reader)
+    if marks:
+        lines.append(f"Bookmarks: {marks}.")
+    if enc_note:
+        lines.append(enc_note)
+    else:
+        lines.append("Not encrypted.")
     return "\n".join(lines)
 
 
@@ -558,9 +651,12 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
     target = _existing_file(path, "PDF file")
     if isinstance(target, str):
         return target
+    if isinstance(degrees, bool) or (
+            isinstance(degrees, float) and not degrees.is_integer()):
+        return "Degrees must be one of 90, 180 or 270."
     try:
         degrees = int(degrees)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "Degrees must be one of 90, 180 or 270."
     if degrees not in (90, 180, 270):
         return (f"PDF pages rotate in right angles — degrees must be "
@@ -568,17 +664,17 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
     pypdf, err = _load_pypdf()
     if err:
         return err
-    try:
-        reader = pypdf.PdfReader(str(target))
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}' couldn't be read as a PDF: {e}"
-    if reader.is_encrypted:
-        return (f"'{target.name}' is encrypted (password-protected) — "
+    reader, enc_note, error = open_pdf_reader(pypdf, target)
+    if error == "encrypted":
+        return (f"'{target.name}' is encrypted (password-protected) \u2014 "
                 "its pages can't be rotated without the password.")
+    if error:
+        return error
     try:
         total = len(reader.pages)
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}'s pages couldn't be read: {e}"
+    except Exception as e:
+        return (f"'{target.name}'s pages couldn't be read: "
+                f"{plain_error_text(e)}")
     if total == 0:
         return f"'{target.name}' has no pages to rotate."
     selection = _parse_page_selection(pages, total)
@@ -601,12 +697,11 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
     try:
         final.parent.mkdir(parents=True, exist_ok=True)
         writer = pypdf.PdfWriter()
-        for index, page in enumerate(reader.pages):
-            if index in selection:
-                page.rotate(degrees)
-            # Unselected pages go in as the very same page objects —
-            # untouched, exactly as they were stored.
-            writer.add_page(page)
+        writer.append(reader)
+        for index in selection:
+            writer.pages[index].rotate(degrees)
+        carry_metadata(writer, [reader], [target.name])
+        copy_attachments(writer, [reader])
         with open(final, "wb") as handle:
             writer.write(handle)
         writer.close()
@@ -616,7 +711,8 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
                 final.unlink()  # never leave a half-written PDF behind
         except OSError:
             pass
-        return f"The rotation couldn't be written: {e}"
+        return (f"The rotation couldn't be written: "
+                f"{plain_error_text(e)}")
     # Read-back verification: re-open the saved file and check
     # every page's rotation against what was asked for.
     verify = ""
@@ -647,4 +743,5 @@ def rotate_pdf(path: str, degrees: int = 90, pages: str = "all",
             f"{'s' if total != 1 else ''} by {degrees}° in "
             f"'{target.name}' (pages: {scope}) → saved to {final} "
             f"({_human_size(final.stat().st_size)}). The original is "
-            f"untouched.{_suffix_note(dest, final)}{verify}")
+            f"untouched.{_suffix_note(dest, final)}{verify}"
+            f"{(' ' + enc_note) if enc_note else ''}")

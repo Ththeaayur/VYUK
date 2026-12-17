@@ -8,6 +8,7 @@ from .skills_photo_helpers import (
     _as_float,
     _as_int,
     _has_alpha,
+    _inherit_metadata,
     _load_oriented,
     _load_pil,
     _resolve_output,
@@ -65,7 +66,7 @@ def crop_image(path: str, left: int, top: int, right: int, bottom: int,
         return err
     dest = _resolve_output(target, output,
                            f"{target.stem}_cropped{target.suffix}")
-    final, save_notes = _save_result(Image, cropped, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(cropped, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Cropped", target, (old_w, old_h), cropped.size,
@@ -140,7 +141,7 @@ def rotate_image(path: str, degrees: float = 90, flip: str = "",
         notes.append("Flipped vertically (upside down).")
     dest = _resolve_output(target, output,
                            f"{target.stem}_rotated{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Rotated", target, old_size, result.size,
@@ -207,7 +208,7 @@ def adjust_image(path: str, brightness: float = 1.0, contrast: float = 1.0,
         if name in changed) + "."]
     dest = _resolve_output(target, output,
                            f"{target.stem}_adjusted{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Adjusted", target, old_size, result.size,
@@ -345,7 +346,7 @@ def filter_image(path: str, filter: str, output: str = "",
         note = "Solarized — tones above the midpoint are inverted."
     dest = _resolve_output(target, output,
                            f"{target.stem}_{kind}{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Filtered", target, old_size, result.size,
@@ -463,7 +464,7 @@ def red_eye_fix(path: str, boxes=None, output: str = "") -> str:
                  "rest of the photo is untouched.")
     dest = _resolve_output(target, output,
                            f"{target.stem}_redeye{target.suffix}")
-    final, save_notes = _save_result(Image, fixed, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(fixed, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Red-eye fixed", target, old_size, fixed.size,
@@ -542,7 +543,7 @@ def remove_object(path: str, box, output: str = "",
         notes.append(note)
     dest = _resolve_output(target, output,
                            f"{target.stem}_cleaned{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Object removed", target, old_size, result.size,

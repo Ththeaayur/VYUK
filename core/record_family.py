@@ -125,6 +125,7 @@ Stdlib only. No new dependency.
 
 import threading
 from . import audit_chain as _chain
+from .plain_errors import plain_error_text
 
 # Kinds that may NEVER carry an undo (see module docstring).
 UNDO_FORBIDDEN = frozenset({
@@ -1003,7 +1004,28 @@ def execute_undo(action_id: str) -> dict:
                               "action_id": action_id,
                               "error": str(exc)})
         return {"ok": False, "action_id": action_id,
-                "message": f"Undo failed: {exc}"}
+                "message": "Undo failed. "
+                + plain_error_text(exc) + " The one-shot "
+                           "undo is used up, so it cannot be "
+                           "retried from here."}
+    refused = result is False or (
+        isinstance(result, dict)
+        and (result.get("ok") is False
+             or result.get("status") in ("error", "refused")))
+    if refused:
+        reason = ""
+        if isinstance(result, dict):
+            reason = str(result.get("reason")
+                         or result.get("message") or "")
+        append_event("undo", {"action": "failed",
+                              "action_id": action_id,
+                              "error": reason or "inverse refused"})
+        return {"ok": False, "action_id": action_id,
+                "result": result,
+                "message": "Undo did not go through"
+                           + (f": {reason}" if reason else "")
+                           + ". The one-shot undo is used up, "
+                             "so it cannot be retried from here."}
     append_event("undo", {"action": "executed",
                           "action_id": action_id})
     return {"ok": True, "action_id": action_id, "result": result}

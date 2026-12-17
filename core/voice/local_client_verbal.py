@@ -196,6 +196,17 @@ _CURRENCY_WORDS = {"₹": "rupees", "$": "dollars", "£": "pounds", "€": "euro
 _CURRENCY_SINGULAR = {"₹": "rupee", "$": "dollar", "£": "pound", "€": "euro"}
 _CURRENCY_RE = re.compile(r"([₹$£€])\s?(-?\d[\d,]*(?:\.\d+)?)")
 _PERCENT_RE = re.compile(r"(-?\d[\d,]*(?:\.\d+)?)\s?%")
+def _path_dropped(match: re.Match) -> str:
+    raw = match.group(0)
+    if re.fullmatch(r"/\d{1,2}/\d{2,4}[.,;:!?]?", raw):
+        return raw
+    trail = ""
+    while raw and raw[-1] in ".,;:!?":
+        trail = raw[-1] + trail
+        raw = raw[:-1]
+    return trail
+
+
 def _currency_spoken(match: re.Match) -> str:
     words = _number_to_words(match.group(2))
     if words is None:
@@ -334,6 +345,30 @@ def _apply_pronunciations(text: str) -> str:
             r"\b" + re.escape(word) + r"\b", re.IGNORECASE)
         out = pattern.sub(lambda _match, s=sounds: s, out)
     return out
+def _english_verbalisation_applies(text: str) -> bool:
+    """English number/date/currency words, abbreviations and
+    respellings belong only in an English reply. A reply
+    detected in another language, or an undetected reply under
+    a non-English home that does not clearly read as English,
+    keeps its digits and symbols for that language's own
+    synthesis instead of hearing "five" inside a Hindi or
+    French sentence."""
+    try:
+        from ..languages import (ENGLISH_CODES,
+                                 detect_reply_language,
+                                 reply_looks_english)
+
+        if detect_reply_language(text) is not None:
+            return False
+        home = str(getattr(config, "preferred_language",
+                           "en-gb") or "en-gb").strip().lower()
+        if home in ENGLISH_CODES:
+            return True
+        return reply_looks_english(text)
+    except Exception:
+        return True
+
+
 def _speech_text(text: str) -> str:
     """Rewrites reply text into its spoken form (see the section
     header). Speech only — the caller keeps the original for chat."""
@@ -348,7 +383,10 @@ def _speech_text(text: str) -> str:
     # is guarded: text with no markup-like tag passes through
     # untouched, so plain-text normalization is byte-identical.
     out = _ssmd_display(text)
-    out = _FENCE_RE.sub(" ", _apply_pronunciations(out))
+    english = _english_verbalisation_applies(out)
+    if english:
+        out = _apply_pronunciations(out)
+    out = _FENCE_RE.sub(" ", out)
     out = _FENCE_OPEN_RE.sub(" ", out)
     out = _IMAGE_RE.sub(r"\1", out)
     out = _LINK_RE.sub(r"\1", out)
@@ -374,23 +412,26 @@ def _speech_text(text: str) -> str:
     # "₹1,250.50" used to read "one thousand two hundred fifty
     # point five zero rupees"; it now reads "one thousand two
     # hundred fifty rupees and fifty paise".
-    try:
-        from . import mouth  # Phase 3 V1b: moved to core/voice/
+    if english:
+        try:
+            from . import mouth
 
-        out = mouth.indian_context_text(out)
-    except Exception:  # noqa: BLE001 — context fault = generic path
-        pass
+            out = mouth.indian_context_text(out)
+        except Exception:
+            pass
     out = _URL_RE.sub(_url_spoken, out)
     for pattern in _PATH_RES:
-        out = pattern.sub(_path_spoken, out)
-    out = _CURRENCY_RE.sub(_currency_spoken, out)
-    out = _PERCENT_RE.sub(_percent_spoken, out)
-    for pattern, spoken in _ABBREVIATIONS:
-        out = pattern.sub(spoken, out)
-    out = _ORDINAL_RE.sub(
-        lambda m: _ordinal_to_words(int(m.group(1))), out)
-    out = _NUMBER_RE.sub(_number_spoken, out)
-    out = _ACRONYM_RE.sub(_acronym_spoken, out)
+        out = pattern.sub(
+            _path_spoken if english else _path_dropped, out)
+    if english:
+        out = _CURRENCY_RE.sub(_currency_spoken, out)
+        out = _PERCENT_RE.sub(_percent_spoken, out)
+        for pattern, spoken in _ABBREVIATIONS:
+            out = pattern.sub(spoken, out)
+        out = _ORDINAL_RE.sub(
+            lambda m: _ordinal_to_words(int(m.group(1))), out)
+        out = _NUMBER_RE.sub(_number_spoken, out)
+        out = _ACRONYM_RE.sub(_acronym_spoken, out)
     out = re.sub(r"\s+", " ", out)
     out = re.sub(r"\s+([,.!?;:])", r"\1", out)
     return out.strip()

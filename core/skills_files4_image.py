@@ -12,6 +12,8 @@ _BATCH_IMAGE_CAP = 200
 # INTENTIONAL: cross-part names — the image group resolves these bare
 # names in the helpers module's globals (bare-name rule, plan section 2 P3),
 # not in the facade's.
+from .pdf_common import open_pdf_reader
+from .plain_errors import plain_error_text
 from .skills_files4_helpers import (
     _IMAGE_EXTS,
     _PDF_IMAGE_LIST_CAP,
@@ -48,12 +50,31 @@ def image_compare(path_a: str, path_b: str) -> str:
         return err
     try:
         img_a = Image.open(target_a)
-        img_a.load()
         img_b = Image.open(target_b)
+        for _img, _target in ((img_a, target_a), (img_b, target_b)):
+            if _img.size[0] * _img.size[1] > 100000000:
+                return (f"'{_target.name}' is {_img.size[0]}x"
+                        f"{_img.size[1]} pixels - over the "
+                        "100-megapixel safety cap, so it was not "
+                        "loaded.")
+        frames_a = int(getattr(img_a, "n_frames", 1) or 1)
+        frames_b = int(getattr(img_b, "n_frames", 1) or 1)
+        img_a.load()
         img_b.load()
     except Exception as e:  # noqa: BLE001
+        if "decompression bomb" in str(e):
+            return ("One of those files is over the "
+                    "100-megapixel safety cap, so it was not "
+                    "loaded.")
         return (f"One of those files couldn't be read as an image: {e}. "
                 "It may be corrupt or in a format Pillow doesn't support.")
+    try:
+        from PIL import ImageOps
+
+        img_a = ImageOps.exif_transpose(img_a)
+        img_b = ImageOps.exif_transpose(img_b)
+    except Exception:
+        pass
     size_a_bytes = target_a.stat().st_size
     size_b_bytes = target_b.stat().st_size
     lines = [
@@ -111,6 +132,11 @@ def image_compare(path_a: str, path_b: str) -> str:
     else:
         verdict = "quite different pictures."
     lines.append(f"Verdict: {verdict}")
+    if frames_a > 1 or frames_b > 1:
+        lines.append(
+            f"Note: {'A' if frames_a > 1 else 'B'} is animated "
+            f"({max(frames_a, frames_b)} frames); only the first "
+            "frame was compared.")
     return "\n".join(lines)
 
 
@@ -135,9 +161,14 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
     Image, err = _load_pil()
     if err:
         return err
+    if isinstance(columns, bool) or (
+            isinstance(columns, float)
+            and (columns != columns or columns in (float("inf"), float("-inf"))
+                 or columns != int(columns))):
+        return f"columns must be a whole number (got {columns!r})."
     try:
         columns = int(columns)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return f"columns must be a whole number (got {columns!r})."
     if columns < 0:
         return "columns can't be negative — use 0 for an automatic near-square grid."
@@ -153,10 +184,22 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
     candidates = candidates[:_BATCH_IMAGE_CAP]
     loaded: list = []
     skipped: list[str] = []
+    animated = 0
     for candidate in candidates:
         try:
             image = Image.open(candidate)
+            if image.size[0] * image.size[1] > 100000000:
+                skipped.append(candidate.name)
+                continue
+            if int(getattr(image, "n_frames", 1) or 1) > 1:
+                animated += 1
             image.load()
+            try:
+                from PIL import ImageOps
+
+                image = ImageOps.exif_transpose(image)
+            except Exception:
+                pass
             loaded.append((candidate.name, image.convert("RGBA")))
         except Exception:  # noqa: BLE001 — unreadable files are skipped, named
             skipped.append(candidate.name)
@@ -168,6 +211,11 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
     cols = columns if columns > 0 else math.ceil(math.sqrt(len(loaded)))
     cols = min(cols, len(loaded))
     rows = math.ceil(len(loaded) / cols)
+    if cols * cell_w * rows * cell_h > 100000000:
+        return (f"That sheet would be {cols * cell_w}x"
+                f"{rows * cell_h} pixels - over the "
+                "100-megapixel safety cap, so nothing was "
+                "written. Use fewer or smaller images.")
     sheet = Image.new("RGBA", (cols * cell_w, rows * cell_h), (0, 0, 0, 0))
     for index, (_name, image) in enumerate(loaded):
         cell_x = (index % cols) * cell_w
@@ -181,6 +229,10 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
                     image)
     if output_path and str(output_path).strip():
         dest = Path(str(output_path)).expanduser()
+        if dest.suffix.lower() != ".png":
+            return ("The sprite sheet is a PNG - name the output "
+                    "with a .png ending so the file opens as what "
+                    "it is. Nothing was written.")
     else:
         dest = root / "sprite_sheet.png"
     final = _non_clobbering(dest)
@@ -209,6 +261,11 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
         line += (f" Skipped {len(skipped)} file(s) that couldn't be "
                  f"read as images: {', '.join(skipped[:5])}"
                  f"{' (+more)' if len(skipped) > 5 else ''}.")
+    if animated:
+        line += (f" {animated} input(s) are animated; only their "
+                 "first frame is in the sheet.")
+    line += (" The inputs' EXIF/ICC details were not carried "
+             "into the sheet.")
     return line
 
 
@@ -240,9 +297,11 @@ def batch_watermark(folder: str, text: str, output_folder: str = "",
         return ("position must be one of: "
                 + ", ".join(_BATCH_POSITIONS)
                 + f" (got '{position}').")
+    if isinstance(opacity, bool):
+        return "opacity must be a number between 0.1 and 1.0."
     try:
         opacity = float(opacity)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "opacity must be a number between 0.1 and 1.0."
     if not 0.1 <= opacity <= 1.0:
         return (f"opacity must be between 0.1 and 1.0 (got "
@@ -335,25 +394,27 @@ def pdf_extract_images(path: str, output_folder: str = "") -> str:
     pypdf, err = _load_pypdf()
     if err:
         return err
-    try:
-        reader = pypdf.PdfReader(str(target))
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}' couldn't be read as a PDF: {e}"
-    if reader.is_encrypted:
-        return (f"'{target.name}' is encrypted (password-protected) — "
+    reader, enc_note, error = open_pdf_reader(pypdf, target)
+    if error == "encrypted":
+        return (f"'{target.name}' is encrypted (password-protected) \u2014 "
                 "its embedded images can't be extracted without the "
                 "password.")
+    if error:
+        return error
     if output_folder and str(output_folder).strip():
         out_dir = Path(str(output_folder)).expanduser()
     else:
         out_dir = target.with_name(f"{target.stem}_images")
     try:
         total_pages = len(reader.pages)
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}'s pages couldn't be read: {e}"
+    except Exception as e:
+        return (f"'{target.name}'s pages couldn't be read: "
+                f"{plain_error_text(e)}")
     written: list[str] = []
     total_bytes = 0
     failures = 0
+    renamed = 0
+    capped = False
     try:
         for page in reader.pages:
             try:
@@ -362,6 +423,9 @@ def pdf_extract_images(path: str, output_folder: str = "") -> str:
                 failures += 1
                 continue
             for image_file in images:
+                if len(written) >= 500 or total_bytes > 512 * 1024 * 1024:
+                    capped = True
+                    break
                 try:
                     data = image_file.data
                 except Exception:  # noqa: BLE001
@@ -371,6 +435,24 @@ def pdf_extract_images(path: str, output_folder: str = "") -> str:
                     failures += 1
                     continue
                 name = Path(str(image_file.name or "image")).name or "image"
+                sniffed = None
+                if data[:3] == b"\xff\xd8\xff":
+                    sniffed = ".jpg"
+                elif data[:8] == b"\x89PNG\r\n\x1a\n":
+                    sniffed = ".png"
+                elif data[:6] in (b"GIF87a", b"GIF89a"):
+                    sniffed = ".gif"
+                elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                    sniffed = ".webp"
+                elif data[:2] == b"BM":
+                    sniffed = ".bmp"
+                elif data[:4] in (b"II*\x00", b"MM\x00*"):
+                    sniffed = ".tiff"
+                if sniffed and Path(name).suffix.lower() not in (
+                        sniffed, ".jpeg" if sniffed == ".jpg" else sniffed,
+                        ".tif" if sniffed == ".tiff" else sniffed):
+                    name = Path(name).stem + sniffed
+                    renamed += 1
                 if not Path(name).suffix:
                     name += ".bin"
                 out_dir.mkdir(parents=True, exist_ok=True)
@@ -401,4 +483,13 @@ def pdf_extract_images(path: str, output_folder: str = "") -> str:
             f"Total extracted: {_human_size(total_bytes)}.")
     if failures:
         line += f" {failures} embedded image(s) couldn't be decoded and were skipped."
+    if renamed:
+        line += (f" {renamed} file(s) were renamed so the ending "
+                 "matches the actual image format inside.")
+    if capped:
+        line += (" Extraction stopped at the safety cap (500 "
+                 "images / 512 MB); more embedded images may "
+                 "remain in the PDF.")
+    if enc_note:
+        line += " " + enc_note
     return line

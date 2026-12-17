@@ -14,6 +14,8 @@ from .local_client_chunking import (_BREAK_NONE, _SSMD_BREAK_RE, _prosody_tag_un
 from .local_client_pcm import (_BARGE_FADE_SAMPLES, _CROSSFADE_SAMPLES, _apply_streaming_gain, _float_to_pcm, _join_with_pause, _pause_sample_count, _pcm_edge_silence, _pcm_to_float, _streaming_loudness_gain, _whisper_factor, whisper_active_now)
 from .local_client_verbal import (_speech_text, _ssmd_display)
 
+PLAY_HOLD_POLL_S = 0.05
+
 
 def _tts_chain_names(backend: str, platform=None) -> tuple[str, ...]:
     """The TTS rung names for `backend`, in try order (Mac Phase 2).
@@ -564,13 +566,16 @@ class LocalLiveSessionSpeechMixin:
                 import pyttsx3  # noqa: F401 — presence check, as in _speak_sapi
             except ImportError:
                 return False
-            # B-R1-3s: SAPI is the rung that speaks here.
-            self._last_tts_rung = "sapi"
-            print("[LocalBrain] Spoke via sapi")
+            spoke_any = False
             for _raw, spoken in sentences:
                 if not self._speaking or not self._running:
                     break
-                await self._speak_sapi(spoken)
+                if await self._speak_sapi(spoken):
+                    spoke_any = True
+            if not spoke_any:
+                return False
+            self._last_tts_rung = "sapi"
+            print("[LocalBrain] Spoke via sapi")
             return True
         if sys.platform == "darwin":
             try:
@@ -682,6 +687,6 @@ class LocalLiveSessionSpeechMixin:
                         break
                 except Exception:  # noqa: BLE001 — fall back to time
                     pass
-            await asyncio.sleep(0.05)
-            waited += 0.05
+            await asyncio.sleep(PLAY_HOLD_POLL_S)
+            waited += PLAY_HOLD_POLL_S
 

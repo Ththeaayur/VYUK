@@ -352,10 +352,12 @@ def _parse_power_schemes(text: str) -> list[dict]:
 
 def power_plans(action: str = "list", plan: str = "", confirm: bool = False) -> str:
     """List Windows power plans, or switch the active one (confirm-gated)."""
-    act = (action or "list").strip().lower()
+    act = action.strip().lower() if isinstance(action, str) else ""
+    if not act and (action is None or isinstance(action, str)):
+        act = "list"
     if act not in ("list", "set"):
         return f"Unknown power plan action: '{action}'. Use one of: list, set."
-    if act == "set" and not confirm:
+    if act == "set" and confirm is not True:
         return ("Switching the power plan changes how this PC balances "
                 "speed and battery, and needs the user's OK in VYUK's window. "
                 "Say yes to confirm it in VYUK's window.")
@@ -384,10 +386,16 @@ def power_plans(action: str = "list", plan: str = "", confirm: bool = False) -> 
             tag = " (active)" if s["active"] else ""
             lines.append(f"• {s['name']}{tag} — {s['guid']}")
         return "Power plans:\n" + "\n".join(lines)
-    wanted = (plan or "").strip().lower()
+    wanted = plan.strip().lower() if isinstance(plan, str) else ""
     if not wanted:
         return "Switching plans needs a plan name, e.g. 'Balanced' or 'High performance'."
-    matches = [s for s in schemes if wanted in s["name"].lower()]
+    exact = [s for s in schemes if s["name"].lower() == wanted]
+    if not exact:
+        base = re.sub(r"\s*\([^)]*\)\s*$", "", wanted).strip()
+        if base and base != wanted:
+            exact = [s for s in schemes if s["name"].lower() == base]
+    matches = exact or [s for s in schemes
+                        if wanted in s["name"].lower()]
     if not matches:
         names = ", ".join(s["name"] for s in schemes)
         return f"No power plan matches '{plan}'. Available plans: {names}."
@@ -422,9 +430,24 @@ def power_plans(action: str = "list", plan: str = "", confirm: bool = False) -> 
                     "(confirmed: powercfg now shows it as the active plan).")
         still_active = next((s for s in after if s["active"]), None)
         if still_active is not None:
+            revert_note = ""
+            if previous is not None and (
+                    still_active["guid"].lower()
+                    != previous["guid"].lower()):
+                rc_back, _o, _e = _run(
+                    ["powercfg", "/setactive", previous["guid"]],
+                    timeout=30)
+                revert_note = (
+                    f" VYUK put the previous plan "
+                    f"'{previous['name']}' back."
+                    if rc_back == 0 else
+                    f" VYUK also tried to put the previous plan "
+                    f"'{previous['name']}' back, but powercfg "
+                    "refused that too.")
             return (f"powercfg accepted the switch to '{target['name']}', "
                     f"but its plan list still shows '{still_active['name']}' "
-                    "as the active plan — the switch did not take effect.")
+                    "as the active plan — the switch did not take "
+                    f"effect.{revert_note}")
         return (f"powercfg accepted the switch to '{target['name']}', but "
                 "no plan shows as active in its list now, so the switch "
                 "couldn't be confirmed.")

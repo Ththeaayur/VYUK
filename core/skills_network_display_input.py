@@ -101,17 +101,20 @@ def display_details() -> str:
 
 def set_resolution(monitor_index: int, width: int, height: int, confirm: bool = False) -> str:
     """Change a monitor's resolution — tested with Windows before applying."""
-    if not confirm:
+    if confirm is not True:
         return ("Changing the resolution rearranges the desktop and needs the user's OK in VYUK's window. "
                 "Say yes to confirm it in VYUK's window.")
-    if not _is_windows():
-        return f"Changing the resolution uses Windows display APIs — {_NOT_WINDOWS}"
-    try:
-        idx, w, h = int(monitor_index), int(width), int(height)
-    except (TypeError, ValueError):
+    from .number_parse import parse_whole_number
+
+    idx = parse_whole_number(monitor_index)
+    w = parse_whole_number(width)
+    h = parse_whole_number(height)
+    if idx is None or w is None or h is None:
         return "Resolution needs a monitor number and pixel width/height, e.g. monitor 1, 1920×1080."
     if w < 640 or h < 480 or w > 16384 or h > 16384:
         return f"{w}×{h} is outside the sane range for a display resolution."
+    if not _is_windows():
+        return f"Changing the resolution uses Windows display APIs — {_NOT_WINDOWS}"
     try:
         monitors = _monitor_details()
     except Exception as e:  # noqa: BLE001
@@ -131,6 +134,9 @@ def set_resolution(monitor_index: int, width: int, height: int, confirm: bool = 
         # it, so the receipt can state old → new and the user has
         # the numbers needed to revert.
         old_w, old_h = int(dm.dmPelsWidth), int(dm.dmPelsHeight)
+        if (old_w, old_h) == (w, h):
+            return (f"Monitor {idx} is already at {w}x{h} - "
+                    "nothing was changed.")
         dm.dmPelsWidth, dm.dmPelsHeight = w, h
         dm.dmFields = 0x80000 | 0x100000  # DM_PELSWIDTH | DM_PELSHEIGHT
         CDS_TEST, CDS_UPDATEREGISTRY = 0x00000002, 0x00000001
@@ -141,14 +147,17 @@ def set_resolution(monitor_index: int, width: int, height: int, confirm: bool = 
                     "Try a resolution the screen lists as supported.")
         applied = user32.ChangeDisplaySettingsExW(
             device, ctypes.byref(dm), None, CDS_UPDATEREGISTRY, None)
+        if applied == 1:
+            return (f"Windows says {w}x{h} on monitor {idx} needs a "
+                    "restart before it takes effect, so the resolution "
+                    f"is still {old_w}x{old_h} for now.")
         if applied != 0:
             return (f"Windows accepted the test but failed to apply {w}×{h} "
                     f"(code {applied}) — the resolution was not changed.")
     except Exception as e:  # noqa: BLE001
         return f"Could not change the resolution: {e}"
-    # Read back (house pattern): re-read the device's current mode
-    # and confirm it holds the new size before claiming it.
-    confirm_note = ""
+    confirm_note = (" Windows accepted the change, but the new size "
+                    "could not be read back to confirm it stuck.")
     try:
         import ctypes
 
@@ -158,11 +167,30 @@ def set_resolution(monitor_index: int, width: int, height: int, confirm: bool = 
             if (rw, rh) == (w, h):
                 confirm_note = " (Confirmed by read-back.)"
             else:
+                revert_note = ""
+                try:
+                    back = _devmode_for(ctypes.windll.user32, device)
+                    if back is not None:
+                        back.dmPelsWidth, back.dmPelsHeight = old_w, old_h
+                        back.dmFields = 0x80000 | 0x100000
+                        code = ctypes.windll.user32.ChangeDisplaySettingsExW(
+                            device, ctypes.byref(back), None, 0x00000001, None)
+                        revert_note = (
+                            f" VYUK put the previous {old_w}x{old_h} back."
+                            if code == 0 else
+                            f" VYUK also tried to put the previous "
+                            f"{old_w}x{old_h} back, but Windows refused "
+                            f"that too (code {code}).")
+                except Exception:
+                    revert_note = (" VYUK also tried to put the previous "
+                                   f"{old_w}x{old_h} back, but that "
+                                   "failed too.")
                 confirm_note = (f" Windows accepted the change, but the "
                                 f"read-back shows {rw}×{rh} — the new "
-                                "resolution may not have stuck.")
+                                f"resolution may not have stuck."
+                                f"{revert_note}")
     except Exception:  # noqa: BLE001
-        confirm_note = ""
+        pass
     return (f"Monitor {idx}: {old_w}×{old_h} → {w}×{h}.{confirm_note} "
             "Windows may have rearranged open windows — ask me to "
             "move one if it's stranded.")
@@ -293,10 +321,11 @@ def window_always_on_top(title_substring: str, on: bool = True) -> str:
 
 def window_opacity(title_substring: str, percent: int) -> str:
     """Make a window see-through (30–100%); 100 restores it fully."""
-    try:
-        pct = int(percent)
-    except (TypeError, ValueError):
-        return "Opacity needs a percentage between 30 and 100."
+    from .number_parse import parse_whole_number
+
+    pct = parse_whole_number(percent)
+    if pct is None:
+        return "Opacity needs a whole percentage between 30 and 100."
     if pct < 30:
         return ("Below 30% a window is effectively invisible and unusable — "
                 "30 is the minimum. Use 100 to restore a window fully.")
@@ -369,9 +398,23 @@ def mouse_settings(action: str = "get", speed: int | None = None,
     popup; the confirm argument is kept for direct callers and
     no longer refuses, because the declaration cannot carry it
     and the popup is the gate."""
-    act = (action or "get").strip().lower()
+    if action is None:
+        act = "get"
+    elif isinstance(action, str):
+        act = action.strip().lower() or "get"
+    else:
+        act = ""
     if act not in ("get", "set"):
         return f"Unknown mouse action: '{action}'. Use 'get' or 'set'."
+    new_speed = None
+    if act == "set":
+        from .number_parse import parse_whole_number
+
+        new_speed = parse_whole_number(speed)
+        if new_speed is None:
+            return "Setting the mouse speed needs a whole number from 1 (slow) to 20 (fast)."
+        if new_speed < 1 or new_speed > 20:
+            return "Mouse speed must be between 1 (slow) and 20 (fast)."
     if not _is_windows():
         return f"Mouse speed uses Windows system settings — {_NOT_WINDOWS}"
     import ctypes
@@ -383,22 +426,24 @@ def mouse_settings(action: str = "get", speed: int | None = None,
             value = ctypes.c_int(0)
             if not user32.SystemParametersInfoW(SPI_GETMOUSESPEED, 0, ctypes.byref(value), 0):
                 return "Could not read the mouse speed."
+            if not 1 <= value.value <= 20:
+                return (f"Windows reports a mouse pointer speed of "
+                        f"{value.value}, outside the usual 1 to 20 "
+                        "range.")
             return f"Mouse pointer speed is {value.value} out of 20."
-        try:
-            new_speed = int(speed)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return "Setting the mouse speed needs a number from 1 (slow) to 20 (fast)."
-        if new_speed < 1 or new_speed > 20:
-            return "Mouse speed must be between 1 (slow) and 20 (fast)."
-        # SPIF_UPDATEINIFILE (1) + SPIF_SENDCHANGE (2): apply, broadcast,
-        # and persist to the user profile so it survives sign-out.
         if not user32.SystemParametersInfoW(
                 SPI_SETMOUSESPEED, 0, ctypes.c_void_p(new_speed), 0x0001 | 0x0002):
             return "Windows refused the new mouse speed."
         verify = ctypes.c_int(0)
-        user32.SystemParametersInfoW(SPI_GETMOUSESPEED, 0, ctypes.byref(verify), 0)
+        if not user32.SystemParametersInfoW(
+                SPI_GETMOUSESPEED, 0, ctypes.byref(verify), 0):
+            return (f"Windows accepted mouse speed {new_speed} out of "
+                    "20, but the speed could not be read back to "
+                    "confirm it kept the change.")
         if verify.value != new_speed:
-            return "Windows didn't keep the new mouse speed."
+            return (f"Windows didn't keep the new mouse speed - it "
+                    f"reads back {verify.value} out of 20, not "
+                    f"{new_speed}.")
         return f"Mouse pointer speed set to {new_speed} out of 20."
     except Exception as e:  # noqa: BLE001
         return f"Could not {act} the mouse speed: {e}"
@@ -422,10 +467,47 @@ def paste_text(text: str) -> str:
         return _blocked
     original_len = len(str(content))
     content = str(content)[:5000]
+    collapsed = " ".join(content[:400].split())
     try:
-        import pyperclip
+        from .confirm_gate import _looks_like_secret
+        from .distribution_hardening import _scrub_text
 
-        pyperclip.copy(content)
+        scrubbed = _scrub_text(collapsed)
+        secret_shaped = bool(
+            _looks_like_secret(content[:400])) or scrubbed != collapsed
+        collapsed = scrubbed
+    except Exception:
+        secret_shaped = False
+    history_note = ""
+    placed_excluded = False
+    if secret_shaped:
+        try:
+            from .desktop.desktop_clipboard import (
+                clipboard_backend_active,
+                place_text_excluding_history)
+
+            if _is_windows() or clipboard_backend_active():
+                placed, excluded = place_text_excluding_history(content)
+                if not placed:
+                    return ("Could not reach the clipboard to paste: "
+                            "the secret-looking text could not be "
+                            "placed with clipboard-history exclusion, "
+                            "so nothing was pasted.")
+                placed_excluded = True
+                history_note = (
+                    " It was kept out of clipboard history and "
+                    "cloud clipboard sync." if excluded else
+                    " The history-exclusion flag could not be set, "
+                    "so it may be in clipboard history and cloud "
+                    "clipboard sync.")
+        except Exception as e:
+            return f"Could not reach the clipboard to paste: {e}"
+    pyperclip = None
+    try:
+        if not placed_excluded:
+            import pyperclip
+
+            pyperclip.copy(content)
     except ImportError:
         # F-F203: nothing was pasted and nothing reached the
         # clipboard, so the verdict is failed, not a plain string
@@ -440,6 +522,22 @@ def paste_text(text: str) -> str:
         return (f"Could not reach the clipboard to paste: {e}. "
                 "A desktop session with a clipboard is needed.")
     try:
+        current = None
+        if placed_excluded:
+            from .desktop.desktop_clipboard import (
+                read_clipboard_text_prefix)
+
+            current = read_clipboard_text_prefix(len(content))
+        else:
+            current = pyperclip.paste()
+        if isinstance(current, str) and current != content:
+            return ("The paste did not happen: another app changed "
+                    "the clipboard after the text was placed, so "
+                    "pressing Ctrl+V would have pasted the wrong "
+                    "content.")
+    except Exception:
+        pass
+    try:
         from .desktop.control import press_hotkey  # Phase 3 D4a: control hub moved to core/desktop/
 
         result = press_hotkey("ctrl+v")
@@ -451,7 +549,8 @@ def paste_text(text: str) -> str:
                     f"failed: {result_text}")
     except Exception as e:  # noqa: BLE001
         return f"The text is on the clipboard, but pasting failed: {e} — press Ctrl+V to use it."
-    preview = content.replace("\n", " ")[:40]
+    preview = ("(preview hidden \u2014 it looks like a secret)"
+               if secret_shaped else collapsed[:40])
     # R1b: the clipboard write is verified (R1a paste-back), but the
     # ctrl+v landing cannot be read back — mark it honestly
     # unverified.
@@ -468,9 +567,11 @@ def paste_text(text: str) -> str:
             f"starting with \"{preview}\" into the focused window — the remaining "
             f"{original_len - len(content):,} characters were not pasted. "
             "The pasted text also stays on the clipboard. (Sent as a paste "
-            "keystroke; whether it landed was not confirmed.)")
+            "keystroke; whether it landed was not confirmed.)"
+            + history_note)
     return _outcome.hands_landing_check(
         "paste", content,
         f"Pasted {len(content)} character(s) starting with \"{preview}\" "
         "into the focused window (the text also stays on the clipboard). "
-        "(Sent as a paste keystroke; whether it landed was not confirmed.)")
+        "(Sent as a paste keystroke; whether it landed was not confirmed.)"
+        + history_note)

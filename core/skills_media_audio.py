@@ -39,6 +39,20 @@ def set_volume_backend(backend) -> None:
     _volume_backend = backend
 
 
+def _whole_level(level):
+    if isinstance(level, bool):
+        return None
+    try:
+        as_float = float(level)
+    except (TypeError, ValueError):
+        return None
+    if as_float != as_float or as_float in (float("inf"), float("-inf")):
+        return None
+    if as_float != int(as_float):
+        return None
+    return int(as_float)
+
+
 def record_audio(seconds: int, filename: str = "") -> str:
     """Record the microphone for `seconds` seconds into data/recordings/.
 
@@ -186,7 +200,9 @@ def _microphone_volume():
 
 def set_microphone_mute(state: str = "toggle") -> str:
     """Mute / unmute / toggle the microphone itself (not the speakers)."""
-    wanted = (state or "toggle").strip().lower()
+    wanted = state.strip().lower() if isinstance(state, str) else ""
+    if not wanted and (state is None or isinstance(state, str)):
+        wanted = "toggle"
     if wanted not in ("toggle", "on", "mute", "off", "unmute"):
         return (f"Unknown microphone state: '{state}'. "
                 "Use 'toggle', 'on'/'mute' or 'off'/'unmute'.")
@@ -209,13 +225,30 @@ def set_microphone_mute(state: str = "toggle") -> str:
     volume, err = _microphone_volume()
     if err:
         return err
+    def _mute_word(raw):
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, int) and raw in (0, 1):
+            return bool(raw)
+        return None
+
     try:
-        currently_muted = bool(volume.GetMute())
+        currently_muted = _mute_word(volume.GetMute())
+        if currently_muted is None:
+            return ("The microphone reported an unreadable mute "
+                    "state, so nothing was changed.")
         target = (not currently_muted) if wanted == "toggle" else wanted in ("on", "mute")
+        if target == currently_muted:
+            return ("Microphone is already MUTED." if target
+                    else "Microphone is already live (unmuted).")
         volume.SetMute(1 if target else 0, None)
-        confirmed = bool(volume.GetMute())
+        confirmed = _mute_word(volume.GetMute())
     except Exception as e:  # noqa: BLE001
         return f"Could not change the microphone mute: {e}"
+    if confirmed is None:
+        return ("Told the microphone to change its mute state, "
+                "but its state could not be read back to confirm "
+                "the change took.")
     if confirmed != target:
         return "Windows didn't keep the microphone mute change — it may be managed by another app."
     return "Microphone is now MUTED." if confirmed else "Microphone is now live (unmuted)."
@@ -269,9 +302,8 @@ def _app_volume_darwin(app_name: str = "", level: int | None = None,
     # refusal, the master substitution, and the read-back
     # comparison.
     if level is not None:
-        try:
-            level = int(level)
-        except (TypeError, ValueError):
+        level = _whole_level(level)
+        if level is None:
             return "Volume level must be a whole number between 0 and 100."
     result = _volume_control.set_app_volume(
         name=(app_name or "").strip(), level=level, mute=mute)
@@ -344,9 +376,15 @@ def app_volume(app_name: str = "", level: int | None = None, mute: bool | None =
         if not sessions:
             return "No apps are making (or ready to make) sound right now."
         lines = []
+        name_counts = {}
+        for s in sessions:
+            name_counts[s["name"]] = name_counts.get(s["name"], 0) + 1
         for s in sessions:
             state = "muted" if s["muted"] else f"{s['volume']}%"
-            lines.append(f"• {s['name']}: {state}")
+            label = s["name"]
+            if name_counts.get(label, 0) > 1:
+                label = f"{label} (pid {s['pid']}, session {s['session']})"
+            lines.append(f"\u2022 {label}: {state}")
         return "Per-app volume right now:\n" + "\n".join(lines)
     if level is None and mute is None:
         # Read mode: resolve the name through the listing — the
@@ -378,9 +416,8 @@ def app_volume(app_name: str = "", level: int | None = None, mute: bool | None =
     # string becomes 40), then let the wrapper own the range
     # refusal and the read-back comparison.
     if level is not None:
-        try:
-            level = int(level)
-        except (TypeError, ValueError):
+        level = _whole_level(level)
+        if level is None:
             return "Volume level must be a whole number between 0 and 100."
     result = _volume_control.set_app_volume(
         name=needle, level=level, mute=mute, backend=backend)

@@ -180,11 +180,25 @@ def _construct_whisper_model(model_arg: str) -> Any:
     faster-whisper model for ``model_arg`` (``device="auto"``,
     ``compute_type="int8"`` — the construction every live path used
     before). A local snapshot path loads from disk; a bare name
-    downloads from the hub. Raises when the package is missing or
-    the load fails; the caller turns that into the degraded-input
-    path."""
+    downloads from the hub. A device-shaped failure (broken GPU
+    driver or CUDA libraries on a machine where "auto" picked
+    the GPU) retries once on CPU — the ears must not die for a
+    graphics stack the CPU path never needed; any other failure
+    (network, corrupt weights) raises at once, never doubling a
+    download. Raises when the package is missing or the load
+    fails; the caller turns that into the degraded-input path."""
     from faster_whisper import WhisperModel
-    return WhisperModel(model_arg, device="auto", compute_type="int8")
+
+    try:
+        return WhisperModel(model_arg, device="auto",
+                            compute_type="int8")
+    except Exception as exc:
+        low = str(exc).lower()
+        if not any(word in low for word in (
+                "cuda", "cublas", "cudnn", "gpu", "device")):
+            raise
+        return WhisperModel(model_arg, device="cpu",
+                            compute_type="int8")
 
 
 def _whisper_size_cap(model_arg: str) -> int:

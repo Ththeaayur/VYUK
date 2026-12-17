@@ -43,6 +43,49 @@ def _load_pil():
                       "image part didn't make it into the package.")
 
 
+_MAX_PIXELS = 100000000
+
+_FORMAT_ALIASES = {"JPG": "JPEG", "TIF": "TIFF"}
+
+
+def _gps_present(image) -> bool:
+    try:
+        exif = image.getexif()
+        return bool(exif and exif.get_ifd(0x8825))
+    except Exception:
+        return False
+
+
+def _record_source(image, target) -> None:
+    try:
+        info = image.info
+        info["_vyuk_frames"] = int(getattr(image, "n_frames", 1) or 1)
+        info["_vyuk_src_gps"] = 1 if _gps_present(image) else 0
+        info["_vyuk_src_exif"] = 1 if image.getexif() else 0
+        info["_vyuk_src_icc"] = 1 if info.get("icc_profile") else 0
+        try:
+            info["_vyuk_src_text"] = len(getattr(image, "text", None) or {})
+        except Exception:
+            info["_vyuk_src_text"] = 0
+        suffix = target.suffix.lower().lstrip(".").upper()
+        suffix = _FORMAT_ALIASES.get(suffix, suffix)
+        actual = (image.format or "").upper()
+        info["_vyuk_src_mismatch"] = 1 if (
+            suffix and actual and suffix != actual) else 0
+    except Exception:
+        pass
+
+
+def _inherit_metadata(result, source):
+    try:
+        for key, value in (getattr(source, "info", None) or {}).items():
+            if key.startswith("_vyuk_") or key in ("exif", "icc_profile"):
+                result.info.setdefault(key, value)
+    except Exception:
+        pass
+    return result
+
+
 def _load_oriented(path):
     """Load one image with its EXIF orientation baked in.
 
@@ -61,11 +104,20 @@ def _load_oriented(path):
     image, err = _try_open_image(Image, target)
     if err:
         return None, None, err
+    _record_source(image, target)
+    markers = {k: v for k, v in image.info.items()
+               if k.startswith("_vyuk_")}
+    source_format = image.format
     try:
         from PIL import ImageOps
 
         image = ImageOps.exif_transpose(image)
+        image.format = source_format
     except Exception:  # noqa: BLE001 — no usable EXIF: work with stored pixels
+        pass
+    try:
+        image.info.update(markers)
+    except Exception:
         pass
     return image, target, None
 
@@ -86,9 +138,16 @@ def _try_open_image(Image, target):
     """
     try:
         image = Image.open(target)
+        if image.size[0] * image.size[1] > _MAX_PIXELS:
+            return None, (
+                f"'{target.name}' is {image.size[0]}x{image.size[1]} "
+                "pixels - over the 100-megapixel safety cap, so it "
+                "was not loaded. Nothing was written.")
         image.load()
         return image, None
     except Exception as first_err:  # noqa: BLE001 — the retry/refusal below
+        if "decompression bomb" in str(first_err):
+            return None, f"'{target.name}' is over the 100-megapixel safety cap, so it was not loaded. Nothing was written."
         suffix = target.suffix.lower()
         if suffix in _HEIC_SUFFIXES:
             try:
@@ -101,6 +160,12 @@ def _try_open_image(Image, target):
             try:
                 register_heif_opener()
                 image = Image.open(target)
+                if image.size[0] * image.size[1] > _MAX_PIXELS:
+                    return None, (
+                        f"'{target.name}' is {image.size[0]}x"
+                        f"{image.size[1]} pixels - over the "
+                        "100-megapixel safety cap, so it was not "
+                        "loaded. Nothing was written.")
                 image.load()
                 return image, None
             except Exception as e:  # noqa: BLE001
@@ -175,42 +240,86 @@ def _save_result(Image, image, dest: Path, fallback_format: str | None):
     or (None, error string); a half-written file is removed.
     """
     notes: list[str] = []
+    info = getattr(image, "info", None) or {}
+    frames = info.get("_vyuk_frames", 1)
+    src_gps = bool(info.get("_vyuk_src_gps"))
+    src_exif = bool(info.get("_vyuk_src_exif"))
+    src_icc = bool(info.get("_vyuk_src_icc"))
+    src_text = int(info.get("_vyuk_src_text", 0) or 0)
+    src_mismatch = bool(info.get("_vyuk_src_mismatch"))
+    pil_format = fallback_format
+    if dest.suffix:
+        try:
+            Image.init()
+            named_format = Image.EXTENSION.get(dest.suffix.lower())
+        except Exception:
+            named_format = None
+        if named_format is None:
+            return None, (
+                f"The output name '{dest.name}' ends in "
+                f"'{dest.suffix}', which is not an image format "
+                "VYUK can write - name it .jpg, .png, .webp, .bmp, "
+                ".gif or .tiff so the file opens as what it is. "
+                "Nothing was written.")
+        pil_format = named_format
+        if fallback_format and named_format != fallback_format:
+            notes.append(
+                f"The output name asks for {named_format}, so the "
+                f"copy was saved as {named_format} instead of the "
+                f"original {fallback_format}.")
     final = _non_clobbering(dest)
     if final != dest:
         notes.append(f"'{dest.name}' already existed, so the suffixed "
                      f"name '{final.name}' was used.")
-    pil_format = fallback_format
-    if final.suffix:
-        try:
-            Image.init()
-            pil_format = Image.EXTENSION.get(final.suffix.lower(), pil_format)
-        except Exception:  # noqa: BLE001 — fall back to extension-less save
-            pil_format = fallback_format
     to_save = image
+    cmyk_converted = False
+    deep_converted = False
     if pil_format in ("JPEG", "BMP"):
         if _has_alpha(to_save):
             to_save = _flatten_on_white(Image, to_save)
             notes.append(f"{pil_format} can't hold transparency, so the "
                          "image was flattened onto white.")
-        elif to_save.mode not in ("RGB", "L", "CMYK"):
+        elif to_save.mode not in ("RGB", "L") and not (
+                to_save.mode == "CMYK" and pil_format == fallback_format):
+            deep_converted = to_save.mode in ("I", "I;16", "F")
+            cmyk_converted = to_save.mode == "CMYK"
             to_save = to_save.convert("RGB")
+    elif pil_format in ("PNG", "WEBP", "GIF") and to_save.mode == "CMYK":
+        to_save = to_save.convert("RGB")
+        cmyk_converted = True
+    elif pil_format == "WEBP" and to_save.mode in ("I", "I;16", "F"):
+        to_save = to_save.convert("RGB")
+        deep_converted = True
+    if cmyk_converted:
+        notes.append(
+            f"The original is CMYK (print colours); {pil_format} "
+            "holds RGB, so the colours were converted and may "
+            "shift slightly.")
+    if deep_converted:
+        notes.append(
+            "The original carries more than 8 bits per channel; "
+            f"{pil_format} holds 8, so the extra depth was "
+            "reduced.")
     exif_bytes = _carry_exif(image)
+    icc_bytes = info.get("icc_profile")
+    if cmyk_converted:
+        icc_bytes = None
+    save_kwargs: dict = {}
+    if pil_format in ("JPEG", "PNG", "WEBP", "TIFF"):
+        if exif_bytes is not None:
+            save_kwargs["exif"] = exif_bytes
+        if icc_bytes:
+            save_kwargs["icc_profile"] = icc_bytes
+    carried_exif = "exif" in save_kwargs
+    carried_icc = "icc_profile" in save_kwargs
     try:
-        if final.suffix:
-            if exif_bytes is not None:
-                try:
-                    to_save.save(final, exif=exif_bytes)
-                except (TypeError, ValueError):
-                    # This format cannot carry EXIF: save without it
-                    # and say so (the edit still lands).
-                    to_save.save(final)
-                    notes.append("The photo's date/location details "
-                                 "(EXIF) could not be carried into this "
-                                 "format, so the edited copy has none.")
-            else:
-                to_save.save(final)
-        else:  # no extension to infer from — keep the source format
-            to_save.save(final, format=pil_format or "PNG")
+        for key in [k for k in to_save.info if k.startswith("_vyuk_")]:
+            del to_save.info[key]
+    except Exception:
+        pass
+    try:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        to_save.save(final, format=pil_format or "PNG", **save_kwargs)
     except Exception as e:  # noqa: BLE001
         try:
             if final.exists():
@@ -218,6 +327,39 @@ def _save_result(Image, image, dest: Path, fallback_format: str | None):
         except OSError:
             pass
         return None, f"The edited image couldn't be written: {e}"
+    if frames and frames > 1:
+        notes.append(
+            f"The source is animated ({frames} frames); only the "
+            "first frame is in the copy.")
+    if src_mismatch:
+        notes.append(
+            "The original file's contents are not the format its "
+            "name claims; the copy is saved as "
+            f"{pil_format or 'PNG'} as named.")
+    if src_exif and carried_exif:
+        if src_gps:
+            notes.append(
+                "The original's EXIF details, including its GPS "
+                "location, were carried into the copy - run "
+                "strip_image_metadata on it before sharing if "
+                "that matters.")
+        else:
+            notes.append(
+                "The original's EXIF details (such as the date "
+                "taken) were carried into the copy.")
+    elif src_exif and not carried_exif:
+        notes.append(
+            f"{pil_format} cannot carry EXIF, so the copy has "
+            "none of the original's date/location details.")
+    if src_icc and not carried_icc:
+        notes.append(
+            "The original's ICC colour profile could not be "
+            f"carried into {pil_format}, so colours may shift "
+            "slightly in some viewers.")
+    if src_text:
+        notes.append(
+            f"The original's {src_text} embedded text chunk(s) "
+            "were not carried into the copy.")
     return final, notes
 
 
@@ -234,17 +376,25 @@ def _result_line(verb: str, target: Path, old_size, new_size,
 
 def _as_int(value, name: str):
     """Coerce to int, or return an error string naming the field."""
+    if isinstance(value, bool):
+        return f"{name} must be a whole number (got {value!r})."
+    if isinstance(value, float):
+        if not math.isfinite(value) or value != int(value):
+            return f"{name} must be a whole number (got {value!r})."
+        return int(value)
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return f"{name} must be a whole number (got {value!r})."
 
 
 def _as_float(value, name: str):
     """Coerce to a finite float, or return an error string."""
+    if isinstance(value, bool):
+        return f"{name} must be a number (got {value!r})."
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return f"{name} must be a number (got {value!r})."
     if not math.isfinite(result):
         return f"{name} must be a finite number (got {value!r})."

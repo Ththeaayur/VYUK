@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import os
 import sys
+from ..plain_errors import plain_error_text
 
 _WIRING = None
 _WIRING_BASE = None
@@ -533,7 +534,12 @@ def undo_last(*, approved: bool) -> dict:
     if _UNDO_STORE is None:
         return {"undone": False,
                 "reason": "no undo store configured in this session"}
-    summary = _UNDO_STORE.summary()
+    try:
+        summary = _UNDO_STORE.summary()
+    except Exception as exc:  # noqa: BLE001
+        return {"undone": False, "skipped_non_undoable": [],
+                "reason": "undo history is unreadable. "
+                + plain_error_text(exc)}
     skipped = []
     target = None
     for entry in reversed(summary):
@@ -560,8 +566,13 @@ def undo_last(*, approved: bool) -> dict:
                 "reason": (f"no restorer registered for class "
                            f"'{target.get('class')}' — the record is "
                            "preserved and nothing was changed")}
-    result = _UNDO_STORE.undo(target["id"], restorer,
-                              failsafe_tripped=_failsafe_tripped)
+    try:
+        result = _UNDO_STORE.undo(target["id"], restorer,
+                                  failsafe_tripped=_failsafe_tripped)
+    except Exception as exc:  # noqa: BLE001
+        return {"undone": False, "skipped_non_undoable": skipped,
+                "reason": "undo history is unreadable. "
+                + plain_error_text(exc)}
     result = dict(result)
     result["id"] = target["id"]
     result["class"] = target.get("class")

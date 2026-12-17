@@ -160,7 +160,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="water_break",
-        description="Gentle recurring hydration reminders on VYUK's scheduler: 'start' schedules a nudge every interval_minutes (default 30) for the next 8 hours, 'snooze' pushes the next one back by snooze_minutes, 'stop' cancels them, 'status' reports what's left. They live in the app's memory only — closing VYUK stops them — and every result says so. Use when the user wants water or hydration reminders.",
+        description="Gentle recurring hydration reminders on VYUK's scheduler: 'start' schedules a nudge every interval_minutes (default 30) for the next 8 hours, 'snooze' pushes the next one back by snooze_minutes, 'stop' cancels them, 'status' reports what's left. They persist on the app's disk now — closing VYUK keeps them — and every result says so. Use when the user wants water or hydration reminders.",
         parameters={
             "type": "object",
             "properties": {
@@ -174,7 +174,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="stand_up_nudge",
-        description="Hourly movement nudges on VYUK's scheduler: 'start' schedules a stand-up nudge every interval_minutes (default 60) for the next 8 hours, 'stop' cancels, 'status' reports. In-memory only, and the nudges can't yet pause themselves during calls or fullscreen apps — the start result states that limit plainly. Use when the user wants reminders to stand up and move.",
+        description="Hourly movement nudges on VYUK's scheduler: 'start' schedules a stand-up nudge every interval_minutes (default 60) for the next 8 hours, 'stop' cancels, 'status' reports. Stored on disk, and the nudges can't yet pause themselves during calls or fullscreen apps — the start result states that limit plainly. Use when the user wants reminders to stand up and move.",
         parameters={
             "type": "object",
             "properties": {

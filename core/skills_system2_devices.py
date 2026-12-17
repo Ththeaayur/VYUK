@@ -409,6 +409,8 @@ def list_printers() -> str:
         for pname in printers:
             lines.append(f"• {pname}"
                          + (" (default)" if pname == default else ""))
+        if default is None:
+            lines.append("None of them is set as the default printer.")
         return "\n".join(lines)
     if not _is_windows():
         return f"Printer management here uses Windows printing — {_NOT_WINDOWS}"
@@ -424,6 +426,13 @@ def list_printers() -> str:
     lines = [f"Printers ({len(printers)}):"]
     for pname, is_default in printers:
         lines.append(f"• {pname}" + (" (default)" if is_default else ""))
+    defaults = [p for p, is_default in printers if is_default]
+    if not defaults:
+        lines.append("None of them is set as the default printer.")
+    elif len(defaults) > 1:
+        lines.append("More than one printer is flagged as the "
+                     "default (" + ", ".join(defaults) + ") — "
+                     "Windows may pick either.")
     return "\n".join(lines)
 
 
@@ -448,12 +457,29 @@ _PRINTER_BAD_STATUS = {
     "Offline": "the printer is offline",
     "PaperOut": "the printer is out of paper",
     "PaperJam": "there is a paper jam",
+    "PaperProblem": "there is a paper problem",
+    "ManualFeed": "the printer is waiting for paper to be fed by hand",
     "Error": "the printer reports an error",
     "NotAvailable": "the printer is not available",
     "NoToner": "the printer is out of toner",
     "DoorOpen": "a printer door is open",
     "OutOfMemory": "the printer is out of memory",
+    "Paused": "the printer is paused, so jobs wait without printing",
+    "UserIntervention": "the printer needs attention at the device",
+    "OutputBinFull": "the printer output tray is full",
+    "PendingDeletion": "the printer is being removed",
+    "ServerUnknown": "the print server state is unknown",
 }
+
+
+def printer_bad_status(status) -> str | None:
+    wanted = str(status or "").strip().lower()
+    if not wanted:
+        return None
+    for name, plain in _PRINTER_BAD_STATUS.items():
+        if name.lower() == wanted:
+            return plain
+    return None
 
 
 def _parse_printer_status_rows(rows) -> list[dict]:
@@ -469,11 +495,12 @@ def _parse_printer_status_rows(rows) -> list[dict]:
             jobs = int(str(row[3]).strip()) if len(row) > 3 else 0
         except (TypeError, ValueError):
             jobs = 0
+        status = str(row[2]).strip() if len(row) > 2 else ""
         out.append({
             "name": str(row[0]).strip(),
             "default": len(row) > 1 and str(row[1]).strip() == "1",
-            "status": str(row[2]).strip() if len(row) > 2 else "Unknown",
-            "jobs": jobs,
+            "status": status or "Unknown",
+            "jobs": max(0, jobs),
         })
     return out
 
@@ -514,10 +541,17 @@ def printer_status() -> str:
                 + f" — {status}, {printer['jobs']} job"
                 + ("s" if printer["jobs"] != 1 else "")
                 + " waiting")
-        nudge = _PRINTER_BAD_STATUS.get(status)
+        nudge = printer_bad_status(status)
         if nudge:
             line += f" ({nudge} — check it before printing)"
         lines.append(line)
+    defaults = [p["name"] for p in printers if p["default"]]
+    if not defaults:
+        lines.append("None of them is set as the default printer.")
+    elif len(defaults) > 1:
+        lines.append("More than one printer is flagged as the "
+                     "default (" + ", ".join(defaults) + ") — "
+                     "Windows may pick either.")
     return "\n".join(lines)
 
 

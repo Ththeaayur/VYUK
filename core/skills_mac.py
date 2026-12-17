@@ -681,7 +681,7 @@ def lp_print(path: str) -> tuple[bool, str]:
     """``lp <path>`` — returns (ok, job-id-or-detail). The job id
     (``request id is <printer>-<n>``) is the handle the caller
     verifies with lpq."""
-    rc, out, err = _mac_run(["lp", path], timeout=60)
+    rc, out, err = _mac_run(["lp", "--", path], timeout=60)
     if rc != 0:
         detail = ((err or out) or "").strip().splitlines()
         return False, detail[-1][:200] if detail else "lp failed."
@@ -695,7 +695,16 @@ def lpq_has_file(filename: str) -> bool:
     rc, out, _err = _mac_run(["lpq"], timeout=30)
     if rc != 0:
         return False
-    return filename in (out or "")
+    from .tool_outcome import print_job_matches
+
+    for line in (out or "").splitlines():
+        if print_job_matches(line, filename):
+            return True
+        fields = line.split()
+        if any(print_job_matches(field, filename)
+               for field in fields):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

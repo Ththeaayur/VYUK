@@ -203,20 +203,57 @@ def type_clipboard() -> str:
     blocked = _input_blocked()
     if blocked:
         return blocked
+    total = None
+    text = None
     try:
-        import pyperclip
-    except ImportError:
-        return "Clipboard reading isn't available in this build of VYUK — the clipboard part didn't make it into the package."
-    except Exception as e:  # noqa: BLE001
-        return f"Could not load the clipboard library: {e}"
-    try:
-        text = pyperclip.paste()
-    except Exception as e:  # noqa: BLE001
-        return f"Could not read the clipboard: {e}"
+        from .desktop.desktop_clipboard import (
+            clipboard_format_kinds, clipboard_text_chars,
+            read_clipboard_text_prefix)
+
+        known_chars = clipboard_text_chars()
+        kinds = clipboard_format_kinds()
+        if kinds and "text" not in kinds:
+            if "files" in kinds:
+                return ("The clipboard holds files, not text, so "
+                        "there's nothing to type.")
+            if "image" in kinds:
+                return ("The clipboard holds an image, not text, "
+                        "so there's nothing to type.")
+            if "html" in kinds or "rtf" in kinds:
+                rich = "HTML" if "html" in kinds else "rich text"
+                return (f"The clipboard holds {rich} with no "
+                        "plain-text version, so there's nothing "
+                        "to type.")
+            return ("The clipboard is empty, or holds something "
+                    "that isn't text, so there's nothing to type.")
+        if known_chars is not None:
+            total = known_chars
+            text = read_clipboard_text_prefix(
+                min(known_chars, _TYPE_CLIPBOARD_CAP))
+            if text is None and known_chars:
+                return ("Could not read the clipboard \u2014 another "
+                        "app may be holding it, so nothing was typed.")
+    except Exception:
+        total = None
+        text = None
+    if text is None:
+        try:
+            import pyperclip
+        except ImportError:
+            return "Clipboard reading isn't available in this build of VYUK \u2014 the clipboard part didn't make it into the package."
+        except Exception as e:
+            return f"Could not load the clipboard library: {e}"
+        try:
+            text = pyperclip.paste()
+        except Exception as e:
+            return f"Could not read the clipboard: {e}"
+        if isinstance(text, str):
+            total = len(text)
     if not isinstance(text, str) or not text:
         return ("The clipboard is empty, or holds something that isn't "
                 "text (an image or files), so there's nothing to type.")
-    total = len(text)
+    if total is None:
+        total = len(text)
     to_type = text[:_TYPE_CLIPBOARD_CAP]
     try:
         from .desktop.control import type_text  # Phase 3 D4a: control hub moved to core/desktop/

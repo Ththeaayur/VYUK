@@ -77,6 +77,7 @@ import os
 import tempfile
 import uuid
 from datetime import datetime, timezone
+from .plain_errors import plain_error_text
 
 # Change classes this build makes undoable. The two
 # Perfection 1 classes keep their names exactly, so the
@@ -173,7 +174,12 @@ def undo_status() -> dict:
     if gate.shared_undo_store() is None:
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
-    summary = gate.shared_undo_store().summary()
+    try:
+        summary = gate.shared_undo_store().summary()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False,
+                "reason": "undo history is unreadable. "
+                + plain_error_text(exc)}
     last_undoable = None
     for entry in reversed(summary):
         if entry.get("can_be_taken_back") and not entry.get("taken_back"):
@@ -428,7 +434,10 @@ def last_action_summary():
     the undo confirmation dialog."""
     gate = _gate()
     store = gate.shared_undo_store()
-    records = store.records() if store is not None else []
+    try:
+        records = store.records() if store is not None else []
+    except Exception:  # noqa: BLE001
+        records = []
     for entry in _recent_audit_entries(50):
         tool = str(entry.get("tool", ""))
         if not tool or tool in _UNDO_TOOLS:
@@ -492,7 +501,10 @@ def _recent_actions(limit=10):
     either."""
     gate = _gate()
     store = gate.shared_undo_store()
-    records = store.records() if store is not None else []
+    try:
+        records = store.records() if store is not None else []
+    except Exception:  # noqa: BLE001
+        records = []
     out = []
     for entry in _recent_audit_entries(50):
         if len(out) >= limit:
@@ -687,9 +699,13 @@ def _restore_extension(before) -> bool:
             _extension_undo_guard(
                 before, shared.entries.get(name))
             if before.get("missing"):
-                shared.entries.pop(name, None)
+                previous = shared.entries.pop(name, None)
                 ok, _err = shared._save()
-                return bool(ok) and shared.status(name) is None
+                if not ok:
+                    if previous is not None:
+                        shared.entries[name] = previous
+                    return False
+                return shared.status(name) is None
             prior = before.get("prior_entry")
             if not isinstance(prior, dict) or "state" not in prior:
                 return False
@@ -700,9 +716,14 @@ def _restore_extension(before) -> bool:
             log.append({"at": datetime.now(timezone.utc).isoformat(),
                         "event": "undo-restored",
                         "reason": "undo restored the prior entry"})
+            previous = shared.entries.get(name)
             shared.entries[name] = entry
             ok, _err = shared._save()
             if not ok:
+                if previous is None:
+                    shared.entries.pop(name, None)
+                else:
+                    shared.entries[name] = previous
                 return False
             status = shared.status(name)
             return isinstance(status, dict) and \
@@ -799,10 +820,20 @@ def snapshot_sandbox_priors(sandbox, actions) -> dict:
         rel = action.get("path")
         if not isinstance(rel, str) or rel in priors:
             continue
-        read = sandbox.read(rel)
+        try:
+            resolved = sandbox.resolve_inside(rel)
+        except Exception:  # noqa: BLE001
+            continue
+        if not resolved.get("ok"):
+            continue
+        target = resolved["path"]
+        try:
+            read = sandbox.read(rel)
+        except Exception:  # noqa: BLE001
+            continue
         if read["ok"]:
             priors[rel] = {"content": read["content"]}
-        else:
+        elif not os.path.lexists(target):
             priors[rel] = {"missing": True}
     return priors
 
@@ -833,10 +864,13 @@ def record_sandbox_run(sandbox_root, report, priors) -> dict:
             sandbox = sandbox_mod.FileSystemSandbox(sandbox_root)
         except Exception:  # noqa: BLE001 — guard simply absent
             sandbox = None
+    final_kinds = {}
     for allowed in report.get("allowed", []):
-        kind = allowed.get("kind")
-        rel = allowed.get("path")
-        if kind not in ("write", "delete") or rel not in priors:
+        if isinstance(allowed, dict) \
+                and allowed.get("kind") in ("write", "delete"):
+            final_kinds[allowed.get("path")] = allowed.get("kind")
+    for rel, kind in final_kinds.items():
+        if rel not in priors:
             continue
         prior = priors[rel]
         before = {"sandbox_root": str(sandbox_root), "rel": rel}
@@ -881,6 +915,13 @@ def write_sandbox_file_with_undo(sandbox, rel, content,
         return {"ok": False, "reason": result.get("reason", "record failed")}
     written = sandbox.write(rel, content)
     if not written["ok"]:
+        try:
+            gate.shared_undo_store().void(
+                result["record"]["id"],
+                "the sandbox change itself failed, "
+                "so there is nothing to undo")
+        except Exception:  # noqa: BLE001
+            pass
         return {"ok": False, "reason": written["reason"],
                 "change_id": result["record"]["id"]}
     return {"ok": True, "change_id": result["record"]["id"],
@@ -913,6 +954,13 @@ def delete_sandbox_file_with_undo(sandbox, rel,
         return {"ok": False, "reason": result.get("reason", "record failed")}
     deleted = sandbox.delete(rel)
     if not deleted["ok"]:
+        try:
+            gate.shared_undo_store().void(
+                result["record"]["id"],
+                "the sandbox change itself failed, "
+                "so there is nothing to undo")
+        except Exception:  # noqa: BLE001
+            pass
         return {"ok": False, "reason": deleted["reason"],
                 "change_id": result["record"]["id"]}
     return {"ok": True, "change_id": result["record"]["id"],
@@ -971,8 +1019,12 @@ def note_irreversible_change(change_id, *, change_class, after=None) -> dict:
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
     store = gate.shared_undo_store()
-    entry = store.record(str(change_id), change_class=change_class,
-                         before=None, after=after, undoable=False)
+    try:
+        entry = store.record(str(change_id), change_class=change_class,
+                             before=None, after=after, undoable=False)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": plain_error_text(exc),
+                "undoable": False}
     return {"ok": True, "record": entry, "undoable": False}
 
 
@@ -1011,7 +1063,12 @@ def undo_last_change() -> dict:
         if gate.shared_undo_store() is None:
             return {"undone": False,
                     "reason": "no undo store configured in this session"}
-        summary = gate.shared_undo_store().summary()
+        try:
+            summary = gate.shared_undo_store().summary()
+        except Exception as exc:  # noqa: BLE001
+            return {"undone": False,
+                    "reason": "undo history is unreadable. "
+                + plain_error_text(exc)}
         if not any(e.get("can_be_taken_back")
                    and not e.get("taken_back") for e in summary):
             return {"undone": False,
@@ -1071,7 +1128,13 @@ def undo_last_change() -> dict:
         return {"undone": False, "last_action": last,
                 "reason": "no undo store configured in this session"}
     target = None
-    for entry in reversed(store.summary()):
+    try:
+        store_summary = store.summary()
+    except Exception as exc:  # noqa: BLE001
+        return {"undone": False, "last_action": last,
+                "reason": "undo history is unreadable. "
+                + plain_error_text(exc)}
+    for entry in reversed(store_summary):
         if entry.get("can_be_taken_back") and not entry.get("taken_back"):
             target = entry
             break

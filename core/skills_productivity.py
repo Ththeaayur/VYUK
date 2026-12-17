@@ -37,11 +37,16 @@ import json
 import os
 import tempfile
 import threading
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
 _MAX_NAME_CHARS = 40
 _MAX_TEXT_CHARS = 4000
+_MAX_SNIPPETS = 500
+_MAX_STORE_BYTES = 16 * 1024 * 1024
+_LIST_PAGE = 50
+_NAMES_PAGE = 20
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +82,19 @@ def _store_path() -> Path:
     return profile_store_path("snippets.json")
 
 
+def _display_name(name: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", name).split())
+
+
+def _identity(name: str) -> str:
+    return _display_name(name).casefold()
+
+
+def _name_has_controls(name: str) -> bool:
+    return any(unicodedata.category(ch) in ("Cc", "Cf")
+               for ch in name)
+
+
 def _valid_entry(value) -> dict | None:
     """Normalise one stored entry, or None when it isn't usable.
 
@@ -89,9 +107,18 @@ def _valid_entry(value) -> dict | None:
     text = value.get("text")
     if not isinstance(text, str) or not text.strip():
         return None
+    if len(text) > _MAX_TEXT_CHARS:
+        return None
     saved_at = value.get("saved_at")
     return {"text": text,
             "saved_at": saved_at if isinstance(saved_at, str) else ""}
+
+
+def _saved_stamp(entry: dict) -> float:
+    try:
+        return datetime.fromisoformat(entry["saved_at"]).timestamp()
+    except Exception:
+        return float("-inf")
 
 
 def _load_store() -> tuple[dict, int, bool]:
@@ -103,6 +130,8 @@ def _load_store() -> tuple[dict, int, bool]:
     a readable file are dropped and counted."""
     path = _store_path()
     try:
+        if path.stat().st_size > _MAX_STORE_BYTES:
+            return {}, 0, True
         raw = path.read_text(encoding="utf-8")
         data = json.loads(raw)
     except FileNotFoundError:
@@ -114,11 +143,29 @@ def _load_store() -> tuple[dict, int, bool]:
     store: dict = {}
     dropped = 0
     for name, value in data.items():
-        entry = _valid_entry(value) if isinstance(name, str) and name else None
-        if entry is None:
-            dropped += 1
-        else:
-            store[name] = entry
+        entry = None
+        if isinstance(name, str) and name.strip() \
+                and not _name_has_controls(name):
+            shown = _display_name(name)
+            if 0 < len(shown) <= _MAX_NAME_CHARS:
+                entry = _valid_entry(value)
+                if entry is not None:
+                    key = _find_key(store, shown)
+                    if key is None:
+                        store[shown] = entry
+                    else:
+                        dropped += 1
+                        if _saved_stamp(entry) >= _saved_stamp(store[key]):
+                            del store[key]
+                            store[shown] = entry
+                    continue
+        dropped += 1
+    if len(store) > _MAX_SNIPPETS:
+        ranked = sorted(store.items(),
+                        key=lambda kv: _saved_stamp(kv[1]),
+                        reverse=True)
+        dropped += len(store) - _MAX_SNIPPETS
+        store = dict(ranked[:_MAX_SNIPPETS])
     return store, dropped, False
 
 
@@ -149,10 +196,10 @@ def _save_store(store: dict) -> bool:
 
 
 def _find_key(store: dict, name: str) -> str | None:
-    """The stored key matching `name` case-insensitively, or None."""
-    wanted = name.strip().lower()
+    """The stored key matching `name` by identity, or None."""
+    wanted = _identity(name)
     for key in store:
-        if key.lower() == wanted:
+        if _identity(key) == wanted:
             return key
     return None
 
@@ -160,9 +207,11 @@ def _find_key(store: dict, name: str) -> str | None:
 def _names_line(store: dict) -> str:
     """'a' (120 characters), 'b' (45 characters) — names and counts
     only, never contents. Used by the unknown-name results."""
+    ordered = sorted(store.items(), key=lambda kv: kv[0].casefold())
     parts = [f"'{key}' ({len(entry['text'])} character(s))"
-             for key, entry in
-             sorted(store.items(), key=lambda kv: kv[0].lower())]
+             for key, entry in ordered[:_NAMES_PAGE]]
+    if len(ordered) > _NAMES_PAGE:
+        parts.append(f"and {len(ordered) - _NAMES_PAGE} more")
     return ", ".join(parts)
 
 
@@ -174,9 +223,9 @@ def _damaged_note(dropped: int, corrupt: bool) -> str:
                      "be read — it looks damaged, so I'm treating it "
                      "as empty.")
     if dropped:
-        notes.append(f"Skipped {dropped} invalid saved "
+        notes.append(f"Skipped {dropped} invalid or duplicate saved "
                      f"entr{'y' if dropped == 1 else 'ies'} that "
-                     "couldn't be read.")
+                     "couldn't be used.")
     return " ".join(notes)
 
 
@@ -187,7 +236,12 @@ def _damaged_note(dropped: int, corrupt: bool) -> str:
 
 def save_snippet(name: str, text: str) -> str:
     """Save (or replace) a named text snippet for later pasting."""
-    name = str(name or "").strip()
+    if not isinstance(name, str):
+        return "A snippet name must be text."
+    if _name_has_controls(name):
+        return ("That snippet name contains control characters, "
+                "so it was not saved. Use plain words for the name.")
+    name = _display_name(name)
     if not name:
         return ("A snippet needs a name — e.g. save_snippet with the "
                 "name 'address'.")
@@ -195,7 +249,8 @@ def save_snippet(name: str, text: str) -> str:
         return (f"That name is {len(name)} characters — snippet names "
                 f"are capped at {_MAX_NAME_CHARS}. Shorten it and I'll "
                 "save it.")
-    text = "" if text is None else str(text)
+    if not isinstance(text, str):
+        return "The snippet text must be text, so nothing was saved."
     if not text.strip():
         return ("The snippet text is empty — there's nothing worth "
                 "saving under that name.")
@@ -209,6 +264,10 @@ def save_snippet(name: str, text: str) -> str:
     with _STORE_LOCK:
         store, _dropped, corrupt = _load_store()
         old_key = _find_key(store, name)
+        if old_key is None and len(store) >= _MAX_SNIPPETS:
+            return (f"You already have {_MAX_SNIPPETS} snippets, "
+                    "which is the limit. Delete one first, then "
+                    "save this one. Nothing was saved.")
         if old_key is not None and old_key != name:
             del store[old_key]
         store[name] = {"text": text,
@@ -245,10 +304,10 @@ def list_snippets(filter: str = "") -> str:
         base = ("No snippets saved yet. Save one with save_snippet — "
                 "e.g. the name 'address' with your address as the text.")
         return f"{base} {note}".strip() if note else base
-    needle = str(filter or "").strip().lower()
-    keys = sorted(store, key=str.lower)
+    needle = _identity(str(filter or ""))
+    keys = sorted(store, key=str.casefold)
     if needle:
-        keys = [k for k in keys if needle in k.lower()]
+        keys = [k for k in keys if needle in _identity(k)]
         if not keys:
             base = (f"No snippet has '{filter}' in its name — "
                     f"{len(store)} snippet(s) are saved under other "
@@ -259,11 +318,19 @@ def list_snippets(filter: str = "") -> str:
                  f"({len(keys)} of {len(store)}):"]
     else:
         lines = [f"Snippets ({len(store)}):"]
-    for key in keys:
+    shown = keys[:_LIST_PAGE]
+    for key in shown:
         entry = store[key]
         saved = entry["saved_at"]
-        when = f"saved {saved[:10]}" if len(saved) >= 10 else "save date unknown"
+        try:
+            when = "saved " + datetime.fromisoformat(saved).date().isoformat()
+        except Exception:
+            when = "save date unknown"
         lines.append(f"• '{key}' — {len(entry['text'])} character(s), {when}")
+    if len(keys) > len(shown):
+        lines.append(f"Showing the first {len(shown)} of "
+                     f"{len(keys)} matching snippets. Use a filter "
+                     "to narrow the list.")
     if note:
         lines.append(note)
     return "\n".join(lines)
@@ -276,7 +343,7 @@ def list_snippets(filter: str = "") -> str:
 
 def delete_snippet(name: str) -> str:
     """Delete a saved snippet by name (case-insensitive)."""
-    name = str(name or "").strip()
+    name = _display_name(name) if isinstance(name, str) else ""
     if not name:
         return "Deleting a snippet needs its name."
     # F-01: same read-through-commit lock as save_snippet.
@@ -312,7 +379,7 @@ def paste_snippet(name: str) -> str:
     verified) and control.press_hotkey('ctrl+v'); the failsafe is
     consulted first and its refusal returned verbatim. The result
     names the snippet and its length — never the text."""
-    name = str(name or "").strip()
+    name = _display_name(name) if isinstance(name, str) else ""
     if not name:
         return "Pasting a snippet needs its name."
     store, _dropped, _corrupt = _load_store()
@@ -320,7 +387,11 @@ def paste_snippet(name: str) -> str:
     if key is None:
         extra = (f" Saved snippets: {_names_line(store)}."
                  if store else " No snippets are saved yet.")
-        return f"You don't have a snippet called '{name}'.{extra}"
+        from . import tool_outcome as _outcome
+
+        return _outcome.failed(
+            f"You don't have a snippet called '{name}'.{extra}",
+            "snippet missing")
     text = store[key]["text"]
     try:
         from .desktop import control  # Phase 3 D4a: control hub moved to core/desktop/
@@ -339,9 +410,36 @@ def paste_snippet(name: str) -> str:
         _pw_blocked = None
     if _pw_blocked:
         return _pw_blocked
-    clip = control.write_clipboard(text)
-    if not clip.startswith("Copied "):
-        return clip  # write_clipboard's own honest failure wording
+    try:
+        clip = control.write_clipboard(text, exclude_history=True)
+    except TypeError:
+        clip = control.write_clipboard(text)
+    if not str(clip).startswith("Copied "):
+        return clip
+    if "kept out of clipboard history" in str(clip):
+        history_note = (" It was kept out of clipboard history "
+                        "and cloud clipboard sync.")
+    elif "clipboard history" in str(clip):
+        history_note = (" It may be in clipboard history and "
+                        "cloud clipboard sync, because history "
+                        "exclusion could not be set.")
+    else:
+        history_note = ""
+    try:
+        from .desktop.desktop_clipboard import (
+            clipboard_text_chars, read_clipboard_text_prefix)
+
+        known_chars = clipboard_text_chars()
+        if known_chars is not None:
+            current = read_clipboard_text_prefix(len(text))
+            if known_chars != len(text) or (
+                    current is not None and current != text):
+                return (f"Snippet '{key}' was not pasted: another "
+                        "app changed the clipboard after it was "
+                        "placed, so pressing Ctrl+V would have "
+                        "pasted the wrong content.")
+    except Exception:
+        pass
     try:
         chord = control.press_hotkey("ctrl+v")
     except Exception as e:  # noqa: BLE001
@@ -369,8 +467,8 @@ def paste_snippet(name: str) -> str:
         "paste", text,
         f"Pasted snippet '{key}' ({len(text)} character(s)) into "
         "the focused window. The text stays on the clipboard, so "
-        "you can paste it again. (Sent as a paste keystroke; "
-        "whether it landed was not confirmed.)")
+        f"you can paste it again.{history_note} (Sent as a paste "
+        "keystroke; whether it landed was not confirmed.)")
 
 
 # ---------------------------------------------------------------------------

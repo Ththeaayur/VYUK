@@ -591,71 +591,24 @@ _MAX_PASSWORD = 64
 
 
 def _write_clipboard(text: str) -> bool:
-    """Put text on the system clipboard; True only on confirmed success.
+    try:
+        from .desktop.desktop_clipboard import (
+            clear_clipboard_formats, clipboard_backend_active,
+            place_text_excluding_history)
 
-    Order: native Windows API, then whichever command-line clipboard
-    tool exists (xclip / xsel / wl-copy / pbcopy / clip / PowerShell).
-    Factored out so tests can stand in for the real clipboard. The
-    text is passed on stdin or via the API — never on a command line.
-    """
-    if sys.platform.startswith("win"):
+        backend_active = clipboard_backend_active()
+    except Exception:
+        backend_active = False
+    if sys.platform.startswith("win") or backend_active:
         try:
-            import ctypes
-
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            CF_UNICODETEXT = 13
-            GMEM_MOVEABLE = 0x0002
-            data = (text + "\0").encode("utf-16-le")
-            handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
-            if handle:
-                locked = kernel32.GlobalLock(handle)
-                if not locked:
-                    kernel32.GlobalFree(handle)
-                    handle = None
-                else:
-                    try:
-                        ctypes.memmove(locked, data, len(data))
-                    finally:
-                        kernel32.GlobalUnlock(handle)
-            if handle:
-                if user32.OpenClipboard(None):
-                    try:
-                        user32.EmptyClipboard()
-                        if not user32.SetClipboardData(
-                                CF_UNICODETEXT, handle):
-                            kernel32.GlobalFree(handle)
-                            return False
-                        for flag_name in (
-                                "CanIncludeInClipboardHistory",
-                                "CanUploadToCloudClipboard",
-                                "ExcludeClipboardContentFromMonitorProcessing"):
-                            fmt = user32.RegisterClipboardFormatW(
-                                flag_name)
-                            if not fmt:
-                                continue
-                            flag_handle = kernel32.GlobalAlloc(
-                                GMEM_MOVEABLE, 4)
-                            if not flag_handle:
-                                continue
-                            flag_ptr = kernel32.GlobalLock(flag_handle)
-                            if not flag_ptr:
-                                kernel32.GlobalFree(flag_handle)
-                                continue
-                            try:
-                                ctypes.memmove(
-                                    flag_ptr, b"\x00\x00\x00\x00", 4)
-                            finally:
-                                kernel32.GlobalUnlock(flag_handle)
-                            if not user32.SetClipboardData(
-                                    fmt, flag_handle):
-                                kernel32.GlobalFree(flag_handle)
-                        return True
-                    finally:
-                        user32.CloseClipboard()
-                kernel32.GlobalFree(handle)
-        except Exception:  # noqa: BLE001 — fall through to the tools
-            pass
+            placed, excluded = place_text_excluding_history(text)
+        except Exception:
+            return False
+        if placed and excluded:
+            return True
+        if placed:
+            clear_clipboard_formats()
+        return False
     import shutil
 
     payload = text.encode("utf-8")
@@ -664,7 +617,6 @@ def _write_clipboard(text: str) -> bool:
         ("xsel", ["xsel", "--clipboard", "--input"]),
         ("wl-copy", ["wl-copy"]),
         ("pbcopy", ["pbcopy"]),
-        ("clip", ["clip"]),
     )
     for exe, argv in candidates:
         if shutil.which(exe):
@@ -673,24 +625,10 @@ def _write_clipboard(text: str) -> bool:
                     argv, input=payload,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, timeout=5)
-                # C-H4: a failing clipboard tool (e.g. xclip with no
-                # X display) exits non-zero — never report that as
-                # a successful copy.
                 if result.returncode == 0:
                     return True
-            except Exception:  # noqa: BLE001 — try the next tool
+            except Exception:
                 continue
-    if sys.platform.startswith("win") and shutil.which("powershell"):
-        try:
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
-                input=payload, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=10)
-            # C-H4: same exit-code check as the tools above.
-            return result.returncode == 0
-        except Exception:  # noqa: BLE001
-            pass
     return False
 
 
@@ -719,10 +657,12 @@ def generate_password(length=16, symbols=True) -> str:
     secrets.SystemRandom().shuffle(chars)
     password = "".join(chars)
     if not _write_clipboard(password):
-        return ("I generated a password but couldn't reach any "
-                "clipboard on this system, so there's nowhere safe "
-                "to put it — and I won't print it here or save it. "
-                "On Linux, installing xclip or xsel gives me one; "
+        return ("I generated a password but could not put it on "
+                "the clipboard safely \u2014 the clipboard may be "
+                "held by another app, or history exclusion could "
+                "not be set \u2014 so it was not left there, and I "
+                "will not print it here or save it. On Linux, "
+                "installing xclip or xsel gives me a clipboard; "
                 "then ask again.")
     return (f"Generated a {n}-character password and put it on your "
             f"clipboard — paste it where you need it; it isn't shown "

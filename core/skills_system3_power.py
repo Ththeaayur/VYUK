@@ -150,13 +150,15 @@ def _read_dword(subkey: str, value_name: str):
         return None, f"couldn't open the registry key: {e}"
     try:
         value, _type = winreg.QueryValueEx(key, value_name)
-        return int(value), ""
     except FileNotFoundError:
         return None, ""
     except OSError as e:
         return None, f"couldn't read the value: {e}"
     finally:
         winreg.CloseKey(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None, "the value is not a plain on/off number"
+    return value, ""
 
 
 def hibernate_setting(action: str = "status",
@@ -169,11 +171,13 @@ def hibernate_setting(action: str = "status",
     administrator privileges (``sudo pmset -a hibernatemode``),
     which VYUK does not escalate to — on/off refuse with that
     reason instead of running a doomed pmset."""
-    act = (action or "status").strip().lower()
+    act = action.strip().lower() if isinstance(action, str) else ""
+    if not act and (action is None or isinstance(action, str)):
+        act = "status"
     if act not in ("on", "off", "status"):
         return (f"Unknown hibernate action: '{action}'. "
                 "Use one of: on, off, status.")
-    if act != "status" and not confirm:
+    if act != "status" and confirm is not True:
         return (f"Changing hibernation ({act}) needs the user's OK in VYUK's window. "
                 "Say yes to confirm it in VYUK's window.")
     if _is_macos():
@@ -223,7 +227,10 @@ def hibernate_setting(action: str = "status",
     if value is not None:
         state = "on" if value else "off"
         if state == act:
-            return f"Hibernation is now {act} (confirmed in the registry)."
+            note = (" Fast Startup also stops working while "
+                    "hibernation is off." if act == "off" else "")
+            return (f"Hibernation is now {act} (confirmed in the "
+                    f"registry).{note}")
         return (f"powercfg accepted the change, but the registry now "
                 f"reports hibernation as {state} — check before "
                 "trusting it.")
@@ -240,11 +247,13 @@ def fast_startup_control(action: str = "status",
     Mac: refused — there is no Fast Startup on macOS. Macs boot
     from fast SSD storage with no hibernation-based fast-boot
     step, so there is no setting to read or change."""
-    act = (action or "status").strip().lower()
+    act = action.strip().lower() if isinstance(action, str) else ""
+    if not act and (action is None or isinstance(action, str)):
+        act = "status"
     if act not in ("status", "on", "off"):
         return (f"Unknown fast-startup action: '{action}'. "
                 "Use one of: status, on, off.")
-    if act != "status" and not confirm:
+    if act != "status" and confirm is not True:
         return (f"Changing Fast Startup ({act}) needs the user's OK in VYUK's window. "
                 "Say yes to confirm it in VYUK's window.")
     if _is_macos():
@@ -259,6 +268,12 @@ def fast_startup_control(action: str = "status",
         value, problem = _read_dword(_SESSION_POWER_KEY, "HiberbootEnabled")
         if problem:
             return f"Couldn't read the fast-startup setting — {problem}"
+        hibernate, _hp = _read_dword(_POWER_KEY, "HibernateEnabled")
+        if hibernate == 0:
+            return ("Fast Startup cannot work on this PC right now: "
+                    "hibernation is off, and Fast Startup needs it. "
+                    "Turn hibernation on first if you want Fast "
+                    "Startup.")
         if value is None:
             return ("Fast Startup isn't explicitly set in the "
                     "registry, so the Windows default applies — "
@@ -290,6 +305,16 @@ def fast_startup_control(action: str = "status",
     if value is not None:
         state = "on" if value else "off"
         if state == act:
+            if act == "on":
+                hibernate, _hp = _read_dword(_POWER_KEY,
+                                             "HibernateEnabled")
+                if hibernate == 0:
+                    return ("Fast Startup is set to on in the "
+                            "registry, but it will not actually work "
+                            "while hibernation is off - Windows "
+                            "needs hibernation for Fast Startup. "
+                            "Turn hibernation on to make it take "
+                            "effect.")
             return f"Fast Startup is now {act} (confirmed in the registry)."
         return (f"The registry write ran, but the value now reads "
                 f"{state} — check before trusting it.")

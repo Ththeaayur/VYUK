@@ -262,14 +262,16 @@ _LAN_NETWORKS = (
 
 
 def _is_lan_address(ip) -> bool:
-    return any(ip in net for net in _LAN_NETWORKS)
+    return any(_unwrap_ip(ip) in net for net in _LAN_NETWORKS)
 
 
 def is_lan_target(host: str) -> Outcome:
     """LAN-only gate. RFC1918, loopback, and link-local addresses pass;
     everything else refuses; unresolvable hostnames refuse fail-closed
     (a name we cannot prove is LAN is not treated as LAN)."""
-    host = (host or "").strip()
+    host = host.strip() if isinstance(host, str) else ""
+    if host.endswith(".") and not host.endswith(".."):
+        host = host[:-1]
     if not host:
         return refuse("empty Home Assistant target; refusing", target=host)
     if any(ch in host for ch in "/@\\?# \t\r\n"):
@@ -279,7 +281,7 @@ def is_lan_target(host: str) -> Outcome:
         ip = ipaddress.ip_address(host)
         candidates = [ip]
     except ValueError:
-        if host in ("localhost",):
+        if host.lower() == "localhost":
             candidates = [ipaddress.ip_address("127.0.0.1")]
         else:
             try:
@@ -467,6 +469,11 @@ class HomeAssistantScope:
         if self.expose_new:
             return refuse("expose-new is ON; deny-by-default scope violated — refusing all actions until it is OFF",
                           entity_id=entity_id, action=action)
+        if (not isinstance(entity_id, str) or not isinstance(action, str)
+                or not isinstance(self.allowlist, dict)
+                or not isinstance(self.assist_exposed, (set, frozenset))):
+            return refuse("home scope or request is malformed; refusing fail-closed",
+                          entity_id=repr(entity_id), action=repr(action))
         if entity_id not in self.allowlist:
             return refuse("entity outside the per-room allowlist; refusing fail-closed",
                           entity_id=entity_id, action=action,
@@ -492,11 +499,16 @@ def default_home_scope() -> HomeAssistantScope:
 def home_assistant_scope_proof(scope: HomeAssistantScope) -> dict:
     """Configured-state proof: the ship report can quote this verbatim
     to prove the effective flags (expose-new, allowlist contents)."""
+    allowlist = scope.allowlist if isinstance(
+        getattr(scope, "allowlist", None), dict) else {}
+    exposed = scope.assist_exposed if isinstance(
+        getattr(scope, "assist_exposed", None), (set, frozenset)) else set()
     return {
         "expose_new": bool(scope.expose_new),
         "deny_by_default": True,
-        "allowlist": dict(sorted(scope.allowlist.items())),
-        "assist_exposed": sorted(scope.assist_exposed),
+        "allowlist": dict(sorted(
+            (str(k), str(v)) for k, v in allowlist.items())),
+        "assist_exposed": sorted(str(e) for e in exposed),
         "allowed_actions": list(HM1_ALLOWED_ACTIONS),
     }
 
@@ -509,6 +521,9 @@ def build_assist_request(scope: HomeAssistantScope, host: str, entity_id: str,
     lan = is_lan_target(host)
     if not lan.ok:
         return lan
+    if not isinstance(scope, HomeAssistantScope):
+        return refuse("home scope is malformed; refusing fail-closed",
+                      entity_id=repr(entity_id), action=repr(action))
     auth = scope.authorize(entity_id, action)
     if not auth.ok:
         return auth

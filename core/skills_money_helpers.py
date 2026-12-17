@@ -61,5 +61,11 @@ def _store():
 
 def _facts(category: str) -> list:
     """Every stored fact in one category ({id, key, value, ...})."""
-    return [f for f in _store().get_all_facts()
+    store = _store()
+    by_category = getattr(store, "get_facts_by_category", None)
+    if callable(by_category):
+        facts = by_category(category)
+        if isinstance(facts, list):
+            return facts
+    return [f for f in store.get_all_facts()
             if f.get("category") == category]

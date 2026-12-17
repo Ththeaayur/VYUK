@@ -56,6 +56,13 @@ def _handler(fn, *args, **kwargs):
 
 
 def sandbox_run_handler(sandbox_dir, actions_json, sentinels_json="[]"):
+    if not isinstance(sandbox_dir, str) or not sandbox_dir.strip():
+        return _error("sandbox_dir must be a non-empty string")
+    if not isinstance(actions_json, str) or len(actions_json) > 4_000_000:
+        return _error("actions_json too large")
+    if sentinels_json and (not isinstance(sentinels_json, str)
+                           or len(sentinels_json) > 1_000_000):
+        return _error("sentinels_json too large")
     try:
         actions = json.loads(actions_json)
     except (ValueError, TypeError) as exc:
@@ -103,6 +110,8 @@ def sandbox_run_handler(sandbox_dir, actions_json, sentinels_json="[]"):
 
 
 def sandbox_list_handler(sandbox_dir):
+    if not isinstance(sandbox_dir, str) or not sandbox_dir.strip():
+        return _error("sandbox_dir must be a non-empty string")
     try:
         root = Path(sandbox_dir).expanduser()
         if not root.is_absolute():

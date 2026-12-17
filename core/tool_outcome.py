@@ -572,22 +572,76 @@ def file_written(path, expected_bytes: bytes | None = None):
         return False, "could not re-read %s: %s" % (path, exc)
 
 
-def print_job_queued(doc_name: str, printer: str | None = None,
-                     wait_s: float = 2.0, poll_s: float = 0.25):
-    """Probe the Windows print queue for a job for ``doc_name``.
+_PRINT_JOB_ERROR_BITS = (
+    (0x00000002, "error"),
+    (0x00000020, "offline"),
+    (0x00000040, "paper out"),
+    (0x00000400, "blocked"),
+    (0x00001000, "user intervention needed"),
+)
 
-    Returns ``(True, evidence)`` when a job whose document name
-    contains the file's name is in the queue, ``(False, reason)``
-    when no such job appears within ``wait_s``, and ``(False,
-    reason)`` when there is no read-back available at all
-    (non-Windows, or win32print missing). Never raises, never
-    guesses: "no read-back" and "no job" are different reasons.
-    """
-    if not doc_name:
+
+def print_job_matches(document, doc_name) -> bool:
+    doc = str(document or "").strip().lower()
+    wanted = str(doc_name or "").strip().lower()
+    if not doc or not wanted:
+        return False
+    stem = Path(wanted).stem
+    if not stem:
+        return False
+    if doc == wanted or Path(doc).stem == stem:
+        return True
+    return doc.startswith(stem) and doc[len(stem):len(stem) + 1] in (
+        " ", "-", "_", "(", "[")
+
+
+def print_job_error_state(status) -> str | None:
+    try:
+        bits = int(status or 0)
+    except (TypeError, ValueError):
+        return None
+    for bit, plain in _PRINT_JOB_ERROR_BITS:
+        if bits & bit:
+            return plain
+    return None
+
+
+def _print_queue_jobs(win32print, printer):
+    handle = win32print.OpenPrinter(printer)
+    try:
+        return win32print.EnumJobs(handle, 0, 100, 1) or []
+    finally:
+        try:
+            win32print.ClosePrinter(handle)
+        except Exception:
+            pass
+
+
+def print_queue_job_ids(printer: str | None = None):
+    try:
+        import win32print
+    except Exception:
+        return None
+    try:
+        import sys as _sys
+        if not _sys.platform.startswith("win"):
+            return None
+        if printer is None:
+            printer = win32print.GetDefaultPrinter()
+        return {(job or {}).get("JobId")
+                for job in _print_queue_jobs(win32print, printer)}
+    except Exception:
+        return None
+
+
+def print_job_queued(doc_name: str, printer: str | None = None,
+                     wait_s: float = 2.0, poll_s: float = 0.25,
+                     exclude_job_ids=None):
+    if not doc_name or not Path(str(doc_name)).stem:
         return False, "no document name to look for in the queue"
     try:
-        import win32print  # type: ignore[import-not-found]
-    except Exception:  # noqa: BLE001 — no read-back on this system
+        import win32print
+    except Exception:
         return (False,
                 "no print-job read-back available on this system "
                 "(win32print is not installed)")
@@ -599,27 +653,39 @@ def print_job_queued(doc_name: str, printer: str | None = None,
                     "(not Windows)")
         if printer is None:
             printer = win32print.GetDefaultPrinter()
-        stem = Path(str(doc_name)).stem.lower()
+        excluded = set(exclude_job_ids or ())
         deadline = time.monotonic() + max(0.0, wait_s)
         while True:
             try:
-                jobs = win32print.EnumJobs(
-                    win32print.OpenPrinter(printer), 0, 100, 1)
-            except Exception as exc:  # noqa: BLE001 — queue unreadable
+                jobs = _print_queue_jobs(win32print, printer)
+            except Exception as exc:
                 return False, "could not read the print queue: %s" % exc
+            errored = None
             for job in jobs or []:
-                document = str((job or {}).get("Document") or "")
-                if stem and stem in document.lower():
-                    job_id = (job or {}).get("JobId")
-                    return (True,
-                            "print job %s for %r queued on %s"
-                            % (job_id, document, printer))
+                job = job or {}
+                if job.get("JobId") in excluded:
+                    continue
+                document = str(job.get("Document") or "")
+                if not print_job_matches(document, doc_name):
+                    continue
+                state = print_job_error_state(job.get("Status"))
+                if state:
+                    errored = (job.get("JobId"), document, state)
+                    continue
+                return (True,
+                        "print job %s for %r queued on %s"
+                        % (job.get("JobId"), document, printer))
+            if errored is not None:
+                return (False,
+                        "print job %s for %r is in the queue on %s "
+                        "but reports %s, so it is not printing"
+                        % (errored[0], errored[1], printer, errored[2]))
             if time.monotonic() >= deadline:
                 return (False,
                         "no job for %r appeared in the queue on %s "
                         "within %.0f s" % (doc_name, printer, wait_s))
             time.sleep(max(0.05, poll_s))
-    except Exception as exc:  # noqa: BLE001 — a broken probe reads
+    except Exception as exc:
         return False, "could not probe the print queue: %s" % exc
 
 
@@ -645,6 +711,29 @@ def clipboard_equals(expected: str):
     if expected is None:
         expected = ""
     expected = str(expected)
+    try:
+        from .desktop.desktop_clipboard import (
+            clipboard_text_chars, read_clipboard_text_prefix)
+
+        known_chars = clipboard_text_chars()
+        if known_chars is not None:
+            if known_chars != len(expected):
+                return (False,
+                        "the clipboard holds %d character(s), not the %d "
+                        "written" % (known_chars, len(expected)))
+            current = read_clipboard_text_prefix(len(expected))
+            if current is None:
+                return (False,
+                        "could not read the clipboard back")
+            if current != expected:
+                return (False,
+                        "the clipboard holds %d character(s), not the %d "
+                        "written" % (len(current), len(expected)))
+            return (True,
+                    "%d characters on the clipboard match what was written"
+                    % len(expected))
+    except Exception:
+        pass
     try:
         import pyperclip
     except Exception:  # noqa: BLE001 — no read-back on this system

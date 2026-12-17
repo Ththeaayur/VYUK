@@ -22,6 +22,7 @@ this module never touches the registry singleton itself.
 
 import math
 import re
+import sys
 import threading
 import time
 import wave
@@ -405,8 +406,18 @@ def _grab_selection() -> str:
             "and restored safely, so the selection was not read")
     if snapshot is None:
         try:
+            from .desktop.desktop_clipboard import clipboard_text_chars
+
+            known_chars = clipboard_text_chars()
+        except Exception:
+            known_chars = None
+        if known_chars is not None and known_chars > 1000000:
+            raise _DeviceUnavailable(
+                "the clipboard holds too much text to save and "
+                "restore safely, so the selection was not read")
+        try:
             previous = pyperclip.paste()
-        except Exception:  # noqa: BLE001
+        except Exception:
             previous = None
         if previous is not None and len(previous) > 1000000:
             raise _DeviceUnavailable(
@@ -414,20 +425,44 @@ def _grab_selection() -> str:
                 "restore safely, so the selection was not read")
     sentinel = "\u200b__visor_selection_probe__"
     try:
+        placed_excluded = False
         try:
-            pyperclip.copy(sentinel)
-        except Exception as e:  # noqa: BLE001
-            raise _DeviceUnavailable(
-                f"the clipboard couldn't be written ({e})") from e
+            from .desktop.desktop_clipboard import (
+                clipboard_backend_active,
+                place_text_excluding_history)
+
+            if clipboard_backend_active() or sys.platform.startswith("win"):
+                placed, _excluded = place_text_excluding_history(
+                    sentinel)
+                placed_excluded = placed
+        except Exception:
+            placed_excluded = False
+        if not placed_excluded:
+            try:
+                pyperclip.copy(sentinel)
+            except Exception as e:
+                raise _DeviceUnavailable(
+                    f"the clipboard couldn't be written ({e})") from e
         from .desktop import control  # Phase 3 D4a: control hub moved to core/desktop/
 
         control.press_hotkey("ctrl+c")
         time.sleep(0.3)
+        grabbed = None
         try:
-            grabbed = pyperclip.paste()
-        except Exception as e:  # noqa: BLE001
-            raise _DeviceUnavailable(
-                f"the clipboard couldn't be read ({e})") from e
+            from .desktop.desktop_clipboard import (
+                clipboard_text_chars, read_clipboard_text_prefix)
+
+            known_chars = clipboard_text_chars()
+            if known_chars is not None and known_chars > 20000:
+                grabbed = read_clipboard_text_prefix(20000)
+        except Exception:
+            grabbed = None
+        if grabbed is None:
+            try:
+                grabbed = pyperclip.paste()
+            except Exception as e:
+                raise _DeviceUnavailable(
+                    f"the clipboard couldn't be read ({e})") from e
         if not grabbed or grabbed == sentinel:
             return ""
         return grabbed[:20000]
@@ -442,10 +477,22 @@ def _grab_selection() -> str:
                 pass
             snapshot.clear()
         elif previous is not None:
+            restored = False
             try:
-                pyperclip.copy(previous)
-            except Exception:  # noqa: BLE001 — restore is best effort
-                pass
+                from .desktop.desktop_clipboard import (
+                    clipboard_backend_active,
+                    place_text_excluding_history)
+
+                if clipboard_backend_active() or sys.platform.startswith("win"):
+                    restored, _excluded = \
+                        place_text_excluding_history(previous)
+            except Exception:
+                restored = False
+            if not restored:
+                try:
+                    pyperclip.copy(previous)
+                except Exception:
+                    pass
 
 
 def _set_screen_brightness(level: int):

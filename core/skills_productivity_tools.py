@@ -94,7 +94,7 @@ def register_all(registry) -> None:
     """Register every Productivity II pack tool on a ToolRegistry-like object."""
     registry.register(
         name="pomodoro",
-        description="Run a Pomodoro focus timer on VYUK's reminder list: schedules an announcement when each focus round ends ('Pomodoro done — take a break') and, between rounds, when each break ends, for as many cycles as asked. action='status' instead reports the Pomodoro reminders still to come. IMPORTANT: the scheduler's reminders are in-memory only — closing VYUK cancels the Pomodoro, and the result says so. Use when the user wants focused work sprints with timed breaks. Not a plain timer: for a single countdown use countdown, to measure elapsed time use stopwatch, for a spoken reminder use set_reminder.",
+        description="Run a Pomodoro focus timer on VYUK's reminder list: schedules an announcement when each focus round ends ('Pomodoro done — take a break') and, between rounds, when each break ends, for as many cycles as asked. action='status' instead reports the Pomodoro reminders still to come. IMPORTANT: the scheduler's reminders persist on disk now — closing VYUK keeps Pomodoro alive and the result says so. Use when the user wants focused work sprints with timed breaks. Not a plain timer: for a single countdown use countdown, to measure elapsed time use stopwatch, for a spoken reminder use set_reminder.",
         parameters={
             "type": "object",
             "properties": {
@@ -121,7 +121,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="countdown",
-        description="Set a simple countdown: after the given number of minutes (fractions allowed, up to 1440 = 24 hours) VYUK announces 'Countdown finished' through her reminder list, with the label included when one is given ('Countdown finished — pasta.'). Reports when it will fire. In-memory only like all reminders — closing VYUK cancels it, and the result says so. Use for 'remind me in 10 minutes' style asks that aren't calendar events. A plain one-shot timer: for work/break cycles use pomodoro, to measure elapsed time use stopwatch.",
+        description="Set a simple countdown: after the given number of minutes (fractions allowed, up to 1440 = 24 hours) VYUK announces 'Countdown finished' through her reminder list, with the label included when one is given ('Countdown finished — pasta.'). Reports when it will fire. Persisted, like all reminders — closing VYUK keeps it alive, and the result says so. Use for 'remind me in 10 minutes' style asks that aren't calendar events. A plain one-shot timer: for work/break cycles use pomodoro, to measure elapsed time use stopwatch.",
         parameters={
             "type": "object",
             "properties": {

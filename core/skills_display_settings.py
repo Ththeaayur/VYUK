@@ -89,8 +89,15 @@ def _supported_rates(modes: list[dict], width: int, height: int,
     for m in modes:
         if (m.get("width") == width and m.get("height") == height
                 and m.get("bpp") == bpp):
-            hz = int(m.get("hz") or 0)
-            if hz >= 30:
+            raw_hz = m.get("hz")
+            if isinstance(raw_hz, bool) or not isinstance(
+                    raw_hz, (int, float)):
+                continue
+            if raw_hz != raw_hz or raw_hz in (
+                    float("inf"), float("-inf")):
+                continue
+            hz = int(raw_hz)
+            if hz >= 30 and hz == raw_hz:
                 rates.add(hz)
     return sorted(rates)
 
@@ -282,9 +289,10 @@ def set_refresh_rate(hz: int) -> str:
     if not _is_windows():
         return (f"Changing the refresh rate uses Windows display APIs — "
                 f"{_NOT_WINDOWS}")
-    try:
-        target = int(hz)
-    except (TypeError, ValueError):
+    from .number_parse import parse_whole_number
+
+    target = parse_whole_number(hz)
+    if target is None:
         return ("The refresh rate needs to be a whole number of hertz, "
                 "e.g. 60, 120 or 144.")
     display = _primary_display()
@@ -321,9 +329,15 @@ def set_refresh_rate(hz: int) -> str:
     if after["hz"] == target:
         return (f"Refresh rate: {old_hz} → {target} Hz on the primary "
                 f"display ({cur_w}×{cur_h}, confirmed by read-back).")
+    revert_code = _apply_mode(device, hz=old_hz)
+    revert_note = (
+        f" VYUK put the previous {old_hz} Hz back."
+        if revert_code == 0 else
+        f" VYUK also tried to put the previous {old_hz} Hz back, "
+        f"but Windows refused that too (code {revert_code}).")
     return (f"Windows accepted the change, but the primary display "
             f"still reads {after['hz']} Hz on read-back — the new rate "
-            "didn't take.")
+            f"didn't take.{revert_note}")
 
 
 # ---------------------------------------------------------------------------
@@ -336,10 +350,9 @@ def set_screen_rotation(degrees: int) -> str:
     if not _is_windows():
         return (f"Rotating the screen uses Windows display APIs — "
                 f"{_NOT_WINDOWS}")
-    try:
-        target_deg = int(degrees)
-    except (TypeError, ValueError):
-        target_deg = -1
+    from .number_parse import parse_whole_number
+
+    target_deg = parse_whole_number(degrees)
     if target_deg not in _DEG_TO_ORIENT:
         return ("Screen rotation needs one of: 0, 90, 180 or 270 "
                 "degrees.")
@@ -389,10 +402,19 @@ def set_screen_rotation(degrees: int) -> str:
                 f"read-back). If it's hard to use like this, just ask "
                 f"me to rotate it back to {cur_deg}° — the same tool "
                 "changes it back.")
+    revert_code = _apply_mode(
+        device, orientation=cur_orientation,
+        width=current["width"], height=current["height"])
+    revert_note = (
+        f" VYUK put the previous {cur_deg}-degree orientation back."
+        if revert_code == 0 else
+        f" VYUK also tried to put the previous {cur_deg}-degree "
+        f"orientation back, but Windows refused that too "
+        f"(code {revert_code}).")
     return (f"Windows accepted the rotation, but the read-back shows "
             f"{after_deg}° at {after['width']}×{after['height']} — the "
             "rotation didn't take as asked, so check the screen before "
-            "relying on it.")
+            f"relying on it.{revert_note}")
 
 
 # ---------------------------------------------------------------------------

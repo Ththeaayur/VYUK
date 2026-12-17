@@ -19,6 +19,10 @@ from .skills_admin_helpers import (
     _parse_date,
     _save,
     _store,
+    email_from_detail,
+    person_key,
+    phone_from_detail,
+    same_phone,
 )
 
 
@@ -55,7 +59,7 @@ def list_contacts() -> list[dict]:
         detail = (entry.get("detail") or "").strip()
         if not person or not detail:
             continue
-        key = person.lower()
+        key = person_key(person)
         if key not in grouped:
             grouped[key] = {"person": person, "details": []}
         if detail not in grouped[key]["details"]:
@@ -73,16 +77,20 @@ def list_contacts() -> list[dict]:
 # the brain can answer a follow-up ("who else?") from the same
 # result. Read-only: one store read, nothing else.
 _SPOKEN_CONTACTS_CAP = 20
+_JSON_CONTACTS_CAP = 100
 
 
 def list_contacts_voice() -> str:
     """\"List my contacts\" — every stored person, spoken.
 
-    Returns a JSON string: {"ok", "message", "contacts"} — the
-    message is the spoken list (first 20 people, then "and N
-    more"), the contacts field is the full grouped list from
-    ``list_contacts``. A failed store read is an honest refusal
-    in the message, never an empty list passed off as none.
+    Returns a JSON string: {"ok", "message", "contacts",
+    "total", "truncated"} — the message is the spoken list
+    (first 20 people, then "and N more"), the contacts field
+    carries at most the first 100 grouped people with the
+    true total beside it, so a 10,000-contact store cannot
+    flood the brain with the whole list. A failed store read
+    is an honest refusal in the message, never an empty list
+    passed off as none.
     """
     try:
         people = list_contacts()
@@ -90,14 +98,14 @@ def list_contacts_voice() -> str:
         return json.dumps({
             "ok": False,
             "message": f"Couldn't read the contact cards: {e}",
-            "contacts": []})
+            "contacts": [], "total": 0, "truncated": False})
     if not people:
         return json.dumps({
             "ok": True,
             "message": ("No contacts saved yet — save one with "
                         "contact_card, action 'save', the person and "
                         "a labelled detail like 'phone: +91 …'."),
-            "contacts": []})
+            "contacts": [], "total": 0, "truncated": False})
     lines = ["%s — %s" % (person["person"],
                           "; ".join(person["details"]))
              for person in people[:_SPOKEN_CONTACTS_CAP]]
@@ -107,8 +115,11 @@ def list_contacts_voice() -> str:
         message += (" …and %d more — ask for one person by name "
                     "to hear their details."
                     % (len(people) - _SPOKEN_CONTACTS_CAP))
-    return json.dumps({"ok": True, "message": message,
-                       "contacts": people})
+    return json.dumps({
+        "ok": True, "message": message,
+        "contacts": people[:_JSON_CONTACTS_CAP],
+        "total": len(people),
+        "truncated": len(people) > _JSON_CONTACTS_CAP})
 
 
 def _contact_key(person: str, detail: str) -> str:
@@ -124,9 +135,18 @@ def _contact_key(person: str, detail: str) -> str:
     saved before this change stay deletable.
     """
     import hashlib
-    return (person.lower() + " | "
+    import unicodedata
+    folded = unicodedata.normalize("NFC", detail).casefold()
+    return (person_key(person) + " | "
             + hashlib.sha256(
-                detail.lower().encode("utf-8")).hexdigest()[:16])
+                folded.encode("utf-8")).hexdigest()[:16])
+
+
+def _detail_residual(detail: str) -> str:
+    text = re.sub(r"^[^:]{1,30}:", "", str(detail or ""), count=1)
+    text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "", text)
+    text = re.sub(r"[+\d][\d\s\-().]*\d", "", text)
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
 def contact_card(action: str, person: str = "",
@@ -157,7 +177,7 @@ def contact_card(action: str, person: str = "",
         except Exception as e:  # noqa: BLE001
             return f"Couldn't read the contact cards: {e}"
         mine = [e for e in entries
-                if e["person"].lower() == clean_person.lower()]
+                if person_key(e["person"]) == person_key(clean_person)]
         if not mine:
             base = (f"No contact details stored for "
                     f"'{clean_person}' yet. Save one with "
@@ -186,12 +206,44 @@ def contact_card(action: str, person: str = "",
                 f"{_MAX_TEXT_CHARS}.")
     key = _contact_key(clean_person, clean_detail)
     payload = {"person": clean_person, "detail": clean_detail}
+    note = ""
+    try:
+        entries, _broken = _load_contacts()
+    except Exception:  # noqa: BLE001
+        entries = []
+    mine = [e for e in entries
+            if person_key(e["person"]) == person_key(clean_person)]
+    new_phone = phone_from_detail(clean_detail)
+    new_email = email_from_detail(clean_detail)
+    for entry in mine:
+        if entry["detail"].casefold() == clean_detail.casefold():
+            continue
+        if new_phone and same_phone(
+                new_phone, phone_from_detail(entry["detail"])) \
+                and _detail_residual(clean_detail) == \
+                _detail_residual(entry["detail"]):
+            return (f"Already saved for {entry['person']}: "
+                    f"{entry['detail']} — that is the same number "
+                    "in a different format, so no duplicate was "
+                    "added.")
+        existing_email = email_from_detail(entry["detail"])
+        if new_email and existing_email and \
+                new_email.casefold() == existing_email.casefold() \
+                and _detail_residual(clean_detail) == \
+                _detail_residual(entry["detail"]):
+            return (f"Already saved for {entry['person']}: "
+                    f"{entry['detail']} — that is the same email "
+                    "address, so no duplicate was added.")
+    spellings = {e["person"] for e in mine}
+    if spellings and clean_person not in spellings:
+        note = (" (matched the existing contact '%s')"
+                % sorted(spellings)[0])
     try:
         existed = _save(_CONTACT_CATEGORY, key, payload)
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the contact detail: {e}"
     return (f"{'Updated' if existed else 'Saved'} for "
-            f"{clean_person}: {clean_detail}.")
+            f"{clean_person}: {clean_detail}.{note}")
 
 
 def delete_contact_detail(person: str = "", detail: str = ""):
@@ -230,6 +282,22 @@ def delete_contact_detail(person: str = "", detail: str = ""):
         return _outcome.failed(
             f"Couldn't read the contact cards: {e}",
             "contact store read failed")
+    if fact is None:
+        import hashlib
+        older_key = (clean_person.lower() + " | "
+                     + hashlib.sha256(
+                         clean_detail.lower().encode(
+                             "utf-8")).hexdigest()[:16])
+        if older_key != key:
+            try:
+                fact = _store().get_fact(_CONTACT_CATEGORY,
+                                         older_key)
+            except Exception as e:  # noqa: BLE001
+                return _outcome.failed(
+                    f"Couldn't read the contact cards: {e}",
+                    "contact store read failed")
+            if fact is not None:
+                key = older_key
     if fact is None:
         # Tier 7 (M15): legacy fallback — details saved before
         # the key became a hash still live under the old
@@ -292,10 +360,15 @@ def _load_services() -> tuple[list, int]:
         entry["last_done"] = str(entry.get("last_done") or "")
         entry["next_due"] = str(
             entry.get("next_due") or "").strip()
+        months = entry.get("every_months")
         try:
-            entry["every_months"] = int(
-                float(entry.get("every_months")))
-        except (TypeError, ValueError):
+            if isinstance(months, bool):
+                raise ValueError("not a number")
+            value = float(months)
+            if value != value or value in (float("inf"), float("-inf")):
+                raise ValueError("not finite")
+            entry["every_months"] = max(0, int(value))
+        except (TypeError, ValueError, OverflowError):
             entry["every_months"] = 0
     return entries, broken
 
@@ -339,7 +412,7 @@ def service_schedule(action: str, item: str = "",
         today = datetime.date.today()
         entries.sort(key=lambda e: e["next_due"])
         lines = [f"Service schedule ({len(entries)}):"]
-        for entry in entries:
+        for entry in entries[:50]:
             due = _parse_date(entry["next_due"])
             delta = (due - today).days
             if delta < 0:
@@ -360,6 +433,10 @@ def service_schedule(action: str, item: str = "",
             if details:
                 line += " — " + ", ".join(details)
             lines.append(line)
+        if len(entries) > 50:
+            lines.append(
+                f"...and {len(entries) - 50} more schedules "
+                "not shown, soonest due first.")
         if broken:
             lines.append(_broken_note(broken, "schedule"))
         return "\n".join(lines)
@@ -375,10 +452,24 @@ def service_schedule(action: str, item: str = "",
     done_day = _parse_date(done_text)
     if done_day is None:
         return _bad_date_line(done_text)
-    months = _coerce_int(every_months, 0, 0, 600)
-    if months < 1:
+    if done_day > datetime.date.today():
+        return (f"Last done ({done_day.isoformat()}) is in the "
+                "future, so nothing was saved - check the date.")
+    if isinstance(every_months, bool):
+        months = 0
+    else:
+        try:
+            raw_months = float(every_months)
+        except (TypeError, ValueError):
+            raw_months = float("nan")
+        months = (int(raw_months)
+                  if raw_months == raw_months
+                  and raw_months not in (float("inf"), float("-inf"))
+                  and raw_months == int(raw_months)
+                  else 0)
+    if months < 1 or months > 600:
         return ("The interval needs to be a whole number of "
-                "months, at least 1 — e.g. 6 for twice a year. "
+                "months, 1 to 600 — e.g. 6 for twice a year. "
                 "Nothing was saved.")
     due_day = _add_months(done_day, months)
     payload = {"item": clean_item,
@@ -431,9 +522,11 @@ def maintenance_due() -> str:
                 f"({_days_words((nxt_day - today).days)})."
                 + broken_line)
     lines = ["Maintenance due:"]
+    shown = 0
     if overdue:
-        lines.append("Overdue:")
-        for entry, due in overdue:
+        lines.append(f"Overdue ({len(overdue)}):")
+        for entry, due in overdue[:50]:
+            shown += 1
             lines.append(
                 f"• {entry['item']} — was due "
                 f"{due.isoformat()} (overdue by "
@@ -441,9 +534,10 @@ def maintenance_due() -> str:
                 f"{'s' if (today - due).days != 1 else ''}); "
                 f"last done {entry['last_done']}, every "
                 f"{entry['every_months']} months.")
-    if soon:
-        lines.append("Due within 30 days:")
-        for entry, due in soon:
+    if soon and shown < 50:
+        lines.append(f"Due within 30 days ({len(soon)}):")
+        for entry, due in soon[:50 - shown]:
+            shown += 1
             delta = (due - today).days
             when = ("due today" if delta == 0 else
                     f"due {_days_words(delta)}")
@@ -452,6 +546,11 @@ def maintenance_due() -> str:
                 f"({due.isoformat()}); last done "
                 f"{entry['last_done']}, every "
                 f"{entry['every_months']} months.")
+    total_due = len(overdue) + len(soon)
+    if total_due > shown:
+        lines.append(
+            f"...and {total_due - shown} more due items "
+            "not shown, most overdue first.")
     if broken:
         lines.append(_broken_note(broken, "schedule"))
     return "\n".join(lines)

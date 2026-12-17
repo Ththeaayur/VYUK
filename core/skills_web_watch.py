@@ -393,10 +393,14 @@ def _check_mail_once(email: str, since_date: str):
 
 def _email_for_person(person: str, contacts_loader=None):
     """The email address for a person from the contact-card store,
-    or None. Name match is case-insensitive; the first email
-    detail for that person wins."""
-    name = (person or "").strip().lower()
-    if not name:
+    or None. Name match is by contact identity (case and
+    unicode form folded); the address must validate. Two
+    different addresses on file is ambiguity, not a coin
+    flip: None, so the caller asks instead of watching the
+    wrong mailbox."""
+    from .skills_admin_helpers import email_from_detail, person_key
+
+    if not person_key(person):
         return None
     try:
         if contacts_loader is not None:
@@ -409,15 +413,16 @@ def _email_for_person(person: str, contacts_loader=None):
                        for e in _load_contacts()[0]]
     except Exception:  # noqa: BLE001 — no contacts: no email
         return None
+    found = {}
     for person_name, detail in entries:
-        if str(person_name or "").strip().lower() != name:
+        if person_key(person_name) != person_key(person):
             continue
-        detail = str(detail or "").strip()
-        if detail.lower().startswith("email:"):
-            address = detail[6:].strip()
-            if address:
-                return address
-    return None
+        address = email_from_detail(detail)
+        if address:
+            found.setdefault(address.casefold(), address)
+    if len(found) != 1:
+        return None
+    return next(iter(found.values()))
 
 
 def _ledger_watch(action: str, watch: dict) -> None:

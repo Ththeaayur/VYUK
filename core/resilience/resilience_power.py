@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
 import shutil
 import sqlite3
@@ -157,6 +158,10 @@ class CrashCounter:
     def __init__(self, counter_path: str,
                  decay_window_s: float = 7 * 86400.0):
         self.counter_path = str(counter_path)
+        if isinstance(decay_window_s, bool) or not isinstance(
+                decay_window_s, (int, float)) or not math.isfinite(
+                float(decay_window_s)) or float(decay_window_s) <= 0:
+            raise ValueError("decay_window_s must be a positive number")
         self.decay_window_s = float(decay_window_s)
         self._corrupt = False
 
@@ -183,9 +188,13 @@ class CrashCounter:
         try:
             with open(self.counter_path, encoding="utf-8") as handle:
                 data = json.load(handle)
-            if isinstance(data, list):
-                return [float(t) for t in data]
-            raise ValueError("crash counter is not a JSON list")
+            if isinstance(data, list) and all(
+                    isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and math.isfinite(float(v)) and float(v) >= 0
+                    for v in data):
+                return [float(v) for v in data]
+            raise ValueError("crash counter is not a list of timestamps")
         except OSError:
             pass
         except (ValueError, TypeError):
@@ -196,12 +205,16 @@ class CrashCounter:
         atomic_write(self.counter_path, json.dumps(stamps))
 
     def record_crash(self, now: float | None = None) -> int:
-        """Record one crash; returns the recent count after decay."""
+        if now is not None and (isinstance(now, bool)
+                                or not isinstance(now, (int, float))
+                                or not math.isfinite(float(now))
+                                or float(now) < 0):
+            raise ValueError("crash time must be a finite timestamp")
         stamp = time.time() if now is None else float(now)
         stamps = [t for t in self._load()
-                  if stamp - t <= self.decay_window_s]
+                  if -300.0 <= stamp - t <= self.decay_window_s]
         stamps.append(stamp)
-        self._save(stamps)
+        self._save(stamps[-1000:])
         return self.count_recent(now=now)
 
     def count_recent(self, now: float | None = None) -> int:
@@ -210,13 +223,19 @@ class CrashCounter:
             # Fail-closed sentinel: history is untrustworthy, so the
             # count is treated as threshold-reached, never zero.
             return 10 ** 9
+        if now is not None and (isinstance(now, bool)
+                                or not isinstance(now, (int, float))
+                                or not math.isfinite(float(now))):
+            raise ValueError("count time must be a finite timestamp")
         stamp = time.time() if now is None else float(now)
         return len([t for t in stamps
-                    if stamp - t <= self.decay_window_s])
+                    if -300.0 <= stamp - t <= self.decay_window_s])
 
     def should_enter_safe_mode(self, threshold: int = 3,
                                now: float | None = None) -> bool:
-        """True when recent crashes reach ``threshold`` (default 3)."""
+        if isinstance(threshold, bool) or not isinstance(
+                threshold, int) or threshold < 1:
+            raise ValueError("threshold must be a positive whole number")
         return self.count_recent(now) >= threshold
 
 
@@ -233,9 +252,19 @@ def engage_safe_mode(data_dir: str, reason: str, log_text: str = "") -> dict:
     os.makedirs(data_dir, exist_ok=True)
     flag_path = os.path.join(data_dir, SAFE_MODE_FLAG_FILENAME)
     log_path = os.path.join(data_dir, CRASH_LOG_FILENAME)
-    atomic_write(flag_path, "crash-loop: %s\n" % reason)
+    clean_reason = " ".join(str(reason or "").split())[:300] or "unspecified"
+    clean_log = str(log_text or "")[-8000:]
+    atomic_write(flag_path, "crash-loop: %s\n" % clean_reason)
+    try:
+        if os.path.getsize(log_path) > 262144:
+            with open(log_path, "rb") as _fh:
+                _tail = _fh.read()[-131072:]
+            atomic_write(log_path, _tail)
+    except OSError:
+        pass
     entry = "[%s] crash-loop safe-mode trigger: %s\n%s\n" % (
-        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), reason, log_text)
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        clean_reason, clean_log)
     # Tier 4 L17: append with O_APPEND, never read-modify-write —
     # concurrent engages must not lose each other's log entries.
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
@@ -245,7 +274,7 @@ def engage_safe_mode(data_dir: str, reason: str, log_text: str = "") -> dict:
     finally:
         os.close(fd)
     return {"engaged": True, "flag": flag_path, "log": log_path,
-            "reason": reason}
+            "reason": clean_reason}
 
 
 def is_safe_mode_engaged(data_dir: str) -> bool:
@@ -353,8 +382,15 @@ def battery_state() -> dict:
         return {"available": False, "reason": "probe failed: %s" % exc}
     if battery is None:
         return {"available": False, "reason": "no battery reported"}
-    return {"available": True, "percent": battery.percent,
-            "power_plugged": bool(battery.power_plugged)}
+    from ..power_policy import _valid_charging, _valid_percent
+
+    percent = _valid_percent(getattr(battery, "percent", None))
+    if percent is None:
+        return {"available": False,
+                "reason": "battery percent was not a sane reading"}
+    return {"available": True, "percent": percent,
+            "power_plugged": _valid_charging(
+                getattr(battery, "power_plugged", None))}
 
 
 # ---------------------------------------------------------------------
@@ -431,22 +467,42 @@ class DiskFullError(Exception):
     generic OSError in this track's handling."""
 
 
+def _valid_byte_count(value) -> int | None:
+    import math
+
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)) or value < 0:
+        return None
+    return int(value)
+
+
 def preflight_free_space(path: str, required_bytes: int) -> dict:
-    """Free-space preflight before model/pack downloads (stdlib)."""
+    """Free-space preflight before model/pack downloads (stdlib).
+    A broken required or free figure is an error verdict (callers
+    fail open on it), never a raise and never a fake fit: a NaN
+    required used to raise out of int() and a negative required
+    read as fitting any disk."""
+    required = _valid_byte_count(required_bytes)
+    if required is None:
+        return {"ok": False, "free": 0, "required": 0,
+                "error": "required size was not a sane reading"}
     try:
-        free = disk_free_bytes(path)
-    except OSError as exc:  # noqa: BLE001 — a preflight answers, never crashes
-        return {"ok": False, "free": 0, "required": int(required_bytes),
+        free = _valid_byte_count(disk_free_bytes(path))
+    except Exception as exc:  # noqa: BLE001 — a preflight answers, never crashes
+        return {"ok": False, "free": 0, "required": required,
                 "error": str(exc)}
-    return {"ok": free >= required_bytes, "free": free,
-            "required": int(required_bytes)}
+    if free is None:
+        return {"ok": False, "free": 0, "required": required,
+                "error": "free space was not a sane reading"}
+    return {"ok": free >= required, "free": free,
+            "required": required}
 
 
 def _human_preflight_bytes(num_bytes: int) -> str:
     """Short decimal size for a preflight refusal ("484 MB", "2.5 GB")."""
-    try:
-        value = int(num_bytes)
-    except (TypeError, ValueError):
+    value = _valid_byte_count(num_bytes)
+    if value is None:
         return "?"
     if value >= 1_000_000_000:
         return "%.1f GB" % (value / 1_000_000_000)
@@ -478,15 +534,32 @@ def reserve_before_write(path: str, data_len: int,
 
     Raises DiskFullError when the write would not fit; the caller then
     degrades (see :func:`degrade_to_read_only`) instead of dying
-    mid-write.
+    mid-write. A broken size or free reading refuses the same way:
+    a NaN data length used to compare false against any disk and
+    read as fitting.
     """
-    free = disk_free_bytes(path)
-    if free < data_len + reserve_bytes:
+    data = _valid_byte_count(data_len)
+    reserve = _valid_byte_count(reserve_bytes)
+    if data is None or reserve is None:
+        raise DiskFullError(
+            "write size was not a sane reading; refusing to write "
+            "blind on %s" % path)
+    try:
+        free = _valid_byte_count(disk_free_bytes(path))
+    except Exception as exc:  # noqa: BLE001 — unreadable free refuses
+        raise DiskFullError(
+            "free space on %s could not be read (%s); refusing "
+            "to write blind" % (path, exc)) from exc
+    if free is None:
+        raise DiskFullError(
+            "free space on %s was not a sane reading; refusing "
+            "to write blind" % path)
+    if free < data + reserve:
         raise DiskFullError(
             "need %d bytes (+%d reserve), only %d free on %s"
-            % (data_len, reserve_bytes, free, path))
-    return {"ok": True, "free": free, "data_len": int(data_len),
-            "reserve": int(reserve_bytes)}
+            % (data, reserve, free, path))
+    return {"ok": True, "free": free, "data_len": data,
+            "reserve": reserve}
 
 
 def degrade_to_read_only(reason: str) -> dict:
@@ -515,6 +588,15 @@ def ensure_log_headroom(log_dir: str,
     """
     pruned = []
     skipped = []
+    min_free = _valid_byte_count(min_free_bytes)
+    if min_free is None:
+        return {"pruned": pruned, "skipped": skipped, "ok": False,
+                "reason": "headroom target was not a sane reading"}
+    min_free_bytes = min_free
+    if isinstance(max_deletions, bool) \
+            or not isinstance(max_deletions, int) \
+            or max_deletions < 0:
+        max_deletions = 0
     if not os.path.isdir(log_dir):
         return {"pruned": pruned, "skipped": skipped, "ok": True,
                 "reason": "no log dir"}

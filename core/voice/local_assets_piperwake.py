@@ -149,6 +149,20 @@ def _extract_wake_model(zip_path: Path) -> str | None:
             refusal = zip_bomb_refusal(zf.infolist(), _size(zip_path))
             if refusal is not None:
                 return refusal
+            unpacked = sum(
+                int(getattr(info, "file_size", 0) or 0)
+                for info in zf.infolist())
+            if unpacked > 0:
+                from ..resilience import resilience_power as _rp
+
+                verdict = _rp.preflight_free_space(
+                    str(WAKE_DIR), unpacked)
+                if not verdict.get("error") \
+                        and not verdict.get("ok"):
+                    return ("wake model unpack refused — "
+                            + _rp.preflight_refusal_text(
+                                str(WAKE_DIR), unpacked,
+                                int(verdict.get("free") or 0)))
             for member in zf.infolist():
                 target = (base / member.filename).resolve()
                 if target != base and base not in target.parents:

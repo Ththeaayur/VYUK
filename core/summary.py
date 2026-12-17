@@ -362,6 +362,19 @@ def _action_items_with_timestamps(transcript_text, segments):
     return out
 
 
+def _numbers_in(text):
+    found = set()
+    for raw in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text or "")):
+        cleaned = raw.replace(",", "").rstrip(".")
+        try:
+            value = float(cleaned)
+        except ValueError:
+            continue
+        found.add(str(int(value)) if value == int(value)
+                  else str(value))
+    return found
+
+
 def polish_post_check(polished_text, segments):
     """The D4 post-check: every polish sentence must map to >= 1
     segment, and quotes are never polished.
@@ -375,6 +388,9 @@ def polish_post_check(polished_text, segments):
     """
     segments = _normalise_segments(segments)
     kept, dropped = [], []
+    source_text = " ".join(seg["text"] for seg in segments)
+    source_numbers = _numbers_in(source_text)
+    source_words = set(re.findall(r"[a-z]+", source_text.lower()))
     for sentence in split_sentences(polished_text or ""):
         sentence = sentence.strip()
         if not sentence:
@@ -390,6 +406,30 @@ def polish_post_check(polished_text, segments):
             dropped.append({"sentence": sentence,
                             "reason": "quote is not verbatim transcript "
                                       "text: %r" % bad_quote})
+            continue
+        invented_numbers = _numbers_in(sentence) - source_numbers
+        if invented_numbers:
+            dropped.append({
+                "sentence": sentence,
+                "reason": "number(s) not in the transcript: "
+                          + ", ".join(sorted(invented_numbers))
+                          + " - dropped, not shipped"})
+            continue
+        starters = {"the", "this", "that", "overall", "in",
+                    "on", "for", "and", "but", "then", "after",
+                    "before", "during", "meanwhile", "finally",
+                    "someone", "everyone", "anyone", "nobody"}
+        name_words = [w for w in
+                      re.findall(r"[A-Z][a-z]{2,}", sentence)
+                      if w.lower() not in starters]
+        invented_names = [w for w in name_words
+                          if w.lower() not in source_words]
+        if invented_names:
+            dropped.append({
+                "sentence": sentence,
+                "reason": "name(s) not in the transcript: "
+                          + ", ".join(sorted(set(invented_names)))
+                          + " - dropped, not shipped"})
             continue
         seg, verbatim = _segment_for_sentence(sentence, segments)
         if verbatim:

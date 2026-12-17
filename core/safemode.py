@@ -99,6 +99,41 @@ def safe_mode_sources(data_dir: str | None = None,
     return {"env": value in ("1", "true", "yes"), "flag_file": flag}
 
 
+def exit_safe_mode(data_dir: str | None = None,
+                   env: dict | None = None) -> dict:
+    mapping = os.environ if env is None else env
+    env_active = str(mapping.get(SAFE_MODE_ENV, "") or "").strip().lower() in (
+        "1", "true", "yes")
+    removed = False
+    error = None
+    if data_dir is not None:
+        flag = os.path.join(data_dir, SAFE_MODE_FLAG_FILENAME)
+        try:
+            os.remove(flag)
+            removed = True
+        except FileNotFoundError:
+            removed = False
+        except OSError as exc:
+            error = "could not remove the safe-mode flag (%s)" % type(exc).__name__
+    still_active = env_active or (
+        data_dir is not None and os.path.isfile(
+            os.path.join(data_dir, SAFE_MODE_FLAG_FILENAME)))
+    if error:
+        message = error
+    elif still_active and env_active:
+        message = ("The flag file is cleared, but VYUK_SAFE_MODE is "
+                   "still set in the environment, so safe mode stays "
+                   "on until that is unset and VYUK restarts.")
+    elif removed:
+        message = ("Safe mode is off from the next restart. This "
+                   "run keeps the safe-mode limits until then.")
+    else:
+        message = "Safe mode was not engaged by a flag file."
+    return {"ok": error is None, "flag_removed": removed,
+            "env_active": env_active, "still_active": still_active,
+            "takes_effect": "next restart", "message": message}
+
+
 def minimal_config() -> dict:
     """The safe-mode configuration dict (fresh copy per call)."""
     return {
@@ -139,7 +174,8 @@ def reset_settings(settings_path: str, defaults: dict) -> dict:
         backup_path = f"{settings_path}.pre-reset-{stamp}"
         try:
             os.makedirs(parent, exist_ok=True)
-            shutil.copyfile(settings_path, backup_path)
+            with open(settings_path, "rb") as _src:
+                store_base.atomic_write(backup_path, _src.read())
             result["backup_path"] = backup_path
         except OSError as exc:
             result["error"] = f"backup-failed: {exc}"
@@ -164,8 +200,8 @@ def _sha256_file(path: str) -> str:
 
 def _inside_tree(tree_root: str, rel: str) -> str | None:
     """Absolute path of ``rel`` inside ``tree_root``, or None."""
-    root = os.path.abspath(tree_root)
-    candidate = os.path.abspath(os.path.join(root, rel))
+    root = os.path.realpath(tree_root)
+    candidate = os.path.realpath(os.path.join(root, rel))
     if candidate != root and not candidate.startswith(root + os.sep):
         return None
     return candidate

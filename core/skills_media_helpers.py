@@ -84,7 +84,10 @@ def _apply_exif_orientation(image):
     try:
         from PIL import ImageOps
 
-        return ImageOps.exif_transpose(image)
+        source_format = image.format
+        oriented = ImageOps.exif_transpose(image)
+        oriented.format = source_format
+        return oriented
     except Exception:  # noqa: BLE001 — orientation must never break a save
         return image
 

@@ -29,6 +29,8 @@ import threading
 import time
 from pathlib import Path
 
+from .plain_errors import plain_error_text
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -120,11 +122,16 @@ def set_wallpaper(path: str, style: str = "fill",
     """
     if not _is_windows():
         return f"Setting the wallpaper needs Windows — {_NOT_WINDOWS}"
+    if style is not None and not isinstance(style, str):
+        return ("Unknown wallpaper style: "
+                f"'{style}'. Use one of: {', '.join(sorted(_WALLPAPER_STYLES))}.")
     wanted_style = (style or "fill").strip().lower()
     if wanted_style not in _WALLPAPER_STYLES:
         return ("Unknown wallpaper style: "
                 f"'{style}'. Use one of: {', '.join(sorted(_WALLPAPER_STYLES))}.")
-    raw = (path or "").strip()
+    if path is not None and not isinstance(path, (str, Path)):
+        return "Setting the wallpaper needs the path of an image file."
+    raw = str(path or "").strip()
     if not raw:
         return "Setting the wallpaper needs the path of an image file."
     image = Path(raw).expanduser()
@@ -133,6 +140,19 @@ def set_wallpaper(path: str, style: str = "fill",
         return _tr.failure_result(
             _tr.WALLPAPER_NOT_SET_KIND,
             f"That wallpaper file doesn't exist: {raw}")
+    if image.suffix.lower() not in (
+            ".bmp", ".jpg", ".jpeg", ".png", ".gif", ".webp",
+            ".tif", ".tiff", ".heic", ".avif"):
+        from .funnel import tool_result as _tr
+        return _tr.failure_result(
+            _tr.WALLPAPER_NOT_SET_KIND,
+            f"That file does not look like a wallpaper image: {raw} "
+            "- Windows wallpaper needs an image file such as a "
+            "JPG, PNG or BMP, so nothing was changed.")
+    try:
+        image = image.resolve()
+    except OSError:
+        image = image.absolute()
     from . import wallpaper as _wallpaper  # lazy: stdlib-only module
     from .funnel import tool_result as _tr  # B1: failure shape
 
@@ -209,28 +229,67 @@ def set_wallpaper(path: str, style: str = "fill",
     import winreg
 
     style_value, tile_value = _WALLPAPER_STYLES[wanted_style]
+    prev_style = prev_tile = None
     try:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _DESKTOP_KEY) as key:
+            try:
+                prev_style, _t = winreg.QueryValueEx(key, "WallpaperStyle")
+            except OSError:
+                prev_style = None
+            try:
+                prev_tile, _t = winreg.QueryValueEx(key, "TileWallpaper")
+            except OSError:
+                prev_tile = None
             winreg.SetValueEx(key, "WallpaperStyle", 0, winreg.REG_SZ, style_value)
             winreg.SetValueEx(key, "TileWallpaper", 0, winreg.REG_SZ, tile_value)
     except OSError as e:
+        try:
+            with winreg.CreateKeyEx(
+                    winreg.HKEY_CURRENT_USER, _DESKTOP_KEY) as key:
+                if prev_style is not None:
+                    winreg.SetValueEx(key, "WallpaperStyle", 0,
+                                      winreg.REG_SZ, prev_style)
+                if prev_tile is not None:
+                    winreg.SetValueEx(key, "TileWallpaper", 0,
+                                      winreg.REG_SZ, prev_tile)
+        except OSError:
+            pass
         return _tr.failure_result(
             _tr.WALLPAPER_NOT_SET_KIND,
             f"Could not save the wallpaper style in the registry: {e}")
+
+    def _restore_style():
+        try:
+            with winreg.CreateKeyEx(
+                    winreg.HKEY_CURRENT_USER, _DESKTOP_KEY) as key:
+                if prev_style is not None:
+                    winreg.SetValueEx(key, "WallpaperStyle", 0,
+                                      winreg.REG_SZ, prev_style)
+                if prev_tile is not None:
+                    winreg.SetValueEx(key, "TileWallpaper", 0,
+                                      winreg.REG_SZ, prev_tile)
+            return True
+        except OSError:
+            return False
+
     import ctypes
 
     try:
         ok = ctypes.windll.user32.SystemParametersInfoW(
             _SPI_SETDESKWALLPAPER, 0, str(image), _SPIF_SENDCHANGE)
     except Exception as e:  # noqa: BLE001
+        _restore_style()
         return _tr.failure_result(
             _tr.WALLPAPER_NOT_SET_KIND,
-            f"Windows could not apply the wallpaper: {e}")
+            f"Windows could not apply the wallpaper: {plain_error_text(e)} "
+            "(the previous wallpaper style was restored).")
     if not ok:
+        _restore_style()
         return _tr.failure_result(
             _tr.WALLPAPER_NOT_SET_KIND,
             "Windows refused the new wallpaper (SystemParametersInfo "
-            "reported failure), so the desktop was left unchanged.")
+            "reported failure), so the desktop was left unchanged "
+            "and the previous wallpaper style was restored.")
     # SPIF_UPDATEINIFILE makes Windows persist the choice in the same
     # Desktop key's Wallpaper value — read it back as confirmation.
     try:
@@ -255,49 +314,78 @@ _PERSONALIZE_KEY = (
     r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
 
 
-def _read_light_theme() -> int | None:
-    """AppsUseLightTheme as an int (1 light / 0 dark), None if unreadable."""
+def _read_theme_value(name: str) -> int | None:
     import winreg
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PERSONALIZE_KEY) as key:
-            data, _t = winreg.QueryValueEx(key, "AppsUseLightTheme")
-        return int(data)
+            data, _t = winreg.QueryValueEx(key, name)
     except OSError:
         return None
+    if isinstance(data, bool) or not isinstance(data, int):
+        return None
+    return data if data in (0, 1) else None
+
+
+def _read_light_theme() -> int | None:
+    return _read_theme_value("AppsUseLightTheme")
 
 
 def toggle_dark_mode(mode: str = "toggle") -> str:
     """Switch Windows + apps between dark and light themes."""
-    if not _is_windows():
-        return f"Dark mode is a Windows theme setting — {_NOT_WINDOWS}"
-    wanted = (mode or "toggle").strip().lower()
+    if mode is None:
+        wanted = "toggle"
+    elif isinstance(mode, str):
+        wanted = mode.strip().lower() or "toggle"
+    else:
+        wanted = ""
     if wanted not in ("dark", "light", "toggle"):
         return f"Unknown mode: '{mode}'. Use one of: dark, light, toggle."
+    if not _is_windows():
+        return f"Dark mode is a Windows theme setting — {_NOT_WINDOWS}"
     current = _read_light_theme()
+    current_system = _read_theme_value("SystemUsesLightTheme")
     if wanted == "toggle":
-        # An unreadable value means Windows is on its default: light.
         target_light = 0 if (current if current is not None else 1) == 1 else 1
     else:
         target_light = 1 if wanted == "light" else 0
     import winreg
 
-    try:
+    def _write_theme(apps, system):
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _PERSONALIZE_KEY) as key:
-            winreg.SetValueEx(key, "AppsUseLightTheme", 0,
-                              winreg.REG_DWORD, target_light)
-            winreg.SetValueEx(key, "SystemUsesLightTheme", 0,
-                              winreg.REG_DWORD, target_light)
+            if apps is not None:
+                winreg.SetValueEx(key, "AppsUseLightTheme", 0,
+                                  winreg.REG_DWORD, apps)
+            if system is not None:
+                winreg.SetValueEx(key, "SystemUsesLightTheme", 0,
+                                  winreg.REG_DWORD, system)
+
+    try:
+        _write_theme(target_light, target_light)
     except OSError as e:
-        return f"Could not change the theme setting: {e}"
+        try:
+            _write_theme(current, current_system)
+        except OSError:
+            pass
+        return (f"Could not change the theme setting: {plain_error_text(e)} "
+                "The previous theme values were put back where "
+                "they could be read.")
     after = _read_light_theme()
-    if after is None:
-        return ("The theme values were written, but VYUK could not read the "
-                "setting back to confirm the result.")
-    if after != target_light:
-        return (f"The theme was asked to switch, but the setting still reads "
-                f"{'light' if after == 1 else 'dark'} — the change did not "
-                "take effect.")
+    after_system = _read_theme_value("SystemUsesLightTheme")
+    if after is None or after_system is None:
+        return ("The theme values were written, but VYUK could not read "
+                "both settings back to confirm the result.")
+    if after != target_light or after_system != target_light:
+        try:
+            _write_theme(current, current_system)
+            revert_note = " The previous theme values were put back."
+        except OSError:
+            revert_note = (" VYUK also tried to put the previous "
+                           "theme values back, but that failed too.")
+        return (f"The theme was asked to switch, but the settings read "
+                f"apps {'light' if after == 1 else 'dark'} and Windows "
+                f"{'light' if after_system == 1 else 'dark'} - the "
+                f"change did not fully take effect.{revert_note}")
     return ("Light mode is now on (apps and Windows chrome follow it). "
             if after == 1 else
             "Dark mode is now on (apps and Windows chrome follow it).")
@@ -401,18 +489,27 @@ def _awake_status() -> dict:
 
 def keep_awake(action: str = "status", minutes: int = 0) -> str:
     """Stop this PC sleeping (and blanking its screen) for a while."""
-    act = (action or "status").strip().lower()
+    if action is None:
+        act = "status"
+    elif isinstance(action, str):
+        act = action.strip().lower() or "status"
+    else:
+        act = ""
     if act not in ("start", "stop", "status"):
         return f"Unknown keep-awake action: '{action}'. Use one of: start, stop, status."
     if act == "start":
         if not _is_windows():
             return f"Keep-awake uses a Windows power API — {_NOT_WINDOWS}"
-        try:
-            mins = int(minutes or 0)
-        except (TypeError, ValueError):
+        from .number_parse import parse_whole_number
+
+        mins = parse_whole_number(0 if minutes is None else minutes)
+        if mins is None:
             return "Keep-awake minutes must be a whole number (0 = until you say stop)."
         if mins < 0:
             return "Keep-awake minutes can't be negative (0 = until you say stop)."
+        if mins > 10080:
+            return ("Keep-awake minutes are capped at 10080 (7 days); "
+                    "use 0 to keep the PC awake until you say stop.")
         _engage_awake(mins)
         # The awake thread asserts immediately; give it a moment to
         # report whether Windows actually accepted the request. A
@@ -668,7 +765,10 @@ def clear_clipboard():
             "may have re-populated it, so check before pasting.",
             "%d format(s) present after the clear" % remaining)
     return _outcome.verified(
-        "Clipboard cleared — verified empty (no formats remain on it).",
+        "Clipboard cleared \u2014 verified empty (no formats remain "
+        "on it). Earlier copies already in clipboard history "
+        "(Win+V) or cloud clipboard sync are not removed by "
+        "clearing the current clipboard.",
         "0 clipboard formats remain")
 
 
@@ -739,14 +839,84 @@ def _remember_tag(tag_key: str, heading: str, body: str) -> None:
         _ACTIVE_TAGS[tag_key] = (heading, body)
 
 
+_MAX_TOAST_TITLE = 120
+_MAX_TOAST_MESSAGE = 500
+_TOAST_DEDUPE_SECONDS = 60.0
+_TOAST_FLOOD_LIMIT = 6
+_TOAST_FLOOD_WINDOW = 60.0
+_RECENT_TOASTS: dict = {}
+_RECENT_TOAST_TIMES: list = []
+
+
+def _clean_toast_text(value, limit):
+    if value is None:
+        return "", False
+    text = str(value)
+    text = "".join(ch for ch in text
+                   if ch in "\t\n\r" or ord(ch) >= 0x20 and ord(ch) != 0x7f)
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    text = " ".join(text.split())
+    if len(text) > limit:
+        return text[:limit - 1].rstrip() + "…", True
+    return text, False
+
+
+def _notify_quiet_gate():
+    try:
+        try:
+            from .w7_wiring_daily import notify_allowed
+        except Exception:
+            from voice_assistant.core.w7_wiring_daily import notify_allowed
+        return notify_allowed()
+    except Exception:
+        return True, ""
+
+
+def _toast_flood_check(key, now):
+    with _ACTIVE_TAGS_LOCK:
+        stale = [k for k, at in _RECENT_TOASTS.items()
+                 if now - at >= _TOAST_DEDUPE_SECONDS]
+        for k in stale:
+            del _RECENT_TOASTS[k]
+        while len(_RECENT_TOAST_TIMES) and \
+                now - _RECENT_TOAST_TIMES[0] >= _TOAST_FLOOD_WINDOW:
+            _RECENT_TOAST_TIMES.pop(0)
+        if key in _RECENT_TOASTS:
+            return "duplicate"
+        if len(_RECENT_TOAST_TIMES) >= _TOAST_FLOOD_LIMIT:
+            return "flood"
+        return ""
+
+
+def _toast_record_shown(key, now):
+    with _ACTIVE_TAGS_LOCK:
+        _RECENT_TOASTS[key] = now
+        _RECENT_TOAST_TIMES.append(now)
+        while len(_RECENT_TOASTS) > 100:
+            _RECENT_TOASTS.pop(next(iter(_RECENT_TOASTS)))
+
+
 def notify_user(title: str, message: str, tag: str = "") -> str:
     """Show a Windows toast notification from VYUK"""
     if not _is_windows():
         return f"Toast notifications need Windows — {_NOT_WINDOWS}"
-    heading = (title or "").strip()
-    body = (message or "").strip()
+    heading, title_cut = _clean_toast_text(title, _MAX_TOAST_TITLE)
+    body, body_cut = _clean_toast_text(message, _MAX_TOAST_MESSAGE)
     if not heading or not body:
         return "A notification needs both a title and a message."
+    allowed, reason = _notify_quiet_gate()
+    if not allowed:
+        return ("The notification was held, not shown: "
+                + (reason or "quiet hours are on."))
+    now = time.monotonic()
+    flood = _toast_flood_check((heading, body), now)
+    if flood == "duplicate":
+        return (f"Notification not shown again: '{heading}' was "
+                "already shown in the last minute.")
+    if flood == "flood":
+        return ("Notification held: six notifications were already "
+                "shown in the last minute, so this one was not "
+                "added to the flood.")
     command = _build_toast_command(heading, body)
     rc, out, err = _run(
         ["powershell", "-NoProfile", "-Command", command], timeout=30)
@@ -755,7 +925,10 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
         return ("The notification could not be shown"
                 + (f": {detail}" if detail else
                    f" (PowerShell exited with code {rc})."))
-    tag_key = (tag or "").strip().lower()
+    _toast_record_shown((heading, body), now)
+    cut_note = ("Long text was shortened to fit. "
+                if title_cut or body_cut else "")
+    tag_key = str(tag or "").strip().lower()
     # R1b: the toast was shown per the API; no read-back exists for
     # whether the user saw it — mark it honestly unverified.
     from . import tool_outcome as _outcome  # R1b: seam wiring
@@ -769,15 +942,18 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
                 f"Notification shown: '{heading}' — it replaces "
                 f"the earlier '{earlier[0]}' notification with "
                 f"the tag '{tag_key}' (Windows may still list "
-                "both in the Action Center). (Shown — whether you "
+                "both in the Action Center). " + cut_note
+                + "(Shown — whether you "
                 "saw it was not confirmed.)",
                 "no read-back exists for whether the user saw the toast")
         return _outcome.unverified(
             f"Notification shown: '{heading}' (tagged '{tag_key}'). "
+            + cut_note +
             "(Shown — whether you saw it was not confirmed.)",
             "no read-back exists for whether the user saw the toast")
     return _outcome.unverified(
-        f"Notification shown: '{heading}'. (Shown — whether you saw "
+        f"Notification shown: '{heading}'. " + cut_note
+        + "(Shown — whether you saw "
         "it was not confirmed.)",
         "no read-back exists for whether the user saw the toast")
 

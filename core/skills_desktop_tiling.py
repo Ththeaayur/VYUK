@@ -745,7 +745,11 @@ def _summarise_paths(paths, total=None) -> str:
     shown = paths[:_MAX_CLIP_PATHS]
     lines = [f"The clipboard holds {total} "
              f"file{'s' if total != 1 else ''}:"]
-    lines.extend(f"• {p}" for p in shown)
+    for p in shown:
+        safe = "".join(
+            ch if ch.isprintable() else "\\u%04x" % ord(ch)
+            for ch in str(p))
+        lines.append(f"\u2022 {safe}")
     if total > len(shown):
         lines.append(f"…and {total - len(shown)} more.")
     return "\n".join(lines)
@@ -769,8 +773,23 @@ def clipboard_files() -> str:
         return ("The clipboard is empty — nothing is copied "
                 "right now.")
     if kind == "other":
+        try:
+            from .desktop.desktop_clipboard import (
+                clipboard_format_kinds)
+
+            kinds = clipboard_format_kinds() or set()
+        except Exception:
+            kinds = set()
+        if "image" in kinds:
+            return "The clipboard holds an image, not files."
+        if "html" in kinds:
+            return ("The clipboard holds HTML with no plain-text "
+                    "version, not files.")
+        if "rtf" in kinds:
+            return ("The clipboard holds rich text with no "
+                    "plain-text version, not files.")
         return ("The clipboard holds something that isn't files "
-                "or text — an image, most likely.")
+                "or text \u2014 an image, most likely.")
     result = _clipboard_file_paths()
     if result is None:
         return ("Windows says the clipboard holds files, but the "

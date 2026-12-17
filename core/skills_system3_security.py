@@ -185,11 +185,13 @@ def firewall_control(action: str = "status",
     administrator privileges (``sudo socketfilterfw
     --setglobalstate``), which VYUK does not escalate to — those
     actions refuse with that reason."""
-    act = (action or "status").strip().lower()
+    act = action.strip().lower() if isinstance(action, str) else ""
+    if not act and (action is None or isinstance(action, str)):
+        act = "status"
     if act not in ("status", "enable", "disable"):
         return (f"Unknown firewall action: '{action}'. "
                 "Use one of: status, enable, disable.")
-    if act != "status" and not confirm:
+    if act != "status" and confirm is not True:
         return (f"Changing the firewall ({act} on all profiles) "
                 "needs the user's OK in VYUK's window - disabling it leaves the PC "
                 "unprotected. Say yes to confirm it in VYUK's window.")
@@ -216,6 +218,11 @@ def firewall_control(action: str = "status",
             return (f"Couldn't read the firewall state: "
                     f"{_tail(err) or 'Get-NetFirewallProfile failed.'}")
         return f"Firewall profiles: {states}."
+    _rc0, prior_rows, _err0 = _ps_structured(_FIREWALL_PS_READ,
+                                             timeout=60)
+    prior = [(_field(r, 0), _bool_word(
+        r[1] if len(r) > 1 else "")) for r in prior_rows
+        if _field(r, 0)]
     want = "true" if act == "enable" else "false"
     rc, out, err = _run(
         ["powershell", "-NoProfile", "-Command",
@@ -240,6 +247,26 @@ def firewall_control(action: str = "status",
     if all(_bool_word(en) == expected for _n, en in
            [(r[0], r[1] if len(r) > 1 else "") for r in rows if _field(r, 0)]):
         return f"Firewall {verb} on all profiles — confirmed: {states}."
+    revert_note = ""
+    if prior:
+        restored = True
+        for name, was in prior:
+            if was not in ("on", "off"):
+                restored = False
+                continue
+            rc_back, _o, _e = _run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Set-NetFirewallProfile -Name "
+                 f"'{name.replace(chr(39), chr(39) * 2)}' "
+                 f"-Enabled ${'true' if was == 'on' else 'false'}"],
+                timeout=60)
+            if rc_back != 0:
+                restored = False
+        revert_note = (
+            " VYUK put every profile back to how it was before."
+            if restored else
+            " VYUK tried to put the profiles back to how they "
+            "were before, but that did not fully work either.")
     return (f"The firewall {verb} command ran, but the profiles now "
             f"read: {states} — not uniformly {expected}, so check "
-            "before trusting it.")
+            f"before trusting it.{revert_note}")

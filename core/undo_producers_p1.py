@@ -54,6 +54,7 @@ import json
 import os
 import time
 import uuid
+from .plain_errors import plain_error_text
 
 SETTING_CLASS = "setting changed"
 FILE_CLASS = "file written"
@@ -113,6 +114,17 @@ def _unavailable(reason: str):
     return UndoUnavailable(reason)
 
 
+def void_record(change_id, reason: str) -> dict:
+    gate = _gate()
+    store = gate.shared_undo_store()
+    if store is None or not change_id:
+        return {"voided": False, "reason": "no undo store configured"}
+    try:
+        return store.void(str(change_id), reason)
+    except Exception as exc:  # noqa: BLE001
+        return {"voided": False, "reason": plain_error_text(exc)}
+
+
 def _restore_setting(before) -> bool:
     """Restore a settings value, verified by reading back.
 
@@ -134,12 +146,12 @@ def _restore_setting(before) -> bool:
             raise _unavailable(
                 "that setting change was recorded in an earlier "
                 "session and its undo does not survive a restart")
+        try:
+            current_missing = key not in store
+            current = None if current_missing else store[key]
+        except Exception:  # noqa: BLE001 — unreadable store
+            return False
         if "expected" in before:
-            try:
-                current_missing = key not in store
-                current = None if current_missing else store[key]
-            except Exception:  # noqa: BLE001 — unreadable store
-                return False
             if current_missing or current != before["expected"]:
                 raise _unavailable(
                     "that setting was changed again since, so "
@@ -184,10 +196,26 @@ def _restore_file(before) -> bool:
         # Expiry (§6.2) — checked before any restore is attempted,
         # so an expiry refusal never disables the producer.
         recorded_at = before.get("recorded_at")
-        if isinstance(recorded_at, (int, float)):
+        if recorded_at is not None:
+            if isinstance(recorded_at, bool) \
+                    or not isinstance(recorded_at, (int, float)) \
+                    or recorded_at != recorded_at \
+                    or recorded_at in (float("inf"), float("-inf")) \
+                    or float(recorded_at) > time.time() + 300:
+                raise _unavailable(
+                    "undo entry expired: its recorded time is "
+                    "not trustworthy")
             if time.time() - float(recorded_at) > _FILE_UNDO_EXPIRY_S:
                 raise _unavailable(
                     "undo entry expired: recorded more than 7 days ago")
+        if os.path.islink(path):
+            raise _unavailable(
+                "that path is now a link, so undoing would "
+                "write through it to a different file")
+        if os.path.isdir(path):
+            raise _unavailable(
+                "that path is now a folder, so the file "
+                "cannot be restored there")
         after_sha = before.get("after_sha256")
         current = None
         if os.path.exists(path):
@@ -316,6 +344,9 @@ def apply_setting_change(store, key, new_value, *, change_id=None) -> dict:
     try:
         store[key] = new_value
     except Exception as exc:  # noqa: BLE001 — recorded, but not applied
+        void_record(result["record"]["id"],
+                    "the setting change itself failed, so there "
+                    "is nothing to undo")
         return {"ok": False, "reason": f"settings store write failed: {exc}",
                 "change_id": result["record"]["id"]}
     return {"ok": True, "change_id": result["record"]["id"],
@@ -519,10 +550,17 @@ def write_file_with_undo(path: str, content: str, *, append: bool = False,
             raise
         with open(path, "rb") as handle:
             if handle.read() != new_bytes:
+                void_record(recorded["change_id"],
+                            "the file write itself failed "
+                            "verification, so there is no "
+                            "completed change to undo")
                 return {"ok": False,
                         "reason": "file write failed verification",
                         "change_id": recorded["change_id"]}
     except Exception as exc:  # noqa: BLE001 — recorded, but not written
+        void_record(recorded["change_id"],
+                    "the file write itself failed, so there "
+                    "is nothing to undo")
         return {"ok": False, "reason": f"file write failed: {exc}",
                 "change_id": recorded["change_id"]}
     return {"ok": True, "change_id": recorded["change_id"],
@@ -546,6 +584,10 @@ def note_irreversible(change_id, *, change_class, before=None,
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
     store = gate.shared_undo_store()
-    entry = store.record(str(change_id), change_class=change_class,
-                         before=before, after=after, undoable=False)
+    try:
+        entry = store.record(str(change_id), change_class=change_class,
+                             before=before, after=after, undoable=False)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": plain_error_text(exc),
+                "undoable": False}
     return {"ok": True, "record": entry, "undoable": False}

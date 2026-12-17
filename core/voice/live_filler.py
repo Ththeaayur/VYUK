@@ -38,6 +38,7 @@ testable where no TTS engine exists.
 from __future__ import annotations
 
 import io
+import math
 import time
 import wave
 from typing import Any, Callable
@@ -136,7 +137,13 @@ class FillerBridge:
         self.audio_manager = audio_manager
         self._render = render or render_filler_pcm
         self._clock = clock or time.monotonic
-        self._gap_s = float(gap_s)
+        try:
+            gap = float(gap_s)
+        except (TypeError, ValueError):
+            gap = FILLER_GAP_S
+        if not math.isfinite(gap) or gap <= 0:
+            gap = FILLER_GAP_S
+        self._gap_s = gap
         self._cache: dict[str, bytes | None] = {}
         self._last_voice_at: float | None = None
         self._model_audio_at: float | None = None
@@ -144,20 +151,29 @@ class FillerBridge:
         self._fired_phrase: str | None = None
         self._attempted_this_turn = False
         self._last_phrase: str | None = None
+        self._phrase_index = 0
+        self._epoch = 0
         self._render_available: bool | None = None
         self._disabled_reason: str | None = None
 
     # -- session events ---------------------------------------------
     def note_voice(self, at: float | None = None) -> None:
-        """User voice heard: a new turn is starting. A fired
-        filler belongs to the old turn — clear it, and clear
-        the model-audio stamp with it."""
+        """User voice heard, once per voice chunk. Only the
+        voice stamp moves: clearing the fired/attempted state
+        here let a cough after the filler earn a second filler
+        in the same wait, and clearing the model-audio or tool
+        stamps armed the bridge over a reply still playing or
+        a tool wait still running. Turn boundaries clear state
+        through reset() on turn complete and cancel() on
+        interruption, both wired by the session."""
+        self._epoch += 1
         now = self._clock() if at is None else at
-        self._last_voice_at = now
-        self._model_audio_at = None
-        self._fired_phrase = None
-        self._attempted_this_turn = False
-        self._tools_since = None
+        try:
+            stamp = float(now)
+        except (TypeError, ValueError):
+            return
+        if math.isfinite(stamp):
+            self._last_voice_at = stamp
 
     def note_model_audio(self, at: float | None = None) -> None:
         """The server's audio arrived: the wait is over. Any
@@ -165,6 +181,7 @@ class FillerBridge:
         win over the bridge, immediately. The per-wait state
         clears with the wait, so a LATER wait in the same turn
         (a second tool batch) gets its own filler chance."""
+        self._epoch += 1
         now = self._clock() if at is None else at
         self._model_audio_at = now
         self._tools_since = None
@@ -179,6 +196,7 @@ class FillerBridge:
         tool round). A new wait clears the model-audio stamp
         of the wait before it — the audio that arrived is
         done, the tools are what is waited on now."""
+        self._epoch += 1
         self._model_audio_at = None
         if self._tools_since is None:
             self._tools_since = self._clock() if at is None else at
@@ -188,12 +206,14 @@ class FillerBridge:
         over. Without this the arm would go stale and the next
         tick could speak a filler into a wait that already
         ended."""
+        self._epoch += 1
         self._tools_since = None
 
     def cancel(self) -> None:
         """The user barged in (or the session ended): cut a
         playing filler and clear the wait. The PCM cache and
         the rotation memory survive."""
+        self._epoch += 1
         self._cut_filler()
         self._last_voice_at = None
         self._model_audio_at = None
@@ -205,6 +225,7 @@ class FillerBridge:
         """Per-turn state cleared (turn complete / session end).
         The PCM cache and the rotation memory survive — a new
         turn reuses the rendered phrases."""
+        self._epoch += 1
         self._last_voice_at = None
         self._model_audio_at = None
         self._tools_since = None
@@ -249,17 +270,14 @@ class FillerBridge:
         return True
 
     def _next_phrase(self) -> str:
-        for phrase in FILLER_PHRASES:
-            if phrase != self._last_phrase:
-                return phrase
-        return FILLER_PHRASES[0]
+        phrase = FILLER_PHRASES[
+            self._phrase_index % len(FILLER_PHRASES)]
+        self._phrase_index += 1
+        return phrase
 
     def _render_cached(self, phrase: str) -> bytes | None:
         if phrase not in self._cache:
-            try:
-                self._cache[phrase] = self._render(phrase)
-            except Exception:  # noqa: BLE001 — render fault is "no filler"
-                self._cache[phrase] = None
+            self._cache[phrase] = self._render(phrase)
         return self._cache[phrase]
 
     def _cut_filler(self) -> None:
@@ -288,6 +306,8 @@ class FillerBridge:
             return None
         phrase = self._next_phrase()
         self._attempted_this_turn = True
+        epoch = self._epoch
+        render_fault = False
         try:
             import asyncio
             loop = asyncio.get_running_loop()
@@ -295,6 +315,9 @@ class FillerBridge:
                 None, self._render_cached, phrase)
         except Exception:  # noqa: BLE001 — no loop / render fault
             pcm = None
+            render_fault = True
+        if render_fault:
+            return None
         if not pcm:
             # No engine, or this phrase would not render: the
             # bridge is unavailable. The render cache holds the
@@ -306,9 +329,18 @@ class FillerBridge:
             self._disabled_reason = ("no filler renderer: Piper "
                                      "unavailable")
             return None
-        # The render took time: the model may have answered
-        # while it ran. Never speak over a reply that arrived.
+        if epoch != self._epoch:
+            return None
         if self._model_audio_at is not None:
+            return None
+        am_now = self.audio_manager
+        if am_now is None:
+            return None
+        if bool(getattr(am_now, "is_muted", False)):
+            return None
+        if bool(getattr(am_now, "playback_paused", False)):
+            return None
+        if bool(getattr(am_now, "is_playing", False)):
             return None
         self._render_available = True
         am = self.audio_manager

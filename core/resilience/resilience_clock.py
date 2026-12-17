@@ -30,6 +30,7 @@ plus a STUDY note.
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from datetime import datetime, timezone
@@ -52,22 +53,40 @@ def dual_clock_log(session_id: str, wall: float | None = None,
             "session_id": session_id}
 
 
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def monotonic_deadline(duration_s: float, clock=None) -> float:
     """A deadline from a monotonic duration (never wall arithmetic)."""
-    now = (clock or time.monotonic)()
-    return now + float(duration_s)
+    duration = _finite_number(duration_s)
+    if duration is None or duration < 0:
+        raise ValueError("duration must be a finite, non-negative number")
+    now = _finite_number((clock or time.monotonic)())
+    if now is None:
+        raise ValueError("clock did not return a finite number")
+    return now + duration
 
 
 def deadline_remaining(deadline: float, clock=None) -> float:
     """Seconds left on a monotonic deadline, floored at zero."""
-    now = (clock or time.monotonic)()
-    return max(0.0, float(deadline) - now)
+    target = _finite_number(deadline)
+    now = _finite_number((clock or time.monotonic)())
+    if target is None or now is None:
+        return 0.0
+    return max(0.0, target - now)
 
 
 def deadline_expired(deadline: float, clock=None) -> bool:
     """True when a monotonic deadline has passed."""
-    now = (clock or time.monotonic)()
-    return now >= float(deadline)
+    target = _finite_number(deadline)
+    now = _finite_number((clock or time.monotonic)())
+    if target is None or now is None:
+        return True
+    return now >= target
 
 
 def classify_dual_clock(last: dict, now: dict,
@@ -97,10 +116,16 @@ def classify_dual_clock(last: dict, now: dict,
         return {"verdict": "crash",
                 "reason": "session changed without a clean shutdown",
                 "gap_s": 0.0}
-    wall = now.get("wall")
-    mono = now.get("monotonic")
-    last_wall = last.get("wall")
-    last_mono = last.get("monotonic")
+    tolerance = _finite_number(tolerance_s)
+    if tolerance is None or tolerance < 0:
+        return {"verdict": "unknown",
+                "reason": "tolerance was not a finite, non-negative "
+                "number",
+                "gap_s": 0.0}
+    wall = _finite_number(now.get("wall"))
+    mono = _finite_number(now.get("monotonic"))
+    last_wall = _finite_number(last.get("wall"))
+    last_mono = _finite_number(last.get("monotonic"))
     if (wall is None or mono is None or last_wall is None
             or last_mono is None):
         # Tier 4 L1: a malformed record is "unknown", never a crash.
@@ -108,15 +133,15 @@ def classify_dual_clock(last: dict, now: dict,
                 "reason": "dual-clock record missing a wall or "
                 "monotonic field",
                 "gap_s": 0.0}
-    wall_delta = float(wall) - float(last_wall)
-    mono_delta = float(mono) - float(last_mono)
+    wall_delta = wall - last_wall
+    mono_delta = mono - last_mono
     gap = wall_delta - mono_delta
-    if gap > tolerance_s:
+    if gap > tolerance:
         return {"verdict": "sleep",
                 "reason": "wall clock ran ahead of monotonic: the "
                 "machine slept",
                 "gap_s": gap}
-    if gap < -tolerance_s:
+    if gap < -tolerance:
         return {"verdict": "unknown",
                 "reason": "monotonic ran ahead of wall: inconsistent "
                 "clocks, neither sleep nor crash",
@@ -150,6 +175,11 @@ def live_handle_alive(last: dict, now: dict,
     must not have passed). With neither, the handle is dead — a
     wall-only gap never resumes a time-bounded grant.
     """
+    window = _finite_number(window_s)
+    if window is None or window < 0:
+        return {"alive": False,
+                "reason": "handle window was not a finite, "
+                "non-negative number: fail closed, handle dead"}
     verdict = classify_dual_clock(last, now)
     kind = verdict["verdict"]
     if kind == "crash":
@@ -159,21 +189,26 @@ def live_handle_alive(last: dict, now: dict,
         return {"alive": False,
                 "reason": "unknown clocks: fail closed, handle dead"}
     if kind == "sleep":
-        if verdict["gap_s"] > window_s:
+        if verdict["gap_s"] > window:
             return {"alive": False,
                     "reason": "suspend longer than the %.0f s window"
-                    % window_s}
-        mono_now = now.get("monotonic")
-        if expiry_mono is not None and mono_now is not None:
-            if float(mono_now) >= float(expiry_mono):
+                    % window}
+        mono_now = _finite_number(now.get("monotonic"))
+        expiry = _finite_number(expiry_mono)
+        if expiry_mono is not None and expiry is None:
+            return {"alive": False,
+                    "reason": "monotonic-anchored expiry was not a "
+                    "finite number: fail closed, handle dead"}
+        if expiry is not None and mono_now is not None:
+            if mono_now >= expiry:
                 return {"alive": False,
                         "reason": "monotonic-anchored expiry passed "
                         "during the gap"}
-        elif expiry_mono is not None:
+        elif expiry is not None:
             return {"alive": False,
                     "reason": "no monotonic anchor to check the expiry "
                     "against: fail closed, handle dead"}
-        if not suspend_confirmed and expiry_mono is None:
+        if not suspend_confirmed and expiry is None:
             return {"alive": False,
                     "reason": "wall-only gap: sleep not corroborated "
                     "by a suspend/resume event or a monotonic-anchored "

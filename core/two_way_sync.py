@@ -51,8 +51,7 @@ Scope, deliberately narrow:
 - Mirror delete is OFF by default (sync_folder's rule: nothing is
   ever deleted unless mirror_delete=true) — and a mirror-deleted
   file is rescued into the central trash first, because it is the
-  last copy; sync_folder's own mirror delete does not rescue, and
-  this batch is deliberately stricter there.
+  last copy; sync_folder's mirror delete rescues the same way.
 - A dry run changes nothing on disk AND writes no state file — a
   dry run that established a baseline would make the next real run
   see "unchanged" everywhere.

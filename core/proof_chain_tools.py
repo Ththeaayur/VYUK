@@ -153,15 +153,27 @@ def write_spreadsheet_handler(path: str = "", months=None,
     if Path(str(path).strip()).is_dir():
         return _error("that path is a folder, not a file name - "
                       "nothing was written.")
+    if not all(isinstance(v, (list, tuple))
+               for v in (months, income, outgoings)
+               if v is not None):
+        return _error("the months, income and outgoings must each "
+                      "be a list, one entry per month")
     try:
         months = list(months or [])
         raw_income = list(income or [])
         raw_outgoings = list(outgoings or [])
         if any(isinstance(v, bool) for v in raw_income + raw_outgoings):
             raise ValueError("boolean")
-        income = [float(v) for v in raw_income]
-        outgoings = [float(v) for v in raw_outgoings]
-    except (TypeError, ValueError):
+
+        def _amount(value):
+            if isinstance(value, str):
+                text = value.strip().replace(",", "")
+                return float(text)
+            return float(value)
+
+        income = [_amount(v) for v in raw_income]
+        outgoings = [_amount(v) for v in raw_outgoings]
+    except (TypeError, ValueError, OverflowError):
         return _error("the months, income and outgoings must be "
                       "numbers I can read")
     if not months:
@@ -170,6 +182,7 @@ def write_spreadsheet_handler(path: str = "", months=None,
         model = pc.build_budget_model(months, income, outgoings)
     except ValueError as exc:
         return _error(str(exc))
+    replaced = Path(str(path).strip()).exists()
     try:
         written = pc.write_workbook(path, model)
         formulas = pc.workbook_formula_strings(written)
@@ -194,13 +207,22 @@ def write_spreadsheet_handler(path: str = "", months=None,
             "I wrote the workbook but the totals-row formulas are "
             "missing at " + ", ".join(missing) + " — I am not "
             "claiming it is a working spreadsheet.")
+
+    def _money(value):
+        text = f"{float(value):,.2f}"
+        return text.rstrip("0").rstrip(".") if "." in text else text
+
+    lead = (f"Wrote {written}: {n} "
+            f"{'month' if n == 1 else 'months'}, total income "
+            f"{_money(expected['total_income'])}, total outgoings "
+            f"{_money(expected['total_outgoings'])}, closing balance "
+            f"{_money(expected['closing_balance'])}")
+    if replaced:
+        lead += " (replacing the file that was already there)"
     engine = pc.libreoffice_engine_values(written, model)
     if not engine.get("ok"):
         return (
-            f"Wrote {written}: {n} months, total income "
-            f"{expected['total_income']:g}, total outgoings "
-            f"{expected['total_outgoings']:g}, closing balance "
-            f"{expected['closing_balance']:g}. The formulas are in "
+            lead + ". The formulas are in "
             "the file, but I could not verify they compute — "
             + engine.get("reason", "no calc engine ran")
             + ". Treat the totals as unproven until Excel or "
@@ -211,10 +233,7 @@ def write_spreadsheet_handler(path: str = "", months=None,
             "The calc engine disagrees with the spreadsheet: "
             + "; ".join(problems))
     return (
-        f"Wrote {written}: {n} months, total income "
-        f"{expected['total_income']:g}, total outgoings "
-        f"{expected['total_outgoings']:g}, closing balance "
-        f"{expected['closing_balance']:g} — verified: a real calc "
+        lead + " — verified: a real calc "
         "engine computed the same totals.")
 
 

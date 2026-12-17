@@ -228,7 +228,7 @@ def _snap_rect(position: str, mon: dict):
 
 def window_snap(position: str) -> str:
     """Snap the active window to a half/quarter of its screen, or maximise it."""
-    pos = (position or "").strip().lower()
+    pos = position.strip().lower() if isinstance(position, str) else ""
     if pos == "maximize":  # accept the US spelling for the same slot
         pos = "maximise"
     if pos not in _SNAP_POSITIONS:
@@ -321,7 +321,7 @@ def _resolve_monitor(spec: str, monitors, current):
     """(monitor, error): 'next' cycles, a number picks by index,
     'main'/'primary' picks the main screen, anything else is a
     fragment matched against device names."""
-    text = (spec or "").strip().lower()
+    text = spec.strip().lower() if isinstance(spec, str) else ""
     if not text or text == "next":
         return monitors[current["index"] % len(monitors)], ""
     if text in ("main", "primary"):
@@ -354,6 +354,9 @@ def _resolve_monitor(spec: str, monitors, current):
 
 def move_window_to_monitor(monitor: str = "next") -> str:
     """Move the active window to another monitor ('next', a number, or a name)."""
+    if monitor is not None and not isinstance(monitor, str):
+        return ("Which monitor? Give 'next', a monitor number, "
+                "'main', or part of its name — nothing was moved.")
     if not _is_windows():
         return f"Moving windows between monitors uses Windows APIs — {_NOT_WINDOWS}"
     blocked = _input_blocked()

@@ -174,6 +174,30 @@ def _parse_feed(root) -> tuple[str, list[dict]] | None:
     return None
 
 
+def _feed_date(raw: str):
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        from email.utils import parsedate_to_datetime
+        parsed = parsedate_to_datetime(text)
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                from datetime import timezone
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+    except (TypeError, ValueError):
+        pass
+    try:
+        from datetime import timezone
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
 def rss_digest(url: str, count: int = 5, filter: str = "") -> str:
     """The top headlines from an RSS 2.0 or Atom feed.
 
@@ -209,6 +233,29 @@ def rss_digest(url: str, count: int = 5, filter: str = "") -> str:
     if not items:
         return (f"The feed '{title or host}' is reachable but has "
                 "no items in it right now.")
+    seen_keys = set()
+    unique_items = []
+    for item in items:
+        key = (item["link"], item["title"].lower())
+        if item["link"] and key in seen_keys:
+            continue
+        seen_keys.add(key)
+        unique_items.append(item)
+    duplicates = len(items) - len(unique_items)
+    items = unique_items
+    for item in items:
+        item["_when"] = _feed_date(item["date"])
+    dated = [i for i in items if i["_when"] is not None]
+    resorted = False
+    if dated:
+        ordered = sorted(
+            items,
+            key=lambda i: (i["_when"] is not None,
+                           i["_when"].timestamp()
+                           if i["_when"] is not None else 0),
+            reverse=True)
+        resorted = ordered != items
+        items = ordered
     total = len(items)
     if needle:
         items = [i for i in items if needle in i["title"].lower()]
@@ -232,6 +279,29 @@ def rss_digest(url: str, count: int = 5, filter: str = "") -> str:
     if len(items) > len(shown):
         lines.append(f"…and {len(items) - len(shown)} more — ask "
                      "for a bigger count to see them.")
+    if duplicates:
+        lines.append(f"({duplicates} duplicate item(s) in the "
+                     "feed were shown once.)")
+    if resorted:
+        lines.append("(The feed did not list its items newest "
+                     "first, so they are sorted by their dates "
+                     "here.)")
+    if dated:
+        from datetime import timezone
+        newest = max(i["_when"] for i in dated)
+        age_days = (datetime.now(timezone.utc) - newest).days
+        if age_days > 30:
+            lines.append(
+                f"(Stale feed: its newest dated item is from "
+                f"{newest.strftime('%d %B %Y')}, {age_days} days "
+                "ago - these are not current headlines.)")
+        elif age_days < -1:
+            lines.append(
+                "(The feed dates its newest item in the future, "
+                "so its dates cannot be trusted.)")
+    elif items:
+        lines.append("(The feed gives no readable dates, so how "
+                     "fresh these items are is unknown.)")
     return "\n".join(lines)
 
 
@@ -551,10 +621,18 @@ def wayback_lookup(url: str) -> str:
     if not isinstance(data, dict):
         return "The Internet Archive answered something I couldn't read."
     closest = (data.get("archived_snapshots") or {}).get("closest") or {}
-    if not closest.get("available") or not closest.get("url"):
+    available = closest.get("available") is True or str(
+        closest.get("available")).strip().lower() == "true"
+    if not available or not closest.get("url"):
         return (f"The Internet Archive has no snapshots of {full} "
                 "— it was never archived, or the archive doesn't "
                 "know it under that address.")
+    status = str(closest.get("status") or "").strip()
+    status_note = ""
+    if status and status != "200":
+        status_note = (f" That capture recorded an HTTP {status} "
+                       "answer, so it may hold an error page, not "
+                       "the page itself.")
     stamp = str(closest.get("timestamp", ""))
     when = stamp
     try:
@@ -565,7 +643,7 @@ def wayback_lookup(url: str) -> str:
     return (f"Closest archived snapshot of {full}: taken "
             f"{when}.\n{closest['url']}\n(That's the nearest capture "
             "the Internet Archive holds — the page may have changed "
-            "many times between then and now.)")
+            f"many times between then and now.){status_note}")
 
 
 # ---------------------------------------------------------------------------

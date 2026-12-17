@@ -256,21 +256,35 @@ def _integrity_error(result) -> str | None:
 
 def _known_download_bytes(dest: Path) -> int | None:
     """The size a download is known to need before any header
-    arrives, or None when nothing on record says. Today only the
-    tier brain files carry one (MODEL_TIERS "gb", decimal GB) —
-    the multi-GB download where refusing before the socket opens
-    matters most. Every other asset learns its total from the
-    response Content-Length in _download_once instead; a total
-    that stays unknown there means no preflight refusal, never
-    a refusal on an invented number."""
+    arrives, or None when nothing on record says. The tier brain
+    files carry one (MODEL_TIERS "gb", decimal GB) and the vision
+    pair / document-reader files carry exact recorded sizes in
+    local_assets_vlm — the multi-GB downloads where refusing
+    before the socket opens matters most. Every other asset
+    learns its total from the response Content-Length in
+    _download_once instead; a total that stays unknown there
+    means no preflight refusal, never a refusal on an invented
+    number."""
     found = model_tier_for(dest.name)
-    if not found:
-        return None
+    if found:
+        try:
+            gb = float(found[1].get("gb") or 0)
+        except (TypeError, ValueError):
+            return None
+        return int(gb * 1_000_000_000) if gb > 0 else None
     try:
-        gb = float(found[1].get("gb") or 0)
-    except (TypeError, ValueError):
+        from . import local_assets_vlm as _vlm
+
+        known = {
+            _vlm.QWEN3_VL_MODEL_FILE: _vlm.QWEN3_VL_MODEL_BYTES,
+            _vlm.QWEN3_VL_MMPROJ_FILE: _vlm.QWEN3_VL_MMPROJ_BYTES,
+        }
+        for rel, size, _sha in _vlm.GRANITE_FILES:
+            known[Path(rel).name] = size
+        value = known.get(dest.name)
+        return int(value) if value and int(value) > 0 else None
+    except Exception:  # noqa: BLE001 — unknown size: header gate decides
         return None
-    return int(gb * 1_000_000_000) if gb > 0 else None
 
 
 def _preflight_refusal(dest: Path, required_bytes: int) -> str | None:

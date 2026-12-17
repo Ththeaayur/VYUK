@@ -25,13 +25,37 @@ a fake clock and so it can never create an import cycle.
 from __future__ import annotations
 
 import collections
+import math
 import time
 from typing import Any
+
+
+def _finite(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 # P2 budget (addictive_vyuk_plan.md, proposal 2): first sound
 # within half a second of the user finishing.
 FIRST_SOUND_BUDGET_S = 0.5
 FIRST_SOUND_BUDGET_MS = 500.0
+
+VOICE_LATENCY_BUDGETS_MS = {
+    "wake_poll": 60.0,
+    "mic_chunk": 64.0,
+    "endpoint_trailing_silence": 800.0,
+    "endpoint_short_utterance_silence": 2000.0,
+    "barge_in_sustain": 150.0,
+    "post_playback_guard": 250.0,
+    "filler_gap": 600.0,
+    "filler_tick": 100.0,
+    "first_sound": FIRST_SOUND_BUDGET_MS,
+    "play_hold_poll": 50.0,
+}
 
 
 class TurnLatency:
@@ -87,46 +111,63 @@ class TurnLatency:
         on the ledger, not here)."""
         if self._finalized:
             self._reset_state()
-        self._last_voice_at = self._clock() if at is None else at
+        if self._first_audio_at is not None:
+            return
+        stamp = _finite(self._clock() if at is None else at)
+        if stamp is not None:
+            self._last_voice_at = stamp
 
     def note_first_audio(self, at: float | None = None) -> None:
         """The server's first audio chunk of this turn arrived.
         The first call wins; later chunks are the same turn's
-        audio, not a new first sound."""
+        audio, not a new first sound. Audio after finalize is a
+        straggler from the closed turn, never a phantom turn
+        whose stamp the next turn would inherit."""
         if self._finalized:
-            self._reset_state()
+            return
         if self._first_audio_at is not None:
             return
-        now = self._clock() if at is None else at
+        now = _finite(self._clock() if at is None else at)
+        if now is None:
+            return
         self._first_audio_at = now
         if self._tool_results_at is not None:
             self._first_audio_after_tools_at = now
 
     def note_first_enqueue(self, at: float | None = None) -> None:
         """The first audio chunk left for the speakers."""
-        if self._first_audio_at is None:
+        if self._finalized or self._first_audio_at is None:
             return
         if self._first_enqueue_at is not None:
             return
-        self._first_enqueue_at = self._clock() if at is None else at
+        stamp = _finite(self._clock() if at is None else at)
+        if stamp is not None:
+            self._first_enqueue_at = stamp
 
     def note_tool_batch_start(self, at: float | None = None) -> None:
+        if self._finalized:
+            return
         if self._tool_batch_start_at is None:
-            self._tool_batch_start_at = (
-                self._clock() if at is None else at)
+            stamp = _finite(self._clock() if at is None else at)
+            if stamp is not None:
+                self._tool_batch_start_at = stamp
 
     def note_tool_results(self, at: float | None = None) -> None:
-        if self._tool_batch_start_at is None:
+        if self._finalized or self._tool_batch_start_at is None:
             return
         if self._tool_results_at is not None:
             return
-        self._tool_results_at = self._clock() if at is None else at
+        stamp = _finite(self._clock() if at is None else at)
+        if stamp is not None:
+            self._tool_results_at = stamp
 
     def note_filler(self, phrase: str, at: float | None = None) -> None:
-        self._filler_phrase = str(phrase)
+        if not self._finalized:
+            self._filler_phrase = str(phrase)
 
     def note_interrupted(self, at: float | None = None) -> None:
-        self._interrupted = True
+        if not self._finalized:
+            self._interrupted = True
 
     def note_turn_complete(self, at: float | None = None) -> dict | None:
         """Finalize this turn and return its summary. A second
@@ -134,9 +175,12 @@ class TurnLatency:
         and a straggler must not re-emit it."""
         if self._finalized:
             return None
-        self._finalized = True
         self._summary = self.summary()
-        return self._summary
+        summary = self._summary
+        self._reset_state()
+        self._finalized = True
+        self._summary = summary
+        return summary
 
     # -- reads -------------------------------------------------------
     @property
@@ -152,7 +196,9 @@ class TurnLatency:
         return self._last_voice_at
 
     def _ms(self, start: float | None, end: float | None) -> float | None:
-        if start is None or end is None:
+        start = _finite(start)
+        end = _finite(end)
+        if start is None or end is None or end < start:
             return None
         return (end - start) * 1000.0
 
@@ -162,6 +208,8 @@ class TurnLatency:
         the server's endpointing instant is not visible locally,
         so this is the honest local proxy, labelled as such in
         `basis`."""
+        if self._finalized and self._summary is not None:
+            return dict(self._summary)
         first_sound = self._ms(self._last_voice_at, self._first_audio_at)
         return {
             "first_sound_ms": first_sound,
@@ -191,7 +239,12 @@ class LatencyLedger:
     for the Doctor / status surface. Bounded; never grows."""
 
     def __init__(self, maxlen: int = 24):
-        self._turns: collections.deque = collections.deque(maxlen=maxlen)
+        try:
+            size = int(maxlen)
+        except (TypeError, ValueError):
+            size = 24
+        self._turns: collections.deque = collections.deque(
+            maxlen=max(1, size))
 
     def add(self, summary: dict[str, Any] | None) -> None:
         if summary is not None:
@@ -201,8 +254,9 @@ class LatencyLedger:
         return list(self._turns)
 
     def worst_first_sound_ms(self) -> float | None:
-        vals = [t["first_sound_ms"] for t in self._turns
-                if t.get("first_sound_ms") is not None]
+        vals = [v for t in self._turns
+                if (v := _finite(t.get("first_sound_ms"))) is not None
+                and v >= 0]
         return max(vals) if vals else None
 
     def over_budget_count(self) -> int:
@@ -256,27 +310,30 @@ class TurnStageTimer:
         name wins — a stage's start is not re-stamped by its echo."""
         if self._finished or name in self._marks:
             return
-        self._marks[name] = (self._clock() - self._start) * 1000.0
+        elapsed = _finite((self._clock() - self._start) * 1000.0)
+        self._marks[name] = max(0.0, elapsed) if elapsed is not None else 0.0
 
     def add(self, name: str, ms: float) -> None:
         """Accumulate a caller-measured span (e.g. one chat round's
         milliseconds) under ``name``."""
         if self._finished:
             return
-        try:
-            self._durations[name] = (
-                self._durations.get(name, 0.0) + float(ms))
-        except (TypeError, ValueError):
-            pass
+        value = _finite(ms)
+        if value is None or value < 0:
+            return
+        self._durations[name] = self._durations.get(name, 0.0) + value
 
     def count(self, name: str, n: int = 1) -> None:
         """Count occurrences (e.g. tool calls) under ``name``."""
-        if self._finished:
+        if self._finished or isinstance(n, bool):
             return
         try:
-            self._counts[name] = self._counts.get(name, 0) + int(n)
+            value = int(n)
         except (TypeError, ValueError):
-            pass
+            return
+        if value <= 0:
+            return
+        self._counts[name] = self._counts.get(name, 0) + value
 
     def finish(self) -> dict[str, Any]:
         """Close the record and return its summary (idempotent)."""
@@ -287,7 +344,8 @@ class TurnStageTimer:
         if reply_ready is not None:
             total = reply_ready
         else:
-            total = (self._clock() - self._start) * 1000.0
+            elapsed = _finite((self._clock() - self._start) * 1000.0)
+            total = max(0.0, elapsed) if elapsed is not None else 0.0
         self._summary = {
             "total_ms": total,
             "reply_ready_ms": reply_ready,
@@ -304,8 +362,11 @@ class TurnStageTimer:
         if self._finished:
             return dict(self._summary or {})
         reply_ready = self._marks.get("reply_ready")
-        total = (reply_ready if reply_ready is not None
-                 else (self._clock() - self._start) * 1000.0)
+        if reply_ready is not None:
+            total = reply_ready
+        else:
+            elapsed = _finite((self._clock() - self._start) * 1000.0)
+            total = max(0.0, elapsed) if elapsed is not None else 0.0
         return {
             "total_ms": total,
             "reply_ready_ms": reply_ready,
@@ -319,7 +380,10 @@ class TurnStageTimer:
 def format_turn_summary(summary: dict[str, Any], label: str) -> str:
     """One log line for a finished turn summary."""
     def _ms(value: float | None) -> str:
-        return f"{value:.0f} ms" if value is not None else "n/a"
+        number = _finite(value)
+        if number is None or number < 0:
+            return "n/a"
+        return f"{number:.0f} ms"
 
     parts = [f"{label} total {_ms(summary.get('total_ms'))}"]
     durations = summary.get("durations") or {}
@@ -543,11 +607,12 @@ def distribution_summary(values, budget_ms: float | None) -> dict:
     percentiles and a worst of None — never a zero pretending
     to be a measurement.
     """
-    vals = sorted(float(v) for v in (values or []))
+    vals = sorted(v for item in (values or [])
+                  if (v := _finite(item)) is not None)
     if not vals:
         return {"p50": None, "p95": None, "p99": None, "worst": None,
                 "count_over": 0, "n": 0}
-    budget = float(budget_ms) if budget_ms is not None else None
+    budget = _finite(budget_ms)
     return {"p50": _percentile(vals, 50.0),
             "p95": _percentile(vals, 95.0),
             "p99": _percentile(vals, 99.0),
@@ -569,17 +634,17 @@ def classify_attempt(reaction_ms, window, verified) -> str:
     (AttemptLedger.apply_windows). A missing reaction is never
     invented: it is "unverified" (§0b, D-L1).
     """
-    if verified is None or reaction_ms is None:
+    reaction = _finite(reaction_ms)
+    if verified is None or reaction is None:
         return "unverified"
     if not verified:
         return "miss"
-    reaction = float(reaction_ms)
     if isinstance(window, dict):
-        earliest = window.get("earliest_ms")
-        latest = window.get("latest_ms")
-        if earliest is not None and reaction < float(earliest):
+        earliest = _finite(window.get("earliest_ms"))
+        latest = _finite(window.get("latest_ms"))
+        if earliest is not None and reaction < earliest:
             return "early"
-        if latest is not None and reaction > float(latest):
+        if latest is not None and reaction > latest:
             return "late"
     return "hit"
 
@@ -622,8 +687,7 @@ class AttemptLedger:
                  "t_stimulus_ms": t_stimulus_ms,
                  "t_dispatch_ms": t_dispatch_ms,
                  "t_effect_ms": None,
-                 "reaction_ms": (None if reaction_ms is None
-                                 else float(reaction_ms)),
+                 "reaction_ms": _finite(reaction_ms),
                  "effect_ms": None,
                  "outcome": outcome,
                  "rule_version": rule_version}
@@ -640,12 +704,12 @@ class AttemptLedger:
             if entry.get("attempt_id") == attempt_id:
                 if entry.get("outcome") == "wrong-response":
                     return True
-                if t_effect_ms is not None:
-                    entry["t_effect_ms"] = float(t_effect_ms)
-                    if entry.get("t_dispatch_ms") is not None:
-                        entry["effect_ms"] = (
-                            float(t_effect_ms)
-                            - float(entry["t_dispatch_ms"]))
+                effect_at = _finite(t_effect_ms)
+                if effect_at is not None:
+                    entry["t_effect_ms"] = effect_at
+                    dispatch_at = _finite(entry.get("t_dispatch_ms"))
+                    if dispatch_at is not None:
+                        entry["effect_ms"] = effect_at - dispatch_at
                 entry["outcome"] = classify_attempt(
                     entry.get("reaction_ms"), window, verified)
                 return True

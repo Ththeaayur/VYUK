@@ -27,7 +27,12 @@ from .local_assets_model import (
     model_ready,
     model_tier_for,
 )
-from .local_assets_proxy import _human_size, download_file
+from .local_assets_proxy import (
+    _human_size,
+    _known_download_bytes,
+    _preflight_refusal,
+    download_file,
+)
 from .local_assets_vlm import _fetch_vlm_model
 from .local_assets_whisper import (
     _fetch_piper_voice,
@@ -56,6 +61,28 @@ from .local_assets_whisper import (
 # DownloadManager._run, which calls the PUBLIC name on its own thread
 # (that is the contention this lock exists to serialise).
 _ENSURE_LOCK = threading.Lock()
+
+
+def _brain_disk_refusal() -> str | None:
+    """The free-space refusal for the brain download, or None when
+    it fits (or the size/probe is unknown — fail open, exactly as
+    download_file's own preflight does). Checked before the
+    consent prompt is offered: asking "download 2.5 GB?" on a disk
+    that cannot hold it, then refusing after the user says yes,
+    is a broken first run. The need is the tier size minus the
+    resume bytes already on disk."""
+    try:
+        dest = download_model_path()
+        known = _known_download_bytes(dest)
+        if known is None:
+            return None
+        part = dest.with_suffix(dest.suffix + ".part")
+        need = known - _size(part)
+        if need <= 0:
+            return None
+        return _preflight_refusal(dest, need)
+    except Exception:  # noqa: BLE001 — unreadable preflight: open
+        return None
 
 
 def ensure_local_assets(progress_cb: Callable[[str], None],
@@ -233,10 +260,18 @@ def _ensure_local_assets_serialized(
             # The ears and voice above still download on their
             # own — only the brain asks first.
             consent = brain_consent_status()
+            disk_refusal = (_brain_disk_refusal()
+                            if consent == "needed" else None)
             if consent == "declined-today":
                 emit("Brain model download skipped — you chose "
                      "cloud-only for now. It will be offered again "
                      "tomorrow.")
+            elif disk_refusal is not None:
+                emit("Brain model download not offered — "
+                     + disk_refusal
+                     + ". VYUK stays cloud-only until space is "
+                     "freed; the download will be offered again "
+                     "once it fits.")
             elif consent == "needed":
                 emit(f"{BRAIN_CONSENT_MARKER} Her on-PC brain "
                      f"(about {tier['gb']:g} GB) lets VYUK work "

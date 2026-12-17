@@ -4,6 +4,11 @@ from pathlib import Path
 # INTENTIONAL: cross-part names imported from the helpers module
 # (bare-name rule, §2 P3) — these resolve in the defining
 # module's globals, not the facade's.
+from .pdf_common import (
+    MAX_MERGE_FILES, MAX_MERGE_PAGES, carry_metadata, close_reader,
+    copy_attachments, duplicate_field_note, open_pdf_reader,
+)
+from .plain_errors import plain_error_text
 from .skills_files5_helpers import (
     _SHEET_CAP,
     _SPLIT_PART_CAP,
@@ -41,35 +46,69 @@ def pdf_merge_bookmarks(paths: str, output_path: str = "") -> str:
            if part.strip()]
     if len(raw) < 2:
         return ("Merging with bookmarks needs at least two PDF "
-                "files — give their paths as one list separated by "
+                "files \u2014 give their paths as one list separated by "
                 "semicolons, in the order they should appear.")
+    if len(raw) > MAX_MERGE_FILES:
+        return (f"That is {len(raw)} files \u2014 merging is capped "
+                f"at {MAX_MERGE_FILES} files at a time. Merge in "
+                "batches.")
     targets: list[Path] = []
     for part in raw:
         found = _existing_file(part, "PDF file")
         if isinstance(found, str):
-            return f"Merge stopped before anything was written — {found}"
+            return f"Merge stopped before anything was written \u2014 {found}"
         targets.append(found)
     pypdf, err = _load_pypdf()
     if err:
         return err
     readers = []
     page_counts = []
+    notes = []
     for target in targets:
+        reader, note, error = open_pdf_reader(pypdf, target)
+        if error == "encrypted":
+            for opened in readers:
+                close_reader(opened)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"'{target.name}' is encrypted "
+                    "(password-protected).")
+        if error:
+            for opened in readers:
+                close_reader(opened)
+            return f"Merge stopped before anything was written \u2014 {error}"
+        if note:
+            notes.append(note)
         try:
-            reader = pypdf.PdfReader(str(target))
-            if reader.is_encrypted:
-                return (f"Merge stopped before anything was written — "
-                        f"'{target.name}' is encrypted "
-                        "(password-protected).")
-            page_counts.append(len(reader.pages))
-            readers.append(reader)
-        except Exception as e:  # noqa: BLE001
-            return (f"Merge stopped before anything was written — "
-                    f"'{target.name}' couldn't be read as a PDF: {e}")
+            count = len(reader.pages)
+        except Exception as e:
+            for opened in readers:
+                close_reader(opened)
+            close_reader(reader)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"'{target.name}' couldn't be read as a PDF: "
+                    f"{plain_error_text(e)}")
+        if count == 0:
+            for opened in readers:
+                close_reader(opened)
+            close_reader(reader)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"'{target.name}' has no pages, so a bookmark "
+                    "for it would point past the end of the merged "
+                    "file.")
+        page_counts.append(count)
+        readers.append(reader)
+        if sum(page_counts) > MAX_MERGE_PAGES:
+            for opened in readers:
+                close_reader(opened)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"the sources total over {MAX_MERGE_PAGES} pages, "
+                    "the safety cap for one merge. Merge in batches.")
     if output_path and str(output_path).strip():
         dest = Path(str(output_path)).expanduser()
         if dest.suffix.lower() != ".pdf":
-            return ("Merge stopped before anything was written — "
+            for reader in readers:
+                close_reader(reader)
+            return ("Merge stopped before anything was written \u2014 "
                     "the output name must end in .pdf so the file "
                     "opens as what it is.")
     else:
@@ -82,50 +121,58 @@ def pdf_merge_bookmarks(paths: str, output_path: str = "") -> str:
             writer.append(reader)
             writer.add_outline_item(target.stem, start)
             start += count
+        notes.append(carry_metadata(
+            writer, readers, [t.name for t in targets]))
+        notes.append(copy_attachments(writer, readers))
+        notes.append(duplicate_field_note(readers))
         final.parent.mkdir(parents=True, exist_ok=True)
         with open(final, "wb") as handle:
             writer.write(handle)
         writer.close()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         try:
             if final.exists():
                 final.unlink()
         except OSError:
             pass
-        return f"The merged PDF couldn't be written: {e}"
-    # Verify after the act: re-open and count pages AND bookmarks.
+        return f"The merged PDF couldn't be written: {plain_error_text(e)}"
+    finally:
+        for reader in readers:
+            close_reader(reader)
     try:
         check = pypdf.PdfReader(str(final))
         written_pages = len(check.pages)
         written_marks = _count_outline_items(check.outline)
-    except Exception as e:  # noqa: BLE001
+        close_reader(check)
+    except Exception as e:
         return (f"The merged PDF was written to {final} but couldn't "
-                f"be re-opened to verify it: {e}")
+                f"be re-opened to verify it: {plain_error_text(e)}")
     expected = sum(page_counts)
     if written_pages != expected:
         return (f"The merged PDF at {final} has {written_pages} "
-                f"page(s) but the sources total {expected} — treating "
+                f"page(s) but the sources total {expected} \u2014 treating "
                 "that as a failed merge.")
+    shown = targets[:10]
     names = ", ".join(f"'{t.name}' ({c}p)"
-                      for t, c in zip(targets, page_counts))
-    # Tier 7 A-M6: written_marks counts the WHOLE merged outline,
-    # and PdfWriter.append imports each source's own bookmarks —
-    # so a source that already has bookmarks inflates the count
-    # past one-per-source. Report the real number honestly instead
-    # of asserting one per source file.
+                      for t, c in zip(shown, page_counts))
+    if len(targets) > len(shown):
+        names += f", and {len(targets) - len(shown)} more"
     if written_marks == len(targets):
-        marks_note = (f"with {written_marks} bookmark(s) — one per "
+        marks_note = (f"with {written_marks} bookmark(s) \u2014 one per "
                       "source file.")
     else:
         marks_note = (f"with {written_marks} bookmark(s) in the "
-                      "merged outline — more than one per source "
+                      "merged outline \u2014 more than one per source "
                       "file, because the sources' own bookmarks "
                       "were carried over into the merge too.")
+    extra = "".join(n for n in notes if n)
+    if extra and not extra.startswith(" "):
+        extra = " " + extra
     return (f"Merged {len(targets)} PDF(s) into {final} "
             f"({_human_size(final.stat().st_size)}): {written_pages} "
             f"page(s) total, verified by re-opening, {marks_note} "
             f"Sources in order: {names}."
-            f"{_suffix_note(dest, final)}")
+            f"{_suffix_note(dest, final)}{extra}")
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +198,9 @@ def pdf_split_by_text(path: str, marker: str, output_folder: str = "") -> str:
     if isinstance(target, str):
         return target
     marker = str(marker or "").strip()
+    if len(marker) > 500:
+        return ("That marker phrase is over 500 characters \u2014 "
+                "give a shorter phrase to split on.")
     if not marker:
         return ("Splitting by text needs the marker phrase to look "
                 "for (e.g. 'Invoice') — a new part starts at every "
@@ -158,28 +208,47 @@ def pdf_split_by_text(path: str, marker: str, output_folder: str = "") -> str:
     pypdf, err = _load_pypdf()
     if err:
         return err
-    try:
-        reader = pypdf.PdfReader(str(target))
-    except Exception as e:  # noqa: BLE001
-        return f"'{target.name}' couldn't be read as a PDF: {e}"
-    if reader.is_encrypted:
-        return (f"'{target.name}' is encrypted (password-protected) — "
+    reader, enc_note, error = open_pdf_reader(pypdf, target)
+    if error == "encrypted":
+        return (f"'{target.name}' is encrypted (password-protected) \u2014 "
                 "it can't be split without the password.")
-    total = len(reader.pages)
+    if error:
+        return error
+    try:
+        total = len(reader.pages)
+    except Exception as e:
+        return (f"'{target.name}' couldn't be read as a PDF: "
+                f"{plain_error_text(e)}")
     if total == 0:
-        return f"'{target.name}' has no pages — nothing to split."
+        return f"'{target.name}' has no pages \u2014 nothing to split."
+    if total > 5000:
+        return (f"'{target.name}' has {total} pages \u2014 splitting "
+                "by text reads every page's text first, so it is "
+                "capped at 5000 pages. Split by page range first, "
+                "then by text inside a part.")
     page_texts: list[str] = []
+    unreadable = 0
     for page in reader.pages:
         try:
             page_texts.append(page.extract_text() or "")
-        except Exception:  # noqa: BLE001 — unreadable text = no marker
+        except Exception:
+            unreadable += 1
             page_texts.append("")
     starts = [i for i, text in enumerate(page_texts) if marker in text]
     if not starts:
+        scanned = sum(1 for text in page_texts if not text.strip())
+        extra = ""
+        if scanned:
+            extra = (f" {scanned} of its page(s) carry no text at "
+                     "all (scanned images), so the marker could "
+                     "only be searched on the rest.")
+        if unreadable:
+            extra += (f" {unreadable} page(s) had text that "
+                      "couldn't be extracted and were not searched.")
         return (f"The marker '{marker}' doesn't appear in any of "
-                f"'{target.name}'s {total} page(s) — nothing was "
-                "split. (Matching is exact, including capitalisation, "
-                "and scanned-image pages carry no text to search.)")
+                f"'{target.name}'s {total} page(s) \u2014 nothing was "
+                "split. (Matching is exact, including "
+                f"capitalisation.){extra}")
     bounds = list(starts)
     if bounds[0] > 0:
         bounds.insert(0, 0)   # the pages before the first marker
@@ -206,14 +275,16 @@ def pdf_split_by_text(path: str, marker: str, output_folder: str = "") -> str:
         final = _non_clobbering(out_dir / f"{stem}.pdf")
         try:
             writer = pypdf.PdfWriter()
-            for page_index in range(start, end):
-                writer.add_page(reader.pages[page_index])
+            writer.append(reader, pages=list(range(start, end)))
+            carry_metadata(writer, [reader], [target.name])
+            copy_attachments(writer, [reader])
             with open(final, "wb") as handle:
                 writer.write(handle)
             writer.close()
         except Exception as e:  # noqa: BLE001
             return (f"Splitting '{target.name}' failed partway on "
-                    f"part {part_no}: {e} ({len(written)} part(s) "
+                    f"part {part_no}: {plain_error_text(e)} "
+                    f"({len(written)} part(s) "
                     f"already written to {out_dir}).")
         # Verify each part as it lands: it must re-open with the
         # exact page count it was given.
@@ -221,7 +292,8 @@ def pdf_split_by_text(path: str, marker: str, output_folder: str = "") -> str:
             made = len(pypdf.PdfReader(str(final)).pages)
         except Exception as e:  # noqa: BLE001
             return (f"Part {part_no} ('{final.name}') was written "
-                    f"but couldn't be re-opened to verify it: {e}")
+                    f"but couldn't be re-opened to verify it: "
+                    f"{plain_error_text(e)}")
         if made != end - start:
             return (f"Part {part_no} ('{final.name}') has {made} "
                     f"page(s) but should have {end - start} — "
@@ -236,6 +308,12 @@ def pdf_split_by_text(path: str, marker: str, output_folder: str = "") -> str:
     if bounds[0] == 0 and starts[0] != 0:
         lines.append("The first part holds the pages before the "
                      "first marker.")
+    if enc_note:
+        lines.append(enc_note)
+    if unreadable:
+        lines.append(f"{unreadable} page(s) had text that "
+                     "couldn't be extracted; they were placed by "
+                     "position, not searched for the marker.")
     return "\n".join(lines)
 
 

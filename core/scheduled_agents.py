@@ -1352,11 +1352,17 @@ def _run_steps_job(job_id, manifest, payload, registry):
                          "step %d is not a tool call" % index)
         tool = step["tool"]
         args = step.get("args") or {}
-        if tool in ("run_routine", "run_plan") or (
-                tool == "scheduled_agents"
-                and str(args.get("action", "")).strip() == "run_routine"):
-            return _halt(index, tool, "refused", "refused",
-                         "routines cannot run other routines")
+        if not isinstance(args, dict):
+            return _halt(index, tool, "failed", "malformed",
+                         "step %d (%s): args must be an object"
+                         % (index, tool))
+        from .brain.planner_plans import nested_dispatch_reason
+        nested = nested_dispatch_reason(tool, args)
+        if nested is None and tool in ("save_routine", "delete_routine",
+                                       "delete_plan", "create_plan"):
+            nested = "'%s' may not edit routines/plans inside a steps job" % tool
+        if nested:
+            return _halt(index, tool, "refused", "refused", nested)
         if tool not in allowed:
             return _halt(index, tool, "refused", "refused",
                          "tool %r is outside the manifest — refused, "
@@ -1366,16 +1372,18 @@ def _run_steps_job(job_id, manifest, payload, registry):
             return _halt(index, tool, "failed", "malformed",
                          "the step's on_fail is invalid (%s)"
                          % on_fail_error)
+        if isinstance(on_fail, dict) and not 1 <= on_fail["goto"] <= len(steps):
+            return _halt(index, tool, "failed", "malformed",
+                         "the step's on_fail goto %d is outside the "
+                         "%d step(s)" % (on_fail["goto"], len(steps)))
         when, when_error = _runtime_when(step)
         if when_error:
             return _halt(index, tool, "failed", "malformed",
                          "the step's 'when' is invalid (%s)" % when_error)
         if when is not None:
             probe_tool = when.get("tool", "")
-            if probe_tool in ("run_routine", "run_plan") or (
-                    probe_tool == "scheduled_agents"
-                    and str((when.get("args") or {}).get(
-                        "action", "")).strip() == "run_routine"):
+            from .brain.planner_plans import nested_dispatch_reason as _ndr
+            if _ndr(probe_tool, when.get("args") or {}, probe=True):
                 passed_when = False
                 when_reason = ("the 'when' tool '%s' cannot nest "
                                "plans/routines" % probe_tool)
@@ -1390,7 +1398,18 @@ def _run_steps_job(job_id, manifest, payload, registry):
                 except Exception as exc:  # noqa: BLE001
                     probe = {"status": "error", "kind": "exception",
                              "message": plain_error_text(exc)}
-                if not isinstance(probe, dict) or \
+                expected_status = str(
+                    when.get("expect_status") or "").strip().lower()
+                if expected_status and expected_status != "success":
+                    check = {"status": expected_status}
+                    if when.get("expect_contains"):
+                        check["contains"] = when["expect_contains"]
+                    passed_when, when_reason = check_result(check, probe)
+                    if not passed_when:
+                        when_reason = (
+                            "the 'when' probe '%s' result check "
+                            "failed (%s)" % (probe_tool, when_reason))
+                elif not isinstance(probe, dict) or \
                         probe.get("status") != "success" or \
                         is_refusal_text(str(probe.get("result", ""))):
                     passed_when = False

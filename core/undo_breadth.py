@@ -43,6 +43,15 @@ class UniversalUndo:
     def register_class(self, change_class: str, restorer) -> dict:
         if not change_class:
             return {"ok": False, "reason": "change class name is empty"}
+        normalised = " ".join(
+            str(change_class).split()).casefold().rstrip(".! ")
+        if normalised in {
+                " ".join(name.split()).casefold().rstrip(".! ")
+                for name in cannot_undo_list()}:
+            return {"ok": False,
+                    "reason": f"class '{change_class}' is on the "
+                              "cannot-undo list and can never "
+                              "carry a restorer"}
         if not callable(restorer):
             return {"ok": False, "reason": "restorer must be callable"}
         self._restorers[change_class] = restorer
@@ -51,13 +60,22 @@ class UniversalUndo:
     def record_change(self, change_class: str, before, after,
                       *, authorised: bool = False) -> dict:
         """Record a change, stating upfront whether it can be undone."""
-        if change_class in cannot_undo_list():
+        normalised = " ".join(
+            str(change_class).split()).casefold().rstrip(".! ")
+        if normalised in {
+                " ".join(name.split()).casefold().rstrip(".! ")
+                for name in cannot_undo_list()}:
             if not authorised:
                 return {"ok": False, "change_class": change_class,
                         "undoable": False,
                         "reason": f"class '{change_class}' is on the "
                                   "cannot-undo list and needs explicit "
                                   "authorisation first: refused"}
+            self._records.append(
+                {"change_class": change_class, "before": before,
+                 "after": after, "undone": False,
+                 "undoable": False})
+            del self._records[:-200]
             return {"ok": True, "change_class": change_class,
                     "undoable": False,
                     "reason": f"class '{change_class}' is on the "
@@ -70,6 +88,7 @@ class UniversalUndo:
         record = {"change_class": change_class, "before": before,
                   "after": after, "undone": False}
         self._records.append(record)
+        del self._records[:-200]
         return {"ok": True, "change_class": change_class, "undoable": True,
                 "reason": "recorded; restorer registered"}
 
@@ -77,7 +96,9 @@ class UniversalUndo:
         """Undo the most recent recorded change of a class."""
         records = getattr(self, "_records", [])
         for record in reversed(records):
-            if record["change_class"] == change_class and not record["undone"]:
+            if record["change_class"] == change_class \
+                    and not record["undone"] \
+                    and record.get("undoable", True):
                 restorer = self._restorers.get(change_class)
                 try:
                     result = restorer(record["before"])

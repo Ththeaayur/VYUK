@@ -28,6 +28,7 @@ import os
 import tempfile
 import threading
 import time
+from .plain_errors import plain_error_text
 
 CANNOT_UNDO = (
     "message sent to another person",
@@ -42,6 +43,18 @@ CANNOT_UNDO = (
 )
 
 _STORE_LOCK = threading.RLock()
+
+MAX_RECORDS = 200
+MAX_RECORD_BYTES = 16 * 1024 * 1024
+
+
+def _normalised_class(change_class) -> str:
+    text = " ".join(str(change_class or "").split()).casefold()
+    return text.rstrip(".! ")
+
+
+_CANNOT_NORMALISED = frozenset(
+    _normalised_class(name) for name in CANNOT_UNDO)
 
 
 class UndoStoreError(RuntimeError):
@@ -136,20 +149,68 @@ class UndoStore:
         """Record a change. If its class is on the cannot-undo
         list, ``undoable`` is forced False and the reason is
         written in the record — never a false promise."""
-        if change_class in CANNOT_UNDO:
+        if _normalised_class(change_class) in _CANNOT_NORMALISED:
             undoable = False
             reason = f"class '{change_class}' cannot be taken back"
         else:
             reason = ""
+        entry = {"id": change_id, "class": change_class,
+                 "before": before, "after": after,
+                 "undoable": bool(undoable), "reason": reason,
+                 "history": [], "at": time.time()}
+        try:
+            encoded = json.dumps(entry)
+        except (TypeError, ValueError) as exc:
+            raise UndoStoreError(
+                "undo record is not JSON-serialisable; "
+                "refusing to record it. "
+                + plain_error_text(exc)) from exc
+        if len(encoded.encode("utf-8")) > MAX_RECORD_BYTES:
+            raise UndoStoreError(
+                "undo record is too large to store safely; "
+                "the change is not recorded as undoable")
         with self._lock:
             records = self._load()
-            entry = {"id": change_id, "class": change_class,
-                     "before": before, "after": after,
-                     "undoable": bool(undoable), "reason": reason,
-                     "history": [], "at": time.time()}
+            if any(existing["id"] == change_id
+                   for existing in records):
+                raise UndoStoreError(
+                    f"undo record id {change_id!r} already exists; "
+                    "refusing a duplicate that would undo the "
+                    "wrong change")
             records.append(entry)
+            pruned = 0
+            while len(records) > MAX_RECORDS:
+                drop = next(
+                    (index for index, existing
+                     in enumerate(records[:-1])
+                     if not existing["undoable"]
+                     or any(h.get("action") in
+                            ("undone", "undo-unavailable")
+                            for h in existing["history"])),
+                    0)
+                del records[drop]
+                pruned += 1
             self._save(records)
-            return entry
+            result = dict(entry)
+            result["pruned"] = pruned
+            return result
+
+    def void(self, change_id: str, reason: str) -> dict:
+        with self._lock:
+            records = self._load()
+            for entry in records:
+                if entry["id"] != change_id:
+                    continue
+                if any(h.get("action") == "undone"
+                       for h in entry["history"]):
+                    return {"voided": False,
+                            "reason": "already taken back"}
+                entry["history"].append(
+                    {"action": "undo-unavailable",
+                     "error": str(reason)})
+                self._save(records)
+                return {"voided": True, "reason": str(reason)}
+            return {"voided": False, "reason": "no such change record"}
 
     def undo(self, change_id: str, restorer, *,
              failsafe_tripped=None) -> dict:
@@ -228,7 +289,8 @@ class UndoStore:
                 out.append({
                     "id": entry["id"], "class": entry["class"],
                     "can_be_taken_back": bool(
-                        entry["undoable"] and not unavailable),
+                        entry["undoable"] and not unavailable
+                        and not undone),
                     "taken_back": undone,
                     "unavailable": unavailable,
                     "reason": unavailable_reason

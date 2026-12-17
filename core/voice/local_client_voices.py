@@ -155,6 +155,64 @@ def nsspeech_voice_for_language(lang_code, voices):
     return None
 
 
+_SAPI_PRIMARY_LANG_BY_KOKORO_CODE = {
+    "en-us": 0x09, "en-gb": 0x09, "hi": 0x39, "ja": 0x11,
+    "cmn": 0x04, "es": 0x0A, "fr-fr": 0x0C, "it": 0x10,
+    "pt-br": 0x16,
+}
+
+
+def _sapi_voice_primary_langs(voice) -> set:
+    langs = getattr(voice, "languages", None)
+    if isinstance(langs, (str, int)):
+        langs = [langs]
+    out = set()
+    for entry in langs or []:
+        if isinstance(entry, bool):
+            continue
+        if isinstance(entry, int):
+            out.add(entry & 0x3FF)
+            continue
+        text = str(entry or "").strip()
+        if not text:
+            continue
+        if all(ch in "0123456789abcdefABCDEF" for ch in text) \
+                and not any(ch.isalpha() and ch.lower() > "f"
+                            for ch in text) and len(text) <= 4 \
+                and "-" not in text and "_" not in text:
+            try:
+                out.add(int(text, 16) & 0x3FF)
+                continue
+            except ValueError:
+                pass
+        primary = _norm_locale(text).split("-")[0]
+        for code, lang_id in _SAPI_PRIMARY_LANG_BY_KOKORO_CODE.items():
+            if primary == _norm_locale(
+                    NSSPEECH_LOCALES_BY_KOKORO_CODE[code][0]
+            ).split("-")[0]:
+                out.add(lang_id)
+    return out
+
+
+def sapi_voice_for_language(lang_code, voices):
+    """The SAPI voice id for a Kokoro language code, or None
+    when no listed voice carries that language. SAPI reports
+    voice languages as LCID values (ints or hex strings) where
+    NSSpeech reports BCP-47 locales; both shapes resolve here.
+    None means this Windows has no SAPI voice for the
+    language: the caller declines instead of speaking Hindi
+    text in the default English voice."""
+    wanted = _SAPI_PRIMARY_LANG_BY_KOKORO_CODE.get(
+        _norm_locale(lang_code))
+    if wanted is None:
+        return None
+    for voice in voices or []:
+        voice_id = getattr(voice, "id", None)
+        if voice_id and wanted in _sapi_voice_primary_langs(voice):
+            return voice_id
+    return None
+
+
 class LocalLiveSessionVoicesMixin:
     async def _synthesize_kokoro(self, text: str,
                                  speed_mult: float = 1.0) -> bytes | None:
@@ -505,21 +563,50 @@ class LocalLiveSessionVoicesMixin:
         if sys.platform != "win32":
             return False
         try:
-            import pyttsx3  # noqa: F401 — presence check
+            import pyttsx3
         except ImportError:
             return False
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._sapi_speak, text)
-        return True
+        try:
+            spoke = await loop.run_in_executor(
+                None, self._sapi_speak, text)
+        except Exception:
+            return False
+        return bool(spoke)
 
     @staticmethod
-    def _sapi_speak(text: str):
+    def _sapi_speak(text: str) -> bool:
+        """Speak one text through SAPI; True when it spoke.
+        The voice follows the reply's detected language, the
+        mirror of _nsspeech_speak: a matching SAPI voice is
+        set before speaking, and a proven absence declines
+        (False, text-only with the rung named by the caller)
+        instead of speaking the reply in the wrong voice. A
+        broken voice query falls back to the default voice;
+        only a proven absence declines."""
         import pyttsx3
 
         engine = pyttsx3.init()
         try:
+            lang = detect_reply_language(text)
+            if lang is not None:
+                try:
+                    voices = engine.getProperty("voices") or []
+                except Exception:
+                    voices = None
+                if voices is not None:
+                    voice_id = sapi_voice_for_language(lang, voices)
+                    if voice_id is None:
+                        display = language_by_code(lang)
+                        name = display.display if display else lang
+                        print(f"[LocalBrain] SAPI has no voice "
+                              f"for {name} — running text-only "
+                              "for this reply.")
+                        return False
+                    engine.setProperty("voice", voice_id)
             engine.say(text)
             engine.runAndWait()
+            return True
         finally:
             engine.stop()
 

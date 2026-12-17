@@ -9,6 +9,10 @@ import unicodedata
 from pathlib import Path
 # INTENTIONAL (skills split, bare-name rule): helper names used by these tools are imported from the helpers module.
 from .plain_errors import plain_error_text
+from .pdf_common import (
+    MAX_MERGE_FILES, MAX_MERGE_PAGES, carry_metadata, close_reader,
+    copy_attachments, duplicate_field_note, open_pdf_reader,
+)
 from .skills_files2_helpers import (
     _is_windows,
     _human_size,
@@ -39,7 +43,8 @@ def _parse_pdf_paths(paths) -> tuple[list[str], bool]:
                 parts.append(chunk)
         return parts, True
     if isinstance(paths, (list, tuple)):
-        return [str(p).strip() for p in paths if str(p).strip()], False
+        return [p.strip() for p in paths
+                if isinstance(p, str) and p.strip()], False
     return [], False
 
 
@@ -54,51 +59,69 @@ def merge_pdfs(paths, output: str = "") -> str:
     """
     raw_paths, reinterpreted = _parse_pdf_paths(paths)
     if len(raw_paths) < 2:
-        return ("Merging needs at least two PDF files — give their paths "
+        return ("Merging needs at least two PDF files \u2014 give their paths "
                 "as a list, in the order they should appear.")
+    if len(raw_paths) > MAX_MERGE_FILES:
+        return (f"That is {len(raw_paths)} files \u2014 merging is capped "
+                f"at {MAX_MERGE_FILES} files at a time so one command "
+                "cannot run away with memory. Merge in batches.")
     targets: list[Path] = []
     for raw in raw_paths:
         found = _existing_file(raw, "PDF file")
         if isinstance(found, str):
-            return f"Merge stopped before anything was written — {found}"
+            return f"Merge stopped before anything was written \u2014 {found}"
         targets.append(found)
     pypdf, err = _load_pypdf()
     if err:
         return err
-    # Readability pass: open everything, count pages, THEN write.
     readers = []
     page_total = 0
+    notes = []
     for target in targets:
-        try:
-            reader = pypdf.PdfReader(str(target))
-            if reader.is_encrypted:
-                for opened in readers:
-                    try:
-                        opened.stream.close()
-                    except Exception:
-                        pass
-                return (f"Merge stopped before anything was written — "
-                        f"'{target.name}' is encrypted "
-                        "(password-protected).")
-            page_total += len(reader.pages)
-            readers.append(reader)
-        except Exception as e:  # noqa: BLE001
+        reader, note, error = open_pdf_reader(pypdf, target)
+        if error == "encrypted":
             for opened in readers:
-                try:
-                    opened.stream.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            return (f"Merge stopped before anything was written — "
-                    f"'{target.name}' couldn't be read as a PDF: {e}")
+                close_reader(opened)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"'{target.name}' is encrypted "
+                    "(password-protected).")
+        if error:
+            for opened in readers:
+                close_reader(opened)
+            return f"Merge stopped before anything was written \u2014 {error}"
+        if note:
+            notes.append(note)
+        try:
+            count = len(reader.pages)
+        except Exception as e:
+            for opened in readers:
+                close_reader(opened)
+            close_reader(reader)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"'{target.name}' couldn't be read as a PDF: "
+                    f"{plain_error_text(e)}")
+        if count == 0:
+            for opened in readers:
+                close_reader(opened)
+            close_reader(reader)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"'{target.name}' has no pages, so there is "
+                    "nothing of it to merge.")
+        page_total += count
+        if page_total > MAX_MERGE_PAGES:
+            for opened in readers:
+                close_reader(opened)
+            close_reader(reader)
+            return (f"Merge stopped before anything was written \u2014 "
+                    f"the sources total over {MAX_MERGE_PAGES} pages, "
+                    "the safety cap for one merge. Merge in batches.")
+        readers.append(reader)
     if output and str(output).strip():
         dest = Path(str(output)).expanduser()
         if dest.suffix.lower() != ".pdf":
             for reader in readers:
-                try:
-                    reader.stream.close()
-                except Exception:
-                    pass
-            return ("Merge stopped before anything was written — "
+                close_reader(reader)
+            return ("Merge stopped before anything was written \u2014 "
                     "the output name must end in .pdf so the file "
                     "opens as what it is.")
     else:
@@ -109,32 +132,29 @@ def merge_pdfs(paths, output: str = "") -> str:
         writer = pypdf.PdfWriter()
         for reader in readers:
             writer.append(reader)
+        notes.append(carry_metadata(
+            writer, readers, [t.name for t in targets]))
+        notes.append(copy_attachments(writer, readers))
+        notes.append(duplicate_field_note(readers))
         with open(final, "wb") as handle:
             writer.write(handle)
         writer.close()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         try:
             if final.exists():
-                final.unlink()  # never leave a half-written merge behind
+                final.unlink()
         except OSError:
             pass
-        return f"The PDFs were readable but the merge couldn't be written: {e}"
+        return (f"The PDFs were readable but the merge couldn't be "
+                f"written: {plain_error_text(e)}")
     finally:
         for reader in readers:
-            try:
-                reader.stream.close()
-            except Exception:  # noqa: BLE001
-                pass
-    # Read-back verification: re-open what actually landed on disk
-    # and confirm its page count survived the round trip.
+            close_reader(reader)
     verify = ""
     try:
         check_reader = pypdf.PdfReader(str(final))
         written_pages = len(check_reader.pages)
-        try:
-            check_reader.stream.close()
-        except Exception:  # noqa: BLE001
-            pass
+        close_reader(check_reader)
         if written_pages == page_total:
             verify = (f" Verified by re-opening the merged file: "
                       f"{written_pages} pages, "
@@ -142,17 +162,23 @@ def merge_pdfs(paths, output: str = "") -> str:
         else:
             verify = (f" Note: re-opening the merged file counts "
                       f"{written_pages} pages, not the {page_total} "
-                      "the inputs held — check it before relying on it.")
-    except Exception as e:  # noqa: BLE001
+                      "the inputs held \u2014 check it before relying on it.")
+    except Exception as e:
         verify = (f" (The merged file couldn't be re-opened to "
-                  f"verify it: {e})")
-    names = ", ".join(t.name for t in targets)
+                  f"verify it: {plain_error_text(e)})")
+    shown = [t.name for t in targets[:10]]
+    names = ", ".join(shown)
+    if len(targets) > len(shown):
+        names += f", and {len(targets) - len(shown)} more"
     note = (" (Split the single string you gave into separate paths.)"
             if reinterpreted else "")
     suffix_note = (f" '{dest.name}' already existed, so the suffixed "
                    "name was used." if final != dest else "")
+    extra = "".join(n for n in notes if n)
+    if extra and not extra.startswith(" "):
+        extra = " " + extra
     return (f"Merged {len(targets)} PDFs ({page_total} pages) into {final}: "
-            f"{names}.{suffix_note}{note}{verify}")
+            f"{names}.{suffix_note}{note}{verify}{extra}")
 
 
 # ---------------------------------------------------------------------------
@@ -176,10 +202,12 @@ def image_info(path: str) -> str:
     Image, err = _load_pil()
     if err:
         return err
+    loaded = False
     try:
         image = Image.open(target)
         if image.size[0] * image.size[1] <= 50000000:
             image.load()
+            loaded = True
     except Exception as e:  # noqa: BLE001
         return (f"Could not read '{target.name}' as an image: {e}. "
                 "The file may be corrupt or in a format Pillow doesn't support.")
@@ -276,11 +304,16 @@ def image_info(path: str) -> str:
                 exif_lines.append("Exposure: " + " · ".join(bits))
     # Oriented dimensions: the size the picture is actually displayed
     # at (the v4.7 rule — geometry follows the EXIF orientation).
-    try:
-        from PIL import ImageOps
+    if loaded:
+        try:
+            from PIL import ImageOps
 
-        shown_w, shown_h = ImageOps.exif_transpose(image).size
-    except Exception:  # noqa: BLE001
+            shown_w, shown_h = ImageOps.exif_transpose(image).size
+        except Exception:  # noqa: BLE001
+            shown_w, shown_h = stored_w, stored_h
+    elif orientation in (5, 6, 7, 8):
+        shown_w, shown_h = stored_h, stored_w
+    else:
         shown_w, shown_h = stored_w, stored_h
     lines = [
         f"'{target.name}': {fmt}, {shown_w}×{shown_h} pixels, "
@@ -297,6 +330,30 @@ def image_info(path: str) -> str:
         lines.extend(exif_lines)
     else:
         lines.append("No EXIF metadata in this file.")
+    suffix = target.suffix.lower().lstrip(".").upper()
+    suffix = {"JPG": "JPEG", "TIF": "TIFF"}.get(suffix, suffix)
+    if suffix and fmt.upper() != suffix:
+        lines.append(
+            f"Note: the contents are {fmt} even though the name "
+            f"ends in {target.suffix}.")
+    frames = int(getattr(image, "n_frames", 1) or 1)
+    if frames > 1:
+        lines.append(f"Animated: {frames} frames.")
+    if image.info.get("icc_profile"):
+        lines.append("ICC colour profile: present.")
+    try:
+        text_count = len(getattr(image, "text", None) or {})
+    except Exception:
+        text_count = 0
+    if text_count:
+        lines.append(
+            f"Embedded text chunks: {text_count} (contents not "
+            "shown).")
+    if not loaded:
+        lines.append(
+            "The picture is over 50 megapixels, so its pixels "
+            "were not loaded or verified - the facts above come "
+            "from the file header and metadata only.")
     return "\n".join(lines)
 
 
@@ -343,9 +400,12 @@ def shred_file(path: str, passes: int = 1) -> str:
                 "data is slow, wears the drive, and a file that big is "
                 "almost never the intended target. Split or delete it "
                 "normally instead.")
+    if isinstance(passes, bool) or (
+            isinstance(passes, float) and not passes.is_integer()):
+        return "Passes must be a whole number (1–3)."
     try:
         passes = int(passes)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "Passes must be a whole number (1–3)."
     # Tier 7 A-L16: out-of-range passes are refused, not silently
     # clamped — a caller asking for 99 passes should know they got
@@ -670,6 +730,7 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
 
     deleted = 0
     dirs_removed = 0
+    mirror_rescued: list[Path] = []
     # Tier 7 A-H2: when the source scan stopped at the cap, the
     # extras list is INCOMPLETE — files past the cap were never
     # inventoried, so their destination copies would look like
@@ -693,13 +754,9 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
                 deleted += 1
                 continue
             try:
-                try:
-                    os.unlink(dst / rel)
-                except PermissionError:
-                    if (dst / rel).is_symlink():
-                        raise
-                    (dst / rel).chmod(_stat.S_IRWXU)
-                    os.unlink(dst / rel)
+                from .desktop.control import _rescue_overwrite_victim
+                mirror_rescued.append(
+                    _rescue_overwrite_victim(dst / rel))
                 # R1a: verify the mirror delete — the file must be gone.
                 _gone, _gone_reason = _outcome.file_absent(dst / rel)
                 if not _gone:
@@ -762,8 +819,16 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
                 f"Mirror delete ON: "
                 f"{'would remove' if dry_run else 'removed'} {deleted} "
                 f"destination file(s) that the source doesn't have"
-                + (f" and {dirs_removed} emptied folder(s)."
-                   if dirs_removed else "."))
+                + (f" and {dirs_removed} emptied folder(s)"
+                   if dirs_removed else "")
+                + ("; they would be moved to the central trash "
+                   "folder first, where they can be recovered."
+                   if dry_run else
+                   "; they were moved to the central trash "
+                   "folder first, where they can be recovered: "
+                   + ", ".join(str(p) for p in mirror_rescued[:3])
+                   + (f" (+{len(mirror_rescued) - 3} more)"
+                      if len(mirror_rescued) > 3 else "") + "."))
         else:
             lines.append("Mirror delete ON: no destination extras to remove.")
     elif extras:
@@ -829,6 +894,10 @@ def _dropfiles_blob(paths: list[str]) -> bytes:
     )
     blob = bytearray(header)
     for path in paths:
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise ValueError(
+                "a clipboard file path must be non-empty text "
+                "without NUL characters")
         blob += path.encode("utf-16-le") + b"\x00\x00"
     blob += b"\x00\x00"
     return bytes(blob)
@@ -862,7 +931,9 @@ def _set_clipboard_files_windows(paths: list[str]) -> str | None:
         kernel32.GlobalFree(handle)
         return "The clipboard is busy (another app is holding it) — try again."
     try:
-        user32.EmptyClipboard()
+        if not user32.EmptyClipboard():
+            kernel32.GlobalFree(handle)
+            return "Windows refused to empty the clipboard first."
         if not user32.SetClipboardData(_CF_HDROP, handle):
             kernel32.GlobalFree(handle)
             return "Windows refused the clipboard data."
@@ -894,6 +965,11 @@ def copy_file_to_clipboard(path: str):
     target = _existing_file(path)
     if isinstance(target, str):
         return target
+    from .funnel.tools_gate_paths import _is_protected_path
+
+    if _is_protected_path(str(target)):
+        return ("That file is protected (credentials, keys or app "
+                "secrets), so I will not put it on the clipboard.")
     if _is_windows():
         error = _set_clipboard_files_windows([str(target)])
         if error:

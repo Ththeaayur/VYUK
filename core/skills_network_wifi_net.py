@@ -11,6 +11,8 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+
+from .plain_errors import plain_error_text
 from xml.sax.saxutils import escape as _xml_escape
 
 # INTENTIONAL: shared names owned by skills_network_helpers (§2 P3(c)).
@@ -150,9 +152,11 @@ def restart_wifi_adapter(confirm: bool = False) -> str:
     the adapter must report enabled afterwards, or the restart is
     reported as not having helped. Needs an admin context to
     disable an interface — when Windows refuses, that is reported
-    plainly as a human step, never retried or pretended.
+    plainly as a human step, never pretended. A failed re-enable
+    after a successful disable is retried once, because leaving
+    the adapter off is the worst outcome here.
     """
-    if not confirm:
+    if confirm is not True:
         return ("Restarting the Wi-Fi adapter drops the connection for a "
                 "few seconds and needs the user's OK in VYUK's window. "
                 "Say yes to confirm it in VYUK's window.")
@@ -172,8 +176,15 @@ def restart_wifi_adapter(confirm: bool = False) -> str:
         rc_on, out_on = _run(
             ["netsh", "interface", "set", "interface", f"name={name}",
              "admin=enable"], timeout=30)
+        if rc_off == 0 and rc_on != 0:
+            time.sleep(2)
+            rc_on, out_on = _run(
+                ["netsh", "interface", "set", "interface",
+                 f"name={name}", "admin=enable"], timeout=30)
     except Exception as e:  # noqa: BLE001
-        return f"Could not restart the Wi-Fi adapter: {e}"
+        return (f"Could not restart the Wi-Fi adapter: {plain_error_text(e)} "
+                "The adapter may still be off - check it in "
+                "Settings or Device Manager.")
     combined = ((out_off or "") + " " + (out_on or "")).lower()
     if "denied" in combined or "elevation" in combined or "administrator" in combined:
         return ("Windows refused to restart the Wi-Fi adapter — that "
@@ -262,12 +273,25 @@ def _verify_wifi_connection(name: str, attempts: int = 4,
 
 def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
     """Join a Wi-Fi network, creating a profile from the password if given."""
-    if not confirm:
+    if confirm is not True:
         return (f"Connecting to '{ssid}' changes this PC's network and "
                 "needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
-    name = (ssid or "").strip()
+    name = ssid.strip() if isinstance(ssid, str) else ""
     if not name:
         return "Connecting needs the network name (ssid)."
+    if len(name.encode("utf-8")) > 32:
+        return (f"'{name}' is too long to be a Wi-Fi network name "
+                "(32 bytes at most), so nothing was changed.")
+    if password is None:
+        password = ""
+    if not isinstance(password, str):
+        return "The Wi-Fi password needs to be text."
+    if password and not (8 <= len(password) <= 63 or (
+            len(password) == 64 and all(
+                c in "0123456789abcdefABCDEF" for c in password))):
+        return ("That Wi-Fi password cannot be a WPA password "
+                "(8 to 63 characters), so nothing was changed. "
+                "Check the password and try again.")
     if not _is_windows():
         # F-F501: no profile was created and nothing was changed,
         # so the verdict is failed, not a plain string the receipts
@@ -276,7 +300,26 @@ def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
         return _outcome.failed(
             f"Joining a Wi-Fi network with a new profile uses netsh — {_NOT_WINDOWS}",
             "netsh unavailable off Windows")
-    password = password or ""
+    existing = False
+    try:
+        rc_show, _out_show = _run(
+            ["netsh", "wlan", "show", "profile", f"name={name}"],
+            timeout=15)
+        existing = rc_show == 0
+    except Exception:
+        existing = False
+    if existing and not password:
+        try:
+            rc, out = _run(["netsh", "wlan", "connect", f"name={name}"],
+                           timeout=20)
+        except Exception as e:  # noqa: BLE001
+            return (f"A saved profile for '{name}' already exists, "
+                    f"but starting the connection failed: {plain_error_text(e)}")
+        if rc != 0:
+            return (f"A saved profile for '{name}' already exists, "
+                    f"but connecting failed: {out or 'netsh failed'}. "
+                    "The saved profile was left as it was.")
+        return _verify_wifi_connection(name)
     xml = _build_wifi_profile_xml(name, password)
     tmp_path: Path | None = None
     try:
@@ -319,11 +362,16 @@ def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
                     f"connection failed: {e}")
         if rc != 0:
             detail = out.replace(password, "•••") if password else out
+            replaced = (" The previous saved profile for that name "
+                        "was replaced by the new one." if existing else "")
             return (f"The profile for '{name}' was saved, but connecting failed: "
-                    f"{detail or 'netsh failed'}. The password may be wrong.")
+                    f"{detail or 'netsh failed'}. The password may be "
+                    f"wrong.{replaced}")
         kind = "open network" if not password else "secured network"
         verdict = _verify_wifi_connection(name)
-        return f"{verdict} ('{name}' is a {kind}.)"
+        replaced = (" The previous saved profile for that name was "
+                    "replaced." if existing else "")
+        return f"{verdict} ('{name}' is a {kind}.){replaced}"
     finally:
         # The temp profile contains the password — it never survives the call.
         if tmp_path is not None:
@@ -335,10 +383,10 @@ def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
 
 def forget_wifi(ssid: str, confirm: bool = False) -> str:
     """Delete a saved Wi-Fi profile so the PC stops auto-joining it."""
-    if not confirm:
+    if confirm is not True:
         return (f"Forgetting '{ssid}' removes its saved profile from this PC "
                 "and needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
-    name = (ssid or "").strip()
+    name = ssid.strip() if isinstance(ssid, str) else ""
     if not name:
         return "Forgetting needs the network name (ssid)."
     if not _is_windows():
@@ -643,7 +691,7 @@ def dns_flush() -> str:
 
 def ip_renew(confirm: bool = False) -> str:
     """Release and renew this PC's IP address (connection drops briefly)."""
-    if not confirm:
+    if confirm is not True:
         return ("Renewing the IP address drops the connection for a few "
                 "seconds and needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
     if not _is_windows():
@@ -677,19 +725,27 @@ def ip_renew(confirm: bool = False) -> str:
                             "address is renewed.")
         return (f"Renewing the IP address ran into trouble: {out or 'ipconfig failed'}. "
                 f"If the connection didn't come back, restart the Wi-Fi adapter.{release_note}")
-    m = re.search(r"IPv4 Address[. ]*:\s*([0-9.]+)", out)
-    if not m:
+    addresses = re.findall(r"IPv4 Address[. ]*:\s*([0-9.]+)", out)
+    if not addresses:
         # Renew exited cleanly but reported no address (audit m12):
         # never claim a renewal VYUK can't point at.
         return ("The renew completed, but Windows reported no new IPv4 "
                 "address — the adapter may still be reconnecting. Check "
                 "the connection in a few seconds; if it doesn't come "
                 "back, restart the Wi-Fi adapter.")
+    real = [a for a in addresses if not a.startswith("169.254.")]
+    address = real[0] if real else addresses[0]
+    if address.startswith("169.254."):
+        return (f"The renew ran, but Windows only gave this PC a "
+                f"link-local address ({address}), which means no "
+                "DHCP server answered - the connection is not "
+                "really back. Check the router or restart the "
+                "Wi-Fi adapter.")
     release_note = ""
     if rel_rc != 0:
         release_note = (" (The release step reported an error, but the "
                         "renew itself succeeded.)")
-    return f"IP address released and renewed. New address: {m.group(1)}.{release_note}"
+    return f"IP address released and renewed. New address: {address}.{release_note}"
 
 
 def bluetooth_devices() -> str:

@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import time
 import urllib.request
 
 from .. import store_base
@@ -220,8 +221,29 @@ def download_resumable(url: str, dest_path: str,
             mode = "ab" if (status == 206 and existing > 0) else "wb"
             written = existing if mode == "ab" else 0
             first_chunk = mode == "wb"
+            policy_checked_at = time.monotonic()
             with open(dest_path, mode) as out:
                 while True:
+                    if time.monotonic() - policy_checked_at >= 2.0:
+                        policy_checked_at = time.monotonic()
+                        try:
+                            from .. import power_policy as _pp_mid
+
+                            if not _pp_mid.downloads_still_allowed():
+                                return {
+                                    "status": "error",
+                                    "error": "download paused: this "
+                                             "connection became "
+                                             "metered while "
+                                             "downloading; the "
+                                             "partial file was kept "
+                                             "so a later call can "
+                                             "resume on an unmetered "
+                                             "connection",
+                                    "bytes_written": written,
+                                    "dest": dest_path}
+                        except Exception:
+                            pass
                     chunk = resp.read(1024 * 256)
                     if not chunk:
                         break

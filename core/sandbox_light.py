@@ -36,18 +36,24 @@ class LightSandbox:
         self._promotions = []
 
     def read(self, path: str) -> dict:
-        if path not in self._inside:
+        if not isinstance(path, str) or path not in self._inside:
             return {"ok": False, "reason": f"no such file in sandbox: {path}"}
-        return {"ok": True, "content": self._inside[path]}
+        return {"ok": True, "content": copy.deepcopy(self._inside[path])}
 
     def write(self, path: str, content: str) -> dict:
         """Write inside the sandbox only. The outside map is untouched."""
-        self._inside[path] = content
+        if not isinstance(path, str) or not path:
+            return {"ok": False, "reason": "path must be a non-empty string"}
+        if len(self._inside) >= 1000 and path not in self._inside:
+            return {"ok": False, "reason": "sandbox file cap reached"}
+        if isinstance(content, str) and len(content) > 2_000_000:
+            return {"ok": False, "reason": "content too large for sandbox write"}
+        self._inside[path] = copy.deepcopy(content)
         return {"ok": True, "path": path,
                 "note": "sandbox-only write; nothing outside changed"}
 
     def delete(self, path: str) -> dict:
-        if path not in self._inside:
+        if not isinstance(path, str) or path not in self._inside:
             return {"ok": False, "reason": f"no such file in sandbox: {path}"}
         del self._inside[path]
         return {"ok": True, "path": path,
@@ -66,7 +72,8 @@ class LightSandbox:
         Promotion itself is the caller's C-14 action, outside this
         module. A directory or wildcard request is refused outright.
         """
-        if not path or path.endswith("/") or "*" in path:
+        if not isinstance(path, str) or not path or path.endswith("/") \
+                or "*" in path or "?" in path:
             return {"ok": False,
                     "reason": "promotion is copy-only, one file: "
                               "directories and wildcards refused"}

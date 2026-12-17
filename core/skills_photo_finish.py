@@ -10,6 +10,7 @@ from .skills_photo_helpers import (
     _as_float,
     _as_int,
     _has_alpha,
+    _inherit_metadata,
     _human_size,
     _load_oriented,
     _load_pil,
@@ -115,7 +116,7 @@ def watermark_image(path: str, text: str, position: str = "bottom_right",
                      "smaller than usual.")
     dest = _resolve_output(target, output,
                            f"{target.stem}_watermarked{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Watermarked", target, old_size, result.size,
@@ -206,7 +207,7 @@ def add_border(path: str, width_px: int = 24, color: str = "#000000",
              f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}."]
     dest = _resolve_output(target, output,
                            f"{target.stem}_framed{target.suffix}")
-    final, save_notes = _save_result(Image, result, dest, image.format)
+    final, save_notes = _save_result(Image, _inherit_metadata(result, image), dest, image.format)
     if final is None:
         return save_notes
     return _result_line("Framed", target, old_size, result.size,
@@ -313,6 +314,17 @@ def make_collage(paths, columns: int = 0, output: str = "",
         notes.append(f"Background colour: "
                      f"#{bg_rgb[0]:02x}{bg_rgb[1]:02x}{bg_rgb[2]:02x}.")
     notes.append("Each picture was centre-cropped to fill its cell.")
+    animated = sum(1 for img, _t in loaded
+                   if (img.info.get("_vyuk_frames", 1) or 1) > 1)
+    if animated:
+        notes.append(
+            f"{animated} input(s) are animated; only their first "
+            "frame is in the collage.")
+    if any(img.info.get("_vyuk_src_exif") or img.info.get("_vyuk_src_icc")
+           for img, _t in loaded):
+        notes.append(
+            "The inputs' EXIF/ICC details were not carried into "
+            "the collage.")
     final, save_notes = _save_result(Image, canvas, dest, "PNG")
     if final is None:
         return save_notes

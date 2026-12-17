@@ -129,12 +129,9 @@ def profile_dir(base, slug) -> Path:
 
 
 def owner_pin_dir(base) -> Path:
-    from .voice_pin import has_voice_pin
+    from .voice_pin import resolve_owner_pin_dir
 
-    owner_root = profile_dir(base, OWNER_SLUG)
-    if has_voice_pin(str(owner_root)):
-        return owner_root
-    return Path(base)
+    return Path(resolve_owner_pin_dir(base))
 
 
 def profile_data_dir(base, slug) -> Path:
@@ -177,6 +174,8 @@ PRIVATE_STORE_FILES = (
     "plans.json", "routine_state.json",
     "anticipation_routines.json", "snippets.json", "playbooks.json",
     "meeting_warnings.json", "activity.log",
+    "connector_sync_state.json", "email_snoozed.json",
+    "email_compose_draft.json", "email_reply_draft.json",
 )
 
 SHARED_STORES = (
@@ -617,8 +616,10 @@ def enrolment_summary(name, *, folders, can_send, can_call, can_spend,
 
 
 def _valid_pin(pin):
-    pin = str(pin or "").strip()
-    return pin.isdigit() and 4 <= len(pin) <= 8
+    from .voice_pin import normalize_pin_digits
+
+    digits = normalize_pin_digits(pin)
+    return digits is not None and 4 <= len(digits) <= 8
 
 
 def create_profile(base, *, name, pin, pin_confirm, owner_pin,
@@ -682,11 +683,13 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     if not _valid_pin(pin):
         return {"ok": False,
                 "reason": "a voice PIN is 4 to 8 digits — nothing else"}
-    if str(pin) != str(pin_confirm or ""):
+    from .voice_pin import normalize_pin_digits
+
+    if normalize_pin_digits(pin) != normalize_pin_digits(pin_confirm):
         return {"ok": False,
                 "reason": "the two PINs did not match — say the PIN "
                           "twice, the same both times"}
-    if str(pin) == str(owner_pin or ""):
+    if normalize_pin_digits(pin) == normalize_pin_digits(owner_pin):
         return {"ok": False,
                 "reason": "the second person's PIN must differ from the "
                           "owner's PIN"}
@@ -710,6 +713,12 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     if not _save_registry(base, registry):
         del profiles[slug]
         return {"ok": False, "reason": "the profile store could not be written"}
+    try:
+        from .google_services_token import delete_profile_token_stores
+
+        delete_profile_token_stores(slug)
+    except Exception:
+        pass
     guest_dir = profile_dir(base, slug)
     try:
         set_voice_pin(str(guest_dir), str(pin))
@@ -749,15 +758,32 @@ def parse_switch_request(text):
     return target, has_instruction
 
 
-def _is_locked(profile, now):
+def _is_locked(profile, now, base=None):
     locked_until = str(profile.get("locked_until") or "")
     if not locked_until:
         return False
     try:
         until = datetime.datetime.fromisoformat(locked_until)
     except ValueError:
-        return False
+        if base is None:
+            return True
+        try:
+            mtime = _registry_path(base).stat().st_mtime
+            until = (datetime.datetime.fromtimestamp(mtime)
+                     + datetime.timedelta(minutes=LOCK_MINUTES))
+        except OSError:
+            return True
+    if until.tzinfo is not None:
+        until = until.replace(tzinfo=None)
     return now < until
+
+
+def _failed_attempts(profile):
+    attempts = profile.get("failed_attempts")
+    if isinstance(attempts, bool) or not isinstance(attempts, int) \
+            or attempts < 0:
+        return LOCK_AFTER_WRONG
+    return attempts
 
 
 def switch_profile(base, slug, pin, *, now=None):
@@ -767,7 +793,7 @@ def switch_profile(base, slug, pin, *, now=None):
     "profile", "greeting"} or {"ok": False, "reason"}. The
     greeting is the second person's first-turn limits statement.
     """
-    from .voice_pin import check_voice_pin
+    from .voice_pin import check_voice_pin, pin_lock_seconds_remaining
 
     now = now or datetime.datetime.now()
     slug = str(slug or "").strip().lower()
@@ -783,16 +809,18 @@ def switch_profile(base, slug, pin, *, now=None):
         return {"ok": False,
                 "reason": "there is no profile called %s" % slug}
     profile = profiles[target_slug]
-    if _is_locked(profile, now):
+    pin_dir = (owner_pin_dir(base) if target_slug == OWNER_SLUG
+               else profile_dir(base, target_slug))
+    if _is_locked(profile, now, base) or pin_lock_seconds_remaining(
+            str(pin_dir), now_epoch=now.timestamp()):
         _audit(base, "switch_refused_locked", target_slug,
                "switch refused — locked after wrong PINs")
         return {"ok": False,
                 "reason": "switching is locked for 10 minutes after three "
                           "wrong PINs — try again later"}
-    pin_dir = (owner_pin_dir(base) if target_slug == OWNER_SLUG
-               else profile_dir(base, target_slug))
-    if not check_voice_pin(str(pin_dir), pin):
-        attempts = int(profile.get("failed_attempts") or 0) + 1
+    if not check_voice_pin(str(pin_dir), pin,
+                           now_epoch=now.timestamp()):
+        attempts = _failed_attempts(profile) + 1
         profile["failed_attempts"] = attempts
         if attempts >= LOCK_AFTER_WRONG:
             locked_until = now + datetime.timedelta(minutes=LOCK_MINUTES)
@@ -946,6 +974,23 @@ def check_cross_boundary(base, path, *, actor=None):
                        "first." % name)}
 
 
+def google_allowed(base) -> dict:
+    slug = active_profile(base)
+    if slug == OWNER_SLUG:
+        return {"allowed": True, "reason": ""}
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(slug) or {}
+    manifest = profile.get("manifest") or {}
+    if manifest.get("google") == "own":
+        return {"allowed": True, "reason": ""}
+    name = str(profile.get("name") or slug)
+    return {"allowed": False,
+            "reason": ("I can't connect a Google account as %s - "
+                       "the owner set this profile to local only. "
+                       "The owner would need to allow Google "
+                       "first." % name)}
+
+
 def check_action_allowed(base, action, *, actor=None):
     """May the active profile do ``action`` (send/call/spend)?
 
@@ -1036,6 +1081,8 @@ def grant_share(base, item_path, *, owner_pin, access="read"):
     if GUEST_SLUG not in profiles:
         return {"ok": False, "reason": "there is no second profile to share with"}
     if not check_voice_pin(str(owner_pin_dir(base)), owner_pin):
+        _audit(base, "share_refused", OWNER_SLUG,
+               "share refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
     if access not in ("read", "read+write"):
         return {"ok": False, "reason": "access must be 'read' or 'read+write'"}
@@ -1073,6 +1120,8 @@ def revoke_share(base, item_path, *, owner_pin, drop_index_rows_fn=None):
     if GUEST_SLUG not in profiles:
         return {"ok": False, "reason": "there is no second profile"}
     if not check_voice_pin(str(owner_pin_dir(base)), owner_pin):
+        _audit(base, "share_revoke_refused", OWNER_SLUG,
+               "share revoke refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
     item = str(item_path or "").strip()
     guest = profiles[GUEST_SLUG]
@@ -1335,6 +1384,8 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
     if slug not in profiles:
         return {"ok": False, "reason": "there is no profile called %s" % slug}
     if not check_voice_pin(str(owner_pin_dir(base)), owner_pin):
+        _audit(base, "profile_remove_refused", OWNER_SLUG,
+               "profile removal refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
     name = str(profiles[slug].get("name") or slug)
     guest_dir = profile_dir(base, slug)
@@ -1350,6 +1401,12 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
     if was_active:
         _set_active(base, OWNER_SLUG)
     _SWITCHED_THIS_RUN.discard(slug)
+    try:
+        from .google_services_token import delete_profile_token_stores
+
+        delete_profile_token_stores(slug)
+    except Exception:
+        pass
     try:
         if delete_data:
             if guest_dir.exists():
