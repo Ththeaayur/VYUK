@@ -8,44 +8,31 @@ from pathlib import Path
 import time
 import urllib.parse
 import urllib.request
+
+from ..plain_errors import plain_error_text
 import zipfile
 
 def zip_control(action: str, path: str, destination: str = "",
                 cancel_token=None) -> str:
-    """Zip actions: zip (file/folder -> .zip), unzip (traversal-safe), list_zip.
-
-    B20: ``cancel_token`` is checked per file (zip) and per
-    member (unzip) — a Stop pressed mid-archive ends it
-    promptly and returns the cancelled DICT (a string return
-    would wrap as success). A cancelled zip leaves a partial
-    archive behind and NAMES it (it is never deleted — the
-    destination may have been a pre-existing file, and
-    deleting it would destroy the user's only copy); a
-    cancelled unzip leaves the already-extracted members,
-    which are complete files, and names how many ran. A
-    single huge file has no yield point inside its one
-    zf.write call — that case is named here, not hidden.
-    """
-    action = (action or "").strip().lower()
+    action = (action or "").strip().lower() if isinstance(action, str) else ""
     valid = ("zip", "unzip", "list_zip")
     if action not in valid:
         return f"Unknown zip action: '{action}'. Use one of: {', '.join(valid)}."
-    if not path or not str(path).strip():
+    if not path or not isinstance(path, str) or not path.strip():
         return "Zip control needs a path."
+    if destination and not isinstance(destination, str):
+        return "Zip control needs the destination as text."
     src = Path(str(path)).expanduser()
     try:
         if action == "zip":
+            if src.is_symlink() and not src.exists():
+                return (f"{src} is a broken link to "
+                        f"{src.readlink()} — there is nothing to zip.")
             if not src.exists():
                 return f"Path not found: {src}"
             dest = (Path(str(destination)).expanduser() if destination
                     else src.with_suffix(".zip") if src.is_file()
                     else Path(str(src) + ".zip"))
-            # Self-destruction guards (v4.4, audit): ZipFile(dest, "w")
-            # truncates the destination BEFORE anything is read from
-            # the source — a destination equal to the source erases
-            # the only copy while reporting success, and a destination
-            # inside a zipped folder makes the archive include a
-            # partial snapshot of itself.
             src_resolved = src.resolve()
             dest_resolved = dest.resolve()
             if dest_resolved == src_resolved:
@@ -60,31 +47,89 @@ def zip_control(action: str, path: str, destination: str = "",
                     "being zipped, so the archive would include itself. "
                     "Choose a destination outside the folder."
                 )
+            if dest.is_dir() and not dest.is_symlink():
+                return (f"Refused: {dest} is an existing folder, so "
+                        "the archive cannot be written onto it. Name "
+                        "the destination file inside that folder "
+                        "instead. Nothing was changed.")
+            from .control_files import _destination_name_problem
+            problem = _destination_name_problem(dest)
+            if problem is not None:
+                return (f"Refused: '{problem[0]}' in the destination "
+                        f"{dest} cannot be used because {problem[1]}. "
+                        "Nothing was changed.")
             dest.parent.mkdir(parents=True, exist_ok=True)
+            members = []
+            skipped_links = []
+            if src.is_symlink():
+                skipped_links.append(src.name)
+            elif src.is_file():
+                members.append((src, src.name))
+            else:
+                for item in sorted(src.rglob("*")):
+                    arcname = item.relative_to(src.parent).as_posix()
+                    if item.is_symlink():
+                        skipped_links.append(arcname)
+                    elif item.is_dir():
+                        members.append((item, arcname + "/"))
+                    elif item.is_file():
+                        members.append((item, arcname))
+                    else:
+                        skipped_links.append(arcname)
+            if not members and skipped_links:
+                return (f"Refused: {src} holds no regular files or "
+                        "folders to zip"
+                        f" ({len(skipped_links)} link(s) or "
+                        "special item(s) were not followed: "
+                        + ", ".join(skipped_links[:10]) + ")"
+                        ". Nothing was changed.")
+            import os as _os
+            import tempfile as _tempfile
+            fd, tmp_name = _tempfile.mkstemp(
+                prefix=dest.name + ".", suffix=".vyuk-tmp",
+                dir=str(dest.parent))
+            _os.close(fd)
+            tmp = Path(tmp_name)
             count = 0
-            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-                if src.is_file():
-                    zf.write(src, arcname=src.name)
-                    count = 1
-                else:
-                    for item in sorted(src.rglob("*")):
-                        # B20: the per-file yield point — a Stop
-                        # pressed mid-archive ends the loop here;
-                        # the partial archive stays (see the
-                        # docstring: it is never deleted) and is
-                        # named in the message.
+            try:
+                with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for item, arcname in members:
                         if cancel_token is not None and cancel_token.cancelled:
                             from ..funnel.tool_result import cancelled_result
                             return cancelled_result(
                                 f"Zipping {src} was cancelled at the user's "
-                                f"request after {count} file(s) — the archive "
-                                f"at {dest} is incomplete; re-run to rebuild "
-                                "it.")
-                        if item.is_file():
-                            zf.write(item, arcname=item.relative_to(src.parent))
-                            count += 1
-            return f"Created {dest} ({count} file(s), {dest.stat().st_size} bytes)."
-        # unzip / list_zip need an existing archive
+                                f"request after {count} item(s) — no archive "
+                                f"was written to {dest} and any existing "
+                                "file there is untouched.")
+                        zf.write(item, arcname=arcname)
+                        count += 1
+                if not zipfile.is_zipfile(tmp):
+                    return (f"Zipping {src} failed: the archive did "
+                            "not verify. Nothing was written to "
+                            f"{dest}.")
+                rescued = None
+                if dest.exists() or dest.is_symlink():
+                    from .control_files import _rescue_overwrite_victim
+                    rescued = _rescue_overwrite_victim(dest)
+                _os.replace(str(tmp), str(dest))
+                tmp = None
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+            result = f"Created {dest} ({count} item(s), {dest.stat().st_size} bytes)."
+            if rescued is not None:
+                result += (f" The previous file at the destination "
+                           f"was moved to {rescued}, where it can "
+                           "be recovered.")
+            if skipped_links:
+                result += (f" Note: {len(skipped_links)} link(s) or "
+                           "special item(s) were not followed or "
+                           "included: "
+                           + ", ".join(skipped_links[:10]) + ".")
+            return result
         if not src.exists() or not src.is_file():
             return f"Archive not found: {src}"
         if not zipfile.is_zipfile(src):
@@ -97,24 +142,73 @@ def zip_control(action: str, path: str, destination: str = "",
                 total_bytes = sum(i.file_size for i in infos)
                 lines = [f"• {i.filename} ({i.file_size} bytes)" for i in infos[:50]]
                 suffix = f"\n... and {len(infos) - 50} more" if len(infos) > 50 else ""
-                return (f"Contents of {src} ({len(infos)} item(s), "
+                result = (f"Contents of {src} ({len(infos)} item(s), "
                         f"{total_bytes} bytes uncompressed in total):\n"
                         + "\n".join(lines) + suffix)
-            # unzip with path-traversal protection
+                seen = {}
+                dupes = []
+                for info in infos:
+                    key = info.filename.replace("\\", "/").casefold()
+                    if key in seen:
+                        dupes.append(info.filename)
+                    seen[key] = info
+                if dupes:
+                    result += (f"\nNote: {len(dupes)} member name(s) "
+                               "repeat or collide when case is "
+                               "folded: " + ", ".join(dupes[:10]) + ".")
+                return result
             dest = (Path(str(destination)).expanduser() if destination
                     else src.parent / src.stem)
-            # Zip-bomb caps (v5.47, programme item 18): the shared
-            # pre-extraction check from core/voice/local_assets (this
-            # module already lazily imports local_assets elsewhere;
-            # local_assets -> config, so there is no cycle), run
-            # BEFORE the destination is even created and before any
-            # member is written — a bomb's header alone refuses it.
-            from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/ (D2b: level .., file now in core/desktop/)
-
+            from ..voice import local_assets
             refusal = local_assets.zip_bomb_refusal(
                 infos, src.stat().st_size)
             if refusal is not None:
                 return refusal + f" Archive: {src}."
+            if dest.exists() and not dest.is_dir():
+                return (f"Refused: {dest} already exists and is not "
+                        "a folder, so the archive cannot be "
+                        "extracted into it. Nothing was extracted.")
+            from .control_files import _windows_name_problem
+            problems = []
+            seen = {}
+            for info in infos:
+                name = info.filename
+                if "\\" in name:
+                    problems.append(
+                        f"'{name}' uses backslash separators, which "
+                        "would be folder steps on Windows")
+                    continue
+                key = name.casefold()
+                if key in seen:
+                    problems.append(
+                        f"'{name}' repeats or collides with "
+                        f"'{seen[key]}' when case is folded")
+                    continue
+                seen[key] = name
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == 0o120000:
+                    problems.append(
+                        f"'{name}' is a symbolic link, which is "
+                        "not extracted as a link")
+                    continue
+                for part in name.rstrip("/").split("/"):
+                    if part in ("", ".", ".."):
+                        if part == "..":
+                            problems.append(
+                                f"'{name}' would extract outside "
+                                f"{dest}")
+                        continue
+                    problem = _windows_name_problem(part)
+                    if problem is not None:
+                        problems.append(f"'{name}': {problem}")
+                        break
+            if problems:
+                shown = "; ".join(problems[:10])
+                more = (f" (+{len(problems) - 10} more)"
+                        if len(problems) > 10 else "")
+                return (f"Refused: {len(problems)} archive member(s) "
+                        f"cannot be extracted safely: {shown}{more}. "
+                        "Nothing was extracted.")
             dest.mkdir(parents=True, exist_ok=True)
             dest_resolved = dest.resolve()
             for info in infos:
@@ -124,19 +218,14 @@ def zip_control(action: str, path: str, destination: str = "",
                         f"Refused: archive member '{info.filename}' would extract "
                         f"outside {dest}. Nothing was extracted."
                     )
-            # Overwrite honesty (v4.4, audit): extractall replaces
-            # same-named files — never silently. Name them.
             overwritten = [
                 info.filename for info in infos
                 if not info.is_dir() and (dest / info.filename).exists()
             ]
-            # B20: extract per member instead of one extractall
-            # call, so a Stop pressed mid-extraction ends it at
-            # the next member (the traversal check above already
-            # validated every target; each extract does the same
-            # work extractall would have done for that member).
-            # Extracted members are complete files and stay;
-            # the rest never run.
+            rescued = []
+            for name in overwritten:
+                from .control_files import _rescue_overwrite_victim
+                rescued.append(_rescue_overwrite_victim(dest / name))
             extracted = 0
             for info in infos:
                 if cancel_token is not None and cancel_token.cancelled:
@@ -147,7 +236,14 @@ def zip_control(action: str, path: str, destination: str = "",
                         "item(s) — the extracted files are complete; "
                         "the rest did not run. Re-run to extract "
                         "the rest.")
-                zf.extract(info, dest)
+                try:
+                    zf.extract(info, dest)
+                except Exception as e:
+                    return (f"Extracting {src} failed at member "
+                            f"'{info.filename}' after {extracted} of "
+                            f"{len(infos)} item(s): {plain_error_text(e)} The "
+                            "extracted files are complete; the rest "
+                            "did not run.")
                 extracted += 1
             result = f"Extracted {len(infos)} item(s) from {src} into {dest}."
             if overwritten:
@@ -156,10 +252,13 @@ def zip_control(action: str, path: str, destination: str = "",
                         if len(overwritten) > 10 else "")
                 result += (
                     f" Note: {len(overwritten)} existing file(s) were "
-                    f"overwritten: {shown}{more}."
+                    f"replaced: {shown}{more}. The previous "
+                    "version(s) were moved to the central trash "
+                    "folder, where they can be recovered: "
+                    + ", ".join(str(p) for p in rescued[:10]) + "."
                 )
             return result
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return f"Zip operation '{action}' failed: {e}"
 
 
@@ -701,6 +800,7 @@ def download_file(url: str, destination: str = "",
             content_type = resp.headers.get("Content-Type", "") \
                 if getattr(resp, "headers", None) else ""
             started = time.monotonic()
+            policy_checked_at = started
             first_chunk = True
             tmp = dest.with_suffix(dest.suffix + ".part")
             with open(tmp, "wb") as fh:
@@ -718,6 +818,23 @@ def download_file(url: str, destination: str = "",
                             f"Download of {url} cancelled at the user's "
                             f"request after {written} bytes — the partial "
                             "download was deleted; nothing was saved.")
+                    if time.monotonic() - policy_checked_at >= 2.0:
+                        policy_checked_at = time.monotonic()
+                        try:
+                            from .. import power_policy as _pp_mid
+
+                            if not _pp_mid.downloads_still_allowed():
+                                fh.close()
+                                tmp.unlink(missing_ok=True)
+                                return (
+                                    "Download stopped: this connection "
+                                    "became metered while downloading, "
+                                    "so VYUK paused it and deleted the "
+                                    "partial file; nothing was saved. "
+                                    "Try again on an unmetered "
+                                    "connection.")
+                        except Exception:
+                            pass
                     if time.monotonic() - started > 240:
                         fh.close()
                         tmp.unlink(missing_ok=True)

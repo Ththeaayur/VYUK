@@ -119,8 +119,10 @@ def _looks_like_secret(text: str) -> bool:
     t = (text or "").strip()
     if not t:
         return False
-    if any(t.startswith(p) for p in _KNOWN_SECRET_PREFIXES):
+    if t.startswith(_KNOWN_SECRET_PREFIXES):
         return True
+    if len(t) < 20:
+        return False
     if _HEX_RUN.search(t) and len(t) >= 32 and " " not in t:
         return True
     if " " not in t and len(t) >= 32 and _B64_RUN.fullmatch(t):
@@ -141,15 +143,23 @@ def _looks_like_secret(text: str) -> bool:
         # branch entirely — too few character classes, but still
         # a random-looking token. Paths are exempt above, so
         # ordinary filenames still do not mask.
+        if len(set(t)) < 19:
+            return False
         freq: dict[str, int] = {}
+        classes = 0
         for ch in t:
             freq[ch] = freq.get(ch, 0) + 1
+            if ch.islower():
+                classes |= 1
+            elif ch.isupper():
+                classes |= 2
+            elif ch.isdigit():
+                classes |= 4
+            elif not ch.isalnum():
+                classes |= 8
         n = len(t)
         entropy = -sum((c / n) * math.log2(c / n) for c in freq.values())
-        charset = sum([
-            any(c.islower() for c in t), any(c.isupper() for c in t),
-            any(c.isdigit() for c in t),
-            any(not c.isalnum() for c in t)])
+        charset = bin(classes).count("1")
         if entropy >= 4.2 and charset >= 2:
             return True
     return False

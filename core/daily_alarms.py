@@ -10,9 +10,9 @@ from .daily_helpers import _load_json, _save_json_atomic
 # PF-22 — alarms / timers / reminders
 # ===========================================================================
 
-def _naive_local(value):
-    if isinstance(value, datetime.datetime) and value.tzinfo is not None:
-        return value.astimezone().replace(tzinfo=None)
+def _aware_instant(value):
+    if isinstance(value, datetime.datetime) and value.tzinfo is None:
+        return value.astimezone()
     return value
 
 
@@ -34,7 +34,7 @@ def _prune_finished(alarms, now):
                         if isinstance(stamp, str) else alarm.fire_at)
             except ValueError:
                 when = alarm.fire_at
-            if _naive_local(when) < cutoff:
+            if _aware_instant(when) < cutoff:
                 continue
         kept.append(alarm)
     return kept
@@ -43,15 +43,20 @@ def _prune_finished(alarms, now):
 class Alarm:
     """One persisted alarm. ``status`` is pending | fired |
     dismissed | missed | snoozed (snoozed alarms re-enter as a
-    pending alarm at the new fire time). ``fire_at`` is naive
-    local wall time; an aware value is converted to local wall
-    time on entry so tick comparisons can never raise."""
+    pending alarm at the new fire time). ``fire_at`` is an aware
+    instant: an aware value keeps its instant, a naive value is
+    read as local wall time at entry and pinned to that instant,
+    so travelling or a timezone change between setting and
+    firing never moves the alarm. Legacy stored naive values
+    read as local wall time in the current zone."""
 
     def __init__(self, label, fire_at, message="", kind="alarm", alarm_id=None):
-        self.id = alarm_id or uuid.uuid4().hex
-        self.label = str(label)
-        self.fire_at = _naive_local(fire_at)
-        self.message = str(message or "")
+        if not isinstance(fire_at, datetime.datetime):
+            raise ValueError("alarm fire_at must be a datetime")
+        self.id = str(alarm_id) if alarm_id else uuid.uuid4().hex
+        self.label = " ".join(str(label).split())[:200] or "Alarm"
+        self.fire_at = _aware_instant(fire_at)
+        self.message = str(message or "")[:2000]
         self.kind = str(kind or "alarm")
         self.status = "pending"
         self.fired_at = None
@@ -76,8 +81,13 @@ class Alarm:
                     data.get("message", ""), data.get("kind", "alarm"),
                     data.get("id"))
         alarm.status = str(data.get("status", "pending"))
-        alarm.fired_at = data.get("fired_at")
-        alarm.snoozed_from = data.get("snoozed_from")
+        if alarm.status not in ("pending", "fired", "dismissed", "missed"):
+            alarm.status = "pending"
+        fired_at = data.get("fired_at")
+        alarm.fired_at = fired_at if isinstance(fired_at, str) else None
+        snoozed_from = data.get("snoozed_from")
+        alarm.snoozed_from = (snoozed_from
+                              if isinstance(snoozed_from, str) else None)
         return alarm
 
 
@@ -102,10 +112,12 @@ class AlarmStore:
     def _read_all(self) -> list[Alarm]:
         data = _load_json(self.store_path).get("alarms") or []
         alarms = []
+        seen_ids = set()
         for item in data:
             if isinstance(item, dict):
                 alarm = Alarm.from_dict(item)
-                if alarm is not None:
+                if alarm is not None and alarm.id not in seen_ids:
+                    seen_ids.add(alarm.id)
                     alarms.append(alarm)
         return alarms
 
@@ -137,7 +149,7 @@ class AlarmStore:
     def _tick_impl(self, now: datetime.datetime) -> list[Alarm]:
         """Fire every pending alarm due at/before now. Fired state
         is persisted BEFORE the list is returned."""
-        now = _naive_local(now)
+        now = _aware_instant(now)
         stored = self._read_all()
         alarms = _prune_finished(stored, now)
         due = [a for a in alarms
@@ -162,7 +174,7 @@ class AlarmStore:
         Callers MUST surface the returned list to the user — the
         missed state is also persisted, so a second start still
         reports it until dismissed."""
-        now = _naive_local(now)
+        now = _aware_instant(now)
         horizon = now - (grace or datetime.timedelta(0))
         stored = self._read_all()
         alarms = _prune_finished(stored, now)
@@ -195,9 +207,10 @@ class AlarmStore:
         is pushed later by minutes from its scheduled time
         (never pulled earlier than scheduled). Returns the
         alarm, or None when unknown or dismissed."""
-        if minutes <= 0:
+        if isinstance(minutes, bool) or not isinstance(minutes, int) \
+                or not 1 <= minutes <= 10080:
             return None
-        now = _naive_local(now or datetime.datetime.now())
+        now = _aware_instant(now or datetime.datetime.now())
         alarms = self._read_all()
         for alarm in alarms:
             if alarm.id != str(alarm_id):

@@ -160,6 +160,8 @@ from pathlib import Path
 # finished. The settle thread wakes four times per window.
 SETTLE_SECONDS = 1.0
 _SETTLE_TICK_SECONDS = 0.25
+MAX_PENDING = 20000
+MAX_SETTLED = 10000
 
 # Event kinds the wrapper ever emits.
 KINDS = ("created", "modified", "deleted", "moved")
@@ -204,6 +206,7 @@ class Settler:
         # path -> {"kind", "first_seen", "last_seen", "size",
         #          "mtime", "is_directory", "src_path", "seq"}
         self._pending: dict[str, dict] = {}
+        self.dropped_overflow = 0
         # D-13: monotonic arrival sequence. A sweep promotes
         # every quiet entry with the sweep's timestamp, so the
         # timestamp alone cannot order events within a sweep —
@@ -231,6 +234,16 @@ class Settler:
     def clear(self) -> None:
         """Drop every pending entry (closing the wrapper)."""
         self._pending.clear()
+
+    def _admit(self, path: str) -> bool:
+        if path in self._pending:
+            return True
+        while len(self._pending) >= MAX_PENDING:
+            oldest = min(self._pending,
+                         key=lambda p: self._pending[p]["seq"])
+            del self._pending[oldest]
+            self.dropped_overflow += 1
+        return True
 
     def note(self, kind: str, path: str, dest_path: str | None = None,
              is_directory: bool = False) -> None:
@@ -261,6 +274,7 @@ class Settler:
             return
         entry = self._pending.get(path)
         if entry is None:
+            self._admit(path)
             size, mtime = self._file_fingerprint(path, is_directory)
             self._pending[path] = {
                 "kind": kind, "first_seen": now, "last_seen": now,
@@ -286,8 +300,20 @@ class Settler:
 
     def _note_deleted(self, path: str, now: float,
                       is_directory: bool) -> None:
+        if is_directory:
+            prefix = path + os.sep
+            for child in [p for p in self._pending
+                          if p.startswith(prefix)]:
+                if self._pending[child]["kind"] == "created":
+                    del self._pending[child]
+                else:
+                    self._pending[child]["kind"] = "deleted"
+                    self._pending[child]["last_seen"] = now
+                    self._pending[child]["size"] = None
+                    self._pending[child]["mtime"] = None
         entry = self._pending.get(path)
         if entry is None:
+            self._admit(path)
             self._pending[path] = {
                 "kind": "deleted", "first_seen": now,
                 "last_seen": now, "size": None, "mtime": None,
@@ -300,6 +326,17 @@ class Settler:
             # state never changed (absent before, absent after) —
             # net zero, no event.
             del self._pending[path]
+            return
+        if entry["kind"] == "moved" and entry.get("src_path"):
+            src_path = entry["src_path"]
+            del self._pending[path]
+            self._admit(src_path)
+            self._pending[src_path] = {
+                "kind": "deleted", "first_seen": entry["first_seen"],
+                "last_seen": now, "size": None, "mtime": None,
+                "is_directory": is_directory, "src_path": None,
+                "seq": entry["seq"],
+            }
             return
         # It existed in the settled state and is now gone.
         entry["kind"] = "deleted"
@@ -316,7 +353,20 @@ class Settler:
         # move) is absorbed — the move is the one event.
         # D-13: the burst keeps the source's arrival sequence
         # (a fresh sequence only when the source had none).
+        self._admit(dest)
         moved_entry = self._pending.pop(src, None)
+        if is_directory:
+            prefix = src + os.sep
+            for child in [p for p in self._pending
+                          if p.startswith(prefix)]:
+                entry = self._pending.pop(child)
+                new_child = dest + child[len(src):]
+                if entry.get("src_path") and \
+                        entry["src_path"].startswith(prefix):
+                    entry["src_path"] = (
+                        dest + entry["src_path"][len(src):])
+                entry["last_seen"] = now
+                self._pending[new_child] = entry
         seq = (moved_entry.get("seq") if moved_entry is not None
                else self._next_seq())
         size, mtime = self._file_fingerprint(dest, is_directory)
@@ -350,8 +400,12 @@ class Settler:
         the newly settled events, oldest first."""
         now = self._now() if now is None else now
         settled: list[dict] = []
-        for path in sorted(self._pending):
-            entry = self._pending[path]
+        quiet = [p for p, e in self._pending.items()
+                 if now - e["last_seen"] >= self.settle_seconds]
+        for path in sorted(quiet):
+            entry = self._pending.get(path)
+            if entry is None:
+                continue
             if now - entry["last_seen"] < self.settle_seconds:
                 continue
             if not entry["is_directory"] and entry["kind"] != "deleted":
@@ -485,7 +539,15 @@ class _WatchdogBackend:
             self._observer = None
 
     def is_alive(self) -> bool:
-        return self._observer is not None and self._observer.is_alive()
+        if self._observer is None or not self._observer.is_alive():
+            return False
+        emitters = getattr(self._observer, "_emitters", None)
+        if emitters:
+            try:
+                return all(e.is_alive() for e in list(emitters))
+            except Exception:
+                return False
+        return True
 
 
 def engine_available() -> bool:
@@ -536,6 +598,7 @@ class FolderWatch:
         self._lock = threading.Lock()
         self._lifecycle_lock = threading.RLock()
         self._settled: list[dict] = []
+        self._dropped_settled = 0
         # folder (resolved string) -> {"backend", "recursive"}
         self._watches: dict[str, dict] = {}
         self._settle_thread = None
@@ -550,18 +613,25 @@ class FolderWatch:
         with self._lock:
             if self._closed:
                 return
-            if not any(path == root or path.startswith(root + os.sep)
-                       for root in self._watches):
-                return
+            def _inside(p):
+                return bool(p) and any(
+                    p == root or p.startswith(root + os.sep)
+                    for root in self._watches)
             if kind == "moved" and dest_path:
-                # D-14: a move whose destination is outside every
-                # watched folder is dropped — the driver never
-                # asked to watch that path, so no "moved" event
-                # may report it.
-                if not any(dest_path == root or dest_path.startswith(
-                        root + os.sep)
-                        for root in self._watches):
-                    return
+                src_in = _inside(path)
+                dest_in = _inside(dest_path)
+                if src_in and dest_in:
+                    self._settler.note(kind, path, dest_path,
+                                       is_directory)
+                elif src_in:
+                    self._settler.note("deleted", path, None,
+                                       is_directory)
+                elif dest_in:
+                    self._settler.note("created", dest_path, None,
+                                       is_directory)
+                return
+            if not _inside(path):
+                return
             self._settler.note(kind, path, dest_path, is_directory)
 
     def sweep(self) -> list[dict]:
@@ -572,6 +642,10 @@ class FolderWatch:
         with self._lock:
             newly = self._settler.sweep(self._now())
             self._settled.extend(newly)
+            excess = len(self._settled) - MAX_SETTLED
+            if excess > 0:
+                del self._settled[:excess]
+                self._dropped_settled += excess
             return list(newly)
 
     def _settle_loop(self):
@@ -703,10 +777,14 @@ class FolderWatch:
     def _watch_health(self, folder: str, entry: dict):
         """(alive, reason) for one watch: the observer thread
         must be running AND the folder must still exist."""
-        try:
-            running = entry["backend"].is_alive()
-        except Exception as e:  # noqa: BLE001
-            return False, f"dead: backend health check failed: {e}"
+        is_alive = getattr(entry["backend"], "is_alive", None)
+        if is_alive is None:
+            running = True
+        else:
+            try:
+                running = is_alive()
+            except Exception as e:  # noqa: BLE001
+                return False, f"dead: backend health check failed: {e}"
         if not running:
             return False, "dead: the observer thread is not running"
         if not os.path.isdir(folder):
@@ -751,8 +829,13 @@ class FolderWatch:
         with self._lock:
             events = self._settled
             self._settled = []
+            dropped = self._dropped_settled
+            self._dropped_settled = 0
+            dropped += self._settler.dropped_overflow
+            self._settler.dropped_overflow = 0
         events.sort(key=lambda e: e["seq"])
-        return {"ok": True, "events": events, "reason": None}
+        return {"ok": True, "events": events, "reason": None,
+                "dropped": dropped}
 
     def pending_count(self) -> int:
         """Paths held, not yet settled (diagnostics)."""
@@ -847,8 +930,10 @@ def format_folder_events(events) -> str:
         elif kind == "deleted":
             lines.append(f"Deleted: {name} ({path})")
         elif kind == "moved":
-            dest = str((event or {}).get("dest_path") or "")
-            lines.append(f"Moved: {name} to {dest or '(unknown)'}")
+            dest = str((event or {}).get("dest_path") or path)
+            src = str((event or {}).get("src_path") or "")
+            src_name = os.path.basename(src) or name
+            lines.append(f"Moved: {src_name} to {dest}")
         else:
             lines.append(f"Changed: {name} ({path})")
     return "\n".join(lines)
@@ -872,6 +957,8 @@ class FolderWatchService:
             stat_fn=stat_fn)
         self._lock = threading.Lock()
         self._armed: dict[str, dict] = {}
+        self._last_dropped = 0
+        self._recovered: list[str] = []
         self._load()
 
     # -- armed-folders store -------------------------------------
@@ -888,13 +975,11 @@ class FolderWatchService:
             if not isinstance(item, dict):
                 continue
             folder = str(item.get("folder") or "").strip()
-            if folder and os.path.isdir(folder):
+            if folder:
                 self._armed[folder] = {
                     "recursive": bool(item.get("recursive", True))}
         for folder, opts in list(self._armed.items()):
-            result = self._watch.register(folder, **opts)
-            if not result.get("ok"):
-                del self._armed[folder]
+            self._watch.register(folder, **opts)
 
     def _save(self) -> None:
         try:
@@ -942,10 +1027,18 @@ class FolderWatchService:
         """Stop watching one folder. {ok, folder, reason}."""
         with self._lock:
             result = self._watch.unregister(folder)
-            if not result.get("ok"):
+            armed_key = None
+            for key in self._armed:
+                if key == folder or key == result.get("folder"):
+                    armed_key = key
+                    break
+            if armed_key is not None:
+                self._armed.pop(armed_key, None)
+                self._save()
+                if not result.get("ok"):
+                    return {"ok": True, "folder": armed_key,
+                            "reason": None}
                 return result
-            self._armed.pop(str(result["folder"]), None)
-            self._save()
             return result
 
     def list_watched(self) -> list[str]:
@@ -958,10 +1051,34 @@ class FolderWatchService:
         the real clock, where the settle thread promotes)."""
         return self._watch.sweep()
 
+    def _heal(self) -> None:
+        with self._lock:
+            armed = dict(self._armed)
+        listed = self._watch.list_watches()["watches"]
+        by_folder = {w["folder"]: w for w in listed}
+        for folder, opts in armed.items():
+            try:
+                resolved = str(Path(folder).expanduser().resolve())
+            except OSError:
+                resolved = folder
+            entry = by_folder.get(resolved) or by_folder.get(folder)
+            if entry is not None and entry["alive"]:
+                continue
+            if entry is not None:
+                if not os.path.isdir(resolved):
+                    continue
+                self._watch.unregister(resolved)
+            result = self._watch.register(folder, **opts)
+            if result.get("ok"):
+                with self._lock:
+                    self._recovered.append(
+                        str(result.get("folder") or folder))
+
     def drain(self) -> list[dict]:
         """Settled arrival events since the last drain, oldest
         first — the same dicts FolderWatch.drain returns."""
         drained = self._watch.drain()
+        self._last_dropped = int(drained.get("dropped") or 0)
         return list(drained.get("events") or [])
 
     def check(self) -> str:
@@ -973,18 +1090,69 @@ class FolderWatchService:
         except Exception:  # noqa: BLE001 — a failed sweep still drains
             pass
         events = self.drain()
+        try:
+            self._heal()
+        except Exception:
+            pass
+        notes = []
+        with self._lock:
+            recovered = self._recovered
+            self._recovered = []
+        for folder in recovered:
+            notes.append(
+                f"Watching {folder} again - arrivals while it was "
+                "missing or its watch was dead were not seen.")
+        if self._last_dropped:
+            notes.append(
+                f"{self._last_dropped} arrival event(s) were "
+                "dropped in a burst overflow - some changes may "
+                "have been missed.")
+            self._last_dropped = 0
+        pending = self._watch.pending_count()
+        if pending:
+            notes.append(
+                f"{pending} file(s) are still changing and have "
+                "not been reported yet.")
         if not events:
             watched = self.list_watched()
             if not watched:
-                return ("No folders are being watched — say 'watch "
+                base = ("No folders are being watched — say 'watch "
                         "this folder' first.")
-            return ("Nothing new in your watched folder(s): "
-                    + ", ".join(watched) + ".")
-        return format_folder_events(events)
+            else:
+                base = ("Nothing new in your watched folder(s): "
+                        + ", ".join(watched) + ".")
+            return "\n".join([base] + notes)
+        return "\n".join([format_folder_events(events)] + notes)
 
     def health(self) -> dict:
-        """The FolderWatch health verdict, verbatim."""
-        return self._watch.health()
+        """The FolderWatch health verdict, plus any armed folder
+        with no live watch (missing at load, dead backend): those
+        report dead with a reason, never silently alive."""
+        verdict = self._watch.health()
+        listed = {w["folder"] for w in verdict.get("watches") or []}
+        missing = []
+        with self._lock:
+            armed = list(self._armed)
+        for folder in armed:
+            try:
+                resolved = str(Path(folder).expanduser().resolve())
+            except OSError:
+                resolved = folder
+            if folder not in listed and resolved not in listed:
+                reason = ("dead: the folder no longer exists"
+                          if not os.path.isdir(folder)
+                          else "dead: no live watch is registered")
+                missing.append({"folder": folder,
+                                "recursive": True,
+                                "alive": False, "reason": reason})
+        if missing:
+            watches = list(verdict.get("watches") or []) + missing
+            names = ", ".join(
+                f"{w['folder']} ({w['reason']})" for w in missing)
+            return {"ok": False, "alive": False,
+                    "watches": watches,
+                    "reason": f"dead_watch: {names}"}
+        return verdict
 
     def close(self) -> dict:
         """Stop every watch. Idempotent."""

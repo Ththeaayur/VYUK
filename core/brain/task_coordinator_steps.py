@@ -167,7 +167,16 @@ class StepDef:
             if not isinstance(when_args, dict):
                 raise ValueError(
                     f"coordinator step {tool!r} when-probe args are not a mapping")
-            when = {"tool": str(when["tool"]).strip(), "args": when_args}
+            _when_raw = when
+            when = {"tool": str(_when_raw["tool"]).strip(), "args": when_args}
+            for _key in ("expect_contains", "expect_status"):
+                _value = _when_raw.get(_key)
+                if _value is not None and _value != "":
+                    if not isinstance(_value, str):
+                        raise ValueError(
+                            f"coordinator step {tool!r} when-probe "
+                            f"{_key} must be text")
+                    when[_key] = _value
         expect = mapping.get("expect", "")
         if expect is None:
             expect = ""

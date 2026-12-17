@@ -2870,9 +2870,33 @@ class TurnCoordinatorExecutionMixin:
             except Exception:  # noqa: BLE001
                 task._verify_before[_idx] = None
         if step.when is not None:
-            probe = self._execute(step.when["tool"], step.when["args"],
-                                  cancel_token=cancel_token)
-            if str(probe.get("status", "")) != "success":
+            from .planner_plans import nested_dispatch_reason as _ndr
+            _nested = _ndr(step.when["tool"], step.when.get("args") or {}, probe=True)
+            if _nested:
+                probe = {"status": "refused", "kind": "refused", "message": _nested}
+            else:
+                probe = self._execute(step.when["tool"], step.when["args"],
+                cancel_token=cancel_token)
+            _expected = str(step.when.get("expect_status") or "").strip().lower()
+            _check = {}
+            if step.when.get("expect_contains"):
+                _check["contains"] = step.when["expect_contains"]
+            if _expected:
+                _check["status"] = _expected
+            _probe_ok = True
+            _probe_reason = ""
+            if _expected and _expected != "success":
+                _probe_ok, _probe_reason = _check_result(probe, _check)
+            elif str(probe.get("status", "")) != "success":
+                _probe_ok = False
+            else:
+                from ..funnel.tool_result import is_refusal_text as _irt
+                if _irt(str(probe.get("result", "") or "")):
+                    _probe_ok = False
+                    _probe_reason = "probe result was a refusal"
+                elif _check:
+                    _probe_ok, _probe_reason = _check_result(probe, _check)
+            if not _probe_ok:
                 # B20: a cancelled probe is NEVER a skip — the
                 # user said stop, so the step stops as
                 # cancelled even when on_fail == "skip" (a skip
@@ -2884,7 +2908,7 @@ class TurnCoordinatorExecutionMixin:
                         tool=step.tool, label=step.label, status="skipped",
                         kind=str(probe.get("kind", "") or ""),
                         message="when-probe did not succeed; step skipped "
-                                f"per on_fail=skip ({probe.get('message', '')})")
+                                f"per on_fail=skip ({_probe_reason or probe.get('message', '')})")
                 return self._outcome(step, probe)
         # Second-opinion auto-invoke (this batch): a high-stakes
         # step is cross-checked BEFORE it runs, after the

@@ -75,6 +75,10 @@ MARKER_FILE_NAME = "unclean_exit.marker"
 #: file.
 _PREVIOUS_RUN_UNCLEAN = False
 
+CRASH_LOOP_THRESHOLD = 3
+_UNCLEAN_STREAK = 0
+_SAFE_MODE_ENGAGED_BY_LOOP = False
+
 
 def _signatures_path() -> Path:
     from .config import DATA_DIR
@@ -194,65 +198,87 @@ def _marker_path() -> Path:
     return DATA_DIR / MARKER_FILE_NAME
 
 
+def _read_marker_streak(target: Path) -> int:
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    streak = data.get("unclean_streak")
+    if isinstance(streak, bool) or not isinstance(streak, int):
+        return 0
+    return max(0, min(streak, 1000))
+
+
+def _write_marker(target: Path, streak: int) -> None:
+    from . import store_base
+    target.parent.mkdir(parents=True, exist_ok=True)
+    store_base.atomic_write(target, json.dumps(
+        {"started_at": datetime.now().isoformat(timespec="seconds"),
+         "pid": os.getpid(), "unclean_streak": streak},
+        sort_keys=True) + "\n")
+
+
 def mark_run_started(*, path: str | Path | None = None) -> bool:
-    """Write this run's unclean-exit marker (main.py calls this
-    at boot, next to install_crash_hook). Returns True when a
-    PREVIOUS run's marker was still there — the last run did
-    not shut down cleanly — and records that fact in the module
-    flag for the first-run crash check. The marker carries only
-    a start time and a pid: no exception, no location, no
-    content. Never raises."""
-    global _PREVIOUS_RUN_UNCLEAN
+    global _PREVIOUS_RUN_UNCLEAN, _UNCLEAN_STREAK
+    global _SAFE_MODE_ENGAGED_BY_LOOP
     target = Path(path) if path is not None else _marker_path()
     previous = False
+    streak = 0
     try:
         previous = target.exists()
-    except Exception:  # noqa: BLE001 — unreadable reads as clean
+    except Exception:
         previous = False
+    if previous:
+        streak = _read_marker_streak(target) + 1
     _PREVIOUS_RUN_UNCLEAN = bool(previous)
+    _UNCLEAN_STREAK = streak
+    _SAFE_MODE_ENGAGED_BY_LOOP = False
+    if streak >= CRASH_LOOP_THRESHOLD:
+        try:
+            from .resilience.resilience_power import engage_safe_mode
+            engage_safe_mode(
+                str(target.parent),
+                "%d consecutive runs did not shut down cleanly" % streak)
+            _SAFE_MODE_ENGAGED_BY_LOOP = True
+        except Exception:
+            pass
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(
-            {"started_at": datetime.now().isoformat(
-                timespec="seconds"),
-             "pid": os.getpid()},
-            sort_keys=True) + "\n", encoding="utf-8")
-    except Exception:  # noqa: BLE001 — a failed mark reads as clean
+        _write_marker(target, streak)
+    except Exception:
         pass
     return bool(previous)
 
 
 def previous_run_was_unclean() -> bool:
-    """Whether the previous run left its marker behind (set by
-    mark_run_started() at boot). Never raises."""
     try:
         return bool(_PREVIOUS_RUN_UNCLEAN)
-    except Exception:  # noqa: BLE001 — unreadable reads as clean
+    except Exception:
         return False
 
 
+def unclean_streak() -> int:
+    return int(_UNCLEAN_STREAK)
+
+
+def safe_mode_engaged_by_crash_loop() -> bool:
+    return bool(_SAFE_MODE_ENGAGED_BY_LOOP)
+
+
 def mark_clean_exit(*, path: str | Path | None = None) -> None:
-    """Remove this run's marker: the event loop returned normally,
-    so the run shut down cleanly (main.py calls this after
-    app.exec() returns). A kill, a segfault, or an exception out
-    of app.exec() never reaches this line, so the marker survives
-    those. Never raises."""
+    global _UNCLEAN_STREAK
+    _UNCLEAN_STREAK = 0
     target = Path(path) if path is not None else _marker_path()
     try:
         target.unlink(missing_ok=True)
-    except Exception:  # noqa: BLE001 — a stuck marker is told once
+    except Exception:
         pass
 
 
 def clear_unclean_marker(*, path: str | Path | None = None) -> None:
-    """Consume the unclean-exit state: remove the marker file and
-    reset the flag, so the next launch does not show the same
-    unclean exit again. The first-run crash check calls this
-    after showing the dialog, whatever the user chose. Never
-    raises."""
     global _PREVIOUS_RUN_UNCLEAN
     _PREVIOUS_RUN_UNCLEAN = False
-    mark_clean_exit(path=path)
 
 
 def first_run_crash_state(*, path=None,
@@ -288,11 +314,12 @@ def acknowledge_pending(*, path=None, seen_path=None) -> bool:
     newest = signatures[-1]
     target = Path(seen_path) if seen_path is not None else _seen_path()
     try:
+        from . import store_base
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(
+        store_base.atomic_write(target, json.dumps(
             {"last_seen_generated_at":
              str(newest.get("generated_at") or "")},
-            sort_keys=True) + "\n", encoding="utf-8")
+            sort_keys=True) + "\n")
         return True
     except Exception:  # noqa: BLE001 — a failed mark is reported
         return False

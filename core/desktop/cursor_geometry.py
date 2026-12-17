@@ -503,7 +503,7 @@ def _fence_point(x, y, bounds=None):
         # still runs unchanged there.
         try:
             xi, yi = int(round(float(x))), int(round(float(y)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return x, y
         bounds = _virtual_bounds()
         if bounds is None:
@@ -511,7 +511,7 @@ def _fence_point(x, y, bounds=None):
         return _backend.fence_point(xi, yi, bounds=bounds)
     try:
         xi, yi = int(round(float(x))), int(round(float(y)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return x, y
     if bounds is None:
         bounds = _virtual_bounds()

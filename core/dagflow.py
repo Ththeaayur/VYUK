@@ -301,19 +301,57 @@ class TaskSpec:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "TaskSpec":
         rule = data.get("trigger_rule", TriggerRule.ALL_SUCCESS.value)
-        if isinstance(rule, str):
-            rule = TriggerRule(rule)
+        if not isinstance(rule, str):
+            raise ValueError("trigger_rule must be a string")
+        rule = TriggerRule(rule)
+        task_id = data["task_id"]
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("task_id must be a non-empty string")
+        tool = data["tool"]
+        if not isinstance(tool, str) or not tool.strip():
+            raise ValueError("tool must be a non-empty string")
+        args = data.get("args") or {}
+        if not isinstance(args, dict):
+            raise ValueError(
+                f"Task '{task_id}' args must be an object")
+        depends_on = data.get("depends_on") or []
+        if not isinstance(depends_on, list) or not all(
+                isinstance(dep, str) and dep.strip()
+                for dep in depends_on):
+            raise ValueError(
+                f"Task '{task_id}' depends_on must be a list "
+                "of task ids")
+        retries = data.get("retries", 0)
+        if isinstance(retries, bool) or not isinstance(
+                retries, (int, float)) or retries != retries \
+                or retries in (float("inf"), float("-inf")) \
+                or retries != int(retries):
+            raise ValueError(
+                f"Task '{task_id}' retries must be a whole number")
+        numbers = {}
+        for field_name, default in (
+                ("retry_delay", 1.0), ("retry_backoff", 2.0),
+                ("retry_max_delay", 300.0), ("timeout", None)):
+            raw = data.get(field_name, default)
+            if raw is None and field_name == "timeout":
+                numbers[field_name] = None
+                continue
+            if isinstance(raw, bool) or not isinstance(
+                    raw, (int, float)):
+                raise ValueError(
+                    f"Task '{task_id}' {field_name} must be "
+                    "a number")
+            numbers[field_name] = float(raw)
         return cls(
-            task_id=str(data["task_id"]),
-            tool=str(data["tool"]),
-            args=dict(data.get("args") or {}),
-            depends_on=list(data.get("depends_on") or []),
-            retries=int(data.get("retries", 0)),
-            retry_delay=float(data.get("retry_delay", 1.0)),
-            retry_backoff=float(data.get("retry_backoff", 2.0)),
-            retry_max_delay=float(data.get("retry_max_delay", 300.0)),
-            timeout=(None if data.get("timeout") is None
-                     else float(data["timeout"])),
+            task_id=task_id,
+            tool=tool,
+            args=dict(args),
+            depends_on=list(dict.fromkeys(depends_on)),
+            retries=int(retries),
+            retry_delay=numbers["retry_delay"],
+            retry_backoff=numbers["retry_backoff"],
+            retry_max_delay=numbers["retry_max_delay"],
+            timeout=numbers["timeout"],
             trigger_rule=rule,
         )
 
@@ -383,7 +421,7 @@ def _short(text: str, limit: int = 200) -> str:
 def _jsonable(value: Any) -> bool:
     """True when the value round-trips through JSON (args must)."""
     try:
-        json.dumps(value)
+        json.dumps(value, allow_nan=False)
         return True
     except (TypeError, ValueError):
         return False

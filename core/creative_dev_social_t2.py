@@ -77,6 +77,7 @@ import json
 import os
 import re
 from pathlib import Path
+from .plain_errors import plain_error_text
 
 _DEFAULT_LEDGER_FILENAME = "rights_ledger.db"
 _MAX_SCAN_FILES = 500
@@ -404,19 +405,93 @@ def answer_codebase_question(codebase_root, question):
 # ---------------------------------------------------------------------------
 
 def import_vcards(vcard_text):
-    """Parse vCard text into per-card people fields (leaf). A
-    card naming nobody raises (leaf) — no person record is
-    invented from it. No merging, no inferred relationship."""
+    """Parse vCard text into per-card people fields (leaf). One
+    card maps to one person; no cards are merged. A card
+    naming nobody is skipped and named in 'skipped' when the
+    rest of the batch imports; when nothing imports, the
+    refusal raises as before. Fields the people shape cannot
+    carry are named in 'not_carried', never dropped silently.
+    Duplicate cards (same person identity and a shared phone
+    or email) are named in 'duplicates' for the owner to
+    merge, not merged here."""
     from . import social_vcard as _vcard
+    from .skills_admin_helpers import (
+        person_key, phone_digits, same_phone)
 
     cards = _vcard.parse_vcards(str(vcard_text))
-    people = []
-    for card in cards:
-        fields = _vcard.to_people_fields(card)
-        fields["phones"] = _vcard.card_all(card, "TEL")
-        fields["emails"] = _vcard.card_all(card, "EMAIL")
+    if not cards:
+        raise ValueError(
+            "no vCards found in that text — expected "
+            "BEGIN:VCARD blocks")
+    people, skipped = [], []
+    for index, card in enumerate(cards):
+        try:
+            fields = _vcard.to_people_fields(card)
+        except ValueError as exc:
+            skipped.append({"card": index + 1, "reason": plain_error_text(exc)})
+            continue
+        phones = []
+        for raw in _vcard.card_all(card, "TEL"):
+            value = raw.strip()
+            if value.casefold().startswith("tel:"):
+                value = value[4:].strip()
+            digits = phone_digits(value)
+            if digits and any(same_phone(digits, phone_digits(p))
+                              for p in phones):
+                continue
+            if value and value not in phones:
+                phones.append(value)
+        fields["phones"] = phones
+        emails = []
+        for raw in _vcard.card_all(card, "EMAIL"):
+            value = raw.strip()
+            if value and value.casefold() not in (
+                    e.casefold() for e in emails):
+                emails.append(value)
+        fields["emails"] = emails
+        birthday = _vcard.card_field(card, "BDAY").strip()
+        if birthday:
+            fields["birthday"] = birthday
+        address = ", ".join(_vcard.structured_parts(
+            _vcard.card_field(card, "ADR")))
+        if address:
+            fields["address"] = address
+        for prop, field in (("URL", "url"),
+                            ("NICKNAME", "nickname")):
+            value = _vcard.card_field(card, prop).strip()
+            if value:
+                fields[field] = value
+        carried = {"FN", "N", "TEL", "EMAIL", "NOTE", "ORG",
+                   "TITLE", "BDAY", "ADR", "URL", "NICKNAME"}
+        not_carried = sorted({name for name, _p, _v in
+                              card["properties"]
+                              if name not in carried})
+        if not_carried:
+            fields["not_carried"] = not_carried
         people.append(fields)
-    return {"cards": len(cards), "people": people}
+    if not people:
+        raise ValueError(skipped[0]["reason"] if skipped else
+                         "no vCards found in that text")
+    duplicates = []
+    for i, one in enumerate(people):
+        for other in people[i + 1:]:
+            if person_key(one["name"]) != person_key(other["name"]):
+                continue
+            shared_phone = any(
+                same_phone(phone_digits(a), phone_digits(b))
+                for a in one["phones"] for b in other["phones"])
+            shared_email = bool(
+                {e.casefold() for e in one["emails"]} &
+                {e.casefold() for e in other["emails"]})
+            if shared_phone or shared_email:
+                duplicates.append(one["name"])
+                break
+    result = {"cards": len(cards), "people": people}
+    if skipped:
+        result["skipped"] = skipped
+    if duplicates:
+        result["duplicates"] = duplicates
+    return result
 
 
 def _card_from_person(person):
@@ -426,6 +501,8 @@ def _card_from_person(person):
     enriched from the web or inferred."""
     if not isinstance(person, dict):
         raise ValueError("each contact must be an object.")
+    from . import social_vcard as _vcard
+
     name = str(person.get("name", "")).strip()
     if not name:
         raise ValueError("each contact needs a non-empty name.")
@@ -434,15 +511,29 @@ def _card_from_person(person):
     else:
         given, family = name, ""
     props = [("FN", {}, name),
-             ("N", {}, "%s;%s;;;" % (family, given))]
-    for phone in (person.get("phones") or []):
-        props.append(("TEL", {}, str(phone)))
-    for email in (person.get("emails") or []):
-        props.append(("EMAIL", {}, str(email)))
+             ("N", {}, "%s;%s;;;" % (_vcard.escape_value(family),
+                                     _vcard.escape_value(given)))]
+    for field, prop in (("phones", "TEL"), ("emails", "EMAIL")):
+        values = person.get(field) or []
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, (list, tuple)):
+            raise ValueError(
+                f"{field} for {name} must be a list of strings.")
+        seen = []
+        for value in values:
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"{field} for {name} must be strings, "
+                    f"got {type(value).__name__}.")
+            if value.strip() and value not in seen:
+                seen.append(value)
+                props.append((prop, {}, value))
     if person.get("note"):
         props.append(("NOTE", {}, str(person["note"])))
     if person.get("org"):
-        props.append(("ORG", {}, str(person["org"])))
+        props.append(("ORG", {},
+                      _vcard.escape_value(str(person["org"]))))
     if person.get("title"):
         props.append(("TITLE", {}, str(person["title"])))
     return {"properties": props}
@@ -460,6 +551,38 @@ def export_vcards(contacts_json, output_path):
         else list(contacts_json)
     if not isinstance(contacts, list) or not contacts:
         raise ValueError("contacts_json must be a non-empty JSON list.")
+    from .skills_admin_helpers import person_key, phone_digits
+
+    unique, duplicates_skipped = [], 0
+    seen_keys = set()
+    for contact in contacts:
+        if isinstance(contact, dict):
+            phones = contact.get("phones") or []
+            if isinstance(phones, str):
+                phones = [phones]
+            elif not isinstance(phones, (list, tuple)):
+                phones = []
+            emails = contact.get("emails") or []
+            if isinstance(emails, str):
+                emails = [emails]
+            elif not isinstance(emails, (list, tuple)):
+                emails = []
+            identity = (
+                person_key(contact.get("name")),
+                tuple(sorted({phone_digits(p) or str(p)
+                              for p in phones
+                              if isinstance(p, str)})),
+                tuple(sorted({str(e).casefold() for e in emails
+                              if isinstance(e, str)})),
+                str(contact.get("note") or ""),
+                str(contact.get("org") or ""),
+                str(contact.get("title") or ""))
+            if identity in seen_keys:
+                duplicates_skipped += 1
+                continue
+            seen_keys.add(identity)
+        unique.append(contact)
+    contacts = unique
     cards = [_card_from_person(c) for c in contacts]
     text = "".join(_vcard.serialise_card(card) for card in cards)
     path = str(output_path or "").strip()
@@ -468,21 +591,40 @@ def export_vcards(contacts_json, output_path):
     parent = os.path.dirname(os.path.abspath(path))
     if not os.path.isdir(parent):
         raise ValueError("output folder does not exist: %s" % parent)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    # Re-import check: the written file must round-trip.
     check = import_vcards(text)
     for person_in, person_out in zip(contacts, check["people"]):
         if person_out["name"] != str(person_in.get("name", "")).strip():
             raise ValueError("vCard round-trip lost a name.")
-        if person_out["phones"] != [str(p) for p in
-                                    (person_in.get("phones") or [])]:
-            raise ValueError("vCard round-trip lost a phone.")
-        if person_out["emails"] != [str(e) for e in
-                                    (person_in.get("emails") or [])]:
-            raise ValueError("vCard round-trip lost an email.")
-    return {"output_path": path, "cards": len(cards),
-            "people": check["people"]}
+        for field in ("phones", "emails"):
+            values = person_in.get(field) or []
+            if isinstance(values, str):
+                values = [values]
+            expected = []
+            for value in values:
+                if not value.strip() or value in expected:
+                    continue
+                if field == "phones" and any(
+                        phone_digits(value) and
+                        phone_digits(known) and
+                        phone_digits(value) == phone_digits(known)
+                        for known in expected):
+                    continue
+                if field == "emails" and value.casefold() in (
+                        known.casefold() for known in expected):
+                    continue
+                expected.append(value)
+            if person_out[field] != expected:
+                raise ValueError(
+                    f"vCard round-trip lost a {field[:-1]}.")
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    os.replace(tmp_path, path)
+    result = {"output_path": path, "cards": len(cards),
+              "people": check["people"]}
+    if duplicates_skipped:
+        result["duplicates_skipped"] = duplicates_skipped
+    return result
 
 
 # ---------------------------------------------------------------------------

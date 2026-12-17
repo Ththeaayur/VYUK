@@ -72,7 +72,7 @@ ENTRIES: tuple[tuple[str, str], ...] = (
               "install can hear you."),
     ("1.0.0", "Gaps arc finished, retention built in, click "
               "anywhere on screen, careful WhatsApp sending, "
-              "and a full debug pass — 755 tools."),
+              "and a full debug pass."),
 )
 
 VERSIONS: tuple[str, ...] = tuple(v for v, _ in ENTRIES)
@@ -124,7 +124,9 @@ def is_newer(candidate: str, current: str) -> bool:
 def pending_entries(last_seen_version) -> list[dict]:
     """Entries newer than ``last_seen_version``, in ship order.
 
-    ``None`` means first launch (nothing seen yet) -> every entry.
+    ``None`` means first launch (nothing seen yet) -> the public
+    entries only; the internal 5.x/6.x history is never owed to a
+    public install.
     An unparseable non-None value raises ValueError: silently
     treating a garbled record as "seen nothing" or "seen
     everything" would skip entries or spam them, and neither is
@@ -142,7 +144,7 @@ def pending_entries(last_seen_version) -> list[dict]:
     numerically newer than it — everything from there on.
     """
     if last_seen_version is None:
-        return [{"version": v, "text": t} for v, t in ENTRIES]
+        return public_entries()
     seen = parse_version(last_seen_version)
     if seen is None:
         raise ValueError(
@@ -205,6 +207,9 @@ def check_no_skip() -> dict:
         if version in seen:
             problems.append(f"{version}: duplicate")
         seen.add(version)
+        if version == PUBLIC_FIRST_VERSION:
+            prev = parsed
+            continue
         if prev is not None and not _pad(parsed, prev)[0] > _pad(parsed, prev)[1]:
             problems.append(f"{version}: not after {prev}")
         prev = parsed

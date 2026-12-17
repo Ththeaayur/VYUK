@@ -51,6 +51,7 @@ Endpoints (every request carries the token in the
 """
 
 import json
+import math
 import os
 import sys
 import secrets
@@ -72,6 +73,8 @@ _STOP_DRAIN_S = 0.5
 # twice the act timeout, so a late answer still finds its waiter
 # on a retry but never piles up unboundedly.
 _ACT_RESULT_TTL_S = 60.0
+_MAX_BODY_BYTES = 2 * 1024 * 1024
+_FUTURE_SKEW_S = 300.0
 
 # DPI-awareness levels, weakest first. "unknown" is not a Windows
 # level at all (Linux host) — it is accepted, never faked.
@@ -155,19 +158,33 @@ def rendezvous_path() -> Path:
 def _parse_updated_at(value):
     """Pause time as an epoch float, from an epoch number or an ISO
     string (``task_ledger._now()`` writes ISO); None when unparsable."""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value).timestamp()
-        except ValueError:
+            parsed = datetime.fromisoformat(value).timestamp()
+        except (ValueError, OverflowError, OSError):
             try:
-                return float(value)
+                parsed = float(value)
             except ValueError:
                 return None
+        return parsed if math.isfinite(parsed) else None
     return None
+
+
+def _valid_timeout(value, default=30.0):
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(parsed) or parsed <= 0:
+        return default
+    return min(parsed, 300.0)
 
 
 def alarm_clear_decision(goal_record):
@@ -204,14 +221,18 @@ def alarm_clear_decision(goal_record):
                 break
         if last_activity is None:
             return "keep"
-        if time.time() - last_activity > _RUNNING_IDLE_EXPIRY_S:
+        if time.time() - min(last_activity,
+                              time.time() + _FUTURE_SKEW_S) \
+                > _RUNNING_IDLE_EXPIRY_S:
             return "clear"
         return "keep"
     if state == "paused":
         paused_at = _parse_updated_at(goal_record.get("updated_at"))
         if paused_at is None:
             return "keep"
-        if time.time() - paused_at > _PAUSED_ALARM_EXPIRY_S:
+        if time.time() - min(paused_at,
+                              time.time() + _FUTURE_SKEW_S) \
+                > _PAUSED_ALARM_EXPIRY_S:
             return "clear"
         return "keep"
     # Unknown state: keep — never clear on a record we cannot read.
@@ -232,7 +253,9 @@ class BrowserHostChannel:
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.Lock()
         self._stopped = False
-        self._dispatched_acts = []
+        self._dispatched_acts = {}
+        self._hosts = set()
+        self._link_generation = 0
         self._cond = threading.Condition(self._lock)
         self._commands = []
         self._goal = None
@@ -329,7 +352,9 @@ class BrowserHostChannel:
             self._commands = []
             self._results = {}
             self._latest_observation = None
-            self._dispatched_acts = []
+            self._dispatched_acts = {}
+            self._hosts = set()
+            self.last_handshake_at = None
             self._stopped = False
             thread.start()
             self._write_rendezvous()
@@ -367,6 +392,8 @@ class BrowserHostChannel:
             self.thread = None
             self.port = None
             self._goal = None
+            self._latest_observation = None
+            self._hosts = set()
             self.last_handshake_at = None
             if not drain_goal_end:
                 self._commands = []
@@ -489,14 +516,15 @@ class BrowserHostChannel:
         """Wait up to ``timeout`` seconds for the act answer with
         this command_id; the result dict, or None on timeout or
         when the channel stops first."""
-        deadline = time.monotonic() + max(0.0, float(timeout))
+        deadline = time.monotonic() + _valid_timeout(timeout)
         with self._results_cond:
+            generation = self._link_generation
             while True:
                 key = str(command_id)
                 if key in self._results:
                     _when, result = self._results.pop(key)
                     return result
-                if self._stopped:
+                if self._stopped or generation != self._link_generation:
                     return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -523,36 +551,57 @@ class BrowserHostChannel:
         observation dict, or None on timeout or when the channel
         stops first. A newer stored observation that already
         matches returns at once."""
-        deadline = time.monotonic() + max(0.0, float(timeout))
+        deadline = time.monotonic() + _valid_timeout(timeout)
         with self._observation_cond:
+            generation = self._link_generation
             while True:
                 obs = self._latest_observation
                 if isinstance(obs, dict):
                     if pass_id is None or str(
                             obs.get("observation_pass_id") or "") == str(pass_id):
                         return dict(obs)
-                if self._stopped:
+                if self._stopped or generation != self._link_generation:
                     return None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
                 self._observation_cond.wait(timeout=min(remaining, 0.5))
 
-    def _note_handshake(self):
+    def _note_handshake(self, host_id=None):
         """Record that the native host handshook (the extension
         is connected)."""
         with self._lock:
+            self._hosts.add(str(host_id) if host_id else "")
             self.last_handshake_at = time.time()
 
-    def note_disconnect(self):
+    def hosts_connected(self):
+        with self._lock:
+            return len(self._hosts)
+
+    def note_disconnect(self, host_id=None):
         """The native host went away (Tier 5 C-H9): clear the
         handshake timestamp so extension_probe() fails fast
         instead of reporting a dead route live until the next
         handshake. The goal record is NOT cleared here — the
         goal may resume when the host reconnects; the alarm
-        clearer (GET /goal) still governs that."""
-        with self._lock:
+        clearer (GET /goal) still governs that. A named host
+        removes only itself: a reconnect overlap or a second
+        browser must not read as dead because the old host's
+        disconnect landed after the new handshake. When the
+        last host goes, act/observation waiters wake at once
+        instead of sleeping out their timeout on a dead link."""
+        with self._cond:
+            if host_id:
+                self._hosts.discard(str(host_id))
+            else:
+                self._hosts = set()
+            if self._hosts:
+                return len(self._hosts)
             self.last_handshake_at = None
+            self._link_generation += 1
+            self._results_cond.notify_all()
+            self._observation_cond.notify_all()
+            return 0
 
     def set_goal(self, goal_dict):
         """Store the live goal record (a copy). Bumps state_version.
@@ -560,9 +609,21 @@ class BrowserHostChannel:
         the queued commands (Tier 5 C-L7): commands queued by the
         ended goal must not dispatch to the next host."""
         with self._lock:
+            if goal_dict is not None:
+                goal_dict = dict(goal_dict)
+                now = time.time()
+                for field in ("started_at", "updated_at",
+                              "last_activity_at"):
+                    if field in goal_dict:
+                        parsed = _parse_updated_at(goal_dict[field])
+                        if parsed is None:
+                            del goal_dict[field]
+                        else:
+                            goal_dict[field] = min(parsed, now)
             self._goal = dict(goal_dict) if goal_dict is not None else None
             if goal_dict is None:
                 self._latest_pass_id = None
+                self._latest_observation = None
                 self._commands = []
             self._state_version += 1
 
@@ -617,9 +678,8 @@ class BrowserHostChannel:
                     if isinstance(cmd, dict) \
                             and cmd.get("kind") == "act" \
                             and cmd.get("command_id") is not None:
-                        self._dispatched_acts.append(
-                            str(cmd["command_id"]))
-                        del self._dispatched_acts[:-1024]
+                        self._dispatched_acts[
+                            str(cmd["command_id"])] = time.monotonic()
                     return cmd
                 if self._stopped:
                     return None
@@ -656,7 +716,22 @@ class _ChannelHandler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            length = 0
+            self.close_connection = True
+            return None
+        if length < 0:
+            self.close_connection = True
+            return None
+        if length > _MAX_BODY_BYTES:
+            if length <= 16 * 1024 * 1024:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            else:
+                self.close_connection = True
+            return None
         raw = self.rfile.read(length) if length > 0 else b""
         if not raw:
             return {}
@@ -669,7 +744,10 @@ class _ChannelHandler(BaseHTTPRequestHandler):
     def _check_token(self):
         channel = self.server.channel  # type: ignore[attr-defined]
         presented = self.headers.get(_TOKEN_HEADER)
-        if not presented or presented != channel.token:
+        if not presented or not channel.token or not secrets.compare_digest(
+                presented.encode("utf-8", "replace"),
+                str(channel.token).encode("utf-8")):
+            self.close_connection = True
             self._send_json(403, {"v": 1, "error": "host token mismatch — restart VYUK"})
             return False
         return True
@@ -699,7 +777,9 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 })
                 return
             goal = channel.get_goal()
-            channel._note_handshake()
+            host_id = body.get("host_id")
+            channel._note_handshake(
+                host_id if isinstance(host_id, str) else None)
             self._send_json(200, {
                 "v": 1,
                 "goal": goal,
@@ -758,9 +838,12 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             if body is None:
                 self._send_json(400, {"v": 1, "error": "disconnect body must be a JSON object"})
                 return
-            channel.note_disconnect()
+            host_id = body.get("host_id")
+            channel.note_disconnect(
+                host_id if isinstance(host_id, str) else None)
             self._send_json(200, {"v": 1, "disconnected": True})
             return
+        self.close_connection = True
         self._send_json(404, {"v": 1, "error": f"unknown endpoint {self.path}"})
 
     def do_GET(self):

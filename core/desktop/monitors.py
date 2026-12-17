@@ -97,6 +97,8 @@ problem to report (the cursor check refuses the capture-bound
 cases; the monitor path's rule stays the fresh table).
 """
 
+import math
+
 __all__ = [
     "canonical_sort",
     "describe_table",
@@ -177,7 +179,11 @@ def canonical_sort(table):
         try:
             int(m.get("left", 0))
             int(m.get("top", 0))
-        except (TypeError, ValueError):
+            if "width" in m and int(m["width"]) <= 0:
+                continue
+            if "height" in m and int(m["height"]) <= 0:
+                continue
+        except (TypeError, ValueError, OverflowError):
             continue
         usable.append(dict(m))
     ordered = sorted(
@@ -198,9 +204,12 @@ def format_scale(scale):
     if scale is None:
         return "unreadable"
     try:
-        return f"{round(float(scale) * 100)}%"
-    except (TypeError, ValueError):
+        value = float(scale)
+    except (TypeError, ValueError, OverflowError):
         return "unreadable"
+    if isinstance(scale, bool) or not math.isfinite(value) or value <= 0:
+        return "unreadable"
+    return f"{round(value * 100)}%"
 
 
 def _scale_pair(monitor):
@@ -210,17 +219,21 @@ def _scale_pair(monitor):
     """
     sx = monitor.get("scale_x", monitor.get("scale"))
     sy = monitor.get("scale_y", monitor.get("scale"))
+    if isinstance(sx, bool):
+        sx = None
+    if isinstance(sy, bool):
+        sy = None
     try:
         sx = float(sx) if sx is not None else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         sx = None
     try:
         sy = float(sy) if sy is not None else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         sy = None
-    if sx is not None and sx <= 0:
+    if sx is not None and (sx <= 0 or not math.isfinite(sx)):
         sx = None
-    if sy is not None and sy <= 0:
+    if sy is not None and (sy <= 0 or not math.isfinite(sy)):
         sy = None
     return sx, sy
 
@@ -511,13 +524,22 @@ def validate_on_monitor(px, py, monitor):
     """True when (px, py) lies inside the monitor's reported rect
     (inclusive). Returns (ok, refusal): a violation refuses naming
     the monitor, the point, and the bounds — it never clamps."""
+    if isinstance(px, bool) or isinstance(py, bool):
+        return False, (
+            "The point must be whole screen pixels, so it "
+            "cannot be validated on the monitor. "
+            + REOBSERVE_INSTRUCTION)
     try:
         left = int(monitor["left"])
         top = int(monitor["top"])
         right = left + int(monitor["width"]) - 1
         bottom = top + int(monitor["height"]) - 1
-        x, y = int(px), int(py)
-    except (KeyError, TypeError, ValueError):
+        xf, yf = float(px), float(py)
+        if not (math.isfinite(xf) and math.isfinite(yf)
+                and xf.is_integer() and yf.is_integer()):
+            raise ValueError("not whole finite numbers")
+        x, y = int(xf), int(yf)
+    except (KeyError, TypeError, ValueError, OverflowError):
         return False, (
             "The monitor's bounds could not be read, so the point "
             "cannot be validated on it. " + REOBSERVE_INSTRUCTION
@@ -582,11 +604,15 @@ def logical_to_physical(x, y, monitor):
             f"so logical coordinates cannot be converted on it. "
             + REOBSERVE_INSTRUCTION
         )
+    if isinstance(x, bool) or isinstance(y, bool):
+        return None, "Logical coordinates must be numbers."
     try:
         left = int(monitor["left"])
         top = int(monitor["top"])
         lx, ly = float(x), float(y)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None, "Logical coordinates must be numbers."
+    if not (math.isfinite(lx) and math.isfinite(ly)):
         return None, "Logical coordinates must be numbers."
     return (
         left + round((lx - left) * sx),
@@ -603,11 +629,17 @@ def physical_to_logical(px, py, monitor):
             f"so physical coordinates cannot be converted on it. "
             + REOBSERVE_INSTRUCTION
         )
+    if isinstance(px, bool) or isinstance(py, bool):
+        return None, "Physical coordinates must be whole numbers."
     try:
         left = int(monitor["left"])
         top = int(monitor["top"])
-        x, y = int(px), int(py)
-    except (KeyError, TypeError, ValueError):
+        xf, yf = float(px), float(py)
+        if not (math.isfinite(xf) and math.isfinite(yf)
+                and xf.is_integer() and yf.is_integer()):
+            raise ValueError("not whole finite numbers")
+        x, y = int(xf), int(yf)
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None, "Physical coordinates must be whole numbers."
     return (
         left + round((x - left) / sx),
@@ -662,8 +694,12 @@ def place_rect_on_monitor(rect, from_monitor, to_monitor):
                                to_monitor["top"] + to_monitor["height"]))
     except (KeyError, TypeError, ValueError):
         return None, "A window rect and both monitors' work areas must be numbers."
-    cur_w = max(1, fr - fl)
-    cur_h = max(1, fb - ft)
+    if fr - fl <= 0 or fb - ft <= 0 or tr - tl <= 0 or tb - tt <= 0:
+        return None, (
+            "A monitor work area could not be read, so window "
+            "placement refuses. " + REOBSERVE_INSTRUCTION)
+    cur_w = fr - fl
+    cur_h = fb - ft
     tgt_w = tr - tl
     tgt_h = tb - tt
     win_w = max(1, wr - wl + 1)

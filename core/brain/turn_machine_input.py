@@ -165,6 +165,13 @@ def accepts_confirmation(utterance: str, action_kind: str) -> bool:
     if not text:
         return False
     try:
+        from ..languages import utterance_negates
+
+        if utterance_negates(text):
+            return False
+    except Exception:
+        pass
+    try:
         from ..languages import all_affirmations
 
         affirmations = all_affirmations()
@@ -177,8 +184,8 @@ def accepts_confirmation(utterance: str, action_kind: str) -> bool:
                 r"(?<!\w)" + re.escape(_phrase) + r"(?!\w)",
                 " ", stripped)
     multiword_hit = stripped != text
-    words = [token.strip(".,!?;:।。…\"()[]{}<>|")
-             for token in re.split(r"[\s,;।。]+", stripped)]
+    words = [token.strip(".,!?;:।。…\"()[]{}<>|¡¿")
+             for token in re.split(r"[\s,;।。，、]+", stripped)]
     words = [w for w in words if w]
     single = {p for p in affirmations if " " not in p}
     glued_hit = False

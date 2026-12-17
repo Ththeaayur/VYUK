@@ -21,6 +21,7 @@ from .planner_storage import (
     _save_list,
     _short,
     corrupt_note,
+    store_lock,
     take_quarantine_notice,
 )
 from ..funnel.tool_result import (
@@ -85,10 +86,14 @@ def check_result(check: dict | None, result) -> tuple[bool, str]:
         status = "success"
         text = str(result or "")
     expected_status = check.get("status")
-    if expected_status and status.lower() != expected_status:
+    if expected_status is not None and not isinstance(expected_status, str):
+        return False, "the declared result check has a non-text status"
+    if expected_status and status.lower() != expected_status.strip().lower():
         return False, (f"expected status '{expected_status}', "
                        f"got '{status or 'unknown'}'")
     contains = check.get("contains")
+    if contains is not None and not isinstance(contains, str):
+        return False, "the declared result check has a non-text contains"
     if contains and contains.lower() not in text.lower():
         return False, (f"expected the result to contain "
                        f"'{contains}'; it said: {_short(text, 100)}")
@@ -393,6 +398,50 @@ def _is_confirm_denial(result) -> bool:
     return status == "refused" and result.get("kind") == "not_confirmed"
 
 
+_NESTED_DISPATCH_TOOLS = frozenset({
+    "run_routine", "run_plan", "run_goal", "run_anticipation_routine",
+})
+_ROUTINE_MANAGEMENT_TOOLS = frozenset({
+    "save_routine", "delete_routine", "delete_plan", "create_plan",
+})
+_SCHEDULED_READ_ACTIONS = frozenset({
+    "list", "status", "digest", "away_report", "missed",
+})
+
+
+def nested_dispatch_reason(tool, args=None, *, probe=False):
+    name = str(tool or "").strip()
+    call_args = args if isinstance(args, dict) else {}
+    if name in _NESTED_DISPATCH_TOOLS:
+        return f"'{name}' cannot nest routines/plans"
+    if probe and name in _ROUTINE_MANAGEMENT_TOOLS:
+        return f"a 'when' probe may not run '{name}'"
+    if name == "scheduled_agents":
+        action = str(call_args.get("action", "")).strip().lower()
+        if action not in _SCHEDULED_READ_ACTIONS:
+            return ("'scheduled_agents' action "
+                    f"'{action or 'unknown'}' cannot run inside a "
+                    "routine/plan step")
+    if name == "use_toolbox":
+        action = str(call_args.get("action", "")).strip().lower()
+        inner = str(call_args.get("tool", "")).strip()
+        if action == "call" and inner:
+            inner_args = call_args.get("args")
+            if isinstance(inner_args, str):
+                try:
+                    inner_args = json.loads(inner_args)
+                except ValueError:
+                    inner_args = {}
+            reason = nested_dispatch_reason(
+                inner, inner_args if isinstance(inner_args, dict) else {},
+                probe=probe)
+            if reason:
+                return f"'use_toolbox' cannot smuggle a nested call: {reason}"
+            if inner in _ROUTINE_MANAGEMENT_TOOLS:
+                return ("'use_toolbox' cannot smuggle a nested call: "
+                        f"'{inner}' may not run inside a routine/plan step")
+    return None
+
 
 def _eval_when(when: dict, known_tools) -> tuple[bool, str]:
     """Evaluate a `when` probe through tools.execute (v5.49,
@@ -402,16 +451,26 @@ def _eval_when(when: dict, known_tools) -> tuple[bool, str]:
     tool = when.get("tool", "")
     if known_tools is not None and tool not in known_tools:
         return False, f"the 'when' tool '{tool}' is not a registered tool"
-    if tool in ("run_routine", "run_plan"):
-        return False, f"the 'when' tool '{tool}' cannot nest plans/routines"
+    nested = nested_dispatch_reason(tool, when.get("args") or {}, probe=True)
+    if nested:
+        return False, f"the 'when' tool '{tool}' refused: {nested}"
     result = _execute_tool(tool, when.get("args") or {})
-    if not _execution_succeeded(result):
-        return False, f"the 'when' probe '{tool}' did not succeed ({_failure_reason(result)})"
     check: dict = {}
     if when.get("expect_contains"):
         check["contains"] = when["expect_contains"]
     if when.get("expect_status"):
         check["status"] = when["expect_status"]
+    expected_status = str(check.get("status") or "").strip().lower()
+    if expected_status and expected_status != "success":
+        passed, reason = check_result(check, result)
+        if not passed:
+            return False, f"the 'when' probe '{tool}' result check failed ({reason})"
+        text = ""
+        if isinstance(result, dict):
+            text = str(result.get("result") or result.get("message") or "")
+        return True, _short(text, 100)
+    if not _execution_succeeded(result):
+        return False, f"the 'when' probe '{tool}' did not succeed ({_failure_reason(result)})"
     passed, reason = check_result(check or None, result)
     if not passed:
         return False, f"the 'when' probe '{tool}' result check failed ({reason})"
@@ -516,6 +575,11 @@ def _progress(plan: dict) -> tuple[int, int]:
 
 
 def create_plan(goal: str, steps=None) -> str:
+    with store_lock():
+        return _create_plan_locked(goal, steps)
+
+
+def _create_plan_locked(goal: str, steps=None) -> str:
     """Create a multi-step plan working toward a goal."""
     goal = str(goal or "").strip()
     if not goal:
@@ -675,6 +739,11 @@ def plan_progress(plan_id: str) -> dict:
 
 
 def _set_step_status(plan_id, step_index, status: str) -> str:
+    with store_lock():
+        return _set_step_status_locked(plan_id, step_index, status)
+
+
+def _set_step_status_locked(plan_id, step_index, status: str) -> str:
     plans, damaged = _load_plans()
     plan = _find_plan(plans, plan_id)
     if plan is None:
@@ -730,6 +799,11 @@ def update_plan_step(action: str, plan_id: str, step_index) -> str:
 
 
 def delete_plan(plan_id: str) -> str:
+    with store_lock():
+        return _delete_plan_locked(plan_id)
+
+
+def _delete_plan_locked(plan_id: str) -> str:
     """Delete a plan entirely."""
     plans, damaged = _load_plans()
     plan = _find_plan(plans, plan_id)
@@ -742,7 +816,9 @@ def delete_plan(plan_id: str) -> str:
         if cnote:
             notes.append(cnote)
         return f"{msg}\n" + "\n".join(notes) if notes else msg
-    plans.remove(plan)
+    wanted = str(plan_id or "").strip().lower()
+    plans = [entry for entry in plans
+             if str(entry.get("id", "")).strip().lower() != wanted]
     if not _save_list(_PLANS_PATH, plans):
         return "Could not delete the plan: failed to write data/plans.json."
     result = f"Plan {plan.get('id')} deleted: \"{plan.get('goal')}\"."

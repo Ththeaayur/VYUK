@@ -1046,16 +1046,11 @@ def _set_theme(value: str, label: str, note: str) -> str:
 
 
 def _set_language(value: str, label: str, note: str) -> str:
-    from .languages import LANGUAGES, language_by_code, \
-        set_preferred_language
+    from .languages import (LANGUAGES, language_by_name,
+                            language_persist_failed,
+                            set_preferred_language)
 
-    entry = language_by_code(value)
-    if entry is None:
-        text = value.strip().lower()
-        hits = [e for e in LANGUAGES
-                if text == e.display.lower()
-                or text in e.label.lower()]
-        entry = hits[0] if len(hits) == 1 else None
+    entry = language_by_name(value)
     if entry is None:
         names = ", ".join(e.label for e in LANGUAGES)
         return (f"'{value}' doesn't name one language "
@@ -1065,6 +1060,12 @@ def _set_language(value: str, label: str, note: str) -> str:
     if applied is None:
         return (f"Couldn't set the language to {entry.label} — "
                 "nothing was changed.")
+    if language_persist_failed():
+        return _confirm_set(
+            "language", entry.label,
+            f"Reply language set to {entry.label} for this "
+            "session only — saving it failed, so it reverts "
+            "to the previous language on restart.")
     return _confirm_set(
         "language", entry.label,
         f"Reply language set to {entry.label} — {note}. "

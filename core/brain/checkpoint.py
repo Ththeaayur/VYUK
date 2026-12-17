@@ -346,12 +346,35 @@ class CheckpointRun:
         return {"state": "step_failed", "step_index": step_index,
                 "error": outcome.get("error", "tool error")}
 
+
+    def _plan_binding_error(self, records):
+        for record in _latest_records(records):
+            index = record.step_index
+            if not isinstance(index, int) or isinstance(index, bool) \
+                    or index < 0 or index >= len(self.plan):
+                return (f"checkpoint step {index} is outside the "
+                        f"{len(self.plan)}-step plan supplied for resume; "
+                        "the plan changed since the checkpoint, so "
+                        "nothing was resumed")
+            stored_tool = (record.step or {}).get("tool")
+            current_tool = self.plan[index].get("tool")
+            if stored_tool != current_tool:
+                return (f"checkpoint step {index + 1} was "
+                        f"{stored_tool!r} but the plan supplied for "
+                        f"resume has {current_tool!r} there; the plan "
+                        "changed since the checkpoint, so nothing "
+                        "was resumed")
+        return None
+
     # -- public loop -------------------------------------------------
     def run(self, resume: bool = False) -> dict:
         """Run (or resume) the plan. Never re-executes a completed step."""
         if resume:
             records, report = self.store.load(self.run_id)
             self.records = records
+            binding = self._plan_binding_error(records)
+            if binding:
+                return {"state": "plan_changed", "detail": binding}
             done = {r.step_index for r in records
                     if r.status == STATUS_COMPLETED}
             skipped = {r.step_index for r in records
@@ -439,6 +462,9 @@ class CheckpointRun:
                               "epoch is void on resume"}
         records, _ = self.store.load(self.run_id)
         self.records = records
+        binding = self._plan_binding_error(records)
+        if binding:
+            return {"state": "plan_changed", "detail": binding}
         # Budgets continue from the last checkpoint, never reset
         # (same as run(resume=True)): a resumed run gets the same
         # counters, not a fresh allowance.

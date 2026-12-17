@@ -56,8 +56,10 @@ def clipboard_notice(text: str) -> str:
     "Copied N characters to the clipboard."; secret-shaped text
     -> the same count plus "(content hidden — it looks like a
     secret)". N is len(text) exactly as passed in."""
-    n = len(text or "")
-    if _looks_like_secret(text or ""):
+    if not isinstance(text, str):
+        text = ""
+    n = len(text)
+    if _looks_like_secret(text[:4096]):
         return (
             f"Copied {n} characters to the clipboard "
             "(content hidden — it looks like a secret)."
@@ -140,9 +142,19 @@ def clipboard_excluded_from_history() -> bool | None:
 
 class ClipboardMonitor:
     def __init__(self, min_length: int = 60, debounce_seconds: float = 1.5):
+        if isinstance(min_length, bool) \
+                or not isinstance(min_length, int) or min_length < 0:
+            min_length = 60
+        if isinstance(debounce_seconds, bool) \
+                or not isinstance(debounce_seconds, (int, float)) \
+                or debounce_seconds != debounce_seconds \
+                or debounce_seconds in (float("inf"), float("-inf")) \
+                or debounce_seconds < 0.05:
+            debounce_seconds = 1.5
         self.min_length = min_length
-        self.debounce_seconds = debounce_seconds
+        self.debounce_seconds = float(debounce_seconds)
         self._running = False
+        self._generation = 0
         self._thread = None
         self._last_digest = b""
         self._digest_key = os.urandom(32)
@@ -150,6 +162,7 @@ class ClipboardMonitor:
         # distinct text probed EXCLUDED, so a later None (clipboard
         # busy / probe failed) can suppress instead of announcing.
         self._last_excluded = False
+        self._last_huge_chars = None
         self.on_new_content: Callable[[str], None] | None = None
 
     def start(self):
@@ -160,14 +173,21 @@ class ClipboardMonitor:
         if self._running:
             return
         self._running = True
-        t = threading.Thread(target=self._watch_loop, daemon=True, name="ClipboardMonitor")
+        self._generation += 1
+        generation = self._generation
+        t = threading.Thread(
+            target=self._watch_loop, args=(generation,),
+            daemon=True, name="ClipboardMonitor")
         self._thread = t
         t.start()
 
     def stop(self):
         self._running = False
+        self._generation += 1
 
-    def _watch_loop(self):
+    def _watch_loop(self, generation=None):
+        if generation is None:
+            generation = self._generation
         # Lazy-import to avoid hard dependency
         try:
             import pyperclip
@@ -175,13 +195,30 @@ class ClipboardMonitor:
             print("[Clipboard] pyperclip not installed — clipboard monitoring disabled.")
             return
 
-        while self._running:
+        while self._running and generation == self._generation:
             try:
+                try:
+                    from .desktop_clipboard import clipboard_text_chars
+
+                    known_chars = clipboard_text_chars()
+                except Exception:
+                    known_chars = None
+                if known_chars is not None and known_chars > 1048576 \
+                        and known_chars == self._last_huge_chars:
+                    time.sleep(self.debounce_seconds)
+                    continue
                 text = pyperclip.paste()
+                if known_chars is not None and known_chars > 1048576:
+                    self._last_huge_chars = known_chars
+                elif known_chars is not None:
+                    self._last_huge_chars = None
                 digest = b""
                 if text and isinstance(text, str):
+                    sample = text if len(text) <= 131072 else (
+                        text[:65536] + "\x00" + str(len(text))
+                        + "\x00" + text[-65536:])
                     digest = hashlib.blake2b(
-                        text.encode("utf-8", "surrogatepass"),
+                        sample.encode("utf-8", "surrogatepass"),
                         key=self._digest_key, digest_size=16).digest()
                 stripped_len = len(text.strip()) if (
                     isinstance(text, str) and len(text) <= 1048576
@@ -219,7 +256,8 @@ class ClipboardMonitor:
                         pass  # excluded: suppress the callback entirely
                     elif _excluded is None and self._last_excluded:
                         pass  # unknown, previous poll proved exclusion
-                    elif self.on_new_content:
+                    elif self.on_new_content \
+                            and generation == self._generation:
                         self._last_excluded = False
                         self.on_new_content(
                             text.strip() if len(text) <= 1048576

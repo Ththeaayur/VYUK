@@ -172,8 +172,10 @@ def get_pinned_tab_id():
 def set_pinned_tab_id(tab_id):
     """Pin the tab acts must land on (Tier 5 C-M4)."""
     global _PINNED_TAB_ID
+    valid = isinstance(tab_id, int) and not isinstance(tab_id, bool) \
+        and tab_id > 0
     with _PINNED_TAB_LOCK:
-        _PINNED_TAB_ID = int(tab_id) if tab_id is not None else None
+        _PINNED_TAB_ID = tab_id if valid else None
 
 
 def get_channel():
@@ -309,13 +311,33 @@ def begin_browser_goal(goal=None):
         with _CHANNEL_LOCK:
             if _CHANNEL is not None and _CHANNEL is not channel:
                 continue
-            if channel.get_goal() is not None:
+            existing = channel.get_goal()
+            if existing is not None:
+                if existing.get("state") == "paused":
+                    existing["state"] = "running"
+                    existing["last_activity_at"] = time.time()
+                    channel.set_goal(existing)
+                    channel.queue_command(
+                        {"v": 1, "kind": "goal-start"})
+                    return existing
                 channel.touch_goal()
+                existing = channel.get_goal()
+                if existing is not None and (
+                        "started_at" not in existing
+                        or "last_activity_at" not in existing):
+                    existing.setdefault("started_at", time.time())
+                    existing.setdefault(
+                        "last_activity_at", existing["started_at"])
+                    channel.set_goal(existing)
                 return channel.get_goal()
             record = dict(goal or {})
             record.setdefault("state", "running")
-            record.setdefault("started_at", time.time())
-            record.setdefault("last_activity_at", record["started_at"])
+            for field in ("started_at", "last_activity_at"):
+                value = record.get(field)
+                if isinstance(value, bool) or not isinstance(
+                        value, (int, float)) or value != value \
+                        or value in (float("inf"), float("-inf")):
+                    record[field] = time.time()
             channel.set_goal(record)
             channel.queue_command({"v": 1, "kind": "goal-start"})
             return record
@@ -374,6 +396,11 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
     channel, ok, message = ensure_channel()
     if not ok:
         return None, f"browser host channel is not running ({message})"
+    if isinstance(timeout, bool) or not isinstance(
+            timeout, (int, float)) or timeout != timeout \
+            or timeout in (float("inf"), float("-inf")) \
+            or timeout <= 0:
+        return None, "the observe timeout was not usable - nothing was observed"
     pass_id = "obs-%d-%s" % (int(time.time() * 1000), secrets.token_hex(4))
     command = {"v": 1, "kind": "observe",
                "observation_pass_id": pass_id}
@@ -388,16 +415,26 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
     if channel.queue_command(command) is False:
         return None, "browser host channel is not running (stopped)"
     begin_browser_goal()
+    started = time.monotonic()
     observation = channel.wait_for_observation(
         pass_id=pass_id, timeout=timeout)
     if observation is None:
         cancel = getattr(channel, "cancel_observe_command", None)
         if callable(cancel):
             cancel(pass_id)
+        hosts = getattr(channel, "hosts_connected", None)
+        if time.monotonic() - started < timeout \
+                and callable(hosts) and not hosts():
+            return None, (
+                "the browser link was lost while observing - "
+                "nothing was observed")
         return None, (
             f"the browser add-on did not answer the observe "
             f"command in {timeout:g}s - it may be off, or the tab "
             f"closed; nothing was observed")
+    if observation.get("error"):
+        set_pinned_tab_id(None)
+        return None, str(observation["error"])
     tab_id = observation.get("tabId")
     if tab_id is not None:
         set_pinned_tab_id(tab_id)
@@ -457,6 +494,12 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
     if not ok:
         return {"ok": False,
                 "error": f"browser host channel is not running ({message})"}
+    if isinstance(timeout, bool) or not isinstance(
+            timeout, (int, float)) or timeout != timeout \
+            or timeout in (float("inf"), float("-inf")) \
+            or timeout <= 0:
+        return {"ok": False,
+                "error": "the act timeout was not usable - nothing was done"}
     cmd = dict(command or {})
     cmd.setdefault("v", 1)
     cmd["kind"] = "act"
@@ -479,11 +522,24 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
         return {"ok": False,
                 "error": "browser host channel is not running (stopped)"}
     begin_browser_goal()
+    started = time.monotonic()
     result = channel.wait_for_act_result(command_id, timeout=timeout)
     if result is None:
         cancel = getattr(channel, "cancel_act_command", None)
         withdrawn = bool(cancel(command_id)) if callable(cancel) \
             else False
+        hosts = getattr(channel, "hosts_connected", None)
+        if time.monotonic() - started < timeout \
+                and callable(hosts) and not hosts():
+            if withdrawn:
+                return {"ok": False,
+                        "error": ("the browser link was lost before "
+                                  "the command was sent; nothing "
+                                  "was done")}
+            return {"ok": False,
+                    "error": ("the browser link was lost after the "
+                              "command was sent, so it may still "
+                              "have been carried out")}
         if withdrawn:
             return {"ok": False,
                     "error": (f"the browser add-on did not answer in "
@@ -497,6 +553,8 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
     if not isinstance(result, dict):
         return {"ok": False,
                 "error": f"the browser add-on answered oddly ({result!r})"}
+    if result.get("tab_closed"):
+        set_pinned_tab_id(None)
     return result
 
 

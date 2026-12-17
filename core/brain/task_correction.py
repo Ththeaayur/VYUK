@@ -101,7 +101,7 @@ def classify_utterance(text: str) -> str:
     is "other" — a new task, a question, conversation — and the
     hook stays out of its way."""
     try:
-        low = _normalise(text).strip(" .,!?।。")
+        low = _normalise(text).strip(" .,!?।。¡¿")
         if not low:
             return "other"
         try:
@@ -110,7 +110,12 @@ def classify_utterance(text: str) -> str:
             stop_phrases = all_stop_all_phrases()
         except Exception:  # noqa: BLE001
             stop_phrases = frozenset(_STOP)
-        if low in _STOP or low in stop_phrases or low.startswith(
+        bare = low
+        for prefix in ("hey vyuk ", "vyuk "):
+            if bare.startswith(prefix):
+                bare = bare[len(prefix):]
+                break
+        if bare in _STOP or bare in stop_phrases or bare.startswith(
                 ("stop ", "cancel ")):
             return "stop"
         if any(low.startswith(r) or low == r for r in _RETRACT):

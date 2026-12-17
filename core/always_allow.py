@@ -275,6 +275,10 @@ def is_always_allow_utterance(text: str) -> bool:
             phrases = ALWAYS_ALLOW_VOICE_PHRASES
         if low in phrases:
             return True
+        if any(marker in low for marker in (
+                "don't always", "do not always", "not always",
+                "never always", "no always")):
+            return False
         return "always" in low and any(
             w in low for w in ("allow", "remember", "never ask",
                                "don't ask", "dont ask", "do not ask"))

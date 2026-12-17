@@ -4,6 +4,7 @@
 # import block above is new. Cross-family names are imported
 # with INTENTIONAL comments, never redefined.
 
+import threading
 import time
 from .planner_storage import (
     MAX_ROUTINE_ACTIONS,
@@ -11,6 +12,7 @@ from .planner_storage import (
     _damaged_note,
     _load_plans,
     _load_routines,
+    store_lock,
     _now,
     _save_list,
     _short,
@@ -35,6 +37,7 @@ from .planner_plans import (
     _runtime_when,
     _verify_async,
     check_result,
+    nested_dispatch_reason,
 )
 # INTENTIONAL (skills split B41): routines family lives in
 # core/brain/planner_routines.py; imported, never redefined.
@@ -296,7 +299,34 @@ def _failsafe_tripped() -> bool:
 
 
 
+_PLAN_RUN_LOCK = threading.Lock()
+_PLAN_RUNNING = set()
+
+
 async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) -> str:
+    key = str(plan_id or "").strip().lower()
+    with _PLAN_RUN_LOCK:
+        if key in _PLAN_RUNNING:
+            message = (f"Plan {plan_id} is already running - the second "
+                       "run was not started, so its steps do not run "
+                       "twice at once.")
+            if emit is not None:
+                try:
+                    emit(message)
+                except Exception:
+                    pass
+            return message
+        _PLAN_RUNNING.add(key)
+    try:
+        return await _run_plan_claimed(
+            plan_id, pick_tool=pick_tool, emit=emit,
+            verify_expect=verify_expect)
+    finally:
+        with _PLAN_RUN_LOCK:
+            _PLAN_RUNNING.discard(key)
+
+
+async def _run_plan_claimed(plan_id: str, pick_tool=None, emit=None, verify_expect=None) -> str:
     """Walk one plan's pending steps in order (B15).
 
     pick_tool: async callable(step_dict, plan_dict) ->
@@ -336,12 +366,24 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                 pass
 
     def _persist() -> bool:
-        """Persist the plan store. A failed persist is said out
-        loud instead of silently continuing as if the progress
-        were durable — a step announced done but never written
-        would re-run on resume (possibly non-idempotent)."""
-        if _save_list(_PLANS_PATH, plans):
-            return True
+        with store_lock():
+            current, _damaged_now = _load_plans()
+            merged = []
+            replaced = False
+            for entry in current:
+                if str(entry.get("id")) == str(plan.get("id")):
+                    if not replaced:
+                        merged.append(plan)
+                        replaced = True
+                else:
+                    merged.append(entry)
+            if not replaced:
+                _say("  ! Plan progress was not persisted: the plan "
+                     "was deleted while it was running, so it was "
+                     "not brought back.")
+                return False
+            if _save_list(_PLANS_PATH, merged):
+                return True
         _say("  ! Could not persist plan progress — the step may "
              "re-run on resume.")
         return False
@@ -479,8 +521,12 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                     return "\n".join(lines)
                 tool, args = picked[0], (picked[1] if len(picked) > 1
                                          and isinstance(picked[1], dict) else {})
-            if tool == "run_routine" or tool == "run_plan":
-                _say(f"  ✗ {label} — halted: plans cannot nest routines/plans.")
+            nested = nested_dispatch_reason(tool, args)
+            if nested is None and tool in ("save_routine", "delete_routine",
+                                           "delete_plan", "create_plan"):
+                nested = f"'{tool}' may not edit routines/plans while a plan is running"
+            if nested:
+                _say(f"  ✗ {label} — halted: {nested}.")
                 _say(f"Plan stopped at step {idx + 1} of {len(steps)}.")
                 return "\n".join(lines)
             if tool not in known_tools:

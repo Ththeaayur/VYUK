@@ -33,12 +33,58 @@ const HOST_NAME = 'com.vyuk.browser_host';
 const ALARM_NAME = 'vyuk-browser-wake';
 const ALARM_PERIOD_MINUTES = 1;
 const GOAL_ACTIVE_KEY = 'vyukGoalActive';
+const HOST_FAILURES_KEY = 'vyukHostFailures';
+const MAX_HOST_FAILURES = 5;
 
 let port = null;
 let cache = null;
 let goalActive = false;
 let goalEpoch = 0;
 let helloWaiters = [];
+let lastHostError = '';
+let hostFailures = null;
+
+function sessionSet(obj) {
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      const written = chrome.storage.session.set(
+        obj, () => { void chrome.runtime.lastError; });
+      if (written && written.catch) {
+        written.catch(() => {});
+      }
+    }
+  } catch (err) {
+  }
+}
+
+function sessionGet(key, done) {
+  try {
+    if (!chrome.storage || !chrome.storage.session) {
+      done(null);
+      return;
+    }
+    const read = chrome.storage.session.get(key, (items) => {
+      done(!chrome.runtime.lastError && items ? items[key] : null);
+    });
+    if (read && read.catch) {
+      read.catch(() => { done(null); });
+    }
+  } catch (err) {
+    done(null);
+  }
+}
+
+function safePost(p, message) {
+  if (!p) {
+    return false;
+  }
+  try {
+    p.postMessage(message);
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
 
 function setGoalActive(active) {
   goalActive = !!active;
@@ -94,10 +140,18 @@ function restoreGoalActive(done) {
 // that dies with the worker.
 function waitForHello() {
   if (cache && cache.hostId) {
-    return Promise.resolve(true);
+    return Promise.resolve({ ok: true });
   }
   return new Promise((resolve) => {
     helloWaiters.push(resolve);
+  });
+}
+
+function flushHelloWaiters(result) {
+  const waiters = helloWaiters;
+  helloWaiters = [];
+  waiters.forEach((resolve) => {
+    try { resolve(result); } catch (err) { /* gone */ }
   });
 }
 
@@ -109,24 +163,63 @@ function connectNative() {
   if (port) {
     return port;
   }
+  let created = null;
   try {
-    port = chrome.runtime.connectNative(HOST_NAME);
+    created = chrome.runtime.connectNative(HOST_NAME);
   } catch (err) {
-    port = null;
     log('connectNative failed:', err && err.message ? err.message : err);
+    lastHostError = err && err.message ? err.message : String(err);
+    noteHostFailure();
     return null;
   }
-  port.onMessage.addListener(onHostMessage);
-  port.onDisconnect.addListener(() => {
-    log('native port disconnected:',
-      chrome.runtime.lastError ? chrome.runtime.lastError.message : '(no error)');
+  port = created;
+  created.onMessage.addListener(onHostMessage);
+  created.onDisconnect.addListener(() => {
+    const reason = chrome.runtime.lastError
+      ? chrome.runtime.lastError.message : '';
+    log('native port disconnected:', reason || '(no error)');
+    if (port !== created) {
+      return;
+    }
     port = null;
+    const hadHello = !!(cache && cache.hostId);
     cache = null;
+    if (!hadHello) {
+      lastHostError = reason
+        || 'the browser host exited before answering - is VYUK running?';
+      flushHelloWaiters({ ok: false, error: lastHostError });
+      noteHostFailure();
+    }
   });
-  // Handshake: the host re-handshakes over the channel and returns
-  // the live goal record; the cache is rebuilt from the response.
-  port.postMessage({ v: 1, kind: 'hello' });
-  return port;
+  safePost(created, { v: 1, kind: 'hello' });
+  return created;
+}
+
+function noteHostFailure() {
+  if (!goalActive) {
+    return;
+  }
+  const bump = () => {
+    hostFailures += 1;
+    sessionSet({ [HOST_FAILURES_KEY]: hostFailures });
+    if (hostFailures >= MAX_HOST_FAILURES) {
+      clearWake('browser host unreachable after '
+        + hostFailures + ' attempts');
+    }
+  };
+  if (hostFailures === null) {
+    sessionGet(HOST_FAILURES_KEY, (value) => {
+      hostFailures = Number.isInteger(value) ? value : 0;
+      bump();
+    });
+  } else {
+    bump();
+  }
+}
+
+function resetHostFailures() {
+  hostFailures = 0;
+  sessionSet({ [HOST_FAILURES_KEY]: 0 });
 }
 
 function ensurePort() {
@@ -143,10 +236,9 @@ function onHostMessage(message) {
   if (message.kind === 'hello') {
     cache = { hostId: message.host_id, dpiAwareness: message.dpi_awareness };
     log('handshake ok, dpi:', cache.dpiAwareness);
-    // Tier 5 C-M16: wake anyone waiting on the handshake.
-    const waiters = helloWaiters;
-    helloWaiters = [];
-    waiters.forEach((resolve) => { try { resolve(true); } catch (err) { /* gone */ } });
+    lastHostError = '';
+    resetHostFailures();
+    flushHelloWaiters({ ok: true });
     return;
   }
   // Tier 5 C-H9: goal-start/goal-end arrive over the native
@@ -205,14 +297,13 @@ function onHostMessage(message) {
 }
 
 function postActResult(commandId, result) {
-  const p = ensurePort();
-  if (p) {
-    p.postMessage({
-      v: 1,
-      kind: 'act-result',
-      command_id: commandId || null,
-      result: result,
-    });
+  if (!safePost(port, {
+    v: 1,
+    kind: 'act-result',
+    command_id: commandId || null,
+    result: result,
+  })) {
+    log('act result dropped: native port is gone');
   }
 }
 
@@ -285,9 +376,17 @@ async function dispatchAct(command) {
   // sends a host) — the tab then rides top-level as
   // command.tabId, which the old code never read.
   const target = command.target || {};
-  const targetTabId = (target && typeof target === 'object'
-    ? target.tabId : null) || command.tabId || null;
-  if (targetTabId) {
+  const rawTabId = (target && typeof target === 'object'
+    ? target.tabId : null);
+  const targetTabId = rawTabId !== null && rawTabId !== undefined
+    ? rawTabId : (command.tabId !== undefined ? command.tabId : null);
+  if (targetTabId !== null && targetTabId !== undefined) {
+    if (!Number.isInteger(targetTabId) || targetTabId <= 0) {
+      actResultError(commandId,
+        'the tab that was observed is no longer usable - nothing was done',
+        { tab_closed: true });
+      return;
+    }
     try {
       tab = await chrome.tabs.get(targetTabId);
     } catch (err) {
@@ -295,7 +394,8 @@ async function dispatchAct(command) {
     }
     if (!tab) {
       actResultError(commandId,
-        'the tab that was observed has closed — nothing was done');
+        'the tab that was observed has closed - nothing was done',
+        { tab_closed: true });
       return;
     }
   }
@@ -356,6 +456,17 @@ async function dispatchAct(command) {
     const multiFrame = !isPoint && ((action === 'click' || action === 'type') ||
       (action === 'scroll' && (command.ref || command.selector || command.name)));
     async function runAct(target, descriptor) {
+      async function originStillGated() {
+        const current = await chrome.tabs.get(tab.id);
+        return !!current && originOf(current.url) === gate.origin;
+      }
+      const changed = [{ frameId: 0, result: {
+        ok: false,
+        error: 'the page changed while acting - nothing was done',
+      } }];
+      if (!await originStillGated()) {
+        return changed;
+      }
       await chrome.scripting.executeScript({
         target: target,
         func: (desc) => {
@@ -363,6 +474,9 @@ async function dispatchAct(command) {
         },
         args: [descriptor],
       });
+      if (!await originStillGated()) {
+        return changed;
+      }
       const results = await chrome.scripting.executeScript({
         target: target,
         files: ['act.js'],
@@ -417,8 +531,26 @@ async function dispatchAct(command) {
     }
     postActResult(commandId, result);
   } catch (err) {
-    actResultError(commandId,
-      err && err.message ? err.message : String(err));
+    const message = err && err.message ? err.message : String(err);
+    if (/cannot access|permission|host permission/i.test(message)) {
+      let origin = null;
+      try {
+        const current = await chrome.tabs.get(tab.id);
+        origin = originOf(current && current.url);
+      } catch (ignored) {
+        origin = null;
+      }
+      actResultError(commandId, 'site permission needed',
+        origin ? { needs_permission: origin } : {});
+      return;
+    }
+    if (/no tab with id/i.test(message)) {
+      actResultError(commandId,
+        'the tab that was observed has closed - nothing was done',
+        { tab_closed: true });
+      return;
+    }
+    actResultError(commandId, message);
   }
 }
 
@@ -435,23 +567,47 @@ async function dispatch(command) {
   // failed. Fall back to the active tab, and record its id in
   // the posted observation so the Python side can pin it.
   const target = command.target || {};
-  let tabId = (target && typeof target === 'object' ? target.tabId : null)
-    || command.tabId || null;
+  const rawTabId = (target && typeof target === 'object'
+    ? target.tabId : null);
+  let tabId = rawTabId !== null && rawTabId !== undefined
+    ? rawTabId
+    : (command.tabId !== undefined ? command.tabId : null);
+  if (tabId !== null && tabId !== undefined
+      && (!Number.isInteger(tabId) || tabId <= 0)) {
+    safePost(port, {
+      v: 1,
+      kind: 'observation',
+      observation_pass_id: command.observation_pass_id || null,
+      tab_closed: true,
+      error: 'the tab that was observed is no longer usable - nothing was observed',
+    });
+    return;
+  }
   if (!tabId) {
     const tab = await activeTab();
     tabId = tab && tab.id ? tab.id : null;
   }
   if (!tabId) {
     log('observe command with no tab and no active tab — refusing');
-    const p0 = ensurePort();
-    if (p0) {
-      p0.postMessage({
-        v: 1,
-        kind: 'observation',
-        observation_pass_id: command.observation_pass_id || null,
-        error: 'no browser tab to observe — open a page first',
-      });
-    }
+    safePost(port, {
+      v: 1,
+      kind: 'observation',
+      observation_pass_id: command.observation_pass_id || null,
+      error: 'no browser tab to observe - open a page first',
+    });
+    return;
+  }
+  try {
+    await chrome.tabs.get(tabId);
+  } catch (err) {
+    safePost(port, {
+      v: 1,
+      kind: 'observation',
+      observation_pass_id: command.observation_pass_id || null,
+      tabId: tabId,
+      tab_closed: true,
+      error: 'the tab that was observed has closed - nothing was observed',
+    });
     return;
   }
   // The pass id and the denylist ride in as page globals before the
@@ -477,28 +633,24 @@ async function dispatch(command) {
       files: ['observe.js'],
     });
     const observations = (results || []).map((r) => r.result).filter(Boolean);
-    const p = ensurePort();
-    if (p) {
-      p.postMessage({
-        v: 1,
-        kind: 'observation',
-        observation_pass_id: command.observation_pass_id || null,
-        tabId: tabId,
-        observations,
-      });
-    }
+    safePost(port, {
+      v: 1,
+      kind: 'observation',
+      observation_pass_id: command.observation_pass_id || null,
+      tabId: tabId,
+      observations,
+    });
   } catch (err) {
-    log('executeScript failed:', err && err.message ? err.message : err);
-    const p = ensurePort();
-    if (p) {
-      p.postMessage({
-        v: 1,
-        kind: 'observation',
-        observation_pass_id: command.observation_pass_id || null,
-        tabId: tabId,
-        error: err && err.message ? err.message : String(err),
-      });
-    }
+    const message = err && err.message ? err.message : String(err);
+    log('executeScript failed:', message);
+    safePost(port, {
+      v: 1,
+      kind: 'observation',
+      observation_pass_id: command.observation_pass_id || null,
+      tabId: tabId,
+      tab_closed: /no tab with id/i.test(message),
+      error: message,
+    });
   }
 }
 
@@ -512,9 +664,15 @@ function clearWake(reason) {
     log('wake alarm cleared:', reason, 'wasCleared =', wasCleared);
   });
   setGoalActive(false);
+  resetHostFailures();
+  flushHelloWaiters({
+    ok: false,
+    error: lastHostError || 'the browser goal ended before VYUK answered',
+  });
   if (port) {
-    try { port.disconnect(); } catch (err) { /* already dead */ }
+    const dying = port;
     port = null;
+    try { dying.disconnect(); } catch (err) { /* already dead */ }
   }
   cache = null;
 }
@@ -527,6 +685,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.kind === 'goal-start') {
     setGoalActive(true);
+    resetHostFailures();
     createWake();
     ensurePort();
     // Tier 5 C-M16: reply ok:true only after the hello
@@ -536,10 +695,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     // dialling (or dead). The popup bounds the wait (10 s);
     // a hello that never lands leaves the reply unanswered
     // until the worker dies, and the popup shows the failure.
-    waitForHello().then((ok) => {
+    waitForHello().then((result) => {
       sendResponse({
         v: 1,
-        ok: ok,
+        ok: !!(result && result.ok),
+        error: result && result.ok ? undefined
+          : ((result && result.error) || lastHostError
+            || 'VYUK did not answer the handshake'),
       });
     });
     return true;
@@ -569,7 +731,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       log('wake: native port still dead after reconnect attempt');
       return;
     }
-    p.postMessage({ v: 1, kind: 'goal-status' });
+    safePost(p, { v: 1, kind: 'goal-status' });
   });
 });
 
@@ -584,7 +746,7 @@ function resumePersistedGoal() {
     createWake();
     const p = ensurePort();
     if (p) {
-      p.postMessage({ v: 1, kind: 'goal-status' });
+      safePost(p, { v: 1, kind: 'goal-status' });
     }
   });
 }

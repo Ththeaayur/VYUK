@@ -36,8 +36,19 @@ class Routine:
         self.trigger = str(self.trigger or "").strip()
         if not self.trigger:
             raise ValueError("routine trigger must not be empty")
+        if isinstance(self.actions, (str, bytes)) or not isinstance(
+                self.actions, (list, tuple)):
+            raise ValueError("routine actions must be a list of steps")
+        if len(self.name) > 200:
+            raise ValueError("routine name must be at most 200 characters")
+        if len(self.trigger) > 1000:
+            raise ValueError("routine trigger must be at most 1000 characters")
+        if len(self.actions) > 100:
+            raise ValueError("routine must have at most 100 actions")
         self.actions = [str(a).strip() for a in (self.actions or [])]
         self.actions = [a for a in self.actions if a]
+        if any(len(a) > 1000 for a in self.actions):
+            raise ValueError("routine actions must be at most 1000 characters each")
         if not self.actions:
             raise ValueError("routine must have at least one action")
 
@@ -74,11 +85,10 @@ class RoutineStore:
                 raise ValueError("routine trigger must not be empty")
             routine.trigger = trigger
         if actions is not None:
-            cleaned = [str(a).strip() for a in actions]
-            cleaned = [a for a in cleaned if a]
-            if not cleaned:
-                raise ValueError("routine must have at least one action")
-            routine.actions = cleaned
+            replacement = Routine(name=routine.name,
+                                  trigger=routine.trigger,
+                                  actions=actions)
+            routine.actions = replacement.actions
         return routine
 
     def delete(self, name) -> bool:

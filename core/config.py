@@ -134,15 +134,32 @@ def _copy_file_atomically(source: Path, dest: Path) -> None:
         raise
 
 
+def _same_content(first: Path, second: Path) -> bool:
+    try:
+        with open(first, "rb") as have, open(second, "rb") as want:
+            while True:
+                chunk = have.read(65536)
+                if want.read(len(chunk)) != chunk:
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False
+
+
 def copy_missing_file(source: Path, dest: Path) -> str:
     if dest.is_symlink() or (dest.exists() and not dest.is_file()):
         return "differing"
     if dest.is_file():
         try:
-            if dest.stat().st_size == source.stat().st_size:
-                return "present"
+            dest_stat = dest.stat()
+            source_stat = source.stat()
         except OSError:
             return "differing"
+        if dest_stat.st_size == source_stat.st_size:
+            if dest_stat.st_mtime_ns == source_stat.st_mtime_ns:
+                return "present"
+            return "present" if _same_content(dest, source) else "differing"
         if not _is_prefix_copy(dest, source):
             return "differing"
     _copy_file_atomically(source, dest)
@@ -150,7 +167,8 @@ def copy_missing_file(source: Path, dest: Path) -> str:
 
 
 def copy_missing_tree(source: Path, target: Path) -> dict:
-    result = {"copied": 0, "present": 0, "differing": 0}
+    result = {"copied": 0, "present": 0, "differing": 0,
+              "differing_paths": []}
     for path in sorted(source.rglob("*")):
         if path.is_symlink():
             continue
@@ -158,34 +176,62 @@ def copy_missing_tree(source: Path, target: Path) -> dict:
         if path.is_dir():
             dest.mkdir(parents=True, exist_ok=True)
         elif path.is_file():
-            result[copy_missing_file(path, dest)] += 1
+            outcome = copy_missing_file(path, dest)
+            result[outcome] += 1
+            if outcome == "differing":
+                result["differing_paths"].append(
+                    path.relative_to(source).as_posix())
     return result
 
 
-def _migration_sources_done(target: Path) -> list[str]:
+def _migration_marker(target: Path) -> dict:
     try:
         data = json.loads(
             (target / _DATA_MIGRATION_MARKER).read_text(
                 encoding="utf-8"))
     except Exception:
-        return []
-    sources = data.get("sources") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _migration_sources_done(target: Path) -> list[str]:
+    sources = _migration_marker(target).get("sources")
     if not isinstance(sources, list):
         return []
     return [str(item) for item in sources if isinstance(item, str)]
 
 
-def _record_migration_source(target: Path, source: Path) -> None:
+def _migration_differing(target: Path, source: Path) -> list[str]:
+    differing = _migration_marker(target).get("differing")
+    if not isinstance(differing, dict):
+        return []
+    paths = differing.get(str(source.resolve()))
+    if not isinstance(paths, list):
+        return []
+    return [str(item) for item in paths if isinstance(item, str)]
+
+
+def _record_migration_source(target: Path, source: Path,
+                             differing_paths=()) -> None:
+    marker_data = _migration_marker(target)
     sources = _migration_sources_done(target)
     key = str(source.resolve())
     if key not in sources:
         sources.append(key)
+    differing = marker_data.get("differing")
+    if not isinstance(differing, dict):
+        differing = {}
+    if differing_paths:
+        differing[key] = list(differing_paths)
+    else:
+        differing.pop(key, None)
     marker = target / _DATA_MIGRATION_MARKER
     fd, tmp_name = tempfile.mkstemp(
         prefix=marker.name + ".", dir=str(target))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"sources": sources}, handle)
+            json.dump({"sources": sources, "differing": differing},
+                      handle)
         os.replace(tmp_name, marker)
     except BaseException:
         try:
@@ -206,9 +252,13 @@ def _migrate_data_dir(target: Path, source: Path) -> bool:
     is the shape an interrupted copy leaves. Completion is
     recorded per source in the target, so files the user later
     deletes from the target are not resurrected from the legacy
-    tree on every launch. Copies, never moves. Returns True
-    when this source is fully migrated. Raises RuntimeError
-    when the target cannot be created or written.
+    tree on every launch. Files that differ from an existing
+    target file are recorded by name in the marker and retried
+    on later launches (only those paths), so deleting the
+    target copy lets the legacy file land instead of stranding
+    it forever behind a done marker. Copies, never moves.
+    Returns True when this source is fully migrated. Raises
+    RuntimeError when the target cannot be created or written.
     """
     if not source.is_dir() or source.is_symlink():
         return False
@@ -222,16 +272,42 @@ def _migrate_data_dir(target: Path, source: Path) -> bool:
     if not files:
         return False
     if str(source.resolve()) in _migration_sources_done(target):
+        differing = _migration_differing(target, source)
+        if not differing:
+            return True
+        still = []
+        try:
+            for rel in differing:
+                legacy = source / rel
+                if not legacy.is_file() or legacy.is_symlink():
+                    continue
+                if copy_missing_file(legacy, target / rel) == "differing":
+                    still.append(rel)
+            _record_migration_source(target, source, still)
+        except OSError as exc:
+            raise RuntimeError(
+                _migration_failure_line(target, exc)) from exc
         return True
     try:
         target.mkdir(parents=True, exist_ok=True)
-        copy_missing_tree(source, target)
-        _record_migration_source(target, source)
+        result = copy_missing_tree(source, target)
+        _record_migration_source(
+            target, source, result.get("differing_paths", ()))
     except OSError as exc:
         raise RuntimeError(
-            f"VYUK cannot migrate its data directory to {target}: {exc}"
-        ) from exc
+            _migration_failure_line(target, exc)) from exc
     return True
+
+
+def _migration_failure_line(target, exc) -> str:
+    try:
+        from core.plain_errors import plain_error_text
+
+        detail = plain_error_text(exc)
+    except Exception:
+        detail = "The copy could not be finished."
+    return ("VYUK cannot migrate its data directory to "
+            f"{target}. {detail}")
 
 
 def adopt_legacy_file(target: Path, legacy: Path) -> Path:
@@ -1150,6 +1226,7 @@ def _run_config_migrations() -> None:
         from_version = int(str(stored.get(CONFIG_VERSION_KEY, "0")).strip())
     except (TypeError, ValueError):
         from_version = 0
+    from_version = max(0, from_version)
     if from_version >= CONFIG_VERSION:
         return
     try:

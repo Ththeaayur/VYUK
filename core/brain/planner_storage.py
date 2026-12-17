@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -51,6 +52,12 @@ _ROUTINES_PATH = _DATA_DIR / "routines.json"
 
 MAX_ROUTINE_ACTIONS = 20
 MAX_PLAN_STEPS = 30
+MAX_ROUTINE_NAME_CHARS = 200
+_STORE_LOCK = threading.RLock()
+
+
+def store_lock():
+    return _STORE_LOCK
 
 
 def _now() -> str:
@@ -413,8 +420,20 @@ def _normalise_when(raw) -> tuple[dict | None, str | None]:
     if isinstance(contains, str) and contains:
         when["expect_contains"] = contains
     status = raw.get("expect_status") or raw.get("status")
-    if isinstance(status, str) and status:
+    if status is not None and status != "":
+        if not isinstance(status, str) or status.strip().lower() not in {
+                "success", "error", "failure", "refused", "cancelled",
+                "timeout", "unknown"}:
+            return None, (f"invalid 'when' for '{tool}' — "
+                          "'expect_status' must be success, error, "
+                          "failure, refused, cancelled, timeout or unknown")
         when["expect_status"] = status.strip().lower()
+    contains_raw = raw.get("expect_contains")
+    if contains_raw is None:
+        contains_raw = raw.get("contains")
+    if contains_raw is not None and contains_raw != "" \
+            and not isinstance(contains_raw, str):
+        return None, f"invalid 'when' for '{tool}' — 'expect_contains' must be text"
     return when, None
 
 
@@ -432,6 +451,13 @@ def _conditional_fields_valid(item: dict, total: int | None = None) -> bool:
             return False
         if isinstance(value, dict) and total is not None and value["goto"] > total:
             return False
+    check = item.get("check")
+    if check is not None:
+        if not isinstance(check, dict):
+            return False
+        for key in ("contains", "status"):
+            if check.get(key) is not None and not isinstance(check.get(key), str):
+                return False
     return True
 
 

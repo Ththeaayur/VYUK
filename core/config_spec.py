@@ -761,6 +761,19 @@ def build_spec(environ: Mapping[str, str] | None = None) -> ConfigSpec:
             _record_spec_diagnostic(CONFIG_VERSION_KEY, "version",
                                     str(version_raw),
                                     f"{version_raw!r} is not an integer")
+    if version < 0:
+        _record_spec_diagnostic(
+            CONFIG_VERSION_KEY, "version", str(version_raw),
+            f"version {version} is negative; treated as 0 "
+            "(pre-spec) so migrations still run")
+        version = 0
+    elif version > CONFIG_VERSION:
+        _record_spec_diagnostic(
+            CONFIG_VERSION_KEY, "version", str(version_raw),
+            f"stored config version {version} is newer than this "
+            f"build understands ({CONFIG_VERSION}); settings from "
+            "the newer version may be ignored - this looks like a "
+            "downgrade")
     values["version"] = version
     return ConfigSpec(**values)
 
@@ -815,7 +828,7 @@ def migrate_stored(
     bug, never a silent skip; the runner catches it and leaves the
     file as it was."""
     current = dict(stored)
-    version = from_version
+    version = max(0, from_version)
     while version < CONFIG_VERSION:
         step = MIGRATIONS.get(version)
         if step is None:

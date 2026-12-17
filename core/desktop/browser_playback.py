@@ -6,7 +6,7 @@ from .browser_session import (_active_page, _log_browser_event, _need_connection
 _PLAYBACK_PROBE_JS = """() => {
   const bodyText = document.body ? (document.body.innerText || '') : '';
   const playerError = /something went wrong/i.test(bodyText);
-  const videos = Array.from(document.querySelectorAll('video'));
+  const videos = Array.from(document.querySelectorAll('video, audio'));
   if (!videos.length) return {video: false, playerError: playerError};
   // Tier 5 C-L45: prefer the video actually playing; else the
   // largest by on-screen area; else the first. The old probe
@@ -16,6 +16,11 @@ _PLAYBACK_PROBE_JS = """() => {
   let v = null;
   for (const e of videos) {
     if (!e.paused && !e.ended && !e.error) { v = e; break; }
+  }
+  if (!v) {
+    for (const e of videos) {
+      if (e.paused && !e.ended && !e.error && (e.currentTime || 0) > 0) { v = e; break; }
+    }
   }
   if (!v) {
     let bestArea = -1;
@@ -51,13 +56,13 @@ def _impl_playback_state() -> str:
         return "unavailable"
     if not isinstance(raw, dict):
         return "unavailable"
-    if raw.get("playerError") or raw.get("mediaError"):
+    if raw.get("playerError") is True or raw.get("mediaError"):
         return "error"
-    if not raw.get("video"):
+    if raw.get("video") is not True:
         return "no-video"
-    if raw.get("ended"):
+    if raw.get("ended") is True:
         return "ended"
-    return "paused" if raw.get("paused") else "playing"
+    return "paused" if raw.get("paused") is True else "playing"
 
 
 def page_playback_state() -> str:
@@ -87,6 +92,11 @@ _PLAYBACK_TRIANGULATION_JS = """() => {
   let el = null;
   for (const e of els) {
     if (!e.paused && !e.ended && !e.error) { el = e; break; }
+  }
+  if (!el) {
+    for (const e of els) {
+      if (e.paused && !e.ended && !e.error && (e.currentTime || 0) > 0) { el = e; break; }
+    }
   }
   if (!el && els.length) el = els[0];
   if (!el) return {hasMedia: false, playerError: playerError,
@@ -124,18 +134,22 @@ def _impl_playback_votes() -> dict:
         return {}
     if not isinstance(raw, dict):
         return {}
-    session_state = raw.get("mediaSession") or "none"
+    session_state = raw.get("mediaSession")
+    if session_state not in ("playing", "paused", "none"):
+        session_state = "none"
     if session_state == "playing":
         session_vote = True
     elif session_state == "paused":
         session_vote = False
     else:
         session_vote = None
-    if not raw.get("hasMedia"):
+    if raw.get("hasMedia") is not True:
         media_vote = None
         media_state = "no-media"
     else:
-        media_state = raw.get("mediaState") or "unknown"
+        media_state = raw.get("mediaState")
+        if media_state not in ("playing", "paused", "ended", "error"):
+            media_state = "unknown"
         media_vote = True if media_state == "playing" else \
             False if media_state in ("paused", "ended", "error") \
             else None
@@ -144,8 +158,8 @@ def _impl_playback_votes() -> dict:
         "media_state": media_state,
         "media_session_playing": session_vote,
         "media_session_state": session_state,
-        "player_error": bool(raw.get("playerError")),
-        "has_media": bool(raw.get("hasMedia")),
+        "player_error": raw.get("playerError") is True,
+        "has_media": raw.get("hasMedia") is True,
     }
 
 

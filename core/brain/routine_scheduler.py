@@ -281,23 +281,34 @@ class RoutineScheduler:
                             due = planner.next_run(routine, now, anchor)
                         else:
                             due = planner.next_run(routine, now, last_run)
-                        if due is None or due > now:
+                        if due is None:
+                            continue
+                        moment = now
+                        if due.tzinfo is not None \
+                                and moment.tzinfo is None:
+                            moment = moment.astimezone()
+                        elif due.tzinfo is None \
+                                and moment.tzinfo is not None:
+                            due = due.replace(tzinfo=moment.tzinfo)
+                        if due > moment:
                             continue
                         # Record BEFORE firing: if on_fire crashes the process,
                         # this slot still counts as fired and won't repeat.
                         for stale in [k for k in state
                                       if _state_key(k) == key and k != key]:
                             del state[stale]
-                        state[key] = now.isoformat(timespec="seconds")
+                        stamp = now if now.tzinfo is not None \
+                            else now.astimezone()
+                        state[key] = stamp.isoformat(timespec="seconds")
                         _save_state(state)
                         fired.append(name)
                         payload = dict(routine)
                         payload["_due_at"] = due.isoformat(
                             timespec="seconds")
-                        payload["_fired_at"] = now.isoformat(
+                        payload["_fired_at"] = stamp.isoformat(
                             timespec="seconds")
                         payload["_late_seconds"] = max(
-                            0, int((now - due).total_seconds()))
+                            0, int((moment - due).total_seconds()))
                         try:
                             self._on_fire(payload)
                         except Exception as e:  # noqa: BLE001

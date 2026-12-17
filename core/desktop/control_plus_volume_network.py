@@ -32,10 +32,17 @@ def set_volume_level(percent: int) -> str:
     reported; a request outside 0-100 is clamped and the clamp is
     disclosed instead of silently applied.
     """
+    if isinstance(percent, bool):
+        return "Volume level must be a whole number between 0 and 100."
     try:
-        requested = int(percent)
+        as_float = float(percent)
     except (TypeError, ValueError):
-        return "Volume level must be a number between 0 and 100."
+        return "Volume level must be a whole number between 0 and 100."
+    if as_float != as_float or as_float in (float("inf"), float("-inf")):
+        return "Volume level must be a whole number between 0 and 100."
+    if as_float != int(as_float):
+        return "Volume level must be a whole number between 0 and 100."
+    requested = int(as_float)
     percent = max(0, min(100, requested))
     clamp_note = (
         f" (The request for {requested}% was clamped to the 0–100 range.)"
@@ -69,17 +76,28 @@ def set_volume_level(percent: int) -> str:
         except Exception as e:  # noqa: BLE001
             return f"Could not set the exact volume via pycaw: {e}"
         try:
-            actual = round(float(volume.GetMasterVolumeLevelScalar()) * 100)
-        except Exception:  # noqa: BLE001 — set landed; read-back didn't
+            scalar = float(volume.GetMasterVolumeLevelScalar())
+            actual = round(scalar * 100) \
+                if 0.0 <= scalar <= 1.0 else None
+        except Exception:
             actual = None
+        try:
+            muted = bool(volume.GetMute())
+        except Exception:
+            muted = None
+        mute_note = (" It is muted, so nothing will be heard "
+                     "until it is unmuted." if muted else "")
         if actual is None:
-            return (f"Volume set to {percent}% — but the level could "
-                    f"not be read back to confirm it.{clamp_note}")
+            return (f"Volume set to {percent}% - but the level could "
+                    f"not be read back to confirm it.{mute_note}"
+                    f"{clamp_note}")
         if actual == percent:
             return (f"Volume set to exactly {actual}% "
-                    f"(read back from the device to confirm).{clamp_note}")
-        return (f"Volume is now {actual}% — asked for {percent}%, "
-                f"and the device reads back {actual}%.{clamp_note}")
+                    f"(read back from the device to confirm)."
+                    f"{mute_note}{clamp_note}")
+        return (f"Volume is now {actual}% - asked for {percent}%, "
+                f"and the device reads back {actual}%."
+                f"{mute_note}{clamp_note}")
     # Fallback: nircmd, only if the user actually has it installed
     nircmd = shutil.which("nircmd")
     if nircmd:
@@ -166,7 +184,7 @@ def _format_wifi_list(ssids: list[str]) -> str:
 
 def network_control(action: str, ssid: str = "", password: str = "") -> str:
     """Network info + Wi-Fi control. Wi-Fi actions are Windows (netsh) only."""
-    action = (action or "").strip().lower()
+    action = action.strip().lower() if isinstance(action, str) else ""
     valid = ("status", "wifi_on", "wifi_off", "wifi_list", "wifi_connect", "bluetooth_toggle")
     if action not in valid:
         return f"Unknown network action: '{action}'. Use one of: {', '.join(valid)}."
@@ -186,8 +204,15 @@ def network_control(action: str, ssid: str = "", password: str = "") -> str:
         if action in ("wifi_on", "wifi_off"):
             state = "enabled" if action == "wifi_on" else "disabled"
             verb = "enable" if action == "wifi_on" else "disable"
+            adapter = "Wi-Fi"
+            try:
+                from ..skills_network_wifi_net import _wifi_adapter_name
+
+                adapter = _wifi_adapter_name() or adapter
+            except Exception:
+                pass
             proc = subprocess.run(
-                ["netsh", "interface", "set", "interface", "Wi-Fi", verb],
+                ["netsh", "interface", "set", "interface", adapter, verb],
                 capture_output=True, text=True, timeout=15,
             )
             out = ((proc.stdout or "") + (proc.stderr or "")).strip()
@@ -201,7 +226,7 @@ def network_control(action: str, ssid: str = "", password: str = "") -> str:
             from .. import tool_outcome as _outcome  # R1b: seam wiring
 
             want_on = action == "wifi_on"
-            actual, evidence = _outcome.wifi_adapter_state("Wi-Fi")
+            actual, evidence = _outcome.wifi_adapter_state(adapter)
             if actual is True and want_on:
                 return _outcome.verified(
                     "Wi-Fi adapter enabled.", evidence)
@@ -229,7 +254,7 @@ def network_control(action: str, ssid: str = "", password: str = "") -> str:
                 return f"Could not list Wi-Fi networks: {((proc.stdout or '') + (proc.stderr or '')).strip()}"
             return _format_wifi_list(_parse_wifi_ssids(proc.stdout or ""))
         # wifi_connect
-        name = (ssid or "").strip()
+        name = ssid.strip() if isinstance(ssid, str) else ""
         if not name:
             return "Wi-Fi connect needs the network name (ssid)."
         proc = subprocess.run(

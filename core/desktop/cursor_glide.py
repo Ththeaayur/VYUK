@@ -52,7 +52,16 @@ def _plan_path(x0, y0, x1, y1, duration_s):
     - Point count scales with distance (~1 point per 11 px),
       clamped to 8..90. A zero-length move returns a single point.
     """
+    if any(isinstance(v, bool) for v in (x0, y0, x1, y1)):
+        raise ValueError("glide coordinates must be numbers")
     x0, y0, x1, y1 = float(x0), float(y0), float(x1), float(y1)
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        raise ValueError("glide coordinates must be finite numbers")
+    if isinstance(duration_s, bool):
+        raise ValueError("glide duration must be a number")
+    duration_value = float(duration_s or 0.0)
+    if not math.isfinite(duration_value):
+        raise ValueError("glide duration must be a finite number")
     dx, dy = x1 - x0, y1 - y0
     dist = math.hypot(dx, dy)
     if dist < 1.0:
@@ -85,7 +94,7 @@ def _plan_path(x0, y0, x1, y1, duration_s):
               + 3 * mt * t * t * c2[1] + t ** 3 * y1)
         return bx, by
 
-    total = max(0.0, float(duration_s or 0.0))
+    total = max(0.0, duration_value)
     step_delay = total / count  # uniform time steps; easing is spatial
     points = []
     for i in range(1, count + 1):
@@ -119,6 +128,8 @@ def _follow_path(mouse, path):
     prev = _read_position(mouse)
     if prev is None:
         prev = (path[0][0], path[0][1])
+    bounds = _virtual_bounds()
+    corner_x, corner_y = (bounds[0], bounds[1]) if bounds else (0, 0)
     for x, y, delay in path:
         if delay > 0:
             time.sleep(delay)
@@ -127,9 +138,10 @@ def _follow_path(mouse, path):
             deviation = math.hypot(actual[0] - prev[0], actual[1] - prev[1])
             if deviation > _TAKEOVER_TOLERANCE_PX:
                 return _ABORT_MSG
-            near_corner = (actual[0] <= _FAILSAFE_CORNER_PX
-                           and actual[1] <= _FAILSAFE_CORNER_PX)
-            planned_near_corner = prev[0] <= 10 and prev[1] <= 10
+            near_corner = (actual[0] <= corner_x + _FAILSAFE_CORNER_PX
+                           and actual[1] <= corner_y + _FAILSAFE_CORNER_PX)
+            planned_near_corner = (prev[0] <= corner_x + 10
+                                   and prev[1] <= corner_y + 10)
             if near_corner and not planned_near_corner:
                 return _ABORT_MSG
         # Bounds fence: Bezier control points can push a step a few
@@ -149,7 +161,10 @@ def _glide(mouse, tx, ty, duration):
     start = _read_position(mouse)
     if start is None:
         return "Could not read the current cursor position on this system."
-    path = _plan_path(start[0], start[1], tx, ty, duration)
+    try:
+        path = _plan_path(start[0], start[1], tx, ty, duration)
+    except (TypeError, ValueError, OverflowError):
+        return "The move target was not a finite screen point."
     return _follow_path(mouse, path)
 
 
@@ -162,9 +177,15 @@ def _resolve_target(size, current, x=None, y=None, fx=None, fy=None,
     """
     if relative is not None:
         try:
-            dx = int(relative.get("dx", 0))
-            dy = int(relative.get("dy", 0))
-        except (AttributeError, TypeError, ValueError):
+            raw_dx, raw_dy = relative.get("dx", 0), relative.get("dy", 0)
+            if isinstance(raw_dx, bool) or isinstance(raw_dy, bool):
+                raise ValueError("bool is not a pixel count")
+            dx_f, dy_f = float(raw_dx), float(raw_dy)
+            if not (math.isfinite(dx_f) and math.isfinite(dy_f)
+                    and dx_f.is_integer() and dy_f.is_integer()):
+                raise ValueError("not whole finite numbers")
+            dx, dy = int(dx_f), int(dy_f)
+        except (AttributeError, TypeError, ValueError, OverflowError):
             return None, None, "A relative move needs a {dx, dy} pair of numbers."
         if current is None:
             return None, None, "Could not read the current cursor position on this system."
@@ -172,9 +193,13 @@ def _resolve_target(size, current, x=None, y=None, fx=None, fy=None,
     elif fx is not None or fy is not None:
         if fx is None or fy is None:
             return None, None, "A fraction move needs both fx and fy (each 0..1)."
+        if isinstance(fx, bool) or isinstance(fy, bool):
+            return None, None, "fx and fy must be numbers between 0 and 1."
         try:
             fxf, fyf = float(fx), float(fy)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            return None, None, "fx and fy must be numbers between 0 and 1."
+        if not (math.isfinite(fxf) and math.isfinite(fyf)):
             return None, None, "fx and fy must be numbers between 0 and 1."
         if size is None:
             return None, None, ("Could not determine the screen size, so fraction "
@@ -197,9 +222,15 @@ def _resolve_target(size, current, x=None, y=None, fx=None, fy=None,
     elif x is not None or y is not None:
         if x is None or y is None:
             return None, None, "A pixel move needs both x and y."
+        if isinstance(x, bool) or isinstance(y, bool):
+            return None, None, "x and y must be whole numbers (pixels)."
         try:
-            tx, ty = int(x), int(y)
-        except (TypeError, ValueError):
+            xf, yf = float(x), float(y)
+            if not (math.isfinite(xf) and math.isfinite(yf)
+                    and xf.is_integer() and yf.is_integer()):
+                raise ValueError("not whole finite numbers")
+            tx, ty = int(xf), int(yf)
+        except (TypeError, ValueError, OverflowError):
             return None, None, "x and y must be whole numbers (pixels)."
     else:
         return None, None, ("No move target given: pass x/y pixels, fx/fy "

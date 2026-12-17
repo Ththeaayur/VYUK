@@ -57,6 +57,13 @@ def _window_title(user32, hwnd) -> str:
         return ""
 
 
+def _clean_title(title) -> str:
+    text = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        for ch in str(title or ""))
+    return " ".join(text.split())[:200]
+
+
 def virtual_desktop(action: str, title_substring: str = "") -> str:
     """Virtual-desktop verbs (v5.59, HA-5, pyvda — MIT, lazy,
     optional) through core/desktop/desktop.py's dispatch.
@@ -127,6 +134,16 @@ def _window_geometry_args(action, left, top, width, height):
                 return None, (f"Window '{action}' needs a positive "
                               f"width and height (got {width_v}x"
                               f"{height_v}).")
+            if width_v > 65536 or height_v > 65536:
+                return None, (f"Window '{action}' width and height "
+                              "must be at most 65536 pixels "
+                              f"(got {width_v}x{height_v}).")
+    if left_v is not None and not -65536 <= left_v <= 65536:
+        return None, (f"Window '{action}' left must be between "
+                      f"-65536 and 65536 (got {left_v}).")
+    if top_v is not None and not -65536 <= top_v <= 65536:
+        return None, (f"Window '{action}' top must be between "
+                      f"-65536 and 65536 (got {top_v}).")
     if action == "resize" and (width_v is None or height_v is None):
         return None, ("Window 'resize' needs width and height — "
                       "give them as numbers.")
@@ -157,10 +174,24 @@ def window_control(action: str, title_substring: str = "",
     focus is read back with GetForegroundWindow, minimize/maximize
     with IsIconic/IsZoomed, and close polls IsWindow because
     WM_CLOSE is only a request the app may defer."""
+    if not isinstance(action, str):
+        return ("Unknown window action. Use one of: list, focus, "
+                "minimize, maximize, close, move, resize.")
+    if title_substring is not None and not isinstance(
+            title_substring, str):
+        return ("Window title match must be text — nothing was "
+                "changed.")
     _backend = _routed_backend()  # v5.50 (items 41/42)
     if _backend is not None:
+        if action.strip().lower() in (
+                "move", "resize", "desktop_list", "desktop_switch",
+                "desktop_move", "desktop_pin", "desktop_unpin"):
+            return (
+                f"Window '{action.strip().lower()}' is only "
+                "available on Windows — this system is not "
+                "Windows, so no windows were touched.")
         return _backend.window_control(action, title_substring=title_substring)
-    action = (action or "").strip().lower()
+    action = action.strip().lower()
     valid = ("list", "focus", "minimize", "maximize", "close",
              "move", "resize",
              "desktop_list", "desktop_switch", "desktop_move",
@@ -185,7 +216,8 @@ def window_control(action: str, title_substring: str = "",
         if action == "list":
             if not windows:
                 return "No visible windows with titles were found."
-            lines = [f"• {title}" for _hwnd, title in windows[:50]]
+            lines = [f"• {_clean_title(title)}"
+                     for _hwnd, title in windows[:50]]
             # H11: the 50-line cap is stated, like every sibling list.
             header = f"Open windows ({len(windows)}):"
             if len(windows) > 50:
@@ -226,9 +258,12 @@ def window_control(action: str, title_substring: str = "",
             return f"No window found with title containing '{title_substring}'."
         if len(candidates) > 1:
             lines = []
-            for i, (h, t) in enumerate(candidates, 1):
+            for i, (h, t) in enumerate(candidates[:20], 1):
                 mark = " (currently focused)" if h == fg_hwnd else ""
-                lines.append(f"{i}. {t}{mark}")
+                lines.append(f"{i}. {_clean_title(t)}{mark}")
+            if len(candidates) > 20:
+                lines.append(
+                    f"... and {len(candidates) - 20} more")
             kind = "with that exact title" if exact else "containing that text"
             return (
                 f"{len(candidates)} windows match '{title_substring}' ({kind}) — "
@@ -238,6 +273,7 @@ def window_control(action: str, title_substring: str = "",
                 + "\nAsk again with the exact full title of the right window."
             )
         hwnd, title = candidates[0]
+        title = _clean_title(title)
         if exact:
             match_note = " (exact title match)"
             if len(partial) > 1:
@@ -276,7 +312,22 @@ def window_control(action: str, title_substring: str = "",
             return f"{verb} window: {title}{match_note} — now at {placed}."
         SW_RESTORE, SW_MINIMIZE, SW_MAXIMIZE, WM_CLOSE = 9, 6, 3, 0x0010
         if action == "focus":
-            user32.ShowWindow(hwnd, SW_RESTORE)
+            was_iconic = None
+            was_zoomed = None
+            try:
+                was_iconic = bool(user32.IsIconic(hwnd))
+            except Exception:  # noqa: BLE001
+                was_iconic = None
+            try:
+                was_zoomed = bool(user32.IsZoomed(hwnd))
+            except Exception:  # noqa: BLE001
+                was_zoomed = None
+            if fg_hwnd == hwnd and was_iconic is False:
+                return (f"'{title}' is already the focused "
+                        f"window{match_note}.")
+            if was_iconic or (was_iconic is None
+                              and was_zoomed is not True):
+                user32.ShowWindow(hwnd, SW_RESTORE)
             sent = user32.SetForegroundWindow(hwnd)
             # H2: SetForegroundWindow routinely fails under Windows
             # foreground-lock rules (the taskbar button flashes
@@ -288,7 +339,9 @@ def window_control(action: str, title_substring: str = "",
                 now_fg = None
             if now_fg is not None and now_fg != hwnd:
                 if now_fg:
-                    holder = titles.get(now_fg) or _window_title(user32, now_fg)
+                    holder = _clean_title(
+                        titles.get(now_fg)
+                        or _window_title(user32, now_fg))
                     holder_txt = f"'{holder}'" if holder else "another window"
                 else:
                     holder_txt = "no window at all"
@@ -320,8 +373,18 @@ def window_control(action: str, title_substring: str = "",
             # record this foreground as the expectation the next
             # type_text / press_hotkey checks against.
             note_expected_foreground()
-            return f"Focused window: {title}{match_note}"
+            restored = (" (restored from minimized)"
+                        if was_iconic else "")
+            return f"Focused window: {title}{match_note}{restored}"
         if action == "minimize":
+            was_iconic = None
+            try:
+                was_iconic = bool(user32.IsIconic(hwnd))
+            except Exception:  # noqa: BLE001
+                was_iconic = None
+            if was_iconic:
+                return (f"'{title}' is already "
+                        f"minimized{match_note}.")
             user32.ShowWindow(hwnd, SW_MINIMIZE)
             iconic = None
             try:
@@ -330,8 +393,20 @@ def window_control(action: str, title_substring: str = "",
                 iconic = None
             if iconic is False:
                 return f"Sent minimize to '{title}', but it does not appear minimized."
+            if iconic is None:
+                return (f"Sent minimize to '{title}', but the "
+                        "minimized state could not be read back "
+                        "to confirm it took.")
             return f"Minimized window: {title}{match_note}"
         if action == "maximize":
+            was_zoomed = None
+            try:
+                was_zoomed = bool(user32.IsZoomed(hwnd))
+            except Exception:  # noqa: BLE001
+                was_zoomed = None
+            if was_zoomed:
+                return (f"'{title}' is already "
+                        f"maximized{match_note}.")
             user32.ShowWindow(hwnd, SW_MAXIMIZE)
             zoomed = None
             try:
@@ -340,6 +415,10 @@ def window_control(action: str, title_substring: str = "",
                 zoomed = None
             if zoomed is False:
                 return f"Sent maximize to '{title}', but it does not appear maximized."
+            if zoomed is None:
+                return (f"Sent maximize to '{title}', but the "
+                        "maximized state could not be read back "
+                        "to confirm it took.")
             return f"Maximized window: {title}{match_note}"
         # close
         posted = user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
@@ -350,16 +429,28 @@ def window_control(action: str, title_substring: str = "",
         import time
 
         gone = False
+        hidden = False
         try:
-            for _ in range(6):
+            for _ in range(12):
                 if not user32.IsWindow(hwnd):
                     gone = True
                     break
                 time.sleep(0.15)
+            if not gone and user32.IsWindow(hwnd):
+                try:
+                    hidden = not bool(user32.IsWindowVisible(hwnd))
+                except Exception:  # noqa: BLE001
+                    hidden = False
         except Exception:  # noqa: BLE001 — unverifiable; say "sent"
             gone = False
+            hidden = False
         if gone:
             return f"Closed window: {title}{match_note}"
+        if hidden:
+            return (
+                f"Closed window: {title}{match_note} — it is no "
+                "longer on screen, though the app itself may "
+                "still be running in the background or tray.")
         return (
             f"Sent close request to window: {title}{match_note} — it is "
             "still open, so the app may be asking about unsaved changes."

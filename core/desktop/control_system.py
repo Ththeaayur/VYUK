@@ -51,16 +51,21 @@ def _termination_outcome(psutil_mod, proc_labels):
 
 
 def close_application(name: str, confirm: bool = False) -> str:
-    """Gracefully terminate processes whose name matches. Requires confirm=true."""
+    """Terminate processes whose name matches exactly. Requires
+    confirm=true. Terminate ends the process directly; it does
+    not ask the app to save, so unsaved work may be lost."""
     _backend = _routed_backend()  # v5.50 (items 41/42)
     if _backend is not None:
         return _backend.close_application(name, confirm=confirm)
-    if not name or not str(name).strip():
+    if not isinstance(name, str) or not name.strip():
         return "No application name given."
-    if not confirm:
+    if confirm is not True:
         return (
             f"Blocked by VYUK's trust layer: closing '{name}' needs confirmation. "
-            "Say yes to confirm it in VYUK's window and VYUK will terminate it gracefully."
+            "Say yes to confirm it in VYUK's window. Closing ends "
+            "the process directly, so unsaved work in it may be "
+            "lost — to let the app ask about saving first, close "
+            "its window instead."
         )
     try:
         import psutil
@@ -167,9 +172,42 @@ _MEDIA_VK = {
 }
 
 
+def _active_player_count():
+    try:
+        from .. import skills_media
+
+        sessions, err = skills_media._audio_sessions()
+        if err or not sessions:
+            return None
+        count = 0
+        for session in sessions:
+            if getattr(session, "SimpleAudioVolume", None) is None:
+                continue
+            try:
+                if isinstance(session.State, bool):
+                    continue
+                if int(session.State) != 1:
+                    continue
+                if isinstance(session.ProcessId, bool):
+                    continue
+                if int(session.ProcessId) == 0:
+                    continue
+            except Exception:
+                continue
+            count += 1
+        return count
+    except Exception:
+        return None
+
+
 def media_control(action: str) -> str:
     """Media keys: play_pause/next/previous/stop."""
-    action = (action or "").strip().lower()
+    if not isinstance(action, str):
+        return ("Unknown media action. Use one of: "
+                "play_pause, next, previous, stop.")
+    action = action.strip().lower().replace("-", "_").replace(" ", "_")
+    if action == "resume":
+        action = "play"
     if action not in _MEDIA_VK:
         return f"Unknown media action: '{action}'. Use one of: play_pause, next, previous, stop."
     # H12: a media key is still a dispatched hand — it stops when
@@ -202,9 +240,22 @@ def media_control(action: str) -> str:
         # any app acted on it — mark it honestly unverified.
         from .. import tool_outcome as _outcome  # R1b: seam wiring
 
+        note = ""
+        if action in ("play", "pause", "play_pause"):
+            note = (" Play and pause are the same toggle key, so "
+                    "this pauses what is playing or resumes what "
+                    "is paused.")
+        players = _active_player_count()
+        if players == 0:
+            note += (" No app is currently playing audio, so "
+                     "there may be nothing for the key to steer.")
+        elif players is not None and players > 1:
+            note += (f" {players} apps have active audio; Windows "
+                     "routes the key to one of them, and VYUK "
+                     "cannot tell which.")
         return _outcome.unverified(
-            "Media action sent: %s (sent — whether any app acted on "
-            "it was not confirmed.)" % action,
+            "Media action sent: %s (sent - whether any app acted on "
+            "it was not confirmed.)%s" % (action, note),
             "no OS read-back exists for a sent media key")
     except Exception as e:  # noqa: BLE001
         return f"Media control failed: {e}"
@@ -228,11 +279,11 @@ def set_brightness(level: int):
     unchanged, and an Outcome formats and compares as its message,
     so string-based callers keep working."""
     from .. import tool_outcome as _outcome
+    from ..number_parse import parse_whole_number
 
-    try:
-        level = int(level)
-    except (TypeError, ValueError):
-        return "Brightness level must be a number between 0 and 100."
+    level = parse_whole_number(level)
+    if level is None:
+        return "Brightness level must be a whole number between 0 and 100."
     requested = level
     level = max(0, min(100, level))
     clamp_note = ""
@@ -252,9 +303,9 @@ def set_brightness(level: int):
             "foreach ($mon in $m) { "
             f"$r = $mon.WmiSetBrightness(1,{level}); "
             '"RESULT=$r" } '
-            "$b = (Get-WmiObject -Namespace root/WMI -Class "
-            "WmiMonitorBrightness | Select-Object -First 1); "
-            'if ($b) { "CURRENT=$($b.CurrentBrightness)" }'
+            "$all = @(Get-WmiObject -Namespace root/WMI -Class "
+            "WmiMonitorBrightness); "
+            'foreach ($one in $all) { "CURRENT=$($one.CurrentBrightness)" }'
         )
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_cmd],
@@ -266,17 +317,17 @@ def set_brightness(level: int):
                 f"Could not set brightness via WMI: {_truncate(detail, 300)}",
                 "WMI call failed")
         out = proc.stdout or ""
-        # One RESULT= line per monitor now (see L37(d) above);
-        # any non-zero value is a failure report from WMI.
-        set_result = None
-        values = [int(v) for v in re.findall(r"RESULT=([0-9]+)", out)]
-        if values:
-            set_result = next((v for v in values if v != 0), 0)
-        current = None
-        mcur = re.search(r"CURRENT=([0-9]+)", out)
-        if mcur:
-            current = int(mcur.group(1))
-        if set_result not in (None, 0):
+        values = [int(v) for v in re.findall(r"RESULT=(-?[0-9]+)", out)]
+        if not values:
+            return _outcome.failed(
+                "Could not set brightness: Windows reported no "
+                "monitor brightness controls on this PC, so nothing "
+                "was changed." + clamp_note,
+                "no WmiMonitorBrightnessMethods instances")
+        set_result = next((v for v in values if v != 0), 0)
+        currents = [int(v) for v in re.findall(r"CURRENT=(-?[0-9]+)", out)]
+        current = currents[0] if currents else None
+        if set_result != 0:
             msg = ("Could not set brightness: WmiSetBrightness reported "
                    f"failure (returned {set_result}).")
             if current is not None:
@@ -284,18 +335,29 @@ def set_brightness(level: int):
             return _outcome.failed(
                 msg + clamp_note,
                 "WmiSetBrightness returned %s" % set_result)
-        if current is not None:
-            if current == level:
+        if currents:
+            if len(currents) >= len(values) and all(
+                    c == level for c in currents):
                 return _outcome.verified(
-                    f"Brightness set to {level}% — read back from the "
-                    f"monitor and confirmed at {current}%.{clamp_note}",
-                    "brightness reads back at %s%%" % current)
+                    f"Brightness set to {level}% - read back from "
+                    f"{'the monitor' if len(currents) == 1 else 'every monitor'} "
+                    f"and confirmed at {level}%.{clamp_note}",
+                    "brightness reads back at %s%% on %d monitor(s)"
+                    % (level, len(currents)))
+            if all(c == level for c in currents):
+                return _outcome.unverified(
+                    f"Brightness set to {level}% (WMI reported success "
+                    f"and {len(currents)} of {len(values)} monitor(s) "
+                    "read back at that level; the rest could not be "
+                    f"read back to confirm).{clamp_note}",
+                    "partial brightness read-back")
+            shown = ", ".join(f"{c}%" for c in currents)
             return _outcome.failed(
                 f"Brightness was asked to be {level}% and WMI reported "
-                f"success, but the monitor reads back {current}% — it may "
-                "not have applied the change (many external monitors "
+                f"success, but the monitor(s) read back {shown} - the "
+                "change may not have applied (many external monitors "
                 f"ignore WMI brightness).{clamp_note}",
-                "read-back %s%%, asked %s%%" % (current, level))
+                "read-back %s, asked %s%%" % (shown, level))
         return _outcome.unverified(
             f"Brightness set to {level}% (WMI reported success; the "
             f"level could not be read back to confirm).{clamp_note}",
@@ -307,10 +369,10 @@ def set_brightness(level: int):
 
 def power_control(action: str, confirm: bool = False) -> str:
     """Power actions: shutdown/restart (require confirm=true) and sleep."""
-    action = (action or "").strip().lower()
+    action = action.strip().lower() if isinstance(action, str) else ""
     if action not in ("shutdown", "restart", "sleep"):
         return f"Unknown power action: '{action}'. Use one of: shutdown, restart, sleep."
-    if action in ("shutdown", "restart") and not confirm:
+    if action in ("shutdown", "restart") and confirm is not True:
         return (
             f"Blocked by VYUK's trust layer: '{action}' needs confirmation. "
             "Say yes to confirm it in VYUK's window if you really mean it."
@@ -345,64 +407,109 @@ def power_control(action: str, confirm: bool = False) -> str:
             detail = (proc.stderr or proc.stdout or "").strip()
             suffix = f": {detail}" if detail else ""
             return f"Could not {action}: the system command failed (exit code {proc.returncode}){suffix}"
-        return f"{action.capitalize()} scheduled (short delay so it can be cancelled with 'shutdown /a' on Windows)."
+        cancel_note = " with 'shutdown /a'" if _is_windows() else ""
+        return (f"{action.capitalize()} scheduled (short delay so it "
+                f"can be cancelled{cancel_note}).")
     except Exception as e:  # noqa: BLE001
         return f"Could not {action}: {e}"
 
 
-def write_clipboard(text: str) -> str:
-    """Copy text to the system clipboard, verified by paste-back (H9).
-
-    pyperclip.copy() returning quietly is not proof the clipboard
-    holds the text (another app can hold the clipboard open or
-    overwrite it), so the clipboard is read straight back and a
-    mismatch is reported as the failure it is. The read is cheap and
-    guarded: when paste-back is unavailable, the legacy success
-    wording is kept rather than inventing a failure."""
+def write_clipboard(text: str, exclude_history: bool = False) -> str:
     if text is None:
         return "Nothing to copy: no text was given."
     text = str(text)
+    if not text:
+        return ("Nothing to copy: the text is empty, so your "
+                "clipboard was left unchanged.")
     if len(text) > 1000000:
         return (f"Nothing was copied: {len(text)} characters is "
                 "over the 1000000-character clipboard cap. "
                 "Copy it in smaller pieces or save it to a file.")
-    try:
-        import pyperclip
-
-        pyperclip.copy(text)
-    except ImportError:
-        return "Clipboard writing isn't available in this build of VYUK — the clipboard part didn't make it into the package."
-    except Exception as e:  # noqa: BLE001
-        return f"Could not write to the clipboard: {e}"
-    try:
-        current = pyperclip.paste()
-    except Exception:  # noqa: BLE001 — cannot verify; report as before
-        current = text
-    if isinstance(current, str) and current != text:
-        return (
-            "The copy did not stick: after writing, the clipboard holds "
-            f"different content ({len(current)} character(s) instead of "
-            f"{len(text)}) — another app may have changed it, so the "
-            "text was NOT copied."
-        )
     collapsed = " ".join(text[:400].split())
     try:
         from ..confirm_gate import _looks_like_secret
         from ..distribution_hardening import _scrub_text
 
-        secret_shaped = bool(_looks_like_secret(text[:400]))
-        collapsed = _scrub_text(collapsed)
-    except Exception:  # noqa: BLE001
+        scrubbed = _scrub_text(collapsed)
+        secret_shaped = bool(
+            _looks_like_secret(text[:400])) or scrubbed != collapsed
+        collapsed = scrubbed
+    except Exception:
         secret_shaped = False
+    history_note = ""
+    placed_excluded = False
+    if secret_shaped or exclude_history:
+        try:
+            from .desktop_clipboard import (
+                clipboard_backend_active,
+                place_text_excluding_history)
+
+            if _is_windows() or clipboard_backend_active():
+                placed, excluded = place_text_excluding_history(text)
+                if not placed:
+                    return ("Could not write to the clipboard: the "
+                            "text could not be placed "
+                            "with clipboard-history exclusion, so "
+                            "nothing was copied.")
+                placed_excluded = True
+                history_note = (
+                    " It was kept out of clipboard history and "
+                    "cloud clipboard sync." if excluded else
+                    " The history-exclusion flag could not be set, "
+                    "so it may be in clipboard history and cloud "
+                    "clipboard sync.")
+            elif exclude_history:
+                history_note = (
+                    " Clipboard-history exclusion is not available "
+                    "on this system, so it may be in clipboard "
+                    "history and cloud clipboard sync.")
+        except Exception as e:
+            return f"Could not write to the clipboard: {e}"
+    if not placed_excluded:
+        try:
+            import pyperclip
+
+            pyperclip.copy(text)
+        except ImportError:
+            return "Clipboard writing isn't available in this build of VYUK \u2014 the clipboard part didn't make it into the package."
+        except Exception as e:
+            return f"Could not write to the clipboard: {e}"
+    current = None
+    read_back = False
+    try:
+        if placed_excluded:
+            from .desktop_clipboard import read_clipboard_text_prefix
+
+            current = read_clipboard_text_prefix(len(text))
+        else:
+            import pyperclip
+
+            current = pyperclip.paste()
+        read_back = isinstance(current, str)
+    except Exception:
+        read_back = False
+    if read_back and current != text:
+        return (
+            "The copy did not stick: after writing, the clipboard holds "
+            f"different content ({len(current)} character(s) instead of "
+            f"{len(text)}) \u2014 another app may have changed it, so the "
+            "text was NOT copied."
+        )
     preview = collapsed[:60]
-    if preview and secret_shaped:
-        suffix = " (preview hidden — it looks like a secret)"
+    if preview and (secret_shaped or exclude_history):
+        suffix = " (preview hidden \u2014 it looks like a secret)"
     elif preview:
-        tail = "…" if len(collapsed) > 60 or len(text) > 400 else ""
+        tail = "\u2026" if len(collapsed) > 60 or len(text) > 400 else ""
         suffix = f": '{preview}{tail}'"
     else:
         suffix = ""
-    return f"Copied {len(text)} character(s) to the clipboard{suffix}."
+    if not read_back:
+        return (f"Copied {len(text)} character(s) to the clipboard"
+                f"{suffix}, but the clipboard could not be read "
+                "back to confirm it stayed there."
+                f"{history_note}")
+    return (f"Copied {len(text)} character(s) to the clipboard"
+            f"{suffix}.{history_note}")
 
 
 # Tier 5 M4: extensions os.startfile() / xdg-open would EXECUTE
@@ -430,7 +537,7 @@ def open_path(path: str, confirm: bool = False) -> str:
     judged_name = target.name.split(":", 1)[0].rstrip(". ").lower()
     judged_suffix = ("." + judged_name.rpartition(".")[2]
                      if "." in judged_name else "")
-    if judged_suffix in _EXECUTABLE_SUFFIXES and not confirm:
+    if judged_suffix in _EXECUTABLE_SUFFIXES and confirm is not True:
         return (
             "Blocked by VYUK's trust layer: opening "
             f"'{target}' would RUN it ({judged_suffix} is executable), "
@@ -462,16 +569,52 @@ def open_path(path: str, confirm: bool = False) -> str:
         return f"Could not open {target}: {e}"
 
 
-def _capture_screen_bytes(include_cursor: bool = False):
+def _capture_screen_bytes(include_cursor: bool = False,
+                          full_screen: bool = False):
     """Return (jpeg_bytes, mime) via vision_manager, or raise."""
     from .vision import vision_manager  # Phase 3 D4c: vision now in core/desktop/; D2b interim closed
 
-    if include_cursor:
-        return vision_manager.capture_screen(include_cursor=True)
+    if include_cursor or full_screen:
+        return vision_manager.capture_screen(
+            include_cursor=bool(include_cursor),
+            full_screen=bool(full_screen))
     result = vision_manager.capture_screen()
     if isinstance(result, tuple):
         return result[0], result[1] if len(result) > 1 else "image/jpeg"
     return result, "image/jpeg"
+
+
+def _capture_screen_frame(include_cursor: bool = False,
+                          full_screen: bool = False):
+    """(jpeg_bytes, mime, rect): rect is (x, y, width, height) in
+    true virtual-desktop pixels for the frame just captured, or
+    None when the capture geometry cannot be certified. The sent
+    image may be downscaled and may be a crop, so its pixel size
+    alone never says where a tap on it lands."""
+    from .vision import vision_manager
+
+    data, mime = _capture_screen_bytes(
+        include_cursor=include_cursor, full_screen=full_screen)
+    rect = None
+    try:
+        info = vision_manager.last_capture_info() or {}
+        if info.get("cropped"):
+            rect = (int(info["crop_left"]), int(info["crop_top"]),
+                    int(info["crop_width"]), int(info["crop_height"]))
+        else:
+            width = int(info["screen_width"])
+            height = int(info["screen_height"])
+            bounds = info.get("virtual_bounds")
+            if bounds is not None and len(bounds) == 4:
+                ox, oy = int(bounds[0]), int(bounds[1])
+            else:
+                ox, oy = 0, 0
+            rect = (ox, oy, width, height)
+        if rect[2] <= 0 or rect[3] <= 0:
+            rect = None
+    except (KeyError, TypeError, ValueError):
+        rect = None
+    return data, mime, rect
 
 
 def take_screenshot(save_path: str = "", delay_seconds: float = 0,

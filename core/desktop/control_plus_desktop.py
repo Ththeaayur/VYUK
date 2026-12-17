@@ -24,7 +24,7 @@ def display_control(action: str, path: str = "", monitor: str | None = None):
     an Outcome on every leg that acts. Refusals and the read-only
     info leg stay plain strings.
     """
-    action = (action or "").strip().lower()
+    action = action.strip().lower() if isinstance(action, str) else ""
     valid = ("info", "set_wallpaper", "dark_on", "dark_off")
     if action not in valid:
         return f"Unknown display action: '{action}'. Use one of: {', '.join(valid)}."
@@ -68,6 +68,18 @@ def display_control(action: str, path: str = "", monitor: str | None = None):
             return _tr.failure_result(
                 _tr.WALLPAPER_NOT_SET_KIND,
                 f"Wallpaper image not found: {image}")
+        if image.suffix.lower() not in (
+                ".bmp", ".jpg", ".jpeg", ".png", ".gif", ".webp",
+                ".tif", ".tiff", ".heic", ".avif"):
+            return _tr.failure_result(
+                _tr.WALLPAPER_NOT_SET_KIND,
+                f"That file does not look like a wallpaper image: "
+                f"{image} - Windows wallpaper needs an image file "
+                "such as a JPG, PNG or BMP, so nothing was changed.")
+        try:
+            image = image.resolve()
+        except OSError:
+            image = image.absolute()
         # R4: a monitor selector routes through the shared
         # per-monitor seam (save-previous + SetWallpaper +
         # read-back, or the honest SPI fallback); without one
@@ -171,9 +183,35 @@ def display_control(action: str, path: str = "", monitor: str | None = None):
         # an unwritten or unconfirmed half is a half-applied theme.
         # R1a: the read-back goes through the shared
         # core.tool_outcome.registry_dword_equals helper.
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.SetValueEx(key, "AppsUseLightTheme", 0, winreg.REG_DWORD, value)
-            winreg.SetValueEx(key, "SystemUsesLightTheme", 0, winreg.REG_DWORD, value)
+        def _prior(name):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                    key_path) as key:
+                    data, _t = winreg.QueryValueEx(key, name)
+                if isinstance(data, bool) or not isinstance(data, int):
+                    return None
+                return data if data in (0, 1) else None
+            except OSError:
+                return None
+
+        prior_apps = _prior("AppsUseLightTheme")
+        prior_system = _prior("SystemUsesLightTheme")
+
+        def _write_theme(apps, system):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+                if apps is not None:
+                    winreg.SetValueEx(key, "AppsUseLightTheme", 0, winreg.REG_DWORD, apps)
+                if system is not None:
+                    winreg.SetValueEx(key, "SystemUsesLightTheme", 0, winreg.REG_DWORD, system)
+
+        try:
+            _write_theme(value, value)
+        except OSError:
+            try:
+                _write_theme(prior_apps, prior_system)
+            except OSError:
+                pass
+            raise
         from .. import tool_outcome as _outcome  # R1a: seam wiring
 
         ok_apps, ev_apps = _outcome.registry_dword_equals(
@@ -194,10 +232,16 @@ def display_control(action: str, path: str = "", monitor: str | None = None):
         _mismatch = [ev for ev in (ev_apps, ev_sys)
                      if "reads " in ev and ", not " in ev]
         if _mismatch:
+            try:
+                _write_theme(prior_apps, prior_system)
+                revert_note = " The previous theme values were put back."
+            except OSError:
+                revert_note = (" VYUK also tried to put the previous "
+                               "theme values back, but that failed too.")
             return _outcome.failed(
                 f"The theme was asked to switch to {mode_word.lower()} "
                 f"mode, but the settings did not fully take effect: "
-                f"{'; '.join(_mismatch)}",
+                f"{'; '.join(_mismatch)}.{revert_note}",
                 "; ".join(_mismatch))
         return _outcome.unverified(
             "The theme values were written, but VYUK could not "
@@ -225,7 +269,7 @@ _DESKTOP_HOTKEYS = {
 def desktop_control(action: str) -> str:
     """Desktop/window-layout actions sent as Windows hotkeys: show_desktop,
     minimize_all, snap_left, snap_right, next_desktop, prev_desktop, task_view."""
-    action = (action or "").strip().lower()
+    action = action.strip().lower() if isinstance(action, str) else ""
     if action not in _DESKTOP_HOTKEYS:
         return f"Unknown desktop action: '{action}'. Use one of: {', '.join(_DESKTOP_HOTKEYS)}."
     if not _is_windows():
@@ -285,7 +329,7 @@ def desktop_control(action: str) -> str:
 
 def process_control(action: str, name: str = "", pid: int = 0, confirm: bool = False) -> str:
     """Inspect processes (list/top_memory) or kill one by pid (kill_pid, confirm required)."""
-    action = (action or "").strip().lower()
+    action = action.strip().lower() if isinstance(action, str) else ""
     valid = ("list", "top_memory", "kill_pid")
     if action not in valid:
         return f"Unknown process action: '{action}'. Use one of: {', '.join(valid)}."
@@ -394,11 +438,24 @@ def battery_info() -> str:
         return f"Could not read battery info: {e}"
     if battery is None:
         return "No battery detected — this looks like a desktop / mains-powered machine."
-    state = "plugged in (charging)" if battery.power_plugged else "on battery"
-    result = f"Battery: {battery.percent:.0f}% — {state}."
-    if not battery.power_plugged and battery.secsleft not in (
-            getattr(psutil, "POWER_TIME_UNLIMITED", -2),
-            getattr(psutil, "POWER_TIME_UNKNOWN", -1), -1, -2, None):
-        hours, mins = divmod(int(battery.secsleft) // 60, 60)
-        result += f" Estimated time left: {hours}h {mins:02d}m."
+    from ..power_policy import _valid_charging, _valid_minutes_left
+    from ..power_policy import _valid_percent
+
+    percent = _valid_percent(getattr(battery, "percent", None))
+    if percent is None:
+        return "Battery info unavailable — the battery reading was not a sane percentage."
+    plugged = _valid_charging(getattr(battery, "power_plugged", None))
+    if plugged is True:
+        state = "plugged in (charging)"
+    elif plugged is False:
+        state = "on battery"
+    else:
+        state = "charging state unknown"
+    result = f"Battery: {percent}% — {state}."
+    if plugged is False:
+        minutes = _valid_minutes_left(
+            getattr(battery, "secsleft", None))
+        if minutes is not None:
+            hours, mins = divmod(minutes, 60)
+            result += f" Estimated time left: {hours}h {mins:02d}m."
     return result

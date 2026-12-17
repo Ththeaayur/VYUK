@@ -639,42 +639,106 @@ def _convert_pptx(fh) -> str:
     return "\n\n".join(slide_texts)
 
 
-def _xlsx_cell(value) -> str:
-    """One spreadsheet cell as Markdown text: empty stays
-    empty; numbers and dates render as str() (an integer cell
-    reads 28, not 28.0); pipes and newlines are escaped so the
-    table stays one line per row."""
+_XLSX_MAX_ROWS = 2000
+_XLSX_MAX_COLS = 64
+_XLSX_CELL_CAP = 1000
+
+
+def _xlsx_cell(value, number_format=None) -> str:
     if value is None:
         return ""
-    text = str(value)
+    fmt = str(number_format or "")
+    if isinstance(value, bool):
+        text = "TRUE" if value else "FALSE"
+    elif isinstance(value, (int, float)) and "%" in fmt:
+        decimals = 0
+        match = re.search(r"\.(0+)%", fmt)
+        if match:
+            decimals = len(match.group(1))
+        text = f"{float(value) * 100:.{decimals}f}%"
+    elif isinstance(value, (int, float)) and "#,##0" in fmt:
+        match = re.search(r"#,##0\.(0+)", fmt)
+        decimals = len(match.group(1)) if match else 0
+        text = f"{float(value):,.{decimals}f}"
+        symbol = re.search(r'"([^"]{1,4})"', fmt)
+        if symbol and any(ch in symbol.group(1) for ch in "$€£₹"):
+            text = symbol.group(1) + text
+    elif hasattr(value, "hour") and hasattr(value, "date") \
+            and (value.hour, value.minute, value.second,
+                 value.microsecond) == (0, 0, 0, 0):
+        text = value.date().isoformat()
+    else:
+        text = str(value)
+    if len(text) > _XLSX_CELL_CAP:
+        text = text[:_XLSX_CELL_CAP - 1] + "…"
     return (text.replace("|", "\\|")
             .replace("\r", " ").replace("\n", " "))
 
 
+def _xlsx_sheet_rows(ws):
+    rows = []
+    for row in ws.iter_rows(max_row=_XLSX_MAX_ROWS,
+                            max_col=_XLSX_MAX_COLS):
+        rows.append(list(row))
+    return rows
+
+
 def _convert_xlsx(fh) -> str:
-    """An .xlsx file object -> Markdown, via openpyxl directly
-    (NO pandas — markitdown's xlsx converter read sheets
-    through pd.read_excel, which is where its 80 MB came from).
-    One "## <SheetName>" heading per sheet, then a Markdown
-    table (first row = header). Fully-empty rows are skipped
-    and trailing empty cells are trimmed, the way a reader
-    drops all-NaN rows and columns."""
     import openpyxl
     wb = openpyxl.load_workbook(fh, data_only=True, read_only=True)
-    parts = []
+    sheets = []
     for ws in wb.worksheets:
+        sheets.append((ws.title, ws.sheet_state,
+                       ws.max_row or 0, ws.max_column or 0,
+                       _xlsx_sheet_rows(ws)))
+    wb.close()
+    formulas = {}
+    try:
+        fh.seek(0)
+        wb2 = openpyxl.load_workbook(fh, data_only=False,
+                                     read_only=True)
+        for ws in wb2.worksheets:
+            found = {}
+            for row in ws.iter_rows(max_row=_XLSX_MAX_ROWS,
+                                    max_col=_XLSX_MAX_COLS):
+                for cell in row:
+                    value = getattr(cell, "value", None)
+                    if isinstance(value, str) \
+                            and value.startswith("="):
+                        found[(cell.row, cell.column)] = value
+            formulas[ws.title] = found
+        wb2.close()
+    except Exception:
+        formulas = {}
+    parts = []
+    for title, state, max_row, max_col, raw_rows in sheets:
+        sheet_formulas = formulas.get(title, {})
+        uncalculated = 0
         rows = []
-        for row in ws.iter_rows(values_only=True):
-            cells = [_xlsx_cell(v) for v in row]
+        for row in raw_rows:
+            cells = []
+            for cell in row:
+                value = getattr(cell, "value", None)
+                formula = sheet_formulas.get(
+                    (getattr(cell, "row", None),
+                     getattr(cell, "column", None)))
+                if value is None and formula:
+                    uncalculated += 1
+                    cells.append(_xlsx_cell(
+                        formula + " (not calculated)"))
+                else:
+                    cells.append(_xlsx_cell(
+                        value,
+                        getattr(cell, "number_format", None)))
             while cells and cells[-1] == "":
                 cells.pop()
             if cells:
                 rows.append(cells)
-        block = ["## " + ws.title]
+        heading = "## " + title
+        if state and state != "visible":
+            heading += f" ({state} sheet)"
+        block = [heading]
         if rows:
-            # D-12: the header is the first row, but a later row
-            # can be wider — pad header, separator and every row
-            # to the widest row, or the table is malformed.
             width = max(len(row) for row in rows)
             header = rows[0] + [""] * (width - len(rows[0]))
             block.append("| " + " | ".join(header) + " |")
@@ -683,6 +747,18 @@ def _convert_xlsx(fh) -> str:
             for row in rows[1:]:
                 row = row + [""] * (width - len(row))
                 block.append("| " + " | ".join(row) + " |")
+        if max_row > _XLSX_MAX_ROWS or max_col > _XLSX_MAX_COLS:
+            block.append(
+                f"(Truncated: this sheet spans {max_row} rows x "
+                f"{max_col} columns; only the first "
+                f"{_XLSX_MAX_ROWS} rows and {_XLSX_MAX_COLS} "
+                "columns were read.)")
+        if uncalculated:
+            block.append(
+                f"({uncalculated} formula cell(s) had no "
+                "calculated value stored in the file, so the "
+                "formula itself is shown; open the file in Excel "
+                "or LibreOffice to compute them.)")
         parts.append("\n".join(block))
     return "\n\n".join(parts)
 

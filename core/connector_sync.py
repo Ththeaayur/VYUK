@@ -26,8 +26,11 @@ Nothing here sends, deletes or creates anything outside VYUK: the
 only write is the engine's own state file under data/.
 """
 
+import datetime
 import json
 import os
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -203,8 +206,38 @@ def sync_state_path() -> Path:
     not a constant, so tests can patch it to a tmp path — the
     engine never writes the real state file during a test run."""
     from .config import DATA_DIR
+    from .profiles import profile_store_path
 
-    return DATA_DIR / _STATE_FILE_NAME
+    return profile_store_path(
+        _STATE_FILE_NAME, legacy=DATA_DIR / _STATE_FILE_NAME)
+
+
+_STATE_LOCKS: dict = {}
+_STATE_LOCKS_GUARD = threading.Lock()
+
+
+def _state_lock(path: Path) -> threading.RLock:
+    key = str(path)
+    with _STATE_LOCKS_GUARD:
+        lock = _STATE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _STATE_LOCKS[key] = lock
+        return lock
+
+
+def _parse_stamp(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        when = datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when
 
 
 class SyncState:
@@ -248,23 +281,43 @@ class SyncState:
         return dict(entry) if isinstance(entry, dict) else {}
 
     def put(self, key: str, value: dict) -> tuple[bool, str]:
-        data = self.load()
-        data["sources"][key] = dict(value)
-        return self._save(data, key, dict(value))
+        with _state_lock(self.path):
+            data = self.load()
+            existing = data["sources"].get(key)
+            if isinstance(existing, dict) and isinstance(value, dict):
+                old_stamp = _parse_stamp(existing.get("last_sync"))
+                new_stamp = _parse_stamp(value.get("last_sync"))
+                if (old_stamp is not None and new_stamp is not None
+                        and new_stamp < old_stamp):
+                    return False, (
+                        "a newer sync already saved its watermark")
+            data["sources"][key] = dict(value)
+            return self._save(data, key, dict(value))
 
     def reset(self, key: str) -> tuple[bool, str]:
-        data = self.load()
-        data["sources"].pop(key, None)
-        return self._save(data, key, None)
+        with _state_lock(self.path):
+            data = self.load()
+            data["sources"].pop(key, None)
+            return self._save(data, key, None)
 
     def _save(self, data: dict, key: str,
               expect) -> tuple[bool, str]:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1, sort_keys=True),
-                           encoding="utf-8")
-            os.replace(tmp, self.path)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=self.path.name + ".",
+                dir=str(self.path.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(
+                        data, indent=1, sort_keys=True))
+                os.replace(tmp_name, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         except Exception as exc:  # noqa: BLE001
             return False, _short(exc)
         # A1-store: re-read the file and confirm the value landed.

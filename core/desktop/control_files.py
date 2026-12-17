@@ -78,6 +78,43 @@ def _fold_sibling(path: Path):
     return None
 
 
+def _windows_name_problem(name: str):
+    text = str(name)
+    if not text.strip(" ."):
+        return "the name would be empty on Windows"
+    if text != text.rstrip(" ."):
+        return "the name ends with a space or dot, which Windows silently strips"
+    if any(ch in text for ch in '<>:"|?*') or any(
+            ord(ch) < 32 for ch in text):
+        return "the name contains a character Windows forbids"
+    stem = text.split(".", 1)[0].rstrip(" .").casefold()
+    stem = stem.translate({"¹": "1", "²": "2", "³": "3"})
+    reserved = {"con", "prn", "aux", "nul"} | {
+        f"{prefix}{n}" for prefix in ("com", "lpt") for n in range(0, 10)}
+    if stem in reserved:
+        return "the name is a reserved Windows device name"
+    if len(text.encode("utf-16-le", "surrogatepass")) // 2 > 255:
+        return "the name is longer than 255 characters"
+    return None
+
+
+def _destination_name_problem(dest: Path):
+    parts = []
+    probe = dest
+    while not _lexists(probe) and probe != probe.parent:
+        parts.append(probe.name)
+        probe = probe.parent
+    if not parts:
+        parts = [dest.name]
+    for part in parts:
+        if part in ("", ".", ".."):
+            continue
+        problem = _windows_name_problem(part)
+        if problem is not None:
+            return part, problem
+    return None
+
+
 def _recreate_link(source: Path, dest: Path) -> None:
     target = os.readlink(str(source))
     is_dir_link = source.is_dir()
@@ -370,10 +407,14 @@ def purge_central_trash(max_age_days: float = 30) -> int:
     destroy the only copy of something."""
     import datetime
 
+    if isinstance(max_age_days, bool):
+        raise ValueError("max_age_days must be a number of days")
     try:
         days = float(max_age_days)
     except (TypeError, ValueError):
         raise ValueError("max_age_days must be a number of days") from None
+    if days != days or days in (float("inf"), float("-inf")):
+        raise ValueError("max_age_days must be a finite number of days")
     if days < 0:
         raise ValueError("max_age_days must be >= 0")
     root = _trash_root()
@@ -557,10 +598,14 @@ def purge_nova_trash(directory, max_age_days: float = 30) -> int:
     own modification time is older than the cutoff are touched."""
     import time
 
+    if isinstance(max_age_days, bool):
+        raise ValueError("max_age_days must be a number of days")
     try:
         days = float(max_age_days)
     except (TypeError, ValueError):
         raise ValueError("max_age_days must be a number of days") from None
+    if days != days or days in (float("inf"), float("-inf")):
+        raise ValueError("max_age_days must be a finite number of days")
     if days < 0:
         raise ValueError("max_age_days must be >= 0")
     base = Path(str(directory)).expanduser()
@@ -592,7 +637,7 @@ def purge_nova_trash(directory, max_age_days: float = 30) -> int:
     return removed
 
 
-def _file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = ""):
+def _file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = "", cancel_token=None):
     """File operations: list/find/copy/move/rename/create_folder/create_file/delete/info.
 
     v4.4 data-safety semantics (audit MAJOR): copy/move/rename never
@@ -613,12 +658,18 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
     delete, folder exists after a create). Reads (list/find/info)
     and refusal returns stay plain strings, exactly as before.
     """
-    action = (action or "").strip().lower()
+    action = (action or "").strip().lower() if isinstance(action, str) else ""
     valid = ("list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "restore", "info")
     if action not in valid:
         return f"Unknown file action: '{action}'. Use one of: {', '.join(valid)}."
     if path is None or str(path) == "":
         return "File control needs a path."
+    if not isinstance(path, str):
+        return "File control needs the path as text."
+    if destination and not isinstance(destination, str):
+        return "File control needs the destination as text."
+    if content and not isinstance(content, str):
+        return "File control needs the file content as text."
     src = _extended_path(Path(str(path)).expanduser())
     try:
         if action == "restore":
@@ -726,6 +777,13 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
             return f"{src}\nType: file\nSize: {st.st_size} bytes\nModified: {modified}"
 
         if action == "create_folder":
+            problem = _destination_name_problem(src)
+            if problem is not None and not _lexists(src):
+                return _outcome.failed(
+                    f"Cannot create a folder at {src}: "
+                    f"'{problem[0]}' cannot be used because "
+                    f"{problem[1]}. Nothing was changed.",
+                    "invalid destination name")
             if src.is_symlink():
                 return _outcome.failed(
                     f"Cannot create a folder at {src}: a link "
@@ -737,6 +795,15 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                     f"Cannot create a folder at {src}: a file "
                     "already exists there. Nothing was changed.",
                     "file already exists")
+            if not _lexists(src):
+                variant = _fold_sibling(src)
+                if variant is not None:
+                    return _outcome.failed(
+                        f"{variant} already exists with a name that "
+                        "differs only by case or accents — creating "
+                        f"{src} would collide with it on Windows. "
+                        "Nothing was changed.",
+                        "folded name collision")
             src.mkdir(parents=True, exist_ok=True)
             # R1a: verify the folder is really there — mkdir with
             # exist_ok=True returns quietly even when it did nothing.
@@ -750,6 +817,13 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                 "folder missing after mkdir")
 
         if action == "create_file":
+            problem = _destination_name_problem(src)
+            if problem is not None and not _lexists(src):
+                return _outcome.failed(
+                    f"Cannot create a file at {src}: "
+                    f"'{problem[0]}' cannot be used because "
+                    f"{problem[1]}. Nothing was changed.",
+                    "invalid destination name")
             if src.is_symlink():
                 return _outcome.failed(
                     f"A link already exists at {src} pointing to "
@@ -772,19 +846,32 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                     f"{src} would collide with it on Windows. "
                     "Nothing was changed.",
                     "folded name collision")
+            created = False
             try:
                 src.parent.mkdir(parents=True, exist_ok=True)
                 expected = (content or "").encode("utf-8")
                 fd = os.open(str(src),
                              os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                              0o666)
+                created = True
                 try:
-                    os.write(fd, expected)
+                    view = memoryview(expected)
+                    while view:
+                        written = os.write(fd, view)
+                        if written <= 0:
+                            raise OSError("the write made no progress")
+                        view = view[written:]
                 finally:
                     os.close(fd)
             except Exception as e:  # noqa: BLE001
+                if created:
+                    try:
+                        src.unlink()
+                    except OSError:
+                        pass
                 return _outcome.failed(
-                    f"Could not create a file at {src}: {e}.",
+                    f"Could not create a file at {src}: "
+                    f"{plain_error_text(e)}. Nothing was left behind.",
                     "write failed")
             ok, evidence = _outcome.file_written(src, expected)
             if ok:
@@ -802,6 +889,13 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                 return _outcome.failed(
                     f"Path not found: {src}", "source missing")
             dest = _extended_path(Path(str(destination)).expanduser())
+            problem = _destination_name_problem(dest)
+            if problem is not None:
+                return _outcome.failed(
+                    f"Refused: '{problem[0]}' in the destination "
+                    f"{dest} cannot be used because {problem[1]}. "
+                    "Nothing was changed.",
+                    "invalid destination name")
             verb = {"copy": "Copied", "move": "Moved", "rename": "Renamed"}[action]
             src_is_link = src.is_symlink()
             src_is_dir = src.is_dir() and not src_is_link
@@ -921,6 +1015,23 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                     "was changed.",
                     "folded destination collision")
 
+            invalid_names = []
+            for s_file, d_file, _kind in plan:
+                for part in d_file.relative_to(dest).parts \
+                        if src_is_dir else ():
+                    problem = _windows_name_problem(part)
+                    if problem is not None:
+                        invalid_names.append(
+                            f"{s_file} ({problem})")
+                        break
+            if invalid_names:
+                shown = "; ".join(invalid_names)
+                return _outcome.failed(
+                    f"Refused: {len(invalid_names)} item(s) in "
+                    f"{src} have names Windows cannot use: "
+                    f"{shown}. Nothing was changed.",
+                    "invalid destination name")
+
             type_blocked = []
             for s_file, d_file, _kind in plan:
                 if _lexists(d_file) and d_file.is_dir() \
@@ -1009,6 +1120,14 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
             replaced = 0
             rescued = []
             for s_file, d_file, kind in plan:
+                if cancel_token is not None and cancel_token.cancelled:
+                    from ..funnel.tool_result import cancelled_result
+                    return cancelled_result(
+                        f"{action.capitalize()} from {src} to {dest} "
+                        f"was cancelled at the user's request after "
+                        f"{len(done)} of {len(plan)} item(s) — the "
+                        "completed items stay as they are and the "
+                        "rest did not run.")
                 victim = existing.get(str(d_file))
                 src_hash = None
                 was_existing = victim is not None
@@ -1081,9 +1200,23 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                                            "could not be removed; both "
                                            "copies exist" % d_file))
                         else:
+                            note = ""
+                            if _lexists(s_file) and _lexists(d_file) \
+                                    and not d_file.is_dir():
+                                try:
+                                    d_file.unlink()
+                                    note = ("; the wrong destination "
+                                            "copy was removed")
+                                except OSError:
+                                    note = ("; the wrong destination "
+                                            "copy could not be removed")
+                            elif _lexists(d_file):
+                                note = ("; the destination copy is "
+                                        "the only copy left, so it "
+                                        "was kept for inspection")
                             failed.append((s_file.name,
-                                           "verification failed: %s"
-                                           % evidence))
+                                           "verification failed: %s%s"
+                                           % (evidence, note)))
                         continue
                     if was_existing:
                         replaced += 1
@@ -1240,6 +1373,17 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
                 # failed act.)
                 return _outcome.failed(
                     f"Path not found: {src}", "source missing")
+            src_resolved = _resolved(src)
+            trash_resolved = _resolved(_trash_root())
+            if src_resolved == Path(src_resolved.anchor) \
+                    or src_resolved == _resolved(Path.home()) \
+                    or src_resolved == trash_resolved \
+                    or trash_resolved.is_relative_to(src_resolved):
+                return _outcome.failed(
+                    f"Refused: {src} is a root, home, or trash "
+                    "folder (or contains the trash folder), so it "
+                    "cannot be moved to trash. Nothing was changed.",
+                    "protected delete target")
             # v5.48 (programme item 27): deletes land in the ONE
             # central trash root under a timestamped unique name,
             # with a manifest entry (see _move_to_central_trash) —
@@ -1279,9 +1423,9 @@ def _file_control(action: str, path: str, destination: str = "", pattern: str = 
         return f"File operation '{action}' failed: {e}"
 
 
-def file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = ""):
+def file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = "", cancel_token=None):
     result = _file_control(action, path, destination, pattern,
-                           confirm, overwrite, content)
+                           confirm, overwrite, content, cancel_token)
     if isinstance(result, _outcome.Outcome):
         result.message = _strip_extended(result.message)
         if result.evidence:

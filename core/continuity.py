@@ -60,7 +60,10 @@ def resume_note(mission: str, checkpoint: str, pending: list) -> dict:
 
 def tier_for_ram(ram_mb) -> dict:
     """RAM tier + narration. A downgrade is narrated, never silent."""
-    if isinstance(ram_mb, bool) or not isinstance(ram_mb, (int, float)):
+    import math
+
+    if isinstance(ram_mb, bool) or not isinstance(ram_mb, (int, float)) \
+            or not math.isfinite(float(ram_mb)):
         return {"ok": False, "reason": "RAM figure must be a number"}
     if ram_mb < 0:
         return {"ok": False, "reason": "RAM figure cannot be negative"}

@@ -94,10 +94,13 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import zipfile
 
 from . import store_base
@@ -205,6 +208,8 @@ _NO_PASSPHRASE_MSG = (
     "(Advanced → Backup passphrase) before backing up; "
     "a backup without a passphrase is refused, never written "
     "in plaintext")
+_MAX_BUNDLE_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
+_BACKUP_LOCK = threading.RLock()
 
 
 def _utcnow() -> str:
@@ -574,6 +579,15 @@ def _section_shape_error(name: str, blob: bytes) -> str | None:
 def create_backup(data_dir: str, settings: dict, out_path: str,
                   passphrase: str | None = None,
                   backup_kind: str = "scheduled") -> dict:
+    with _BACKUP_LOCK:
+        return _create_backup(data_dir, settings, out_path,
+                              passphrase=passphrase,
+                              backup_kind=backup_kind)
+
+
+def _create_backup(data_dir: str, settings: dict, out_path: str,
+                  passphrase: str | None = None,
+                  backup_kind: str = "scheduled") -> dict:
     """Write one scheduled backup bundle; return a creation report.
 
     ``data_dir`` is read, never written (memories/milestones are
@@ -603,8 +617,11 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
     """
     if not passphrase:
         raise ValueError(_NO_PASSPHRASE_MSG)
-    _data_abs = os.path.abspath(str(data_dir))
-    _out_abs = os.path.abspath(str(out_path))
+    _data_abs = os.path.realpath(str(data_dir))
+    _out_parent = os.path.realpath(
+        os.path.dirname(os.path.abspath(str(out_path))))
+    _out_abs = os.path.join(
+        _out_parent, os.path.basename(str(out_path)))
     _backups_abs = os.path.join(_data_abs, "backups")
     if (_out_abs == _data_abs
             or _out_abs.startswith(_data_abs + os.sep)) and not (
@@ -766,6 +783,24 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 for k, v in hashes.items()):
             result["failed"] = ["manifest-hashes-not-a-mapping"]
             return result
+        if not hashes or SETTINGS_NAME not in hashes:
+            result["failed"].append(
+                "manifest-incomplete: the bundle lists no settings "
+                "section, so it is not a complete VYUK backup")
+        for stamp_key in ("created_at", "exported_at"):
+            stamp = manifest.get(stamp_key)
+            if stamp is not None and _parse_utc(
+                    stamp if isinstance(stamp, str) else "") is None:
+                result["failed"].append(
+                    f"manifest-{stamp_key}-unreadable: {stamp!r}")
+        uncompressed = sum(
+            info.file_size for info in zf.infolist())
+        if uncompressed > _MAX_BUNDLE_UNCOMPRESSED_BYTES:
+            result["failed"].append(
+                "bundle-too-large: %d bytes uncompressed exceeds "
+                "the %d byte restore limit"
+                % (uncompressed, _MAX_BUNDLE_UNCOMPRESSED_BYTES))
+            return result
         for name in sorted(names):
             if name == MANIFEST_NAME:
                 continue
@@ -798,24 +833,88 @@ def _drop_sqlite_sidecars(dest: str) -> None:
             pass
 
 
+def _unique_pre_restore_path(dest: str) -> str:
+    stamp = _utcnow().replace(":", "").replace("-", "")
+    candidate = dest + ".pre-restore-" + stamp
+    n = 2
+    while os.path.exists(candidate):
+        candidate = "%s.pre-restore-%s-%d" % (dest, stamp, n)
+        n += 1
+    return candidate
+
+
+def _atomic_copy(src: str, dest: str) -> None:
+    parent = os.path.dirname(os.path.abspath(dest))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".vyuk-restore-", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            shutil.copyfileobj(inp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _dest_escapes(base: str, dest: str) -> bool:
+    base_real = os.path.realpath(base)
+    parent = os.path.dirname(os.path.abspath(dest))
+    ancestor = parent
+    rest = []
+    while not os.path.exists(ancestor):
+        rest.append(os.path.basename(ancestor))
+        ancestor = os.path.dirname(ancestor)
+    resolved = os.path.join(os.path.realpath(ancestor),
+                            *reversed(rest))
+    return not (resolved == base_real
+                or resolved.startswith(base_real + os.sep))
+
+
 def restore_bundle(bundle_path: str, target_data_dir: str,
+                   settings_store=None,
+                   passphrase: str | None = None) -> dict:
+    with _BACKUP_LOCK:
+        return _restore_bundle(bundle_path, target_data_dir,
+                               settings_store=settings_store,
+                               passphrase=passphrase)
+
+
+def _restore_bundle(bundle_path: str, target_data_dir: str,
                    settings_store=None,
                    passphrase: str | None = None) -> dict:
     """Restore a bundle into a data/ directory.
 
     Verifies hashes first; on ANY verification failure nothing is
-    applied. On success: memory files are written under
-    ``data/memories/``, milestones replace ``milestones.jsonl``
-    (the previous file, if any, is kept as
-    ``milestones.jsonl.pre-restore-<UTC timestamp>`` and named in
-    the report), assistant.db replaces ``assistant.db`` (the
-    previous file, if any, is kept as
-    ``assistant.db.pre-restore-<UTC timestamp>`` and named in
-    ``assistant_db_backup``), and settings are either returned in
-    ``report["settings"]`` or applied to ``settings_store`` when
-    one is supplied (a plain dict, or a QSettings-like object
-    with ``setValue``/``sync``). Sections absent from the bundle
-    are ``missing``, never papered over.
+    applied. Destinations are preflighted (unsafe paths, symlink
+    escapes, a directory where a file belongs) before anything
+    is written, every file written is read back and hash-checked
+    against the bundle, and a failure part-way rolls every
+    applied file and setting back to its pre-restore state
+    (``rolled_back`` in the report) instead of leaving a
+    half-restored data folder. On success: memory files are
+    written under ``data/memories/`` (live memory files the
+    bundle does not hold are kept and counted in
+    ``memory_files_kept``), milestones and assistant.db replace
+    their live files keeping ``.pre-restore-<UTC timestamp>``
+    copies named in the report, coverage files likewise, and
+    settings are either returned in ``report["settings"]`` or
+    applied to ``settings_store`` when one is supplied (a plain
+    dict, or a QSettings-like object with ``setValue``/``sync``).
+    Sections absent from the bundle are ``missing``, never
+    papered over.
 
     Loophole batch 3 (#10): the bundle is decrypted with
     ``passphrase`` first — without it, or for a legacy plain
@@ -824,12 +923,14 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
     """
     report: dict = {"applied": [], "missing": [], "extra": [],
                     "failed": [], "settings": None,
-                    "memory_files": 0, "milestone_lines": 0,
+                    "memory_files": 0, "memory_files_kept": 0,
+                    "milestone_lines": 0,
                     "milestones_skipped_malformed": 0,
                     "milestones_backup": None,
                     "assistant_db_backup": None,
                     "coverage_restored": [],
-                    "coverage_backups": {}}
+                    "coverage_backups": {},
+                    "rolled_back": False}
     check = verify_bundle(bundle_path, passphrase=passphrase)
     manifest = check["manifest"]
     if manifest is None:
@@ -854,124 +955,210 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
         return report
     with zipfile.ZipFile(io.BytesIO(inner)) as zf:
         names = set(zf.namelist()) & manifest_names
-        if SETTINGS_NAME in names:
+        blobs = {name: zf.read(name) for name in sorted(names)}
+    settings = None
+    if SETTINGS_NAME in names:
+        try:
+            settings = json.loads(blobs[SETTINGS_NAME].decode("utf-8"))
+            if not isinstance(settings, dict):
+                raise ValueError("settings.json is not a JSON object")
+        except (ValueError, UnicodeDecodeError) as exc:
+            report["failed"].append(f"{SETTINGS_NAME}: {exc}")
+            return report
+        report["settings"] = settings
+    elif SETTINGS_NAME not in report["missing"]:
+        report["missing"].append(SETTINGS_NAME)
+    if settings_store is not None and settings is not None and not (
+            isinstance(settings_store, dict)
+            or callable(getattr(settings_store, "setValue", None))):
+        report["failed"].append(
+            "settings_store: not a dict or QSettings-like")
+        return report
+    memories_dir = os.path.join(target_data_dir, "memories")
+    plan: list[tuple[str, str, str]] = []
+    bundle_memory_rels = set()
+    for name in sorted(names):
+        if not name.startswith(MEMORIES_PREFIX):
+            continue
+        rel = name[len(MEMORIES_PREFIX):]
+        if not rel or rel.startswith("/") or ".." in rel.split("/"):
+            report["failed"].append(f"{name}: unsafe path, not applied")
+            continue
+        bundle_memory_rels.add(rel)
+        dest = os.path.join(memories_dir, *rel.split("/"))
+        plan.append((name, dest, "memory"))
+    if MILESTONES_NAME in names:
+        plan.append((MILESTONES_NAME,
+                     os.path.join(target_data_dir, MILESTONES_NAME),
+                     "milestones"))
+    elif MILESTONES_NAME not in report["missing"]:
+        report["missing"].append(MILESTONES_NAME)
+    if ASSISTANT_DB_NAME in names:
+        plan.append((ASSISTANT_DB_NAME,
+                     os.path.join(target_data_dir, ASSISTANT_DB_NAME),
+                     "assistant_db"))
+    elif ASSISTANT_DB_NAME not in report["missing"]:
+        report["missing"].append(ASSISTANT_DB_NAME)
+    for entry_name, rel_path in COVERAGE_FILES:
+        if entry_name not in names:
+            if entry_name not in report["missing"]:
+                report["missing"].append(entry_name)
+            continue
+        plan.append((entry_name,
+                     os.path.join(target_data_dir, rel_path),
+                     "coverage"))
+    for name, dest, kind in plan:
+        base = memories_dir if kind == "memory" else target_data_dir
+        if _dest_escapes(base, dest):
+            report["failed"].append(
+                f"{name}: destination escapes the data folder "
+                "through a link, not applied")
+        elif os.path.isdir(dest) and not os.path.islink(dest):
+            report["failed"].append(
+                f"{name}: a folder sits where the restored file "
+                "belongs, not applied")
+    if report["failed"]:
+        return report
+    if os.path.isdir(memories_dir):
+        for root, _dirs, files in os.walk(memories_dir):
+            for fname in files:
+                if not fname.endswith(".md"):
+                    continue
+                rel = os.path.relpath(
+                    os.path.join(root, fname), memories_dir)
+                if rel.replace(os.sep, "/") not in bundle_memory_rels:
+                    report["memory_files_kept"] += 1
+    os.makedirs(target_data_dir, exist_ok=True)
+    undo_dir = tempfile.mkdtemp(prefix=".vyuk-restore-undo-",
+                                 dir=target_data_dir)
+    journal: list[tuple[str, str | None]] = []
+    current_name = SETTINGS_NAME
+    settings_prior: dict = {}
+    settings_applied = False
+    sentinel = object()
+
+    def revert_settings() -> None:
+        if not settings_applied or settings_store is None:
+            return
+        for key, prior in settings_prior.items():
             try:
-                settings = json.loads(
-                    zf.read(SETTINGS_NAME).decode("utf-8"))
-                if not isinstance(settings, dict):
-                    raise ValueError("settings.json is not a JSON object")
-            except (ValueError, UnicodeDecodeError) as exc:
-                report["failed"].append(f"{SETTINGS_NAME}: {exc}")
-            else:
-                report["settings"] = settings
-                if settings_store is not None:
-                    if isinstance(settings_store, dict):
-                        for key in sorted(settings):
-                            settings_store[key] = settings[key]
-                    elif callable(getattr(settings_store, "setValue", None)):
-                        for key in sorted(settings):
-                            settings_store.setValue(key, settings[key])
-                        sync = getattr(settings_store, "sync", None)
-                        if callable(sync):
-                            sync()
+                if isinstance(settings_store, dict):
+                    if prior is sentinel:
+                        settings_store.pop(key, None)
                     else:
-                        report["failed"].append(
-                            "settings_store: not a dict or QSettings-like")
-                report["applied"].append(SETTINGS_NAME)
-        elif SETTINGS_NAME not in report["missing"]:
-            report["missing"].append(SETTINGS_NAME)
-        memories_dir = os.path.join(target_data_dir, "memories")
-        for name in sorted(names):
-            if not name.startswith(MEMORIES_PREFIX):
-                continue
-            rel = name[len(MEMORIES_PREFIX):]
-            if not rel or rel.startswith("/") or ".." in rel.split("/"):
-                report["failed"].append(f"{name}: unsafe path, not applied")
-                continue
-            dest = os.path.join(memories_dir, *rel.split("/"))
-            if _safe_relpath(memories_dir, dest) == "":
-                report["failed"].append(f"{name}: escapes memories dir")
-                continue
-            try:
-                store_base.atomic_write(dest, zf.read(name))
-            except OSError as exc:
-                report["failed"].append(f"{name}: {exc}")
-            else:
-                report["memory_files"] += 1
-        if report["memory_files"]:
-            report["applied"].append("memories/")
-        if MILESTONES_NAME in names:
-            try:
-                blob = zf.read(MILESTONES_NAME)
-                os.makedirs(target_data_dir, exist_ok=True)
-                dest = os.path.join(target_data_dir, MILESTONES_NAME)
-                if os.path.isfile(dest):
-                    stamp = _utcnow().replace(":", "").replace("-", "")
-                    backup = dest + ".pre-restore-" + stamp
-                    with open(dest, "rb") as src:
-                        store_base.atomic_write(backup, src.read())
-                    report["milestones_backup"] = backup
-                store_base.atomic_write(dest, blob)
-                report["milestone_lines"] = (
-                    len(blob.decode("utf-8").splitlines()) if blob else 0)
-            except OSError as exc:
-                report["failed"].append(f"{MILESTONES_NAME}: {exc}")
-            else:
-                report["applied"].append(MILESTONES_NAME)
-        elif MILESTONES_NAME not in report["missing"]:
-            report["missing"].append(MILESTONES_NAME)
-        if ASSISTANT_DB_NAME in names:
-            try:
-                blob = zf.read(ASSISTANT_DB_NAME)
-                os.makedirs(target_data_dir, exist_ok=True)
-                dest = os.path.join(target_data_dir, ASSISTANT_DB_NAME)
-                if os.path.isfile(dest):
-                    stamp = _utcnow().replace(":", "").replace("-", "")
-                    backup = dest + ".pre-restore-" + stamp
-                    with open(dest, "rb") as src:
-                        store_base.atomic_write(backup, src.read())
-                    report["assistant_db_backup"] = backup
-                store_base.atomic_write(dest, blob)
+                        settings_store[key] = prior
+                elif prior is sentinel:
+                    remove = getattr(settings_store, "remove", None)
+                    if callable(remove):
+                        remove(key)
+                else:
+                    settings_store.setValue(key, prior)
+            except Exception:
+                pass
+
+    try:
+        if settings is not None and settings_store is not None:
+            for key in sorted(settings):
+                if isinstance(settings_store, dict):
+                    settings_prior[key] = settings_store.get(
+                        key, sentinel)
+                else:
+                    value_fn = getattr(settings_store, "value", None)
+                    try:
+                        settings_prior[key] = (
+                            value_fn(key) if callable(value_fn)
+                            else sentinel)
+                    except Exception:
+                        settings_prior[key] = sentinel
+            settings_applied = True
+            for key in sorted(settings):
+                if isinstance(settings_store, dict):
+                    settings_store[key] = settings[key]
+                else:
+                    settings_store.setValue(key, settings[key])
+            if not isinstance(settings_store, dict):
+                sync = getattr(settings_store, "sync", None)
+                if callable(sync):
+                    sync()
+        for index, (name, dest, kind) in enumerate(plan):
+            current_name = name
+            undo_path = None
+            if os.path.isfile(dest):
+                undo_path = os.path.join(undo_dir, str(index))
+                _atomic_copy(dest, undo_path)
+                if kind in ("milestones", "assistant_db", "coverage"):
+                    backup = _unique_pre_restore_path(dest)
+                    _atomic_copy(dest, backup)
+                    if kind == "milestones":
+                        report["milestones_backup"] = backup
+                    elif kind == "assistant_db":
+                        report["assistant_db_backup"] = backup
+                    else:
+                        report["coverage_backups"][name] = backup
+            journal.append((dest, undo_path))
+            store_base.atomic_write(dest, blobs[name])
+            if _file_sha256(dest) != _sha256(blobs[name]):
+                raise OSError(
+                    f"{name}: written file did not read back as "
+                    "the bundle copy")
+            if name.endswith((".sqlite3", ".db")):
                 _drop_sqlite_sidecars(dest)
-            except OSError as exc:
-                report["failed"].append(f"{ASSISTANT_DB_NAME}: {exc}")
-            else:
-                report["applied"].append(ASSISTANT_DB_NAME)
-        elif ASSISTANT_DB_NAME not in report["missing"]:
-            report["missing"].append(ASSISTANT_DB_NAME)
-        # Phase 16 (16f, D-16F-1): the coverage files. The plan's
-        # claim that verify/restore "need no change beyond the
-        # list" was wrong for restore — restore_bundle applies
-        # named sections, it does not iterate the manifest — so
-        # this generic loop is the fix, not a second engine: each
-        # covered file present in the bundle replaces the live
-        # one, keeping the replaced file as a .pre-restore copy
-        # exactly like milestones/assistant.db; a file an old
-        # bundle never held is reported missing, never invented.
-        for entry_name, rel_path in COVERAGE_FILES:
-            if entry_name not in names:
-                if entry_name not in report["missing"]:
-                    report["missing"].append(entry_name)
-                continue
+            if kind == "memory":
+                report["memory_files"] += 1
+            elif kind == "milestones":
+                blob = blobs[name]
+                report["milestone_lines"] = (
+                    len(blob.decode("utf-8").splitlines())
+                    if blob else 0)
+            elif kind == "coverage":
+                report["coverage_restored"].append(name)
+    except Exception as exc:
+        rollback_errors = []
+        for dest, undo_path in reversed(journal):
             try:
-                blob = zf.read(entry_name)
-                os.makedirs(target_data_dir, exist_ok=True)
-                dest = os.path.join(target_data_dir, rel_path)
-                if os.path.isfile(dest):
-                    stamp = _utcnow().replace(":", "").replace("-", "")
-                    backup = dest + ".pre-restore-" + stamp
-                    with open(dest, "rb") as src:
-                        store_base.atomic_write(backup, src.read())
-                    report["coverage_backups"][entry_name] = backup
-                store_base.atomic_write(dest, blob)
-                if entry_name.endswith((".sqlite3", ".db")):
+                if undo_path is not None:
+                    _atomic_copy(undo_path, dest)
+                elif os.path.isfile(dest) or os.path.islink(dest):
+                    os.unlink(dest)
+                if dest.endswith((".sqlite3", ".db")):
                     _drop_sqlite_sidecars(dest)
-            except OSError as exc:
-                report["failed"].append(f"{entry_name}: {exc}")
-            else:
-                report["coverage_restored"].append(entry_name)
-        if report["coverage_restored"]:
-            report["applied"].append("coverage/")
+            except OSError as rb_exc:
+                rollback_errors.append(f"{dest}: {rb_exc}")
+        revert_settings()
+        if isinstance(exc, OSError) and str(exc).startswith(
+                current_name + ":"):
+            report["failed"].append(str(exc))
+        elif isinstance(exc, OSError):
+            report["failed"].append(
+                f"{current_name}: {plain_error_text(exc)}")
+        else:
+            report["failed"].append(
+                f"{current_name}: restore failed part-way: {exc}")
+        if rollback_errors:
+            report["failed"].append(
+                "rollback incomplete, pre-restore copies kept at "
+                + undo_dir + ": " + "; ".join(rollback_errors[:2]))
+        else:
+            shutil.rmtree(undo_dir, ignore_errors=True)
+            report["rolled_back"] = True
+        report["applied"] = []
+        report["memory_files"] = 0
+        report["milestone_lines"] = 0
+        report["coverage_restored"] = []
+        report["milestones_skipped_malformed"] = manifest.get(
+            "milestones_skipped_malformed", 0)
+        return report
+    shutil.rmtree(undo_dir, ignore_errors=True)
+    if settings is not None:
+        report["applied"].append(SETTINGS_NAME)
+    if report["memory_files"]:
+        report["applied"].append("memories/")
+    if MILESTONES_NAME in names:
+        report["applied"].append(MILESTONES_NAME)
+    if ASSISTANT_DB_NAME in names:
+        report["applied"].append(ASSISTANT_DB_NAME)
+    if report["coverage_restored"]:
+        report["applied"].append("coverage/")
     report["milestones_skipped_malformed"] = manifest.get(
         "milestones_skipped_malformed", 0)
     return report
@@ -1030,14 +1217,24 @@ def snapshot_data_dir(data_dir: str, *, keep: int = SNAPSHOT_KEEP,
         dest = os.path.join(parent, "%s%s-%d" % (SNAPSHOT_PREFIX,
                                                  stamp, _n))
         _n += 1
-    shutil.copytree(data_dir, dest,
-                    ignore=shutil.ignore_patterns("backups"))
+    def _ignore_top_backups(directory, names):
+        if os.path.abspath(directory) == data_dir:
+            return [n for n in names if n == "backups"]
+        return []
+
+    try:
+        shutil.copytree(data_dir, dest, symlinks=True,
+                        ignore=_ignore_top_backups)
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    keep = max(1, int(keep))
     try:
         snaps = sorted(
             e for e in os.listdir(parent)
             if e.startswith(SNAPSHOT_PREFIX)
             and os.path.isdir(os.path.join(parent, e)))
-        for old in snaps[:-keep] if keep > 0 else snaps:
+        for old in snaps[:-keep]:
             shutil.rmtree(os.path.join(parent, old),
                           ignore_errors=True)
     except Exception:  # noqa: BLE001 — prune is best-effort
@@ -1068,6 +1265,54 @@ def _verify_failure_reason(check: dict) -> str:
         return ("the bundle is incomplete - %s listed in its "
                 "manifest but missing" % ", ".join(sorted(missing)[:3]))
     return "verification failed"
+
+
+def _version_newer(candidate: str, current: str) -> bool:
+    def parts(value):
+        out = []
+        for piece in str(value).split("."):
+            digits = "".join(c for c in piece if c.isdigit())
+            out.append(int(digits) if digits else 0)
+        return out
+    try:
+        cand, cur = parts(candidate), parts(current)
+    except (TypeError, ValueError):
+        return False
+    if not candidate or not any(cand):
+        return False
+    width = max(len(cand), len(cur))
+    cand += [0] * (width - len(cand))
+    cur += [0] * (width - len(cur))
+    return cand > cur
+
+
+def _live_data_newest_mtime(data_dir: str):
+    newest = None
+    candidates = [ASSISTANT_DB_NAME, MILESTONES_NAME]
+    candidates += [rel for _name, rel in COVERAGE_FILES
+                   if rel != SCHEDULE_FILENAME]
+    for rel in candidates:
+        path = os.path.join(str(data_dir), rel)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    memories_dir = os.path.join(str(data_dir), "memories")
+    if os.path.isdir(memories_dir):
+        for root, _dirs, files in os.walk(memories_dir):
+            for fname in files:
+                if not fname.endswith(".md"):
+                    continue
+                try:
+                    mtime = os.path.getmtime(
+                        os.path.join(root, fname))
+                except OSError:
+                    continue
+                if newest is None or mtime > newest:
+                    newest = mtime
+    return newest
 
 
 def export_my_data(destination=None, *, data_dir=None,
@@ -1103,8 +1348,17 @@ def export_my_data(destination=None, *, data_dir=None,
         stamp = _utcnow().replace(":", "").replace("-", "")
         out_path = os.path.join(
             data_dir, BACKUP_DIRNAME, f"vyuk-export-{stamp}.vyukbak")
-    report = create_backup(data_dir, settings, out_path,
-                           passphrase=passphrase, backup_kind="manual")
+    if os.path.isdir(out_path):
+        raise ValueError(
+            "Export refused: %s is a folder - name a bundle file "
+            "to write instead." % out_path)
+    try:
+        report = create_backup(data_dir, settings, out_path,
+                               passphrase=passphrase,
+                               backup_kind="manual")
+    except OSError as exc:
+        raise ValueError(
+            "Export failed: %s" % plain_error_text(exc)) from exc
     # Phase 18 §5e: the export is only claimed after the written
     # bundle re-reads clean (decrypt + hash check) — a bundle
     # that fails its own verification is deleted and the export
@@ -1194,10 +1448,24 @@ def import_my_data(bundle_path=None, *, data_dir=None,
                 "folder — export first, or name the bundle file.")
     check = verify_bundle(bundle, passphrase=passphrase)
     if not check["ok"]:
+        reason = _verify_failure_reason(check)
+        hint = ""
+        if "integrity check failed" in reason:
+            hint = (" If you changed your backup passphrase since "
+                    "this bundle was made, it still needs the old "
+                    "one.")
         raise ValueError(
             "Import refused: that bundle failed verification "
-            "(%s) — nothing was changed."
-            % _verify_failure_reason(check))
+            "(%s) — nothing was changed.%s" % (reason, hint))
+    manifest = check.get("manifest") or {}
+    bundle_made = _parse_utc(
+        manifest.get("created_at") or manifest.get("exported_at"))
+    live_newest = _live_data_newest_mtime(data_dir)
+    bundle_older_than_live = bool(
+        bundle_made is not None and live_newest is not None
+        and live_newest > bundle_made.timestamp() + 2)
+    bundle_version = str(manifest.get("app_version") or "")
+    bundle_from_newer_app = _version_newer(bundle_version, APP_VERSION)
     try:
         snapshot = snapshot_data_dir(data_dir)
     except Exception as exc:  # noqa: BLE001 — no way back: refuse
@@ -1208,9 +1476,17 @@ def import_my_data(bundle_path=None, *, data_dir=None,
     report = restore_bundle(bundle, data_dir, passphrase=passphrase)
     report["bundle"] = bundle
     report["snapshot"] = snapshot
-    applied = apply_portability_settings(
-        report.get("settings") or {},
-        config_save_fn=_save_env, qsettings_set=qsettings_set)
+    report["bundle_created_at"] = (
+        bundle_made.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if bundle_made is not None else None)
+    report["bundle_older_than_live"] = bundle_older_than_live
+    report["bundle_from_newer_app"] = bundle_from_newer_app
+    if report.get("failed"):
+        applied = {"applied": [], "skipped": []}
+    else:
+        applied = apply_portability_settings(
+            report.get("settings") or {},
+            config_save_fn=_save_env, qsettings_set=qsettings_set)
     report["settings_applied"] = applied["applied"]
     report["settings_skipped"] = applied["skipped"]
     _files_restored = (
@@ -1218,11 +1494,31 @@ def import_my_data(bundle_path=None, *, data_dir=None,
         + len(report.get("coverage_restored") or [])
         + len([a for a in report.get("applied", [])
                if a not in ("memories/", "coverage/")]))
+    made_note = ""
+    if bundle_made is not None:
+        made_note = " (made %s UTC)" % bundle_made.strftime(
+            "%Y-%m-%d %H:%M")
     sentence = (
-        "Imported your data from %s — %d files restored, %d "
+        "Imported your data from %s%s — %d files restored, %d "
         "settings applied."
-        % (os.path.basename(bundle), _files_restored,
+        % (os.path.basename(bundle), made_note, _files_restored,
            len(applied["applied"])))
+    if bundle_older_than_live and not report.get("failed"):
+        sentence += (
+            " Warning: that bundle is older than your current "
+            "data, so newer changes were replaced by the "
+            "bundle's older copies.")
+    if bundle_from_newer_app:
+        sentence += (
+            " Warning: that bundle was made by a newer version "
+            "of VYUK (%s) than this one (%s), so some restored "
+            "data may not be understood here."
+            % (bundle_version, APP_VERSION))
+    if report.get("memory_files_kept"):
+        sentence += (
+            " %d memory files that were not in the bundle were "
+            "kept as they were."
+            % report["memory_files_kept"])
     if report.get("extra"):
         sentence += (
             " %d entries in the bundle were not in its manifest "
@@ -1231,10 +1527,13 @@ def import_my_data(bundle_path=None, *, data_dir=None,
                ", ".join(sorted(report["extra"])[:3])))
     if report.get("failed"):
         sentence += (
-            " %d parts failed (%s) — your previous data is kept at "
-            "%s."
+            " %d parts failed (%s) — %s; your previous data is "
+            "kept at %s, and no settings were applied."
             % (len(report["failed"]),
                "; ".join(str(f) for f in report["failed"][:2]),
+               "everything applied was rolled back"
+               if report.get("rolled_back")
+               else "nothing was applied",
                os.path.basename(snapshot) if snapshot else "nowhere"))
     elif snapshot:
         sentence += (
@@ -1455,7 +1754,7 @@ def default_schedule_record(interval_seconds: int = DEFAULT_INTERVAL_SECONDS
                             ) -> dict:
     """A fresh scheduler record: never run, due immediately."""
     return {
-        "interval_seconds": int(interval_seconds),
+        "interval_seconds": _sanitize_interval(interval_seconds),
         "last_run": None,
         "next_due": None,  # None = due immediately (first run)
         "last_status": "never",
@@ -1463,6 +1762,30 @@ def default_schedule_record(interval_seconds: int = DEFAULT_INTERVAL_SECONDS
         "last_failure": None,
         "total_runs": 0,
     }
+
+
+def _sanitize_interval(value) -> int:
+    if isinstance(value, bool):
+        return DEFAULT_INTERVAL_SECONDS
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_INTERVAL_SECONDS
+    if not math.isfinite(number):
+        return DEFAULT_INTERVAL_SECONDS
+    return int(min(max(number, 60), 366 * 24 * 3600))
+
+
+def _sanitize_count(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(number):
+        return 0
+    return max(0, int(number))
 
 
 def load_schedule_record(data_dir: str) -> dict:
@@ -1476,8 +1799,28 @@ def load_schedule_record(data_dir: str) -> dict:
     except (OSError, ValueError):
         return default_schedule_record()
     merged = default_schedule_record(
-        record.get("interval_seconds", DEFAULT_INTERVAL_SECONDS))
+        _sanitize_interval(record.get("interval_seconds")))
     merged.update({k: v for k, v in record.items() if k in merged})
+    merged["interval_seconds"] = _sanitize_interval(
+        merged.get("interval_seconds"))
+    merged["total_runs"] = _sanitize_count(merged.get("total_runs"))
+    if merged.get("last_status") not in ("ok", "failed", "never"):
+        merged["last_status"] = (
+            "failed" if merged.get("last_failure") else "never")
+    failure = merged.get("last_failure")
+    if failure is not None and not (
+            isinstance(failure, dict)
+            and isinstance(failure.get("error"), str)):
+        merged["last_failure"] = None
+        if merged["last_status"] == "failed":
+            merged["last_status"] = "never"
+    for stamp_key in ("last_run", "next_due"):
+        stamp = merged.get(stamp_key)
+        if stamp is not None and _parse_utc(
+                stamp if isinstance(stamp, str) else "") is None:
+            merged[stamp_key] = None
+    if not isinstance(merged.get("last_bundle"), str):
+        merged["last_bundle"] = None
     return merged
 
 
@@ -1531,11 +1874,11 @@ def schedule_tick(record: dict, now: datetime, backup_fn) -> dict:
     except Exception as exc:  # noqa: BLE001 — failure is the record
         record["last_status"] = "failed"
         record["last_failure"] = {"at": stamp, "error": str(exc)}
-        record["total_runs"] = int(record.get("total_runs", 0)) + 1
+        record["total_runs"] = _sanitize_count(
+            record.get("total_runs")) + 1
         return {"ran": True, "ok": False, "record": record,
                 "error": str(exc)}
-    interval = int(record.get("interval_seconds",
-                              DEFAULT_INTERVAL_SECONDS))
+    interval = _sanitize_interval(record.get("interval_seconds"))
     nxt = now.astimezone(timezone.utc).timestamp() + interval
     record["last_run"] = stamp
     record["next_due"] = datetime.fromtimestamp(
@@ -1544,7 +1887,8 @@ def schedule_tick(record: dict, now: datetime, backup_fn) -> dict:
     record["last_bundle"] = report.get("bundle") if isinstance(
         report, dict) else None
     record["last_failure"] = None
-    record["total_runs"] = int(record.get("total_runs", 0)) + 1
+    record["total_runs"] = _sanitize_count(
+        record.get("total_runs")) + 1
     return {"ran": True, "ok": True, "record": record, "report": report}
 
 
@@ -1586,6 +1930,13 @@ def backup_status_sentence(data_dir: str | None = None) -> str:
     except Exception as exc:  # noqa: BLE001 — status never breaks voice
         return "I couldn't read the backup status (%s)." % exc
     if not status.get("last_run"):
+        failure = status.get("last_failure") or {}
+        if status.get("last_status") == "failed" and failure:
+            return (
+                "No backup has succeeded yet — the last run "
+                "failed: %s. " % failure.get(
+                    "error", "unknown reason")
+                + RETENTION_NOTE)
         return (
             "No backup has run yet — set a backup passphrase in "
             "Settings (Advanced → Backup passphrase) so the weekly "

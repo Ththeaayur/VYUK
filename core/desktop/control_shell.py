@@ -76,6 +76,8 @@ _CONFIRM_REQUIRED_PATTERNS = [
     re.compile(r"\btakeown\b", re.IGNORECASE),             # seizes file ownership
     re.compile(r"\bbcdedit\b", re.IGNORECASE),             # rewrites boot configuration
     re.compile(r"\bset-executionpolicy\b", re.IGNORECASE),  # weakens the script-execution policy
+    re.compile(r"\b(?:python3?|py|node|deno|bun|ruby|perl)(?:\.exe)?\b[^\n]*?\s-(?:c|e)\b", re.IGNORECASE),
+    re.compile(r"\bhttp\.server\b", re.IGNORECASE),
 ]
 
 
@@ -261,9 +263,29 @@ _START_PROCESS = re.compile(r"\bstart-process\b", re.IGNORECASE)
 def _download_then_start(normalized: str) -> bool:
     """Download-then-execute without a pipe (v5.45, H21d): fetch a
     file into a temp folder and Start-Process it."""
-    return bool(_DOWNLOAD_VERB.search(normalized)
-                and _TEMP_HINT.search(normalized)
-                and _START_PROCESS.search(normalized))
+    if not (_DOWNLOAD_VERB.search(normalized)
+            and _TEMP_HINT.search(normalized)):
+        return False
+    if _START_PROCESS.search(normalized):
+        return True
+    return bool(re.search(
+        r"(?:&&|\|\||[&;])\s*(?:call\s+|start\s+)?[\"']?[^\s\"'&;]*"
+        r"\.(?:exe|bat|cmd|ps1|msi|com|scr)\b",
+        normalized, re.IGNORECASE))
+
+
+_PROTECTED_COMMAND_PATH = re.compile(
+    r"(?:\.ssh[\\/]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|\.aws[\\/]"
+    r"|\.gnupg[\\/]|\.env(?!\.(?:example|sample|template)\b)"
+    r"(?:\.[a-z0-9_-]+)?(?:[\"'\s;|&]|$)"
+    r"|\bcredentials\.json\b|\bgoogle_token\.json\b"
+    r"|\bgemini_token\.json\b)",
+    re.IGNORECASE)
+
+
+def _protected_path_in_command(normalized: str) -> bool:
+    return bool(_PROTECTED_COMMAND_PATH.search(
+        _mask_echo_args(normalized)))
 
 
 _SHELL_HOST = re.compile(
@@ -349,6 +371,12 @@ def _trust_decision(command: str, confirm: bool) -> tuple[str, str | None]:
     background job is screened by precisely the same rules, at
     launch, before any job exists."""
     normalized = _normalize_command(command)
+    if _protected_path_in_command(normalized):
+        return "refuse", (
+            "Refused: this command names a protected credential "
+            "location (SSH keys, .env, token files). VYUK will not "
+            "run shell commands against those, even with "
+            "confirmation.")
     for pattern in _ALWAYS_REFUSE_PATTERNS:
         if pattern.search(normalized):
             return "refuse", _REFUSE_FORMAT_MSG
@@ -550,6 +578,44 @@ def _kill_process_tree(proc) -> None:
         pass
 
 
+_SECRET_ENV_NAME = re.compile(
+    r"(?:^|_)(?:API_KEY|ACCESS_KEY|PRIVATE_KEY|TOKEN|SECRET|"
+    r"PASSWORD|PASSWD|CREDENTIALS?|CLIENT_SECRET)(?:$|_)",
+    re.IGNORECASE)
+
+_ENV_KEEP = frozenset({"SSH_AUTH_SOCK"})
+
+
+def _child_env() -> dict:
+    secret_keys = set()
+    try:
+        from ..config_env import SECRET_ENV_KEYS
+
+        secret_keys = {str(k).upper() for k in SECRET_ENV_KEYS}
+    except Exception:
+        secret_keys = set()
+    env = {}
+    for key, value in os.environ.items():
+        upper = str(key).upper()
+        if upper in _ENV_KEEP:
+            env[key] = value
+        elif upper in secret_keys or _SECRET_ENV_NAME.search(upper):
+            continue
+        else:
+            env[key] = value
+    return env
+
+
+def _valid_timeout(timeout, default=30.0, cap=3600.0) -> float:
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError):
+        return default
+    if value != value or value in (float("inf"), float("-inf")):
+        return default
+    return min(cap, max(0.0, value))
+
+
 def _spawn_shell(command: str, cwd: str | None = None,
                  merge_stderr: bool = False, stdin_pipe: bool = False):
     """Spawn a shell command in its OWN process group / session, so
@@ -570,7 +636,7 @@ def _spawn_shell(command: str, cwd: str | None = None,
         command, shell=True, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
         stdin=(subprocess.PIPE if stdin_pipe else subprocess.DEVNULL),
-        cwd=cwd, **kwargs)
+        cwd=cwd, env=_child_env(), **kwargs)
     # v5.46 (programme item 5, A3): register EVERY spawned proc
     # in the live-process registry, so a failsafe trip can kill
     # it (see the registry section above _kill_process_tree).
@@ -605,6 +671,50 @@ def _rewrite_bundled_python(command: str) -> str:
         if selector:
             rest = rest[selector.end():]
     return f'{match.group(1)}"{bundled}"{rest}'
+
+
+_OUTPUT_KEEP_BYTES = 65536
+
+
+class _BoundedDrain:
+    def __init__(self, stream):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.total = 0
+        self.thread = threading.Thread(
+            target=self._run, args=(stream,), daemon=True)
+
+    def _run(self, stream):
+        read = getattr(stream, "read1", None) or stream.read
+        try:
+            while True:
+                chunk = read(65536)
+                if not chunk:
+                    break
+                self.total += len(chunk)
+                if len(self.head) < _OUTPUT_KEEP_BYTES:
+                    self.head += chunk[:_OUTPUT_KEEP_BYTES - len(self.head)]
+                self.tail = (self.tail + chunk)[-_OUTPUT_KEEP_BYTES:]
+        except Exception:
+            pass
+
+    def start(self):
+        self.thread.start()
+
+    def join(self, timeout=5):
+        self.thread.join(timeout)
+
+    def text(self) -> str:
+        if self.total <= _OUTPUT_KEEP_BYTES:
+            return _decode_output(bytes(self.head))
+        if self.total <= 2 * _OUTPUT_KEEP_BYTES:
+            rest = bytes(self.tail)[-(self.total - _OUTPUT_KEEP_BYTES):]
+            return _decode_output(bytes(self.head) + rest)
+        dropped = self.total - 2 * _OUTPUT_KEEP_BYTES
+        return (_decode_output(bytes(self.head))
+                + f"\n... [output capped: {self.total} bytes total, "
+                f"{dropped} middle bytes dropped]\n"
+                + _decode_output(bytes(self.tail)))
 
 
 def run_command(command: str, confirm: bool = False,
@@ -642,43 +752,42 @@ def run_command(command: str, confirm: bool = False,
             _rewrite_bundled_python(command), cwd=cwd)
     except Exception as e:  # noqa: BLE001
         return f"Could not run command: {e}"
-    # Tier 5 L15: an explicit timeout=None used to mean "deadline
-    # now" (float(None or 0) == 0), killing the command on the
-    # first poll tick instead of the documented 30 s default.
-    timeout_s = 30.0 if timeout is None else float(timeout)
+    timeout_s = _valid_timeout(timeout)
+    drains = [_BoundedDrain(proc.stdout), _BoundedDrain(proc.stderr)]
+    for drain in drains:
+        drain.start()
     try:
-        _deadline = time.monotonic() + max(0.0, timeout_s)
-        while True:
-            try:
-                out_b, err_b = proc.communicate(timeout=0.1)
-                break
-            except subprocess.TimeoutExpired:
-                if cancel_token is not None and cancel_token.cancelled:
-                    _kill_process_tree(proc)
-                    try:
-                        proc.communicate(timeout=5)
-                    except Exception:  # noqa: BLE001 — the tree is down; move on
-                        pass
-                    # v5.46 (item 5, A3): communicate() has finished — the
-                    # proc leaves the live-process registry on every path.
-                    _unregister_live_proc(proc)
-                    from ..funnel.tool_result import cancelled_result
-                    return cancelled_result(
-                        "Command cancelled at the user's request while "
-                        f"it was still running: {command}")
-                if time.monotonic() >= _deadline:
-                    _kill_process_tree(proc)
-                    try:
-                        proc.communicate(timeout=5)
-                    except Exception:  # noqa: BLE001 — the tree is down; move on
-                        pass
-                    # v5.46 (item 5, A3): communicate() has finished — the
-                    # proc leaves the live-process registry on every path.
-                    _unregister_live_proc(proc)
-                    return f"Command timed out after {timeout_s:g} seconds: {command}"
-    except Exception as e:  # noqa: BLE001
+        _deadline = time.monotonic() + timeout_s
+        while proc.poll() is None:
+            if cancel_token is not None and cancel_token.cancelled:
+                _kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                for drain in drains:
+                    drain.join()
+                _unregister_live_proc(proc)
+                from ..funnel.tool_result import cancelled_result
+                return cancelled_result(
+                    "Command cancelled at the user's request while "
+                    f"it was still running: {command}")
+            if time.monotonic() >= _deadline:
+                _kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                for drain in drains:
+                    drain.join()
+                _unregister_live_proc(proc)
+                return f"Command timed out after {timeout_s:g} seconds: {command}"
+            time.sleep(0.05)
+    except Exception as e:
         _unregister_live_proc(proc)
         return f"Could not run command: {e}"
+    for drain in drains:
+        drain.join()
     _unregister_live_proc(proc)
     # GAPS-24 (K-V3): a child killed from outside (the failsafe
     # trip's proc-kill) lands here via communicate() returning,
@@ -690,7 +799,7 @@ def run_command(command: str, confirm: bool = False,
         return cancelled_result(
             "Command cancelled at the user's request while "
             f"it was still running: {command}")
-    output = (_decode_output(out_b) + _decode_output(err_b)).strip()
+    output = (drains[0].text() + drains[1].text()).strip()
     if not output:
         output = "(no output)"
     try:
@@ -877,10 +986,7 @@ def wait_background_job(job_id: str, timeout: float = 30) -> str:
         return (f"No background job '{job_id}' — it never existed "
                 "or has been evicted. action='list' shows the "
                 "jobs VYUK is holding.")
-    try:
-        wait_s = max(0.0, float(timeout))
-    except (TypeError, ValueError):
-        wait_s = 30.0
+    wait_s = _valid_timeout(timeout)
     finished = job.finished.wait(wait_s)
     with job.lock:
         tail_text = job.text[-4000:]

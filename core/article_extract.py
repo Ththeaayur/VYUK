@@ -177,6 +177,60 @@ def _link_density(el) -> float:
     return len(_clean(link_text)) / len(text)
 
 
+def _page_metadata(doc) -> dict:
+    meta = {}
+    for el in doc.iter("meta"):
+        key = (el.get("property") or el.get("name")
+               or el.get("itemprop") or "").strip().lower()
+        value = _clean(el.get("content") or "")
+        if key and value and key not in meta:
+            meta[key] = value
+    published = ""
+    for key in ("article:published_time", "datepublished",
+                "date", "pubdate", "publishdate",
+                "article:modified_time", "datemodified"):
+        if meta.get(key):
+            published = meta[key]
+            break
+    if not published:
+        for el in doc.iter("time"):
+            stamp = _clean(el.get("datetime") or "")
+            if stamp:
+                published = stamp
+                break
+    author = ""
+    for key in ("author", "article:author", "byline", "creator"):
+        if meta.get(key):
+            author = meta[key]
+            break
+    return {"published": published[:80], "author": author[:120]}
+
+
+_PAYWALL_MARKERS = (
+    "subscribe to continue", "subscribe to read",
+    "sign in to continue reading", "sign in to read",
+    "log in to continue reading", "log in to read",
+    "this article is for subscribers", "subscribers only",
+    "already a subscriber", "create a free account to continue",
+    "register to continue reading", "paywall",
+    "you have reached your limit of free articles",
+    "this content is for members only", "members only content",
+)
+
+
+def _paywall_signal(doc, text: str) -> bool:
+    lowered = text.lower()
+    if any(marker in lowered for marker in _PAYWALL_MARKERS):
+        return True
+    for el in doc.iter():
+        if not isinstance(el.tag, str):
+            continue
+        tokens = _class_tokens(el)
+        if tokens & {"paywall", "metered", "subscriber"}:
+            return True
+    return False
+
+
 def _describe(el) -> str:
     """A container as the answer names it: tag + class/id."""
     cls = el.get("class") or ""
@@ -229,6 +283,9 @@ def extract_article_html(html_text: str) -> dict:
     titles = doc.xpath("//title")
     if titles:
         title = _clean("".join(titles[0].itertext()))
+    metadata = _page_metadata(doc)
+    paywall = _paywall_signal(
+        doc, _clean("".join(doc.itertext()))[:200_000])
 
     # 1. Strip the never-content subtrees + comments + hidden nodes.
     dropped = 0
@@ -297,6 +354,9 @@ def extract_article_html(html_text: str) -> dict:
         return {"ok": False, "title": title, "text": "",
                 "winner": "", "winner_score": 0.0,
                 "paragraphs_kept": 0, "nodes_dropped": dropped,
+                "published": metadata["published"],
+                "author": metadata["author"], "paywall": paywall,
+                "truncated": False,
                 "reason": ("the page has no substantial text "
                            "blocks to score")}
     top = max(candidates.values(), key=lambda c: c["score"])
@@ -305,6 +365,9 @@ def extract_article_html(html_text: str) -> dict:
                 "winner": _describe(top["el"]),
                 "winner_score": top["score"],
                 "paragraphs_kept": 0, "nodes_dropped": dropped,
+                "published": metadata["published"],
+                "author": metadata["author"], "paywall": paywall,
+                "truncated": False,
                 "reason": ("the best-scoring container scored "
                            f"{top['score']:.1f} — nothing on the "
                            "page looks like an article body")}
@@ -363,17 +426,24 @@ def extract_article_html(html_text: str) -> dict:
                 "winner_score": top["score"],
                 "paragraphs_kept": len(paragraphs),
                 "nodes_dropped": dropped,
+                "published": metadata["published"],
+                "author": metadata["author"], "paywall": paywall,
+                "truncated": False,
                 "reason": (f"the best container ({_describe(winner_el)}, "
                            f"score {top['score']:.1f}) holds only "
                            f"{len(article)} characters of text — "
                            "too short to be an article body")}
-    if len(article) > _TEXT_CAP:
+    truncated = len(article) > _TEXT_CAP
+    if truncated:
         article = article[:_TEXT_CAP]
     return {"ok": True, "title": title, "text": article,
             "winner": _describe(winner_el),
             "winner_score": top["score"],
             "paragraphs_kept": len(paragraphs),
-            "nodes_dropped": dropped, "reason": ""}
+            "nodes_dropped": dropped, "reason": "",
+            "published": metadata["published"],
+            "author": metadata["author"],
+            "paywall": paywall, "truncated": truncated}
 
 
 def extract_article(url=None, html=None) -> str:
@@ -415,13 +485,51 @@ def extract_article(url=None, html=None) -> str:
     result = extract_article_html(html_text)
     if not result["ok"]:
         where = f" on {source}" if source else ""
+        wall = ""
+        if result.get("paywall"):
+            wall = (" The page looks paywalled or login-walled, "
+                    "so what is visible may be only a teaser.")
         return (f"Couldn't find an article body{where} — "
-                f"{result['reason']}. I won't hand back the whole "
+                f"{result['reason']}.{wall} I won't hand back the whole "
                 "page as if it were the article; the unfiltered "
                 "text is what page_word_search sees.")
     where = f"'{result['title']}' ({source})" if result["title"] else source
+    notes = []
+    published = str(result.get("published") or "")
+    if published:
+        notes.append(f"the page dates itself {published}")
+        stamp = published[:10]
+        try:
+            from datetime import date as _date
+            year, month, day = (int(part) for part in stamp.split("-"))
+            age_days = (_date.today() - _date(year, month, day)).days
+            if age_days > 365:
+                notes.append(
+                    f"that date is over {age_days // 365} year(s) "
+                    "old, so treat the facts as dated, not current")
+            elif age_days < -1:
+                notes.append(
+                    "that date is in the future, so the page's own "
+                    "dating cannot be trusted")
+        except (ValueError, TypeError):
+            pass
+    else:
+        notes.append("the page gives no publication date, so its "
+                     "age is unknown")
+    if result.get("author"):
+        notes.append(f"author as named by the page: "
+                     f"{result['author']}")
+    if result.get("paywall"):
+        notes.append("the page looks paywalled or login-walled, "
+                     "so this may be only the free teaser, not "
+                     "the full article")
+    if result.get("truncated"):
+        notes.append(f"the article text was cut at the "
+                     f"{_TEXT_CAP:,}-character limit, so the end "
+                     "is missing")
     return (
         f"Article: {where}\n\n{result['text']}\n\n"
+        f"Source notes: {'; '.join(notes)}.\n"
         f"— how this was found: the best-scoring container was "
         f"{result['winner']} (score {result['winner_score']:.1f}); "
         f"{result['paragraphs_kept']} paragraphs kept, "

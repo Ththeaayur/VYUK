@@ -1,6 +1,6 @@
 """Phase 19 item 6 — discoverability: the "what can I say?" coach.
 
-775 tools, and a new user knows five commands. The catalog is a list
+934 tools, and a new user knows five commands. The catalog is a list
 to browse, not a coach: it does not know what the user is doing, does
 not suggest the next command, and is not reachable by voice. This
 module is the coach: a voice command, a help surface's data, and
@@ -11,7 +11,7 @@ say…"), not tool descriptions written for the model. The curated set
 below is data (a list the owner can edit), not code — 30 tasks at
 launch covering the daily essentials first. Every example is a real
 command; the owner field-checks each one before it counts as real.
-A coach cannot make 775 tools discoverable — it makes the *common*
+A coach cannot make 934 tools discoverable — it makes the *common*
 tasks discoverable, and keeping the set current is a per-phase habit
 (one line in each future phase plan: "update the coach examples").
 
@@ -41,13 +41,13 @@ import re
 # One entry: the task (what the user wants), the example utterance
 # (exactly what to say), what happens, the context it belongs to,
 # and what it needs. ``needs`` is the availability filter (D5):
-# "local" works always; "cloud" needs signed-in + online (the cloud
-# brain); "google" needs a Google sign-in; "phone" needs the paired
-# phone / Phone Link.
+# "local" works always; "online" needs an internet connection;
+# "google" needs a Google sign-in and an internet connection;
+# "phone" needs the paired phone / Phone Link.
 EXAMPLES = (
     {"task": "Send a WhatsApp message", "say": "Send a WhatsApp message to Ana saying I'll be ten minutes late",
      "happens": "VYUK shows the exact text for approval, then sends it in your WhatsApp Web chat and checks it landed",
-     "context": "home", "needs": "cloud"},
+     "context": "home", "needs": "online"},
     {"task": "Check my calendar", "say": "What's on my calendar today?",
      "happens": "VYUK reads today's events aloud", "context": "home", "needs": "google"},
     {"task": "Add a calendar event", "say": "Add a meeting with Priya tomorrow at 3pm",
@@ -58,58 +58,58 @@ EXAMPLES = (
      "happens": "VYUK starts the timer and tells you when it rings", "context": "home", "needs": "local"},
     {"task": "Remind me", "say": "Remind me to call Mum at 6pm",
      "happens": "VYUK sets the reminder and says it at the time", "context": "home", "needs": "local"},
-    {"task": "Analyse a file", "say": "Summarise the report in Downloads",
-     "happens": "VYUK reads the file and answers from it, with sources", "context": "files", "needs": "local"},
+    {"task": "Analyse a file", "say": "Ask my files: summarise the report in Downloads",
+     "happens": "VYUK answers from the folders you chose to index, quoting the matched passages; an unindexed folder is named with how to index it", "context": "files", "needs": "local"},
     {"task": "Find something in my files", "say": "Find the invoice from March in my files",
      "happens": "VYUK searches your files and shows the matches", "context": "files", "needs": "local"},
     {"task": "Research a topic", "say": "Research electric bikes and write it up",
-     "happens": "VYUK collects web, PDF and file sources and writes a sourced document", "context": "home", "needs": "cloud"},
+     "happens": "VYUK collects web, PDF and file sources and writes a sourced document", "context": "home", "needs": "online"},
     {"task": "Build a spreadsheet", "say": "Build me a monthly budget in Excel",
-     "happens": "VYUK writes the workbook, verifies the formulas computed, and reports the totals", "context": "spreadsheet", "needs": "local"},
+     "happens": "VYUK writes the workbook with formulas and a chart, re-reads it, and says plainly when no calc engine is installed to prove the totals", "context": "spreadsheet", "needs": "local"},
     {"task": "Fix a bug in code", "say": "Fix the bug in my project",
-     "happens": "VYUK reproduces the failing test, fixes it minimally, and proves it green", "context": "code", "needs": "cloud"},
+     "happens": "VYUK reproduces the failing test, fixes it minimally, and proves it green", "context": "code", "needs": "local"},
     {"task": "Build an app", "say": "Make me a small game and run it",
-     "happens": "VYUK writes the code, runs it, and shows it to you", "context": "code", "needs": "cloud"},
-    {"task": "Book a hotel", "say": "Book a hotel in Pune for Friday",
-     "happens": "VYUK searches, compares, confirms the exact amount with you, and you pay — VYUK never pays", "context": "home", "needs": "cloud"},
+     "happens": "VYUK writes the code, runs it, and shows it to you", "context": "code", "needs": "local"},
+    {"task": "Compare hotels online", "say": "Search the web for hotels in Pune for Friday",
+     "happens": "VYUK searches and compares options online; booking and paying stay with you on the site - VYUK never pays", "context": "home", "needs": "online"},
     {"task": "Call someone", "say": "Call Mum on my phone",
-     "happens": "VYUK dials through Phone Link; you speak once it connects", "context": "home", "needs": "phone"},
+     "happens": "VYUK asks you to confirm, then dials through Phone Link; you speak once it connects", "context": "home", "needs": "phone"},
     {"task": "Take a note", "say": "Note this down: buy milk on the way home",
      "happens": "VYUK saves the note and can read it back later", "context": "home", "needs": "local"},
     {"task": "Open an app", "say": "Open Chrome",
      "happens": "VYUK launches the app", "context": "home", "needs": "local"},
     {"task": "Click something on screen", "say": "Click the Settings button",
      "happens": "VYUK finds the control and clicks it", "context": "home", "needs": "local"},
-    {"task": "What is on my screen?", "say": "What does this error message say?",
-     "happens": "VYUK reads the window in front of you aloud", "context": "home", "needs": "local"},
+    {"task": "What is on my screen?", "say": "What is on my screen?",
+     "happens": "VYUK reads the window in front of you aloud; a sensitive window is refused before capture", "context": "home", "needs": "local"},
     {"task": "Control music", "say": "Play some focus music",
-     "happens": "VYUK starts playback on your music app", "context": "home", "needs": "local"},
+     "happens": "VYUK starts playback and says honestly whether it confirmed sound", "context": "home", "needs": "online"},
     {"task": "Check the weather", "say": "What's the weather tomorrow?",
-     "happens": "VYUK reads the forecast", "context": "home", "needs": "cloud"},
-    {"task": "Translate something", "say": "Translate 'good morning' into Hindi",
-     "happens": "VYUK translates it and says it aloud", "context": "home", "needs": "cloud"},
+     "happens": "VYUK reads the forecast", "context": "home", "needs": "online"},
+    {"task": "Check my battery", "say": "How much battery is left?",
+     "happens": "VYUK reads the charge level and whether the PC is plugged in", "context": "home", "needs": "local"},
     {"task": "Work on a document", "say": "Open my budget spreadsheet",
      "happens": "VYUK opens the file in Excel", "context": "spreadsheet", "needs": "local"},
-    {"task": "Save a spreadsheet total", "say": "Check the budget — are the totals right?",
-     "happens": "VYUK re-reads the workbook and compares every formula against what it should be", "context": "spreadsheet", "needs": "local"},
-    {"task": "Read a PDF", "say": "What does the contract say about payment terms?",
-     "happens": "VYUK reads the PDF and answers from it", "context": "files", "needs": "local"},
+    {"task": "Find a spreadsheet", "say": "Find my budget spreadsheet in my files",
+     "happens": "VYUK searches your files and shows the matches", "context": "spreadsheet", "needs": "local"},
+    {"task": "Read a PDF", "say": "Ask my files: what does the contract say about payment terms?",
+     "happens": "VYUK answers from the indexed copy, quoting the matched passages; an unindexed folder is named with how to index it", "context": "files", "needs": "local"},
     {"task": "Search the web", "say": "Search the web for the best noise-cancelling headphones",
-     "happens": "VYUK opens the search in your real browser and reads the results", "context": "browser", "needs": "cloud"},
+     "happens": "VYUK searches live and reads a sourced summary of the results", "context": "browser", "needs": "online"},
     {"task": "Go to a website", "say": "Go to YouTube",
-     "happens": "VYUK opens the site in your browser", "context": "browser", "needs": "local"},
+     "happens": "VYUK opens the site in your browser", "context": "browser", "needs": "online"},
     {"task": "Type into a form", "say": "Type my address into this form",
      "happens": "VYUK fills the field you name — never a password", "context": "browser", "needs": "local"},
     {"task": "Run a program", "say": "Run the tests in my project",
-     "happens": "VYUK runs the command and reads the result back", "context": "code", "needs": "cloud"},
+     "happens": "VYUK runs the command and reads the result back", "context": "code", "needs": "local"},
     {"task": "Create a file", "say": "Create a file called notes.txt with my shopping list",
      "happens": "VYUK writes the file and confirms where it saved it", "context": "files", "needs": "local"},
     {"task": "Check my PC's health", "say": "Is my PC healthy?",
-     "happens": "VYUK runs its self-check and reports what needs attention", "context": "home", "needs": "local"},
+     "happens": "VYUK reports CPU, memory and disk use; it does not run a full self-check", "context": "home", "needs": "local"},
     {"task": "Turn on hands-free mode", "say": "Enter hands-free mode",
      "happens": "VYUK listens for the wake word so you don't need to press anything", "context": "home", "needs": "local"},
     {"task": "Report a problem", "say": "That was wrong",
-     "happens": "VYUK asks what went wrong and records a report you approve first", "context": "home", "needs": "local"},
+     "happens": "With feedback turned on in Settings, VYUK records a redacted report on this PC only; nothing is sent until you approve it there", "context": "home", "needs": "local"},
 )
 
 # Foreground app -> coach context. Unknown apps fall back to the
@@ -133,7 +133,7 @@ FOLLOW_ONS = {
     "Send a WhatsApp message": "Want me to read back what they reply?",
     "Build a spreadsheet": "Want me to check the totals again later?",
     "Research a topic": "Want me to read the write-up aloud?",
-    "Book a hotel": "Want me to save the confirmation details?",
+    "Compare hotels online": "Want me to save the details of the one you pick?",
     "Analyse a file": "Want me to find anything else in that file?",
 }
 
@@ -143,13 +143,20 @@ def _available(example: dict, *, signed_in: bool, online: bool,
     needs = example["needs"]
     if needs == "local":
         return True
-    if needs == "cloud":
-        return signed_in and online
+    if needs == "online":
+        return online
     if needs == "google":
-        return signed_in
+        return signed_in and online
     if needs == "phone":
         return phone_paired
     return False
+
+
+_NEEDS_REASON = {
+    "online": "it needs an internet connection, and this PC looks offline right now",
+    "google": "it needs Google sign-in and an internet connection",
+    "phone": "it needs your phone paired through Phone Link first",
+}
 
 
 def context_for(foreground: str) -> str:
@@ -157,7 +164,8 @@ def context_for(foreground: str) -> str:
     screenshot — the caller passes the foreground info string."""
     lowered = str(foreground or "")[:512].lower()
     for needles, context in _APP_CONTEXTS:
-        if any(n in lowered for n in needles):
+        if any(re.search(r"\b" + re.escape(n) + r"\b", lowered)
+               for n in needles):
             return context
     return "home"
 
@@ -188,9 +196,8 @@ def suggest(*, foreground: str = "", signed_in: bool = False,
 def speak_suggestions(suggestions: list[dict]) -> str:
     """The spoken form: three starter suggestions, all real commands."""
     if not suggestions:
-        return ("I can't suggest anything right now — sign in to "
-                "Google to unlock the cloud tasks, or say 'help' for "
-                "the full list.")
+        return ("I have no suggestions to offer right now. "
+                "Say 'help' for the full list.")
     lines = ["Here's what you can say:"]
     for i, s in enumerate(suggestions, 1):
         lines.append(f"{i}. {s['say']}")
@@ -211,9 +218,6 @@ def answer_how_do_i(query: str, *, signed_in: bool = False,
         return None
     best, best_score = None, 0
     for example in EXAMPLES:
-        if not _available(example, signed_in=signed_in, online=online,
-                          phone_paired=phone_paired):
-            continue
         # Token overlap can mislead ("check my calendar" matching
         # "check the budget"): the query must hit the TASK title
         # itself, not just the example utterance, and score >= 2.
@@ -226,10 +230,34 @@ def answer_how_do_i(query: str, *, signed_in: bool = False,
         score = len(words & (title_words | say_words))
         if score > best_score:
             best, best_score = example, score
-    if best is None or best_score < 2:
+    single = next(iter(words)) if len(words) == 1 else ""
+    if best is None or (best_score < 2 and not (
+            best_score == 1 and len(single) >= 5
+            and single not in {"check", "click"})):
         return None
-    return {"task": best["task"], "say": best["say"],
-            "happens": best["happens"]}
+    result = {"task": best["task"], "say": best["say"],
+              "happens": best["happens"]}
+    if not _available(best, signed_in=signed_in, online=online,
+                      phone_paired=phone_paired):
+        result["unavailable"] = _NEEDS_REASON.get(
+            best["needs"], "it is not available right now")
+    return result
+
+
+FOLLOW_ON_TOOLS = {
+    "social_send": "Send a WhatsApp message",
+    "write_spreadsheet": "Build a spreadsheet",
+    "research_writeup": "Research a topic",
+    "ask_about_file": "Analyse a file",
+}
+
+
+def follow_on_for_tool(tool_name: str, *,
+                       suggestions_off: bool = False) -> str | None:
+    task = FOLLOW_ON_TOOLS.get(str(tool_name or ""))
+    if task is None:
+        return None
+    return follow_on(task, suggestions_off=suggestions_off)
 
 
 def follow_on(task: str, *, suggestions_off: bool = False) -> str | None:

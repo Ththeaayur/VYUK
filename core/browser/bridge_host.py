@@ -287,13 +287,14 @@ class ChannelClient:
     def post_act_result(self, payload):
         return self._request("POST", "/act-result", payload, timeout=10.0)
 
-    def post_disconnect(self):
+    def post_disconnect(self, host_id=None):
         """Tell the channel this host is going away (Tier 5 C-H9),
         so the probe fails fast. Best-effort: any failure is
         swallowed — the host is exiting either way."""
         try:
-            return self._request("POST", "/disconnect", {"v": 1},
-                                 timeout=5.0)
+            return self._request(
+                "POST", "/disconnect",
+                {"v": 1, "host_id": host_id}, timeout=5.0)
         except Exception:  # noqa: BLE001 — exiting anyway
             return None, {}
 
@@ -488,6 +489,9 @@ class BridgeHost:
                 return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc, client)}
             if status == 403:
                 return {"v": 1, "kind": "rotation", "status": self.rotate(expected=client)}
+            if status != 200:
+                return {"v": 1, "kind": "error",
+                        "error": f"POST /observation failed ({status})"}
             if obs.get("observation_pass_id") is not None:
                 with self._client_lock:
                     if self.client is client:
@@ -698,7 +702,7 @@ class BridgeHost:
         if target is None:
             return
         try:
-            target.post_disconnect()
+            target.post_disconnect(self.host_id)
         except Exception:  # noqa: BLE001 — exiting anyway
             pass
 
@@ -740,6 +744,7 @@ class BridgeHost:
         # what it does not know, honestly, rather than the host
         # guessing.
         if self._stdout is None:
+            self._fail_undispatched(cmd, client)
             return
         try:
             framed = encode_message(cmd)
@@ -766,7 +771,31 @@ class BridgeHost:
                 self._stdout.write(framed)
                 self._stdout.flush()
             except (OSError, ValueError):
-                pass
+                self._fail_undispatched(cmd, client)
+
+    def _fail_undispatched(self, cmd, client):
+        if client is None or not isinstance(cmd, dict):
+            return
+        try:
+            if cmd.get("kind") == "act" and cmd.get("command_id"):
+                client.post_act_result({
+                    "v": 1, "command_id": cmd.get("command_id"),
+                    "result": {"ok": False, "error": (
+                        "the browser link was lost before the "
+                        "command reached the add-on - nothing "
+                        "was done")},
+                })
+            elif cmd.get("kind") == "observe":
+                client.post_observation({
+                    "v": 1, "kind": "observation",
+                    "observation_pass_id":
+                        cmd.get("observation_pass_id"),
+                    "error": ("the browser link was lost before "
+                              "the observe reached the add-on - "
+                              "nothing was observed"),
+                })
+        except (ConnectionError, OSError, http.client.HTTPException):
+            pass
 
 
 def main(argv=None):

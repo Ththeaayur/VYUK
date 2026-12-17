@@ -11,6 +11,7 @@ import threading
 import time
 from .planner_storage import (
     MAX_ROUTINE_ACTIONS,
+    MAX_ROUTINE_NAME_CHARS,
     _ROUTINES_PATH,
     _damaged_note,
     _load_routines,
@@ -20,6 +21,7 @@ from .planner_storage import (
     _save_list,
     _short,
     corrupt_note,
+    store_lock,
     take_quarantine_notice,
 )
 # INTENTIONAL (skills split B41): plans family lives in
@@ -34,8 +36,10 @@ from .planner_plans import (
     _runtime_when,
     _verify_sync,
     check_result,
+    nested_dispatch_reason,
 )
 from ..funnel.tool_result import is_refusal_text as _is_refusal_text
+from ..plain_errors import plain_error_text
 
 
 
@@ -72,6 +76,23 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
             args = {}
         if not isinstance(args, dict):
             return [], f"Action {i + 1} ('{tool}') has non-object 'args'."
+        try:
+            encoded_args = json.dumps(args)
+        except (TypeError, ValueError, RecursionError):
+            return [], f"Action {i + 1} ('{tool}') has args that cannot be stored as JSON."
+        if len(encoded_args) > 65536:
+            return [], f"Action {i + 1} ('{tool}') has args over the 65536-character routine limit."
+        depth = 0
+        stack = [(args, 1)]
+        while stack:
+            value, level = stack.pop()
+            depth = max(depth, level)
+            if isinstance(value, dict):
+                stack.extend((v, level + 1) for v in value.values())
+            elif isinstance(value, list):
+                stack.extend((v, level + 1) for v in value)
+        if depth > 20:
+            return [], f"Action {i + 1} ('{tool}') has args nested deeper than 20 levels."
         action = {"tool": tool.strip(), "args": args}
         check = _normalise_check(item)
         if check:
@@ -305,12 +326,16 @@ def next_run(routine: dict, now: datetime.datetime,
     Pure. `last_run` is when the routine last fired (None = never).
     Edge semantics, by kind:
 
-    - daily "HH:MM": today's slot if `now` is before it. If `now` is
-      at/past today's slot: the slot itself when it hasn't fired yet
-      (last_run is None or before the slot) — i.e. the routine is DUE
-      and the returned datetime is in the past, which is how the
-      scheduler (and a "next run" display) can tell; tomorrow's slot
-      when last_run is at/after today's slot (already fired today).
+    - daily "HH:MM": today's slot if `now` is before it and it has
+      not fired yet. A last_run at/after today's slot means the
+      slot already fired — tomorrow's slot — even when the wall
+      clock has since moved back before the slot (clock set back,
+      westward travel in the same frame): a daily routine never
+      fires twice for one local date. If `now` is at/past today's
+      slot and it hasn't fired yet (last_run is None or before the
+      slot) the slot itself is returned — the routine is DUE and
+      the returned datetime is in the past, which is how the
+      scheduler (and a "next run" display) can tell.
     - interval N minutes: last_run + N. With last_run=None there is no
       anchor in the past, so the anchor is `now` itself and the first
       fire is one interval from now — the scheduler passes its own
@@ -325,6 +350,9 @@ def next_run(routine: dict, now: datetime.datetime,
     sched = (routine or {}).get("schedule") if isinstance(routine, dict) else None
     if not isinstance(sched, dict):
         return None
+    if last_run is not None and last_run.tzinfo is not None \
+            and now.tzinfo is None:
+        now = now.astimezone()
     if last_run is not None:
         last_run = _same_frame(last_run, now)
     kind = sched.get("kind")
@@ -334,8 +362,6 @@ def next_run(routine: dict, now: datetime.datetime,
             slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         except (TypeError, ValueError):
             return None
-        if now < slot:
-            return slot
         if last_run is not None and last_run >= slot:
             return slot + datetime.timedelta(days=1)
         return slot
@@ -454,6 +480,9 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
     name = str(name or "").strip()
     if not name:
         return "Cannot save a routine without a name."
+    if len(name) > MAX_ROUTINE_NAME_CHARS:
+        return (f"Cannot save a routine with a name over "
+                f"{MAX_ROUTINE_NAME_CHARS} characters.")
     parsed, error = _parse_actions(actions)
     if error:
         return f"Could not save routine '{name}': {error}"
@@ -463,6 +492,11 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
             schedule_dict = parse_schedule(schedule)
         except ValueError as e:
             return f"Could not save routine '{name}': {e}"
+    with store_lock():
+        return _save_routine_locked(name, parsed, schedule, schedule_dict)
+
+
+def _save_routine_locked(name, parsed, schedule, schedule_dict) -> str:
     routines, damaged = _load_routines()
     existing = _find_routine(routines, name)
     # v5.47 (programme item 13): provenance rides with the record
@@ -482,8 +516,11 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
             record["schedule"] = existing["schedule"]
         if existing.get("schedule_text"):
             record["schedule_text"] = existing["schedule_text"]
+    duplicates = [r for r in routines
+                  if str(r.get("name", "")).strip().lower() == name.lower()]
     if existing is not None:
-        routines[routines.index(existing)] = record
+        routines = [r for r in routines if r not in duplicates]
+        routines.append(record)
         verb = "updated"
     else:
         routines.append(record)
@@ -494,6 +531,10 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
     suffix = f" It runs on a schedule: '{record['schedule_text']}'." if record.get("schedule_text") else ""
     result = f"Routine '{name}' {verb} with {len(parsed)} action(s): {tool_list}.{suffix}"
     notes = []
+    if len(duplicates) > 1:
+        notes.append(
+            f"Note: {len(duplicates) - 1} duplicate record(s) with the "
+            "same name were removed so the name cannot resurrect.")
     if damaged:
         notes.append(_damaged_note(damaged))
     qnote = take_quarantine_notice(_ROUTINES_PATH)
@@ -780,6 +821,19 @@ def note_routine_replay(name, *, task_id, verified, playbook=None,
         if not name:
             return {"graduated": False, "replays": 0,
                     "proof": "", "reason": "no routine name"}
+        with store_lock():
+            return _note_routine_replay_locked(
+                name, task_id=task_id, verified=verified,
+                playbook=playbook, actions=actions)
+    except Exception as exc:  # noqa: BLE001 — graduation never breaks a run
+        return {"graduated": False, "replays": 0, "proof": "",
+                "reason": "graduation failed. "
+                + plain_error_text(exc)}
+
+
+def _note_routine_replay_locked(name, *, task_id, verified,
+                                playbook=None, actions=None) -> dict:
+    try:
         routines, _damaged = _load_routines()
         routine = _find_routine(routines, name)
         if routine is None:
@@ -843,7 +897,8 @@ def note_routine_replay(name, *, task_id, verified, playbook=None,
                 "proof": proof, "reason": ""}
     except Exception as exc:  # noqa: BLE001 — graduation never breaks a run
         return {"graduated": False, "replays": 0, "proof": "",
-                "reason": f"graduation failed: {exc}"}
+                "reason": "graduation failed. "
+                + plain_error_text(exc)}
 
 
 def run_routine(name: str, verify_expect=None, cancel_token=None,
@@ -944,6 +999,8 @@ def _run_routine_claimed(name: str, verify_expect=None,
     def _halt(i: int, label: str, detail: str) -> str:
         lines.append(f"  ✗ {label} — halted: {detail}")
         lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
+        if i > 0:
+            lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
         return "\n".join(lines)
 
     lines = [f"Running routine '{routine.get('name')}' ({len(actions)} action(s)):"]
@@ -970,15 +1027,31 @@ def _run_routine_claimed(name: str, verify_expect=None,
         tool = action.get("tool", "")
         args = action.get("args", {}) or {}
         label = f"Step {i + 1}/{len(actions)}: {tool}"
-        if tool == "run_routine" or (
-                tool == "scheduled_agents"
-                and str(args.get("action", "")).strip() == "run_routine"):
+        if tool == "run_routine":
             lines.append(f"  ✗ {label} — halted: routines cannot run other routines.")
             lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
+            if i > 0:
+                lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
+            return "\n".join(lines)
+        nested = None
+        if tool == "scheduled_agents" and str(
+                args.get("action", "")).strip().lower() == "run_routine":
+            nested = "routines cannot run other routines"
+        elif tool != "run_plan":
+            nested = nested_dispatch_reason(tool, args)
+        if nested is None and tool in ("save_routine", "delete_routine"):
+            nested = f"'{tool}' may not edit routines while one is running"
+        if nested:
+            lines.append(f"  ✗ {label} — halted: {nested}.")
+            lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
+            if i > 0:
+                lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
             return "\n".join(lines)
         if tool not in known_tools:
             lines.append(f"  ✗ {label} — halted: '{tool}' is not a registered tool.")
             lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
+            if i > 0:
+                lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
             return "\n".join(lines)
         on_fail, on_fail_error = _runtime_on_fail(action)
         if on_fail_error:
@@ -1092,6 +1165,8 @@ def _run_routine_claimed(name: str, verify_expect=None,
                     break
                 lines.append(f"  ✗ {label} — halted: {reason} {elapsed}")
                 lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
+                if i > 0:
+                    lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
                 return "\n".join(lines)
             result_text = str(result.get("result", ""))
             if _is_refusal_text(result_text):
@@ -1117,6 +1192,8 @@ def _run_routine_claimed(name: str, verify_expect=None,
                     "run either. Destructive steps are never auto-confirmed — ask the "
                     "user to confirm that step separately, then re-run."
                 )
+                if i > 0:
+                    lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
                 return "\n".join(lines)
             # Result check (v5.45, B12): a declared expectation that
             # the result does not meet HALTS the routine like a
@@ -1142,6 +1219,8 @@ def _run_routine_claimed(name: str, verify_expect=None,
                     f"('{tool}') ran, but its result did not match the check it "
                     "declared, so the routine does not trust it as done. Steps "
                     "after it did not run.")
+                if i > 0:
+                    lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
                 return "\n".join(lines)
             # v5.49 (programme item 31): free-text expect verdict.
             # "unverifiable" (including no callback injected) keeps
@@ -1211,6 +1290,11 @@ def _run_routine_claimed(name: str, verify_expect=None,
 
 def delete_routine(name: str) -> str:
     """Delete a saved routine."""
+    with store_lock():
+        return _delete_routine_locked(name)
+
+
+def _delete_routine_locked(name: str) -> str:
     routines, damaged = _load_routines()
     routine = _find_routine(routines, name)
     if routine is None:
@@ -1228,7 +1312,9 @@ def delete_routine(name: str) -> str:
         from .. import tool_outcome as _outcome  # R1b: seam wiring
         text = f"{msg}\n" + "\n".join(notes) if notes else msg
         return _outcome.failed(text, "routine missing")
-    routines.remove(routine)
+    wanted = str(name or "").strip().lower()
+    routines = [r for r in routines
+                if str(r.get("name", "")).strip().lower() != wanted]
     if not _save_list(_ROUTINES_PATH, routines):
         return "Could not delete the routine: failed to write data/routines.json."
     try:

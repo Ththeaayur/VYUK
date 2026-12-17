@@ -69,6 +69,9 @@ STALENESS_BUDGET_MS = 500.0
 STALENESS_MEAN_MAX = 12.0
 STALENESS_LARGE_DIFF = 48
 STALENESS_FRAC_LARGE_MAX = 0.10
+STALENESS_BLOCK_W = 16
+STALENESS_BLOCK_H = 9
+STALENESS_BLOCK_FRAC_MAX = 0.35
 
 # P4 scope — live-origin absolute-target point actions only
 # (design §3.3). Relative actions carry no absolute target to
@@ -310,15 +313,36 @@ def _compare_grids(stored_rows, fresh_rows, *, mean_max, large_diff,
         total = 0
         large = 0
         count = 0
-        for row_a, row_b in zip(stored_rows, fresh_rows):
-            for va, vb in zip(row_a, row_b):
+        blocks = {}
+        for y, (row_a, row_b) in enumerate(
+                zip(stored_rows, fresh_rows)):
+            for x, (va, vb) in enumerate(zip(row_a, row_b)):
                 diff = abs(int(va) - int(vb))
                 total += diff
+                key = (x // STALENESS_BLOCK_W,
+                       y // STALENESS_BLOCK_H)
+                block_large, block_count = blocks.get(key, (0, 0))
                 if diff > large_diff:
                     large += 1
+                    block_large += 1
+                blocks[key] = (block_large, block_count + 1)
                 count += 1
         mean = total / count if count else 0.0
         frac = large / count if count else 0.0
+        worst_block = max(
+            (bl / bc for bl, bc in blocks.values() if bc),
+            default=0.0)
+        block_limit = max(STALENESS_BLOCK_FRAC_MAX,
+                          frac_large_max)
+        if worst_block > block_limit:
+            return {"match": False, "mean_abs_diff": mean,
+                    "frac_large": frac,
+                    "reason": "view changed locally (%.0f%% of one "
+                              "screen region changed a lot, over "
+                              "the %.0f%% local limit) — something "
+                              "new may cover the target." % (
+                                  worst_block * 100,
+                                  block_limit * 100)}
         if mean <= mean_max and frac <= frac_large_max:
             return {"match": True, "mean_abs_diff": mean,
                     "frac_large": frac,

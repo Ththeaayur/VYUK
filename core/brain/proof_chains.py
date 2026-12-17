@@ -60,6 +60,15 @@ def add_source(ledger: dict, kind: str, locator: str, text: str) -> str:
         raise ValueError(f"unknown source kind {kind!r}")
     if not (text or "").strip():
         raise ValueError("refusing to ledger an empty source as evidence")
+    if not (locator or "").strip():
+        raise ValueError(
+            "refusing to ledger a source with no locator - a "
+            "citation nobody can follow is not attribution")
+    for existing in ledger["sources"]:
+        if (existing["kind"] == kind
+                and existing["locator"].strip().rstrip("/").lower()
+                == locator.strip().rstrip("/").lower()):
+            return existing["id"]
     sid = f"S{len(ledger['sources']) + 1}"
     ledger["sources"].append({"id": sid, "kind": kind, "locator": locator,
                               "text": text})
@@ -71,9 +80,29 @@ def add_claim(ledger: dict, text: str, source_ids) -> dict:
     ids = list(source_ids)
     if not ids:
         raise ValueError("a claim without a source-id is cut, never kept")
+    if not (text or "").strip():
+        raise ValueError("refusing to ledger an empty claim")
+    for existing in ledger["claims"]:
+        if (existing["text"].strip().lower()
+                == text.strip().lower()
+                and list(existing["source_ids"]) == ids):
+            return existing
     claim = {"text": text, "source_ids": ids}
     ledger["claims"].append(claim)
     return claim
+
+
+def _ledger_numbers(text) -> set:
+    found = set()
+    for raw in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text or "")):
+        cleaned = raw.replace(",", "").rstrip(".")
+        try:
+            value = float(cleaned)
+        except ValueError:
+            continue
+        found.add(str(int(value)) if value == int(value)
+                  else str(value))
+    return found
 
 
 def validate_ledger(ledger: dict) -> list[str]:
@@ -91,6 +120,39 @@ def validate_ledger(ledger: dict) -> list[str]:
             if sid not in known:
                 problems.append(f"claim {i + 1} cites uncollected source "
                                 f"{sid}")
+        cited_text = " ".join(
+            src.get("text", "") for src in ledger["sources"]
+            if src["id"] in claim.get("source_ids", []))
+        unsupported = (_ledger_numbers(claim.get("text", ""))
+                       - _ledger_numbers(cited_text))
+        if unsupported and cited_text:
+            problems.append(
+                f"claim {i + 1} gives number(s) "
+                + ", ".join(sorted(unsupported))
+                + " that appear in none of its cited sources: "
+                + f"{claim.get('text', '')[:80]!r}")
+    for i, first in enumerate(ledger["claims"]):
+        for second in ledger["claims"][i + 1:]:
+            first_numbers = _ledger_numbers(first.get("text", ""))
+            second_numbers = _ledger_numbers(second.get("text", ""))
+            if not first_numbers or not second_numbers:
+                continue
+            if first_numbers & second_numbers:
+                continue
+            first_words = set(re.findall(
+                r"[a-z]{4,}", str(first.get("text", "")).lower()))
+            second_words = set(re.findall(
+                r"[a-z]{4,}", str(second.get("text", "")).lower()))
+            if len(first_words & second_words) >= 3:
+                problems.append(
+                    "conflicting claims give different numbers "
+                    f"({', '.join(sorted(first_numbers))} vs "
+                    f"{', '.join(sorted(second_numbers))}) for "
+                    "what reads as the same fact - name the "
+                    "disagreement in the write-up instead of "
+                    "presenting both as settled: "
+                    f"{first.get('text', '')[:60]!r} / "
+                    f"{second.get('text', '')[:60]!r}")
     for src in ledger["sources"]:
         if src["id"] not in cited and not src.get("consulted_only"):
             problems.append(f"source {src['id']} collected but never cited "
@@ -163,6 +225,8 @@ def build_budget_model(months, income, outgoings) -> dict:
     """
     if not (len(months) == len(income) == len(outgoings)):
         raise ValueError("months/income/outgoings must be the same length")
+    if not months:
+        raise ValueError("at least one month is needed")
     if len(months) > 100000:
         raise ValueError("at most 100000 months per spreadsheet")
     for label in months:
@@ -176,9 +240,20 @@ def build_budget_model(months, income, outgoings) -> dict:
             raise ValueError("a month label contains control "
                              "characters a spreadsheet cannot store")
     for value in list(income) + list(outgoings):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or not math.isfinite(float(value)):
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)):
             raise ValueError("income and outgoings must be finite numbers")
+        try:
+            finite = math.isfinite(float(value))
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise ValueError("income and outgoings must be finite numbers")
+    for total in (sum(float(v) for v in income),
+                  sum(float(v) for v in outgoings)):
+        if not math.isfinite(total):
+            raise ValueError("the income and outgoings totals are "
+                             "too large for a spreadsheet")
     n = len(months)
     return {
         "sheet": "Budget",
@@ -308,7 +383,8 @@ def verify_workbook(path, model: dict, computed: dict) -> list[str]:
                 or not math.isfinite(float(got)):
             problems.append(f"{name}: engine returned {got!r}, which "
                             "is not a finite number")
-        elif abs(float(got) - float(want)) > 0.005:
+        elif abs(float(got) - float(want)) > max(
+                0.005, abs(float(want)) * 1e-9):
             problems.append(f"{name}: expected {want}, engine computed "
                             f"{got}")
     return problems

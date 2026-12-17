@@ -304,20 +304,32 @@ class CompanionClient:
     # -- actions ------------------------------------------------------
     def touch(self, action, dx=None, dy=None, fx=None, fy=None,
               amount=None):
-        """click / double_click / right_click / scroll / move.
-        Absolute taps use fx/fy (fractions of the screen);
-        touchpad moves use dx/dy."""
-        body = {"action": action}
-        if dx is not None:
-            body["dx"] = int(dx)
-        if dy is not None:
-            body["dy"] = int(dy)
-        if fx is not None:
-            body["fx"] = float(fx)
-        if fy is not None:
-            body["fy"] = float(fy)
-        if amount is not None:
-            body["amount"] = int(amount)
+        """click / double_click / right_click / scroll / move /
+        drag. Absolute taps use fx/fy (fractions of the screen);
+        touchpad moves use dx/dy. Neither means the current
+        cursor position for click-family actions."""
+        import math
+
+        act = str(action or "").strip().lower()
+        if act not in ("move", "click", "double_click",
+                       "right_click", "scroll", "drag"):
+            return False, f"Unknown touch action: {action!r}."
+        body = {"action": act}
+        for name, value, whole in (("dx", dx, True), ("dy", dy, True),
+                                   ("fx", fx, False),
+                                   ("fy", fy, False),
+                                   ("amount", amount, True)):
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value):
+                return False, f"{name} must be a finite number."
+            body[name] = int(value) if whole else float(value)
+        if ("fx" in body) != ("fy" in body):
+            return False, "fx and fy must be given together."
+        if "fx" in body and not (0.0 <= body["fx"] <= 1.0
+                                 and 0.0 <= body["fy"] <= 1.0):
+            return False, "fx/fy must be numbers 0..1."
         ok, payload = self._call("POST", "/api/touch", body)
         if not ok:
             return False, payload
@@ -338,11 +350,27 @@ class CompanionClient:
         return True, str(payload.get("result") or "Pressed.")
 
     def media(self, action=None, percent=None):
+        if (action is None) == (percent is None):
+            return False, "Give one media action or one volume percent."
         body = {}
         if percent is not None:
-            body["percent"] = int(percent)
-        elif action is not None:
-            body["action"] = str(action)
+            if isinstance(percent, bool):
+                return False, "percent must be a whole number 0..100."
+            try:
+                as_float = float(percent)
+            except (TypeError, ValueError):
+                return False, "percent must be a whole number 0..100."
+            if as_float != as_float or as_float in (
+                    float("inf"), float("-inf")) \
+                    or as_float != int(as_float) \
+                    or not 0 <= as_float <= 100:
+                return False, "percent must be a whole number 0..100."
+            body["percent"] = int(as_float)
+        else:
+            action = str(action).strip().lower()
+            if action not in ("play_pause", "next", "previous", "stop"):
+                return False, f"Unknown media action: {action!r}."
+            body["action"] = action
         ok, payload = self._call("POST", "/api/media", body)
         if not ok:
             return False, payload

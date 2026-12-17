@@ -102,6 +102,12 @@ def save_clipboard() -> ClipboardSnapshot | None:
             skipped = 0
             total = 0
             for fmt, blob in list(raw.items())[:_CLIPBOARD_MAX_FORMATS]:
+                if isinstance(fmt, bool) or not isinstance(fmt, int) \
+                        or fmt <= 0 or not isinstance(
+                            blob, (bytes, bytearray, memoryview)):
+                    skipped += 1
+                    continue
+                blob = bytes(blob)
                 size = len(blob)
                 if total + size > _CLIPBOARD_MAX_BYTES:
                     skipped += 1
@@ -194,9 +200,16 @@ def _restore_snapshot(snapshot: ClipboardSnapshot) -> bool:
         if not user32.OpenClipboard(None):
             return False
         try:
-            user32.EmptyClipboard()
+            if not user32.EmptyClipboard():
+                return False
             ok = True
             for fmt, blob in snapshot.formats.items():
+                if isinstance(fmt, bool) or not isinstance(fmt, int) \
+                        or fmt <= 0 or not isinstance(
+                            blob, (bytes, bytearray, memoryview)):
+                    ok = False
+                    continue
+                blob = bytes(blob)
                 handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(blob) or 1)
                 if not handle:
                     ok = False
@@ -250,7 +263,8 @@ def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
         if not user32.OpenClipboard(None):
             return False, False
         try:
-            user32.EmptyClipboard()
+            if not user32.EmptyClipboard():
+                return False, False
             handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(blob))
             if not handle:
                 return False, False
@@ -304,6 +318,179 @@ def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
             user32.CloseClipboard()
     except Exception:  # noqa: BLE001
         return False, False
+
+
+def clipboard_backend_active() -> bool:
+    return _clipboard_backend is not None
+
+
+def place_text_excluding_history(text: str) -> tuple[bool, bool]:
+    return _set_text_excluding_history(str(text))
+
+
+def clipboard_text_chars():
+    if _clipboard_backend is not None:
+        try:
+            blob = (_clipboard_backend.get("formats") or {}).get(
+                _CF_UNICODETEXT)
+            if not isinstance(blob, (bytes, bytearray, memoryview)):
+                return None
+            chars = len(blob) // 2
+            if bytes(blob[-2:]) == b"\x00\x00" and chars:
+                chars -= 1
+            return max(0, chars)
+        except Exception:
+            return None
+    user32 = _win32_clipboard()
+    if user32 is None:
+        return None
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        if not user32.OpenClipboard(None):
+            return None
+        try:
+            handle = user32.GetClipboardData(_CF_UNICODETEXT)
+            if not handle:
+                return None
+            size = kernel32.GlobalSize(handle)
+            if not size or size < 2:
+                return None
+            return max(0, size // 2 - 1)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return None
+
+
+def read_clipboard_text_prefix(max_chars: int):
+    try:
+        cap = max(0, int(max_chars))
+    except (TypeError, ValueError):
+        return None
+    if _clipboard_backend is not None:
+        try:
+            blob = (_clipboard_backend.get("formats") or {}).get(
+                _CF_UNICODETEXT)
+            if not isinstance(blob, (bytes, bytearray, memoryview)):
+                return None
+            raw = bytes(blob[:cap * 2])
+            return raw.decode("utf-16-le", errors="replace").split(
+                "\x00", 1)[0]
+        except Exception:
+            return None
+    user32 = _win32_clipboard()
+    if user32 is None:
+        return None
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        if not user32.OpenClipboard(None):
+            return None
+        try:
+            handle = user32.GetClipboardData(_CF_UNICODETEXT)
+            if not handle:
+                return None
+            size = kernel32.GlobalSize(handle)
+            if not size or size < 2:
+                return None
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return None
+            try:
+                return ctypes.wstring_at(
+                    ptr, min(cap, size // 2)).split("\x00", 1)[0]
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return None
+
+
+def clipboard_format_kinds():
+    kinds = set()
+    names = {}
+    if _clipboard_backend is not None:
+        try:
+            formats = _clipboard_backend.get("formats") or {}
+            names = _clipboard_backend.get("format_names") or {}
+            ids = list(formats)
+        except Exception:
+            return None
+    else:
+        user32 = _win32_clipboard()
+        if user32 is None:
+            return None
+        try:
+            import ctypes
+
+            if not user32.OpenClipboard(None):
+                return None
+            try:
+                ids = []
+                fmt = user32.EnumClipboardFormats(0)
+                seen = set()
+                while fmt and len(seen) < _CLIPBOARD_MAX_FORMATS:
+                    if fmt in seen:
+                        break
+                    seen.add(fmt)
+                    ids.append(fmt)
+                    if fmt >= 0xC000:
+                        buffer = ctypes.create_unicode_buffer(256)
+                        if user32.GetClipboardFormatNameW(
+                                fmt, buffer, 256):
+                            names[fmt] = buffer.value
+                    fmt = user32.EnumClipboardFormats(fmt)
+            finally:
+                user32.CloseClipboard()
+        except Exception:
+            return None
+    if not ids:
+        return {"empty"}
+    for fmt in ids:
+        name = str(names.get(fmt) or "").lower()
+        if fmt in (1, 7, 13):
+            kinds.add("text")
+        elif fmt == 15 or name in ("filenamew", "filename"):
+            kinds.add("files")
+        elif fmt in (2, 8, 17) or name in (
+                "png", "jfif", "gif", "image/png", "image/jpeg"):
+            kinds.add("image")
+        elif name == "html format":
+            kinds.add("html")
+        elif name in ("rich text format", "rich text format without objects"):
+            kinds.add("rtf")
+        elif name in ("canincludeinclipboardhistory",
+                      "canuploadtocloudclipboard",
+                      "excludeclipboardcontentfrommonitorprocessing"):
+            kinds.add("exclusion-flag")
+        else:
+            kinds.add("other")
+    return kinds
+
+
+def clear_clipboard_formats() -> bool:
+    if _clipboard_backend is not None:
+        try:
+            _clipboard_backend["formats"] = {}
+            return True
+        except Exception:
+            return False
+    user32 = _win32_clipboard()
+    if user32 is None:
+        return False
+    try:
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            return bool(user32.EmptyClipboard())
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
 
 
 def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:

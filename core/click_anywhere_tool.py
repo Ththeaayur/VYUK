@@ -47,6 +47,7 @@ Licence: own code — nothing adopted (Parent-ruled (licence, 2026-11-14)).
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
@@ -198,6 +199,14 @@ _PARAMETERS = {
 
 # Exactly ten properties (the parent pins this count).
 PROPERTY_COUNT = len(_PARAMETERS["properties"])
+
+
+def _finite_coord(value):
+    if isinstance(value, bool) or \
+            not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
 
 
 def _ok(data: dict) -> dict:
@@ -617,10 +626,12 @@ def click_ladder_pick(candidates):
         rung = str(cand.get("rung") or "")
         if rung not in _LADDER_ORDER:
             continue
-        try:
-            conf = float(cand.get("confidence", 0) or 0)
-        except (TypeError, ValueError):
-            conf = 0.0
+        if _finite_coord(cand.get("x")) is None or \
+                _finite_coord(cand.get("y")) is None:
+            continue
+        conf = _finite_coord(cand.get("confidence", 0))
+        if conf is None or conf < 0.0 or conf > 1.0:
+            continue
         usable.append(((_LADDER_ORDER[rung], -conf), cand, conf, rung))
     usable.sort(key=lambda item: item[0])
     tied = _ladder_tie(usable)
@@ -658,8 +669,14 @@ def re_ground_mark(mark, observation):
     "reason": ...} — a stale mark re-observes, never clicks."""
     stamp = (observation or {}).get("stamp")
     mark_stamp = (mark or {}).get("stamp")
-    if mark_stamp is not None and stamp is not None \
-            and str(mark_stamp) != str(stamp):
+    if mark_stamp is None or stamp is None:
+        return {"status": "re-observe",
+                "reason": ("mark %s carries no observation stamp "
+                           "to check against the fresh observation "
+                           "— re-observe, never click an "
+                           "unverifiable mark"
+                           % (mark or {}).get("number"))}
+    if str(mark_stamp) != str(stamp):
         return {"status": "re-observe",
                 "reason": ("mark %s is stale — it was minted under "
                            "observation %s, the fresh observation is "
@@ -674,7 +691,8 @@ def re_ground_mark(mark, observation):
     if stale:
         return {"status": "re-observe", "reason": stale}
     point = (mark.get("x"), mark.get("y"))
-    if point[0] is None or point[1] is None:
+    if _finite_coord(point[0]) is None or \
+            _finite_coord(point[1]) is None:
         return {"status": "re-observe",
                 "reason": "mark %s carries no point — re-observe"
                           % mark.get("number")}
@@ -890,19 +908,24 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
             hay = (name + " " + sub_text).strip()
             if target_text.lower() not in hay.lower():
                 continue
-            box = el.get("box") or {}
-            if not isinstance(box, dict):
+            if el.get("disabled") or el.get("hidden") or \
+                    el.get("visible") is False or \
+                    el.get("offscreen") or el.get("occluded"):
                 continue
-            try:
-                if box.get("centre_x") is not None:
-                    cx = float(box.get("centre_x"))
-                    cy = float(box.get("centre_y"))
-                else:
-                    cx = float(box.get("x") or 0) + float(
-                        box.get("width") or 0) / 2
-                    cy = float(box.get("y") or 0) + float(
-                        box.get("height") or 0) / 2
-            except (TypeError, ValueError):
+            box = el.get("box") or {}
+            if not isinstance(box, dict) or not box:
+                continue
+            if box.get("centre_x") is not None:
+                cx = _finite_coord(box.get("centre_x"))
+                cy = _finite_coord(box.get("centre_y"))
+                if cx is None or cy is None:
+                    continue
+            elif all(_finite_coord(box.get(k)) is not None
+                     for k in ("x", "y", "width", "height")) \
+                    and box["width"] > 0 and box["height"] > 0:
+                cx = box["x"] + box["width"] / 2
+                cy = box["y"] + box["height"] / 2
+            else:
                 continue
             candidates.append({
                 "rung": "dom_box", "x": cx, "y": cy,
@@ -929,14 +952,13 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
                     # when centre terms exist, else the stored
                     # point (kept for callers that still build
                     # trees by hand).
-                    try:
-                        if box.get("centre_x") is not None:
-                            cx = float(box.get("centre_x"))
-                            cy = float(box.get("centre_y"))
-                        else:
-                            cx = float(box.get("x"))
-                            cy = float(box.get("y"))
-                    except (TypeError, ValueError):
+                    if box.get("centre_x") is not None:
+                        cx = _finite_coord(box.get("centre_x"))
+                        cy = _finite_coord(box.get("centre_y"))
+                    else:
+                        cx = _finite_coord(box.get("x"))
+                        cy = _finite_coord(box.get("y"))
+                    if cx is None or cy is None:
                         continue
                     candidates.append({
                         "rung": "dom_box", "x": cx,
@@ -958,11 +980,15 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
         text = word.get("text") if isinstance(word, dict) else str(word)
         if str(text or "").strip().lower() == target_text.lower():
             box = word.get("box") if isinstance(word, dict) else None
-            if isinstance(box, dict):
+            if isinstance(box, dict) and all(
+                    _finite_coord(box.get(k)) is not None
+                    for k in ("left", "top", "right", "bottom")) \
+                    and box["right"] > box["left"] \
+                    and box["bottom"] > box["top"]:
                 candidates.append({
                     "rung": "ocr",
-                    "x": (box.get("left", 0) + box.get("right", 0)) // 2,
-                    "y": (box.get("top", 0) + box.get("bottom", 0)) // 2,
+                    "x": int((box["left"] + box["right"]) // 2),
+                    "y": int((box["top"] + box["bottom"]) // 2),
                     "confidence": 0.7, "label": str(text)})
     if by == "point":
         try:
@@ -1139,8 +1165,14 @@ def _control_usable(control):
         return False, "disabled"
     if control.get("hidden") or control.get("visible") is False:
         return False, "hidden"
+    if control.get("offscreen") or control.get("occluded"):
+        return False, "offscreen or occluded"
     rect = control.get("rect")
-    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+    if rect is not None:
+        if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+            return False, "unreadable rect"
+        if any(_finite_coord(v) is None for v in rect):
+            return False, "unreadable rect"
         left, top, right, bottom = rect
         if right <= left or bottom <= top:
             return False, "zero-size"
@@ -1471,11 +1503,14 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                 skipped.append("%s (%s)" % (control.get("name"), why))
                 continue
             rect = control.get("rect")
-            if isinstance(rect, (list, tuple)) and len(rect) == 4:
+            if isinstance(rect, (list, tuple)) and len(rect) == 4 \
+                    and all(_finite_coord(v) is not None
+                            for v in rect):
                 left, top, right, bottom = rect
                 candidates.append({
                     "rung": "uia_name",
-                    "x": (left + right) // 2, "y": (top + bottom) // 2,
+                    "x": int((left + right) // 2),
+                    "y": int((top + bottom) // 2),
                     "confidence": 0.95 if tier_kind == "exact" else 0.8,
                     "label": str(control.get("name") or ""),
                     "role": str(control.get("type") or ""),
@@ -1516,11 +1551,15 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
     if len(ocr_hits) == 1:
         word = ocr_hits[0]
         box = word.get("box") if isinstance(word, dict) else None
-        if isinstance(box, dict):
+        if isinstance(box, dict) and all(
+                _finite_coord(box.get(k)) is not None
+                for k in ("left", "top", "right", "bottom")) \
+                and box["right"] > box["left"] \
+                and box["bottom"] > box["top"]:
             candidates.append({
                 "rung": "ocr",
-                "x": (box.get("left", 0) + box.get("right", 0)) // 2,
-                "y": (box.get("top", 0) + box.get("bottom", 0)) // 2,
+                "x": int((box["left"] + box["right"]) // 2),
+                "y": int((box["top"] + box["bottom"]) // 2),
                 "confidence": 0.7,
                 "label": str(word.get("text"))})
     picked = click_ladder_pick(candidates)
@@ -3634,7 +3673,8 @@ def _verify_region_hash(x, y):
 
 
 def _visible_click_with_verify(x, y, *, route, target, download=False,
-                               downloads_dir=None, consequential=False):
+                               downloads_dir=None, consequential=False,
+                               state_change=False):
     """The sight/desktop visible click with the reliability
     loop, in order: DPI-resolve the point, bring its window
     forward, click, check the foreground window changed, retry
@@ -3722,6 +3762,15 @@ def _visible_click_with_verify(x, y, *, route, target, download=False,
                    "point": (px, py), "report": report}
         return _ok(_download_outcome(
             outcome, downloads_before, downloads_dir or _downloads_dir()))
+    if state_change:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": False,
+                    "report": (report + " - nothing visibly changed, "
+                               "which is expected for a "
+                               "toggle/state-change control, so it "
+                               "was not clicked again; a second "
+                               "click would undo the first")})
     if consequential:
         return _ok({"action": "click", "target": target,
                     "route": route, "status": "clicked",
@@ -4023,10 +4072,14 @@ def gemini_ground_call(image_bytes, target_text, *, opener=None):
                       "(%s)" % text[:120])
     if not isinstance(point, dict):
         return None, "Gemini returned grounding that is not an object"
+    if isinstance(point.get("x"), bool) or \
+            isinstance(point.get("y"), bool):
+        return None, ("Gemini returned grounding without x/y "
+                      "(%s)" % text[:120])
     try:
         x = int(point["x"])
         y = int(point["y"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None, ("Gemini returned grounding without x/y "
                       "(%s)" % text[:120])
     if x == -1 and y == -1:
@@ -4401,7 +4454,10 @@ def click_anywhere(action, target="", by="dom", action_class="",
                     int(x_text), int(y_text),
                     route=live_route, target=target,
                     download=_click_is_download(name, text, target),
-                consequential=_click_is_consequential(name, text, target))
+                    state_change=_click_is_state_change(
+                        name, text, role),
+                    consequential=_click_is_consequential(
+                        name, text, target))
             return _ok({"action": action, "target": target,
                         "route": live_route, "status": "ask",
                         "announce": RAW_COORDINATE_ANNOUNCE,

@@ -254,16 +254,18 @@ def _mac_firewall_first_start_note(platform=None):
 # ---------------------------------------------------------------------------
 _PHONE_HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VYUK Companion</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#0b1220;color:#e8f4ff;margin:0;padding:12px}
 h1{font-size:18px;margin:4px 0 12px;color:#35d6ff}
-button{background:#12314a;color:#e8f4ff;border:1px solid #35d6ff;border-radius:8px;padding:10px 14px;margin:4px;font-size:15px}
+button{background:#12314a;color:#e8f4ff;border:1px solid #35d6ff;border-radius:8px;padding:10px 14px;margin:4px;font-size:15px;min-height:44px;min-width:44px}
 button:active{background:#1d4a68}
-input,textarea{width:100%;box-sizing:border-box;background:#0f1c2e;color:#e8f4ff;border:1px solid #35d6ff;border-radius:8px;padding:10px;font-size:15px;margin:4px 0}
+input,textarea{width:100%;box-sizing:border-box;background:#0f1c2e;color:#e8f4ff;border:1px solid #35d6ff;border-radius:8px;padding:10px;font-size:15px;margin:4px 0;min-height:44px}
+a{display:inline-block;padding:12px 4px}
+#screen{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
 #screen{width:100%;border:1px solid #35d6ff;border-radius:8px;background:#000}
-#pad{height:180px;border:1px solid #35d6ff;border-radius:8px;background:#0f1c2e;touch-action:none;display:flex;align-items:center;justify-content:center;color:#7fb8d4;margin:8px 0}
+#pad{height:180px;border:1px solid #35d6ff;border-radius:8px;background:#0f1c2e;touch-action:none;display:flex;align-items:center;justify-content:center;color:#7fb8d4;margin:8px 0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;text-align:center;padding:8px}
 section{margin:14px 0}.row{display:flex;flex-wrap:wrap}
 #msg{color:#ffb347;min-height:1.2em}
 .small{font-size:13px;color:#7fb8d4}
@@ -277,7 +279,7 @@ section{margin:14px 0}.row{display:flex;flex-wrap:wrap}
 <button onclick="pair()">Pair</button></section></div>
 <div id="ctl" style="display:none">
 <section><img id="screen" alt="Laptop screen"><div class="small" id="screen-note"></div></section>
-<section><div id="pad">Touchpad — drag to move, tap to click</div></section>
+<section><div id="pad">Touchpad - drag to move, tap to click, hold then release for right-click, hold and drag to drag, two fingers to scroll or right-click</div></section>
 <section><input id="typebox" placeholder="Type on the laptop…" autocomplete="off">
 <button onclick="typeText()">Send</button>
 <div class="row"><button onclick="sendKey('enter')">Enter</button>
@@ -344,8 +346,8 @@ async function typeText(){
   say(r.ok?'Typed.':'Failed: '+(r.data.error||r.status)); el.value='';
 }
 async function sendKey(keys){const r=await api('/api/key',{keys});say(r.ok?'':'Failed: '+(r.data.error||r.status));}
-async function media(a){const r=await api('/api/media',{action:a});say(r.ok?'':'Failed: '+(r.data.error||r.status));}
-async function setVol(p){const r=await api('/api/media',{percent:Number(p)});say(r.ok?'Volume '+p+'%.':'Failed: '+(r.data.error||r.status));}
+async function media(a){const r=await api('/api/media',{action:a});say(r.ok?(r.data.result||''):'Failed: '+(r.data.error||r.status));}
+async function setVol(p){const r=await api('/api/media',{percent:Number(p)});say(r.ok?(r.data.result||('Volume '+p+'%.')):'Failed: '+(r.data.error||r.status));}
 async function getClip(){const r=await api('/api/clipboard');if(r.ok)document.getElementById('clip').value=r.data.text||'';else say('Failed: '+(r.data.error||r.status));}
 async function setClip(){const r=await api('/api/clipboard',{text:document.getElementById('clip').value});say(r.ok?'Clipboard set.':'Failed: '+(r.data.error||r.status));}
 async function listFiles(path){
@@ -401,20 +403,136 @@ async function power(a){
   say(r.ok?r.data.result:'Failed: '+(r.data.error||r.status));
 }
 async function unpair(){await api('/api/unpair',{});location.reload();}
-let lastX=0,lastY=0,moved=false;
+let lastX=0,lastY=0,startX=0,startY=0,moved=false,holding=false;
+let twoFinger=false,scrolled=false,cancelled=false,startAt=0;
+let holdTimer=null,accX=0,accY=0,dragX=0,dragY=0,lastTwoY=0,scrollAcc=0;
 const pad=document.getElementById('pad');
-pad.addEventListener('touchstart',e=>{e.preventDefault();const t=e.touches[0];lastX=t.clientX;lastY=t.clientY;moved=false;},{passive:false});
-pad.addEventListener('touchmove',e=>{e.preventDefault();const t=e.touches[0];
-  const dx=t.clientX-lastX,dy=t.clientY-lastY;lastX=t.clientX;lastY=t.clientY;
-  if(Math.abs(dx)+Math.abs(dy)>2){moved=true;api('/api/touch',{action:'move',dx:Math.round(dx*2),dy:Math.round(dy*2)});}},
-  {passive:false});
-pad.addEventListener('touchend',async e=>{e.preventDefault();
-  if(!moved){const r=await api('/api/touch',{action:'click'});if(!r.ok)say('Failed: '+(r.data.error||r.status));}},{passive:false});
+async function padAction(action,extra){
+  const r=await api('/api/touch',Object.assign({action:action},extra||{}));
+  if(!r.ok)say('Failed: '+(r.data.error||r.status));
+}
+function padReset(){
+  if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+  moved=false;holding=false;twoFinger=false;scrolled=false;
+  cancelled=false;accX=0;accY=0;dragX=0;dragY=0;scrollAcc=0;
+}
+pad.addEventListener('contextmenu',e=>e.preventDefault());
+pad.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  if(e.touches.length===2){
+    if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+    twoFinger=true;holding=false;scrolled=moved;scrollAcc=0;startAt=Date.now();
+    lastTwoY=(e.touches[0].clientY+e.touches[1].clientY)/2;
+    return;
+  }
+  if(e.touches.length>2){cancelled=true;return;}
+  const t=e.touches[0];
+  padReset();
+  lastX=startX=t.clientX;lastY=startY=t.clientY;startAt=Date.now();
+  holdTimer=setTimeout(()=>{
+    if(!moved&&!twoFinger&&!cancelled){
+      holding=true;
+      say('Holding: release for right-click, or drag to drag.');
+    }
+  },550);
+},{passive:false});
+pad.addEventListener('touchmove',e=>{
+  e.preventDefault();
+  if(twoFinger&&e.touches.length>=2){
+    const y=(e.touches[0].clientY+e.touches[1].clientY)/2;
+    scrollAcc+=y-lastTwoY;lastTwoY=y;
+    while(Math.abs(scrollAcc)>=24){
+      const amount=scrollAcc>0?1:-1;
+      scrollAcc-=amount*24;scrolled=true;
+      padAction('scroll',{amount:amount});
+    }
+    return;
+  }
+  if(e.touches.length!==1||cancelled)return;
+  const t=e.touches[0];
+  const dx=t.clientX-lastX,dy=t.clientY-lastY;
+  lastX=t.clientX;lastY=t.clientY;
+  const disp=Math.hypot(t.clientX-startX,t.clientY-startY);
+  if(disp>10&&!holding){
+    moved=true;
+    if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+  }
+  if(holding){dragX+=dx*2;dragY+=dy*2;return;}
+  accX+=dx*2;accY+=dy*2;
+  if(moved){
+    const sendX=Math.trunc(accX),sendY=Math.trunc(accY);
+    if(sendX||sendY){
+      accX-=sendX;accY-=sendY;
+      padAction('move',{dx:sendX,dy:sendY});
+    }
+  }
+},{passive:false});
+pad.addEventListener('touchend',async e=>{
+  e.preventDefault();
+  if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+  if(twoFinger){
+    if(e.touches.length===0){
+      if(!scrolled&&Date.now()-startAt<600)await padAction('right_click');
+      padReset();
+    }
+    return;
+  }
+  if(e.touches.length>0||cancelled){if(e.touches.length===0)padReset();return;}
+  if(holding){
+    const disp=Math.hypot(lastX-startX,lastY-startY);
+    if(disp>10)await padAction('drag',{dx:Math.round(dragX),dy:Math.round(dragY)});
+    else await padAction('right_click');
+    padReset();return;
+  }
+  if(!moved)await padAction('click');
+  padReset();
+},{passive:false});
+pad.addEventListener('touchcancel',e=>{
+  e.preventDefault();
+  if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+  holding=false;twoFinger=false;cancelled=true;
+},{passive:false});
 const img=document.getElementById('screen');
-img.addEventListener('click',async e=>{
+let imgStart=null,imgDragged=false,imgRight=false,imgTimer=null;
+function imgFraction(e){
   const r=img.getBoundingClientRect();
-  const fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
-  const res=await api('/api/touch',{action:'click',fx:fx,fy:fy});
+  return {fx:(e.clientX-r.left)/r.width,fy:(e.clientY-r.top)/r.height};
+}
+img.addEventListener('contextmenu',e=>e.preventDefault());
+img.addEventListener('touchstart',e=>{
+  if(e.touches.length!==1)return;
+  const t=e.touches[0];
+  imgStart={x:t.clientX,y:t.clientY};imgDragged=false;imgRight=false;
+  const at=imgFraction(t);
+  imgTimer=setTimeout(async()=>{
+    if(imgStart&&!imgDragged){
+      imgRight=true;
+      const res=await api('/api/touch',
+        {action:'right_click',fx:at.fx,fy:at.fy});
+      if(!res.ok)say('Failed: '+(res.data.error||res.status));
+    }
+  },550);
+},{passive:true});
+img.addEventListener('touchmove',e=>{
+  if(!imgStart||e.touches.length!==1)return;
+  const t=e.touches[0];
+  if(Math.hypot(t.clientX-imgStart.x,t.clientY-imgStart.y)>10){
+    imgDragged=true;
+    if(imgTimer){clearTimeout(imgTimer);imgTimer=null;}
+  }
+},{passive:true});
+img.addEventListener('touchend',()=>{
+  if(imgTimer){clearTimeout(imgTimer);imgTimer=null;}
+  imgStart=null;
+},{passive:true});
+img.addEventListener('touchcancel',()=>{
+  if(imgTimer){clearTimeout(imgTimer);imgTimer=null;}
+  imgStart=null;imgDragged=true;
+},{passive:true});
+img.addEventListener('click',async e=>{
+  if(imgDragged||imgRight){imgDragged=false;imgRight=false;return;}
+  const at=imgFraction(e);
+  const res=await api('/api/touch',{action:'click',fx:at.fx,fy:at.fy});
   if(!res.ok)say('Failed: '+(res.data.error||res.status));
 });
 refresh(); setInterval(()=>{if(paired)refresh();},2000);
@@ -471,6 +589,7 @@ class _CompanionSession:
         self.last_frame: bytes | None = None
         self.last_frame_at = 0.0
         self.frame_size: tuple[int, int] | None = None
+        self.frame_rect: tuple[int, int, int, int] | None = None
         self.screen_logged = False  # first served frame logged once per start
         # Phase 16 (16e): the PC -> phone notify banner — one
         # latest banner, set by notify_my_phone, shown by the
@@ -801,6 +920,7 @@ class _CompanionSession:
             self.last_frame = None
             self.last_frame_at = 0.0
             self.frame_size = None
+            self.frame_rect = None
             self.screen_logged = False
             self._generation += 1
             thread.start()
@@ -883,6 +1003,7 @@ class _CompanionSession:
             self.tokens = {}
             self.last_frame = None
             self.frame_size = None
+            self.frame_rect = None
         if screen_on:
             try:
                 from . import capture_guard as _cg
@@ -941,7 +1062,10 @@ class _CompanionSession:
                 "files_root": str(self.files_root) if self.files_root else None,
                 "paired_devices": len(self.tokens),
                 "max_devices": _MAX_DEVICES,
-                "screen_size": list(self.frame_size) if self.frame_size else None,
+                "screen_size": ([self.frame_rect[2], self.frame_rect[3]]
+                                if self.frame_rect else
+                                list(self.frame_size)
+                                if self.frame_size else None),
             }
             # Mac Phase 6 (Group C): a firewall Deny is invisible
             # to the app, so the fix path rides every status on
@@ -1016,7 +1140,8 @@ class _CompanionSession:
         try:
             from .desktop import control_system as _cs
 
-            data, _mime = _cs._capture_screen_bytes(include_cursor=True)
+            data, _mime, rect = _cs._capture_screen_frame(
+                include_cursor=True, full_screen=True)
         except Exception as e:  # noqa: BLE001
             return None, f"Screen capture failed: {e}"
         if not data:
@@ -1042,6 +1167,7 @@ class _CompanionSession:
             self.last_frame_at = time.time()
             if size is not None:
                 self.frame_size = size
+            self.frame_rect = rect
             return self.last_frame, None
 
 _SESSION = _CompanionSession()
@@ -1504,43 +1630,70 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 _audit("companion_screen",
                        "first frame served to a paired phone")
 
-    def _screen_size(self) -> tuple[int, int] | None:
+    def _frame_rect(self) -> tuple[int, int, int, int] | None:
         session = self.session
-        if session.frame_size:
-            return session.frame_size
+        rect = getattr(session, "frame_rect", None)
+        if rect and rect[2] > 0 and rect[3] > 0:
+            return (int(rect[0]), int(rect[1]),
+                    int(rect[2]), int(rect[3]))
         try:
             from .desktop import cursor_geometry as _cg
 
-            size = _cg._screen_size()
+            bounds = _cg._virtual_bounds()
         except Exception:  # noqa: BLE001
-            size = None
-        if size and size[0] > 0 and size[1] > 0:
-            return (int(size[0]), int(size[1]))
-        # Last resort: capture one frame to learn the size.
+            bounds = None
+        if bounds is not None:
+            width = int(bounds[2]) - int(bounds[0]) + 1
+            height = int(bounds[3]) - int(bounds[1]) + 1
+            if width > 0 and height > 0:
+                return (int(bounds[0]), int(bounds[1]), width, height)
         frame, _error = session.capture_frame()
-        if frame is not None and session.frame_size:
-            return session.frame_size
+        rect = getattr(session, "frame_rect", None)
+        if frame is not None and rect and rect[2] > 0 and rect[3] > 0:
+            return (int(rect[0]), int(rect[1]),
+                    int(rect[2]), int(rect[3]))
         return None
+
+    @staticmethod
+    def _fraction_point(rect, fx, fy) -> tuple[int, int]:
+        x = rect[0] + max(0, min(int(round(fx * (rect[2] - 1))),
+                                 rect[2] - 1))
+        y = rect[1] + max(0, min(int(round(fy * (rect[3] - 1))),
+                                 rect[3] - 1))
+        return x, y
+
+    def _cursor_position(self):
+        try:
+            from .desktop import cursor_input as _ci
+
+            return _ci._read_cursor_position(), None
+        except Exception as e:
+            return None, e
 
     def _post_touch(self) -> None:
         if self._require_session() is None:
             return
         body = self._read_json() or {}
         action = str(body.get("action") or "").strip().lower()
-        if action not in ("move", "click", "double_click", "right_click", "scroll"):
-            self._send_json({"error": f"Unknown touch action: {action!r}."}, 400)
+        if action not in ("move", "click", "double_click",
+                          "right_click", "scroll", "drag"):
+            self._send_json(
+                {"error": f"Unknown touch action: {action!r}."}, 400)
             return
-        amount = 3
-        raw_amount = _finite_number(body.get("amount", 3))
-        if raw_amount is not None:
-            amount = max(1, min(int(raw_amount), 20))
-        if action == "scroll":
-            payload, status = _funnel_call(
-                "mouse_control", {"action": "scroll", "amount": amount})
-            self._send_json(payload, status)
+        has_rel = "dx" in body or "dy" in body
+        has_abs = "fx" in body or "fy" in body
+        if has_rel and has_abs:
+            self._send_json(
+                {"error": "Give either dx/dy or fx/fy, not both - "
+                          "nothing was done."}, 400)
             return
-        if "dx" in body or "dy" in body:
-            # Touchpad: relative move from the real cursor position.
+        if has_abs and ("fx" not in body or "fy" not in body):
+            self._send_json(
+                {"error": "fx and fy must be given together, each "
+                          "a number 0..1."}, 400)
+            return
+        dx = dy = 0
+        if has_rel:
             raw_dx = _finite_number(body.get("dx", 0))
             raw_dy = _finite_number(body.get("dy", 0))
             if raw_dx is None or raw_dy is None:
@@ -1548,51 +1701,76 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 return
             dx = max(-10000, min(int(raw_dx), 10000))
             dy = max(-10000, min(int(raw_dy), 10000))
-            try:
-                from .desktop import cursor_input as _ci
-
-                pos = _ci._read_cursor_position()
-            except Exception as e:  # noqa: BLE001
+        fx = fy = None
+        if has_abs:
+            fx = _finite_number(body.get("fx"))
+            fy = _finite_number(body.get("fy"))
+            if fx is None or fy is None or not 0.0 <= fx <= 1.0 \
+                    or not 0.0 <= fy <= 1.0:
                 self._send_json(
-                    {"error": "Could not read the cursor position. "
-                              + plain_error_text(e)}, 503)
+                    {"error": "fx/fy must be numbers 0..1."}, 400)
                 return
-            if pos is None:
+        if action == "scroll":
+            if has_rel:
                 self._send_json(
-                    {"error": "Could not read the cursor position on "
-                              "this system."}, 503)
+                    {"error": "Scroll takes an amount, not dx/dy - "
+                              "nothing was done."}, 400)
                 return
-            size = self._screen_size()
-            if size is None:
+            raw_amount = _finite_number(body.get("amount", 3))
+            if raw_amount is None or int(raw_amount) == 0:
                 self._send_json(
-                    {"error": "Screen size is unknown — the screen could "
-                              "not be read, so a relative move has nowhere "
-                              "to land."}, 503)
+                    {"error": "Scroll amount must be a whole number "
+                              "from -20 to 20, not 0 (positive "
+                              "scrolls up)."}, 400)
                 return
-            x = max(0, min(int(pos[0]) + dx, size[0] - 1))
-            y = max(0, min(int(pos[1]) + dy, size[1] - 1))
-            payload, status = _funnel_call(
-                "mouse_control", {"action": "move", "x": x, "y": y})
+            amount = max(-20, min(int(raw_amount), 20))
+            args = {"action": "scroll", "amount": amount}
+            if has_abs:
+                rect = self._frame_rect()
+                if rect is None:
+                    self._send_json(
+                        {"error": "Screen size is unknown - the "
+                                  "screen could not be read, so "
+                                  "the scroll has nowhere to "
+                                  "land."}, 503)
+                    return
+                args["x"], args["y"] = self._fraction_point(
+                    rect, fx, fy)
+            payload, status = _funnel_call("mouse_control", args)
             self._send_json(payload, status)
             return
-        # Absolute tap: fractions of the screen.
-        fx = _finite_number(body.get("fx", 0.5))
-        fy = _finite_number(body.get("fy", 0.5))
-        if fx is None or fy is None:
-            self._send_json({"error": "fx/fy must be numbers 0..1."}, 400)
-            return
-        size = self._screen_size()
-        if size is None:
+        if action in ("move", "drag") and not has_rel and not has_abs:
             self._send_json(
-                {"error": "Screen size is unknown — the screen could not "
-                          "be read, so a tap has nowhere to land."}, 503)
+                {"error": f"{action.capitalize()} needs dx/dy or "
+                          "fx/fy - nothing was done."}, 400)
             return
-        fx = max(0.0, min(fx, 1.0))
-        fy = max(0.0, min(fy, 1.0))
-        x = max(0, min(int(fx * size[0]), size[0] - 1))
-        y = max(0, min(int(fy * size[1]), size[1] - 1))
-        payload, status = _funnel_call(
-            "mouse_control", {"action": action, "x": x, "y": y})
+        if has_abs:
+            rect = self._frame_rect()
+            if rect is None:
+                self._send_json(
+                    {"error": "Screen size is unknown - the screen "
+                              "could not be read, so a tap has "
+                              "nowhere to land."}, 503)
+                return
+            x, y = self._fraction_point(rect, fx, fy)
+        else:
+            pos, error = self._cursor_position()
+            if pos is None:
+                detail = (" " + plain_error_text(error)) if error else ""
+                self._send_json(
+                    {"error": "Could not read the cursor position "
+                              "on this system." + detail}, 503)
+                return
+            x = int(pos[0]) + dx
+            y = int(pos[1]) + dy
+        if action == "drag":
+            payload, status = _funnel_call(
+                "cursor_control",
+                {"action": "drag", "x": x, "y": y,
+                 "coords": "pixels"})
+        else:
+            payload, status = _funnel_call(
+                "mouse_control", {"action": action, "x": x, "y": y})
         self._send_json(payload, status)
 
     def _post_type(self) -> None:
@@ -1631,7 +1809,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             if raw_percent is None:
                 self._send_json({"error": "percent must be a number 0..100."}, 400)
                 return
-            percent = max(0, min(int(raw_percent), 100))
+            if raw_percent != int(raw_percent) \
+                    or not 0 <= raw_percent <= 100:
+                self._send_json(
+                    {"error": "percent must be a whole number 0..100."},
+                    400)
+                return
+            percent = int(raw_percent)
             payload, status = _funnel_call(
                 "set_volume_level", {"percent": percent})
             self._send_json(payload, status)
