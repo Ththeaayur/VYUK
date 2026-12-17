@@ -449,7 +449,7 @@ class GuiSeamTests(_ExportBase):
             SettingsPrivacyMixin._w10_import_data(stub)
         self.assertTrue(any("Imported" in t
                             for t in stub._w10_port_status.texts))
-        self.assertTrue(any("previous data kept at" in t
+        self.assertTrue(any("previous data is kept at" in t
                             for t in stub._w10_port_status.texts))
         self.assertTrue(os.path.isfile(
             os.path.join(self.data, "assistant.db")))

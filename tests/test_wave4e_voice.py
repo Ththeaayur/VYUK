@@ -647,7 +647,7 @@ class TestFeedbackVoice(_TmpData, unittest.TestCase):
         speech = _result(_call("give_feedback", {
             "kind": "problem",
             "text": "it opened the wrong file"}))
-        self.assertIn("feedback reporting is off", speech)
+        self.assertIn("Feedback is turned off, so nothing was recorded", speech)
         from core.feedback_report import pending_reports
 
         self.assertEqual(pending_reports(), [])

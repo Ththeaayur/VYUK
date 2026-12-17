@@ -366,7 +366,7 @@ class FakeMac:
             self.default_printer = args[2]
             return 0, "", ""
         if cmd == "lp":
-            self.last_printed = Path(args[1]).name
+            self.last_printed = Path(args[-1]).name
             return 0, "request id is HP_LaserJet-42 (1 file(s))\n", ""
         if cmd == "lpq":
             if self.last_printed:

@@ -408,9 +408,18 @@ class JsonStoreChaosTests(Base):
         from core import safemode
         path = self.dir / "settings.json"
         path.write_text('{"mine": true}', encoding="utf-8")
+        real_replace = store_base.os.replace
+        calls = []
+
+        def fail_second_replace(src, dst):
+            calls.append(dst)
+            if len(calls) > 1:
+                raise OSError(errno.ENOSPC, "disk full")
+            return real_replace(src, dst)
+
         with mock.patch.object(
                 store_base.os, "replace",
-                side_effect=OSError(errno.ENOSPC, "disk full")):
+                side_effect=fail_second_replace):
             result = safemode.reset_settings(
                 str(path), {"default": True})
         self.assertFalse(result["ok"])

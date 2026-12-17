@@ -349,6 +349,8 @@ class TestBrainDownloadGate(unittest.TestCase):
         with mock.patch.object(
                 ensure_mod, "brain_consent_status",
                 return_value=consent), \
+             mock.patch.object(ensure_mod, "_brain_disk_refusal",
+                               return_value=None), \
              mock.patch.object(ensure_mod, "_fetch_whisper_weights",
                                lambda emit: None), \
              mock.patch.object(ensure_mod, "kokoro_ready",

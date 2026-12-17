@@ -41,8 +41,8 @@ class EnumerationTests(unittest.TestCase):
             tiers[(tc.classify(name), tier)] = \
                 tiers.get((tc.classify(name), tier), 0) + 1
         self.assertEqual(counts,
-                         {"read": 440, "confirm": 262, "free": 232})
-        self.assertEqual(tiers[("confirm", "T2")], 243)
+                         {"read": 440, "confirm": 263, "free": 231})
+        self.assertEqual(tiers[("confirm", "T2")], 244)
         self.assertEqual(tiers[("confirm", "T3")], 19)
 
     def test_every_confirm_tool_discloses_reversibility(self):

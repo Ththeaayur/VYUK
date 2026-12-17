@@ -133,8 +133,9 @@ class ChangelogEntriesTests(unittest.TestCase):
 
         text = dict(ENTRIES)["1.0.0"]
         for phrase in ("Gaps arc", "retention", "click anywhere",
-                       "WhatsApp", "755 tools"):
+                       "WhatsApp", "full debug pass"):
             self.assertIn(phrase, text)
+        self.assertNotIn("755 tools", text)
 
 
 # ---------------------------------------------------------------------------

@@ -393,7 +393,7 @@ class TestStripWidget(unittest.TestCase):
         self.assertEqual(strip.word_button.text(), "Ready")
         self.assertEqual(strip.dot_button.text(), "")
         self.assertEqual(strip.dot_button.accessibleName(),
-                         "System status")
+                         "System status: Ready")
         self.assertIn("Ready", strip.dot_button.accessibleDescription())
         strip.hide()
         QApplication.processEvents()

@@ -113,7 +113,8 @@ class TestConfirmMigrations(unittest.TestCase):
         # The validator matches core/voice_pin.set_voice_pin
         # exactly: digits only, 4–8 long.
         self.assertIn("def _pin_ok(value):", src)
-        self.assertIn('text.isdigit() and 4 <= len(text) <= 8', src)
+        self.assertIn("normalize_pin_digits(value)", src)
+        self.assertIn("4 <= len(digits) <= 8", src)
 
     def test_file_pickers_migrated_everywhere(self):
         # Every former QFileDialog call site now goes through

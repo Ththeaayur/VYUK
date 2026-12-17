@@ -287,11 +287,11 @@ class VoiceLockTests(unittest.TestCase):
         # 0.75) — the path owner_voice_status lights up when
         # R-18-1 clears a real engine.
         lock = vl.VoiceLock(embedder=object())
-        self.assertTrue(lock.enrol("owner", [1.0, 0.0, 0.0]))
-        verified = vl.owner_voice_status(lock, [1.0, 0.0, 0.0])
+        self.assertTrue(lock.enrol("owner", [1.0] + [0.0] * 15))
+        verified = vl.owner_voice_status(lock, [1.0] + [0.0] * 15)
         self.assertEqual(verified["status"], "verified")
         self.assertGreaterEqual(verified["score"], 0.75)
-        rejected = vl.owner_voice_status(lock, [0.0, 1.0, 0.0])
+        rejected = vl.owner_voice_status(lock, [0.0, 1.0] + [0.0] * 14)
         self.assertEqual(rejected["status"], "rejected")
 
     def test_voice_confirm_falls_through_to_session_proof(self):

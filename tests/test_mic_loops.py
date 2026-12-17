@@ -477,11 +477,11 @@ class SttFactoryTests(unittest.TestCase):
         from core.voice.lite_client_session import LiteLiveSession
         self.assertIs(LiteLiveSession()._ensure_whisper(), False)
 
-    def test_one_construction_in_asr(self):
+    def test_two_constructions_in_asr(self):
         import pathlib
         text = (pathlib.Path(__file__).resolve().parent.parent
                 / "core" / "voice" / "asr.py").read_text(encoding="utf-8")
-        self.assertEqual(text.count("WhisperModel("), 1)
+        self.assertEqual(text.count("WhisperModel("), 2)
         self.assertIn("def get_whisper_model", text)
 
 

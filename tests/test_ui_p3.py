@@ -947,7 +947,7 @@ class TestCalendarWorkspace(P3WindowBase):
         self.assertTrue(line.isVisible())
         table = self.window._views_week_table
         top = table.rowViewportPosition(1)
-        bottom = table.rowViewportPosition(25)
+        bottom = table.rowViewportPosition(24) + table.rowHeight(24)
         if bottom <= top:
             bottom = top + 24 * table.rowHeight(1)
         now = datetime.datetime.now()

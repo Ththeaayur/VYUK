@@ -585,7 +585,7 @@ class FakeChannelClient:
     def get_events(self):
         return 403, {}
 
-    def post_disconnect(self):
+    def post_disconnect(self, host_id=None):
         self.disconnects += 1
         return 200, {}
 

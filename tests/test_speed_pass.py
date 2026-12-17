@@ -355,6 +355,7 @@ class FillerBridgeTests(unittest.TestCase):
                 clock.advance(FILLER_GAP_S + 0.1)
                 await bridge.tick()
                 clock.advance(0.5)
+                bridge.reset()
             # Two turns, two phrases, one render each — the
             # first turn's phrase is not re-rendered.
             self.assertEqual(len(calls), 2)

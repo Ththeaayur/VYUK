@@ -173,8 +173,8 @@ class TestVoiceSpreadsheet(unittest.TestCase):
             "income": self.INCOME, "outgoings": self.OUTGOINGS}))
         self.assertIn("verified: a real calc engine computed the same "
                       "totals", speech)
-        self.assertIn("36000", speech)  # total income
-        self.assertIn(str(sum(self.OUTGOINGS)), speech)
+        self.assertIn("36,000", speech)
+        self.assertIn(f"{sum(self.OUTGOINGS):,}", speech)
         self.assertTrue(path.exists() and path.stat().st_size > 0)
         from openpyxl import load_workbook
         wb = load_workbook(str(path))

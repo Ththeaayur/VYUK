@@ -400,8 +400,8 @@ class TestAppVolumeTool(unittest.TestCase):
         self.assertEqual(
             reply,
             "Per-app volume right now:\n"
-            "• chrome.exe: 80%\n"
-            "• chrome.exe: 30%\n"
+            "• chrome.exe (pid 100, session 0): 80%\n"
+            "• chrome.exe (pid 100, session 1): 30%\n"
             "• spotify.exe: 60%")
 
     def test_tool_out_of_range_refused(self):

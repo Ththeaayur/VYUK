@@ -106,7 +106,7 @@ class AlarmStoreTests(unittest.TestCase):
         aware = (self.now - datetime.timedelta(minutes=1)).replace(
             tzinfo=datetime.timezone.utc)
         alarm = self.store.add("wake", aware)
-        self.assertIsNone(alarm.fire_at.tzinfo)
+        self.assertEqual(alarm.fire_at, aware)
         due = self.store.tick(self.now.replace(
             tzinfo=datetime.timezone.utc) + datetime.timedelta(hours=12))
         self.assertEqual([a.id for a in due], [alarm.id])
@@ -116,8 +116,9 @@ class AlarmStoreTests(unittest.TestCase):
         alarm = self.store.add(
             "later", self.now + datetime.timedelta(hours=2))
         snoozed = self.store.snooze(alarm.id, minutes=10, now=self.now)
-        self.assertEqual(snoozed.fire_at,
-                         self.now + datetime.timedelta(hours=2, minutes=10))
+        self.assertEqual(
+            snoozed.fire_at,
+            (self.now + datetime.timedelta(hours=2, minutes=10)).astimezone())
         self.assertEqual(snoozed.status, "pending")
 
     def test_snooze_fired_and_missed_from_now(self):
@@ -125,11 +126,13 @@ class AlarmStoreTests(unittest.TestCase):
             "wake", self.now - datetime.timedelta(minutes=5))
         self.store.tick(self.now)
         snoozed = self.store.snooze(alarm.id, minutes=10, now=self.now)
-        self.assertEqual(snoozed.fire_at,
-                         self.now + datetime.timedelta(minutes=10))
+        self.assertEqual(
+            snoozed.fire_at,
+            (self.now + datetime.timedelta(minutes=10)).astimezone())
         again = self.store.snooze(alarm.id, minutes=10, now=self.now)
-        self.assertEqual(again.fire_at,
-                         self.now + datetime.timedelta(minutes=20))
+        self.assertEqual(
+            again.fire_at,
+            (self.now + datetime.timedelta(minutes=20)).astimezone())
 
     def test_finished_alarms_pruned_missed_kept(self):
         old = self.now - datetime.timedelta(days=40)

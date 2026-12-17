@@ -355,7 +355,7 @@ class TestSaveDraft(_GmailBase):
     def test_draft_without_recipient_refuses(self):
         self._serve_gmail([])
         out = gmail.save_email_draft(to="", subject="x", body="y")
-        self.assertIn("need an address", out.lower())
+        self.assertIn("need an address", str(out).lower())
 
     def test_draft_api_failure_is_a_failed_outcome(self):
         from core import tool_outcome as _outcome

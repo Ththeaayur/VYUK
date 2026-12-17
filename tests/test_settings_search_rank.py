@@ -250,7 +250,7 @@ class RankWindowTests(WindowBase):
         self._search("battery")
         self.assertEqual(self._result_set(),
                          {"Notices", "Suggestions", "Presence",
-                          "Power & network"})
+                          "Power & network", "System status"})
         self._search("keyboard")
         self.assertEqual(self._result_set(),
                          {"How VYUK thinks", "Keyboard shortcuts"})
@@ -297,7 +297,7 @@ class RankWindowTests(WindowBase):
         self.assertEqual(titles[0], "Power & network")
         self.assertEqual(set(titles),
                          {"Notices", "Suggestions", "Presence",
-                          "Power & network"})
+                          "Power & network", "System status"})
         from PySide6.QtWidgets import QPushButton
         layout = self.window._settings_search_rows_layout
         first = next(layout.itemAt(i).widget()

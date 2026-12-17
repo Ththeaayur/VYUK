@@ -338,10 +338,14 @@ class TestPrintFileProbe(unittest.TestCase):
         fake = types.ModuleType("win32print")
         fake.GetDefaultPrinter = lambda: "Printer1"
         fake.OpenPrinter = lambda name: ("handle", name)
-        fake.EnumJobs = lambda handle, first, count, level: [
-            {"JobId": 3, "Document": "report.pdf"}]
+        sent = []
+        fake.EnumJobs = lambda handle, first, count, level: (
+            [{"JobId": 3, "Document": "report.pdf"}] if sent else [])
+        fake.ClosePrinter = lambda handle: None
         with mock.patch.object(apps, "_is_windows", return_value=True):
-            with mock.patch.object(os, "startfile", create=True):
+            with mock.patch.object(
+                    os, "startfile", create=True,
+                    side_effect=lambda *a: sent.append(a)):
                 with mock.patch.dict(sys.modules, {"win32print": fake}):
                     with mock.patch.object(sys, "platform", "win32"):
                         out = self._run_print()
@@ -2099,7 +2103,7 @@ class TestPlayMusicMarkerR1b(unittest.TestCase):
             return play_music_wrapped("test query")
 
     def test_confirmed_playback_is_verified(self):
-        out = self._run("Now playing X (audio confirmed)")
+        out = self._run("Playing X (audio confirmed).")
         self.assertTrue(outcome_mod.is_outcome(out))
         self.assertTrue(out.verified)
 

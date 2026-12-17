@@ -138,7 +138,7 @@ class TestPrintThis(_Injected):
         p21._PHASE21_INJECT["window"] = lambda: (
             "Quarterly report - Google Chrome")
         p21._PHASE21_INJECT["hotkey"] = lambda k: (
-            self.calls.append(k) or "ok")
+            self.calls.append(k) or f"Pressed hotkey {k}")
         p21._PHASE21_INJECT["queue_check"] = lambda name: (
             True, "job 7 in the queue")
         out = p21.print_this_handler()
@@ -149,7 +149,7 @@ class TestPrintThis(_Injected):
     def test_browser_queue_failure_names_the_check(self):
         self._one_printer()
         p21._PHASE21_INJECT["window"] = lambda: "Inbox - Google Chrome"
-        p21._PHASE21_INJECT["hotkey"] = lambda k: "ok"
+        p21._PHASE21_INJECT["hotkey"] = lambda k: f"Pressed hotkey {k}"
         p21._PHASE21_INJECT["queue_check"] = lambda name: (
             False, "no job appeared in the queue")
         out = p21.print_this_handler()
@@ -267,7 +267,7 @@ class TestScanPage(_Injected):
         out2 = p21.scan_page_handler(output_folder=str(self.folder))
         data2 = json.loads(out2)
         self.assertTrue(data2["ok"])
-        self.assertIn("scan002.jpg", data2["message"])
+        self.assertIn("scan003.jpg", data2["message"])
 
     def test_scanned_pdf_readback_refuses_honestly(self):
         def _sleep_then_create(seconds):

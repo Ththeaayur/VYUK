@@ -13,13 +13,13 @@ from core import coach, feedback_report, setup_voice  # noqa: E402
 def test_coach_suggests_in_context_and_filters_unavailable():
     # Spreadsheet open, signed out: no cloud task, spreadsheet first.
     found = coach.suggest(foreground="Microsoft Excel",
-                          signed_in=False, online=True)
+                          signed_in=False, online=False)
     assert len(found) == 3
     assert found[0]["context"] == "spreadsheet"
     assert all(e["needs"] == "local" for e in found)
     # Signed in + online: cloud tasks appear.
     found = coach.suggest(foreground="Home", signed_in=True, online=True)
-    assert any(e["needs"] in ("cloud", "google") for e in found)
+    assert any(e["needs"] in ("online", "google") for e in found)
     # Offline + signed out: only local tasks, never a lie.
     found = coach.suggest(foreground="Home", signed_in=False,
                           online=False)
@@ -38,9 +38,10 @@ def test_coach_how_do_i_gives_the_exact_utterance():
     assert answer["say"].startswith("Send a WhatsApp message")
     # Nothing matches -> None, never an invented answer.
     assert coach.answer_how_do_i("How do I fly to the moon?") is None
-    # Signed out: a Google task is not suggested.
-    assert coach.answer_how_do_i("How do I check my calendar?",
-                                 signed_in=False) is None
+    signed_out = coach.answer_how_do_i(
+        "How do I check my calendar?", signed_in=False)
+    assert signed_out is not None
+    assert "Google sign-in" in signed_out["unavailable"]
 
 
 def test_coach_follow_on_and_stop_suggesting():

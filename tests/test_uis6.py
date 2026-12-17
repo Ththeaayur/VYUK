@@ -170,9 +170,14 @@ class S2OfflineDraftTests(unittest.TestCase):
         fn = self._send_fn()
         seg = ast.get_source_segment(_src("gui/window_session_typed.py"), fn)
         append_at = seg.find("hist.append(text)")
-        clear_at = seg.find("self.input_cmd.clear()")
+        clear_at = seg.find("self.input_cmd.clear()", append_at)
         self.assertGreater(append_at, -1)
         self.assertGreater(clear_at, append_at)
+        pin_at = seg.find("parse_voice_pin_phrase")
+        pin_clear_at = seg.find("self.input_cmd.clear()")
+        self.assertGreater(pin_at, -1)
+        self.assertGreater(pin_clear_at, pin_at)
+        self.assertLess(pin_clear_at, append_at)
         # A coordinator-handled turn returns before the connection
         # check: an executed turn never leaves its text behind.
         handle_at = seg.find("_tc.handle_typed_turn(")

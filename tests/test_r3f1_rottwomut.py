@@ -173,7 +173,8 @@ class TestConfirmationArgsViews(_RotTwomutBase):
                 "extra": "untouched"}
         view = _confirmation_args("send_email", args)
         self.assertEqual(
-            view, {"to": "a@b.c", "subject": "s",
+            view, {"from": "your connected Google account",
+                   "to": "a@b.c", "subject": "s",
                    "body": "— VYUK, an AI assistant messaging "
                            "for my owner.\nb"})
         self.assertIsNot(view, args)
