@@ -469,6 +469,7 @@ class ShellAssistantMixin:
         # scroll area, so the tier floor lives on it too (see
         # _apply_breakpoint_tier); the inner stage keeps its own.
         self._stage_scroll = QScrollArea()
+        self._stage_scroll.setAccessibleName("Home stage")
         self._stage_scroll.setWidgetResizable(True)
         self._stage_scroll.setFrameShape(QFrame.Shape.NoFrame)
         # The splitter child carries the tier floor (the inner
@@ -936,7 +937,10 @@ class ShellAssistantMixin:
         _t_ask = QHBoxLayout(self._first_task_ask_row)
         _t_ask.setContentsMargins(0, 8, 0, 0)
         _t_ask.setSpacing(8)
-        _t_ask_label = QLabel("Did VYUK just do what you asked?")
+        _t_ask_label = QLabel(
+            "Did VYUK just do what you asked? Your answer "
+            "stays on this PC in VYUK's local record; "
+            "nothing is sent.")
         _t_ask_label.setWordWrap(True)
         _t_ask.addWidget(_t_ask_label)
         self.btn_first_task_yes = QPushButton("Yes")
@@ -968,6 +972,7 @@ class ShellAssistantMixin:
         self._activity_days = self._load_activity_days()
         self._karaoke_text: str | None = None
         self.mic_meter = QProgressBar()
+        self.mic_meter.setAccessibleName("Microphone level")
         self.mic_meter.setObjectName("micMeter")
         self.mic_meter.setRange(0, 100)
         self.mic_meter.setValue(0)
@@ -1046,6 +1051,7 @@ class ShellAssistantMixin:
         stage_layout.addStretch()
 
         self.chat_scroll = QScrollArea()
+        self.chat_scroll.setAccessibleName("Conversation")
         self.chat_scroll.setWidgetResizable(True)
         chat_content = QWidget()
         self.chat_layout = QVBoxLayout(chat_content)
@@ -1311,6 +1317,8 @@ class ShellAssistantMixin:
         # (see _ChipScrollArea) instead of the fixed 42 px
         # single line.
         self._chip_scroll = _ChipScrollArea()
+        self._chip_scroll.setAccessibleName("Suggestions")
+        self._chip_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._chip_scroll.setWidget(self._suggest_row)
         # Adopting the row into the scroll area flips its
         # auto-fill on with the (light) widget palette — kill
@@ -1953,7 +1961,18 @@ class ShellAssistantMixin:
                     _qt_get("first_run/guided_task_done"))
             except Exception:  # noqa: BLE001 — unreadable: show it
                 _task_done = False
-            tcard.setVisible(bool(_onboarded) and not _task_done)
+            _offer_visible = True
+            try:
+                from voice_assistant.core.gui_facade import (
+                    first_run_feedback as _frf_offer)
+                from voice_assistant.core.gui_facade import (
+                    qsettings_get as _qt_get_offer,
+                    qsettings_set as _qt_set_offer)
+
+                _offer_visible = _frf_offer.guided_offer_visible(
+                    _qt_get_offer, _qt_set_offer)
+            except Exception:
+                _offer_visible = True
             # Installer Phase 4 (I4): the question appears only
             # AFTER the first task completes — never mid-task,
             # never before any task. The completion signal is the
@@ -1995,6 +2014,9 @@ class ShellAssistantMixin:
                         self, "_first_task_sent_at", None))
             except Exception:  # noqa: BLE001 — unreadable: hide it;
                 _due = False  # a broken read never asks
+            tcard.setVisible(
+                bool(_onboarded) and not _task_done
+                and (_offer_visible or _due))
             _ask_row = getattr(self, "_first_task_ask_row", None)
             if _ask_row is not None:
                 _ask_row.setVisible(

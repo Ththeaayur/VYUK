@@ -35,6 +35,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\browser_extension"
+
 [Files]
 Source: "..\dist\vyuk\vyuk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\vyuk\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -209,7 +212,10 @@ begin
       'Your VYUK data (' + SizeText + ') lives in ' + LocationsText +
       '. Choose what happens to it when VYUK is removed. ' +
       'Keeping it means a later reinstall finds your history, ' +
-      'settings and voices where you left them.',
+      'settings and voices where you left them. Either way, ' +
+      'saved provider keys in Windows Credential Manager and ' +
+      'the VYUK browser extension stay - remove those in ' +
+      'Windows Settings and in your browser.',
       True, False);
     UninstallDataPage.Add(
       'Keep my data (recommended) - ' + SizeText + ' in ' + LargestDir);
@@ -234,6 +240,8 @@ begin
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
     'Software\Mozilla\NativeMessagingHosts\com.vyuk.browser_host');
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\VYUK\BrowserHost');
+  RegDeleteValue(HKEY_CURRENT_USER,
+    'Software\Microsoft\Windows\CurrentVersion\Run', 'Nova');
 
   if UninstallDataPage <> nil then
   begin
@@ -246,4 +254,8 @@ begin
   DelTree(ExpandConstant('{app}\data'), True, True, True);
   DelTree(ExpandConstant('{app}\_internal\data'), True, True, True);
   DelTree(ExpandConstant('{localappdata}\VYUK'), True, True, True);
+  DeleteFile(ExpandConstant('{app}\.env'));
+  DeleteFile(ExpandConstant('{app}\_internal\.env'));
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\NovaAI');
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\VYUK');
 end;

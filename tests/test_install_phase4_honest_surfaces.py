@@ -383,14 +383,14 @@ class CrashMarkerTests(unittest.TestCase):
         self.assertTrue(cd_core.previous_run_was_unclean())
         cd_core.clear_unclean_marker(path=self._path)
         self.assertFalse(cd_core.previous_run_was_unclean())
-        self.assertFalse(self._path.exists())
+        self.assertTrue(self._path.exists())
 
     def test_marker_carries_no_content(self):
         import json
 
         cd_core.mark_run_started(path=self._path)
         record = json.loads(self._path.read_text(encoding="utf-8"))
-        self.assertEqual(set(record), {"started_at", "pid"})
+        self.assertEqual(set(record), {"started_at", "pid", "unclean_streak"})
 
     def test_first_run_crash_state_combines_signature_and_marker(self):
         import json as _json

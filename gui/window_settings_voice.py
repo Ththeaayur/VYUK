@@ -571,6 +571,8 @@ class SettingsVoiceMixin:
         cadence_lbl.setObjectName("muted")
         cadence_row.addWidget(cadence_lbl)
         self.pulse_cadence_combo = QComboBox()
+        self.pulse_cadence_combo.setAccessibleName(
+            "Pulse refresh")
         for _label, _ms in (("Every second", 1000),
                             ("Every 2 seconds", 2000),
                             ("Every 5 seconds", 5000)):

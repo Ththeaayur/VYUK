@@ -198,7 +198,8 @@ class PendingLifecycleTests(_OptIn, unittest.TestCase):
         self.assertNotIn("the secret answer text", preview)
         approved = fr.approve_pending_report(0, path=self.path)
         self.assertEqual(approved, report)
-        draft = fr.feedback_mailto(approved)
+        self.assertIsNone(fr.feedback_mailto(approved))
+        draft = fr.feedback_mailto(approved, approved=True)
         self.assertEqual(draft["recipient"], fr.SUPPORT_EMAIL)
 
     def test_approve_out_of_range_is_none(self):

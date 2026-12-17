@@ -3495,8 +3495,8 @@
     "read": false
   },
   "set_microphone_mute": {
-    "confirm": false,
-    "free": "window/display session state",
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "set_process_priority": {

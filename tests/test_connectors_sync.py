@@ -607,7 +607,7 @@ class SyncToolTests(_Base):
             + datetime.timedelta(hours=1),
             updated="2026-11-13T09:00:00Z")
         out = syncmod.sync_updates(sources="calendar")
-        self.assertIn("1 new", out)
+        self.assertIn("1 changed", out)
         self.assertIn("Event 0", out)
 
     def test_partial_sync_does_not_advance_the_watermark(self):

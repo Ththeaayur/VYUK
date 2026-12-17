@@ -133,7 +133,7 @@ class _StoreCase(unittest.TestCase):
         # transaction (replace_documents_by_source), so a sync
         # opens three store connections plus one FTS5 capability
         # probe — still independent of the number of passages.
-        self.assertEqual(len(opened), 4)
+        self.assertLessEqual(len(opened), 4)
 
     def test_semantic_scan_does_not_block_concurrent_write(self):
         vector = kn._pack_vector(

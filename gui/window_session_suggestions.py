@@ -568,4 +568,30 @@ class SessionSuggestionsMixin:
                 _answer = f"Done — {_first}"
         self._add_result_card(pretty, result, tool_name=name,
                               answer=_answer)
+        try:
+            _low_result = str(result or "").strip().lower()
+            _failed = _low_result.startswith((
+                "error", "failed", "couldn't", "could not",
+                "unable", "denied", "refused", "i can't",
+                "i cannot"))
+            _offered = getattr(self, "_coach_follow_ons_offered",
+                               None)
+            if _offered is None:
+                _offered = self._coach_follow_ons_offered = set()
+            if not _failed and name not in _offered:
+                from voice_assistant.core.gui_facade import coach as _coach
+                from voice_assistant.core.gui_facade import (
+                    qsettings_get as _qt_get)
+
+                _line = _coach.follow_on_for_tool(
+                    name,
+                    suggestions_off=bool(
+                        _qt_get("coach/suggestions_off")))
+                if _line:
+                    _offered.add(name)
+                    self._add_system(
+                        _line + " Type 'stop suggesting' to "
+                        "turn these offers off.")
+        except Exception:
+            pass
         self.earcons.done()

@@ -73,6 +73,7 @@ class SettingsAdvBrainMixin:
         brain_engine_lbl.setObjectName("muted")
         adv_layout.addWidget(brain_engine_lbl)
         self.combo_brain_engine = QComboBox()
+        self.combo_brain_engine.setAccessibleName("Brain engine")
         self.combo_brain_engine.addItem("Cloud — Google's best voice", "gemini")
         self.combo_brain_engine.addItem("On this PC — offline, private, no key needed", "local")
         engine_index = self.combo_brain_engine.findData(self._brain_engine())
@@ -93,6 +94,8 @@ class SettingsAdvBrainMixin:
         tool_profile_lbl.setObjectName("muted")
         adv_layout.addWidget(tool_profile_lbl)
         self.combo_tool_profile = QComboBox()
+        self.combo_tool_profile.setAccessibleName(
+            "Tools she keeps at hand")
         self.combo_tool_profile.addItem(
             "Assistant — everyday tools, everything else one ask away",
             "assistant")
@@ -122,6 +125,8 @@ class SettingsAdvBrainMixin:
         backend_lbl.setObjectName("muted")
         adv_layout.addWidget(backend_lbl)
         self.combo_local_backend = QComboBox()
+        self.combo_local_backend.setAccessibleName(
+            "How the local brain runs")
         self.combo_local_backend.addItem("Built-in — zero setup, downloads once (~3.3 GB)", "builtin")
         self.combo_local_backend.addItem("Ollama — for experts who run their own AI models", "ollama")
         adv_layout.addWidget(self.combo_local_backend)
@@ -154,6 +159,9 @@ class SettingsAdvBrainMixin:
         brain_size_lbl.setObjectName("muted")
         builtin_layout.addWidget(brain_size_lbl)
         self.combo_brain_size = QComboBox()
+        self.combo_brain_size.setAccessibleName("Brain size")
+        self.combo_brain_size.setAccessibleDescription(
+            "Brain size")
         self.combo_brain_size.addItem(
             "Small — fastest (≈1.9 GB on this PC)",
             "Qwen3-1.7B-Q4_K_M.gguf",
@@ -194,6 +202,8 @@ class SettingsAdvBrainMixin:
         whisper_lbl.setObjectName("muted")
         adv_layout.addWidget(whisper_lbl)
         self.combo_whisper_model = QComboBox()
+        self.combo_whisper_model.setAccessibleName(
+            "Listening quality")
         self.combo_whisper_model.addItem("Fastest — lightest on memory", "tiny")
         self.combo_whisper_model.addItem("Balanced", "base")
         self.combo_whisper_model.addItem("Accurate", "small")
@@ -215,6 +225,8 @@ class SettingsAdvBrainMixin:
         profile_lbl.setObjectName("muted")
         adv_layout.addWidget(profile_lbl)
         self.combo_transcription_profile = QComboBox()
+        self.combo_transcription_profile.setAccessibleName(
+            "Transcription profile")
         for _profile in TRANSCRIPTION_PROFILES:
             self.combo_transcription_profile.addItem(
                 _profile.label, _profile.id)

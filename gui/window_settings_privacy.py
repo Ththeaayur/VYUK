@@ -93,24 +93,17 @@ class SettingsPrivacyMixin:
                 qsettings_set=lambda k, v: qsettings_set(
                     k, v, settings=self.settings))
             self._w10_port_status.setText(
-                f"Imported: applied "
-                f"{len(_rep.get('applied', []))} files, "
-                f"{len(_rep.get('settings_applied', []))} settings; "
-                f"missing "
-                f"{len(_rep.get('missing', []))}, extra "
-                f"{len(_rep.get('extra', []))}, failed "
-                f"{len(_rep.get('failed', []))}"
-                + (f"; skipped settings: "
-                   f"{', '.join(_rep.get('settings_skipped', []))}"
-                   if _rep.get("settings_skipped") else "")
-                + (f"; previous data kept at "
-                   f"{_rep.get('snapshot')}"
-                   if _rep.get("snapshot") else "") + ".")
+                _rep.get("sentence") or (
+                    f"Imported: applied "
+                    f"{len(_rep.get('applied', []))} files, "
+                    f"{len(_rep.get('settings_applied', []))} "
+                    f"settings; failed "
+                    f"{len(_rep.get('failed', []))}."))
             self._apply_saved_settings()
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_port_status.setText(
-                    f"Import failed (nothing applied). {plain_error_text(exc)}")
+                    f"Import failed. {plain_error_text(exc)}")
             except Exception:  # noqa: BLE001
                 pass
 

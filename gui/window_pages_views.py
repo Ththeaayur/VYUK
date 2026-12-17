@@ -117,6 +117,12 @@ _INBOX_LIST_LIMIT = 20
 _UNREAD_SEARCH_LIMIT = 50
 _SEARCH_LIMIT = 6
 _CALLS_PAGE_SIZE = 20
+_CAL_MIN_DATE = datetime.date(1900, 1, 1)
+_CAL_MAX_DATE = datetime.date(2100, 12, 31)
+_CAL_AGENDA_ROW_CAP = 200
+_CAL_DAY_ROW_CAP = 100
+_CAL_WEEK_CELL_LINE_CAP = 4
+_CAL_MONTH_TITLE_CAP = 8
 _MAX_CONTACT_NAME_CHARS = 80
 _MAX_CONTACT_DETAIL_CHARS = 200
 # The event-row ink placeholder: the row builder wraps the event
@@ -658,6 +664,7 @@ class _ViewsSnoozeDialog(QDialog):
         self._refusal.setObjectName("muted")
         self._refusal.setWordWrap(True)
         self._choice = QComboBox()
+        self._choice.setAccessibleName("Snooze until")
         self._choice.addItems(["Tomorrow 09:00", "Pick a date",
                                "Pick a date and time"])
         self._date = QDateEdit()
@@ -1062,6 +1069,10 @@ class PagesViewsMixin:
         self._views_calendar_tabs.currentChanged.connect(
             self._on_views_cal_view_changed)
         header.addWidget(self._views_calendar_tabs)
+        self._views_calendar_period = QLabel("")
+        self._views_calendar_period.setAccessibleName("Calendar period")
+        self._views_calendar_period.setObjectName("muted")
+        header.addWidget(self._views_calendar_period)
         header.addStretch(1)
         self._views_calendar_prev = QPushButton("‹")
         self._views_calendar_prev.setToolTip("Previous")
@@ -1184,6 +1195,8 @@ class PagesViewsMixin:
             self._views_week_delegate)
         self._views_week_table.cellClicked.connect(
             self._on_views_week_cell_clicked)
+        self._views_week_table.cellActivated.connect(
+            self._on_views_week_cell_clicked)
         # The now-line moves with the grid: a scroll redraws it
         # (its geometry is viewport-relative), so it never sits
         # over the wrong hour after the user scrolls.
@@ -1229,6 +1242,12 @@ class PagesViewsMixin:
         _date_fm = self._views_agenda_date.fontMetrics()
         self._views_agenda_date.setMinimumWidth(
             _date_fm.horizontalAdvance("Wed 25 Nov 2026") + 56)
+        self._views_agenda_date.setMinimumDate(
+            QDate(_CAL_MIN_DATE.year, _CAL_MIN_DATE.month,
+                  _CAL_MIN_DATE.day))
+        self._views_agenda_date.setMaximumDate(
+            QDate(_CAL_MAX_DATE.year, _CAL_MAX_DATE.month,
+                  _CAL_MAX_DATE.day))
         self._views_agenda_date.setDate(QDate.currentDate())
         self._views_agenda_date.dateChanged.connect(
             self._on_views_agenda_day_changed)
@@ -1303,6 +1322,8 @@ class PagesViewsMixin:
         self._views_calendar_view = "Month"
         self._views_agenda_day = None
         self._views_calendar_can_write = True
+        self._views_calendar_connected_last = None
+        self._views_calendar_drawer_mode = None
         self._views_calendar_current_event = None
         self._views_now_timer = QTimer(self)
         self._views_now_timer.setInterval(60_000)
@@ -1327,11 +1348,96 @@ class PagesViewsMixin:
             pass  # managed by the refresh alone.
         return page
 
+    def _views_cal_clamp(self, day):
+        return max(_CAL_MIN_DATE, min(_CAL_MAX_DATE, day))
+
+    def _views_cal_period_text(self) -> str:
+        view = getattr(self, "_views_calendar_view", "Month")
+        if view == "Week":
+            monday = self._views_calendar_selected_date \
+                - datetime.timedelta(
+                    days=self._views_calendar_selected_date.weekday())
+            sunday = monday + datetime.timedelta(days=6)
+            if monday.year != sunday.year:
+                span = (f"{monday.strftime('%d %b %Y')} – "
+                        f"{sunday.strftime('%d %b %Y')}")
+            elif monday.month != sunday.month:
+                span = (f"{monday.strftime('%d %b')} – "
+                        f"{sunday.strftime('%d %b %Y')}")
+            else:
+                span = (f"{monday.day}–{sunday.day} "
+                        f"{sunday.strftime('%b %Y')}")
+        elif view == "Agenda" and self._views_agenda_day is not None:
+            span = self._views_agenda_day.strftime("%A %d %B %Y")
+        else:
+            span = self._views_calendar_page_date.strftime("%B %Y")
+        try:
+            tzname = datetime.datetime.now().astimezone().tzname() \
+                or "local"
+        except Exception:
+            tzname = "local"
+        return f"{span} · local time ({tzname})"
+
+    def _views_cal_update_period(self) -> None:
+        label = getattr(self, "_views_calendar_period", None)
+        if label is not None:
+            label.setText(self._views_cal_period_text())
+        view = getattr(self, "_views_calendar_view", "Month")
+        if view == "Month":
+            at_min = self._views_calendar_page_date <= \
+                _CAL_MIN_DATE.replace(day=1)
+            at_max = self._views_calendar_page_date >= \
+                _CAL_MAX_DATE.replace(day=1)
+        elif view == "Week":
+            monday = self._views_calendar_selected_date \
+                - datetime.timedelta(
+                    days=self._views_calendar_selected_date.weekday())
+            at_min = monday <= _CAL_MIN_DATE
+            at_max = monday + datetime.timedelta(days=6) >= \
+                _CAL_MAX_DATE
+        elif self._views_agenda_day is not None:
+            at_min = self._views_agenda_day <= _CAL_MIN_DATE
+            at_max = self._views_agenda_day >= _CAL_MAX_DATE
+        else:
+            at_min = self._views_calendar_page_date <= \
+                _CAL_MIN_DATE.replace(day=1)
+            at_max = self._views_calendar_page_date >= \
+                _CAL_MAX_DATE.replace(day=1)
+        prev = getattr(self, "_views_calendar_prev", None)
+        nxt = getattr(self, "_views_calendar_next", None)
+        if prev is not None:
+            prev.setEnabled(not at_min)
+        if nxt is not None:
+            nxt.setEnabled(not at_max)
+
+    def _views_cal_private_drawer_guard(self) -> None:
+        drawer = getattr(self, "_views_calendar_drawer", None)
+        if drawer is None or not drawer.isVisible():
+            return
+        if not self._views_private_on():
+            return
+        event = getattr(self, "_views_calendar_current_event", None)
+        mode = getattr(self, "_views_calendar_drawer_mode", None)
+        if event is not None and mode in ("detail", "edit",
+                                          "reschedule"):
+            self._views_open_event_drawer(event, "detail")
+        else:
+            self._views_close_drawer(
+                drawer, self._views_calendar_main)
+            self._views_calendar_drawer_mode = None
+
     def _refresh_calendar_page(self) -> None:
         from voice_assistant.core.gui_facade import google_services
 
         if getattr(self, "_views_month_table", None) is None:
             return
+        self._views_calendar_selected_date = self._views_cal_clamp(
+            self._views_calendar_selected_date)
+        self._views_calendar_page_date = self._views_cal_clamp(
+            self._views_calendar_page_date).replace(day=1)
+        if self._views_agenda_day is not None:
+            self._views_agenda_day = self._views_cal_clamp(
+                self._views_agenda_day)
         # A refresh never resets UI state (D-P3-18): the view, the
         # selected day, the Agenda filter and the scroll positions
         # all survive — only the data is re-read.
@@ -1341,17 +1447,23 @@ class PagesViewsMixin:
         except Exception:  # noqa: BLE001
             month_scroll = agenda_scroll = 0
         start, end = self._views_calendar_span()
+        self._views_cal_update_period()
         try:
             events = google_services.events_in_range(start, end)
-        except Exception:  # noqa: BLE001 — a failed read shows the
-            self._views_calendar_sync.setText(  # failure with Retry;
-                "Couldn't read your calendar just now — try Refresh.")
-            return  # it never blanks the page to an empty state.
+        except Exception:
+            held = getattr(self, "_views_calendar_events", None)
+            self._views_calendar_sync.setText(
+                "Couldn't read your calendar just now — try Refresh."
+                + (" Showing the last loaded events." if held else ""))
+            return
         self._views_calendar_events = events or []
         try:
             connected = bool(google_services.is_connected())
-        except Exception:  # noqa: BLE001
-            connected = False
+            self._views_calendar_connected_last = connected
+        except Exception:
+            connected = self._views_calendar_connected_last
+            if connected is None:
+                connected = bool(self._views_calendar_events)
         self._views_calendar_can_write = (
             self._views_can_write("calendar") if connected else False)
         private = self._views_private_on()
@@ -1384,6 +1496,7 @@ class PagesViewsMixin:
             self._views_fill_month_empty()
             self._views_fill_agenda_empty()
             self._views_fill_week_empty()
+            self._views_cal_private_drawer_guard()
             self._views_manage_now_timer()
             return
         self._views_fill_month()
@@ -1395,6 +1508,7 @@ class PagesViewsMixin:
             self._views_agenda_list.verticalScrollBar().setValue(agenda_scroll)
         except Exception:  # noqa: BLE001
             pass
+        self._views_cal_private_drawer_guard()
         self._views_manage_now_timer()
 
     def _views_calendar_span(self):
@@ -1410,7 +1524,8 @@ class PagesViewsMixin:
         sunday = monday + datetime.timedelta(days=6)
         start = min(first, monday)
         end = max(last, sunday) + datetime.timedelta(days=7)
-        return start, end
+        return (max(_CAL_MIN_DATE, start),
+                min(_CAL_MAX_DATE, end))
 
     def _views_event_conflicts(self, events):
         """Same-start timed pairs in the loaded window → {id:
@@ -1427,15 +1542,24 @@ class PagesViewsMixin:
                 continue
             by_start.setdefault(start, []).append(event)
         out: dict = {}
+        id_counts: dict = {}
+        for event in events or []:
+            eid = event.get("id")
+            if eid:
+                id_counts[eid] = id_counts.get(eid, 0) + 1
         for start, group in by_start.items():
             if len(group) < 2:
                 continue
             for event in group:
                 others = [g.get("title") or "(untitled event)"
                           for g in group if g is not event]
-                out[event.get("id")] = (
+                line = (
                     f"Conflict — also starts at {_event_time(start)}: "
                     + ", ".join(others))
+                out[id(event)] = line
+                eid = event.get("id")
+                if eid and id_counts.get(eid) == 1:
+                    out[eid] = line
         return out
 
     def _views_event_row(self, event: dict, conflicts: dict) -> QListWidgetItem:
@@ -1479,13 +1603,38 @@ class PagesViewsMixin:
             # brightness — themed text, dark on a selected row.
             text = (f"<span style=\"color:{_VIEWS_ROW_INK}\">"
                     + text + "</span>")
-            conflict = conflicts.get(event.get("id"))
+            conflict = conflicts.get(id(event))
             if conflict:
                 text += ("<br><span style=\"color:"
                          + TEXT_MUTED + "\">"
                          + html.escape(conflict) + "</span>")
         item = QListWidgetItem(text)
         item.setData(Qt.ItemDataRole.UserRole, event.get("id") or "")
+        return item
+
+    def _views_month_cell_item(self, day, first, count, titles):
+        item = QTableWidgetItem(str(day.day))
+        item.setData(Qt.ItemDataRole.UserRole + 1, count)
+        item.setData(Qt.ItemDataRole.UserRole + 2,
+                     day.month != first.month)
+        item.setData(Qt.ItemDataRole.UserRole + 3,
+                     list(titles)[:_CAL_MONTH_TITLE_CAP])
+        when = day.strftime("%A %d %B %Y")
+        if count:
+            noun = "event" if count == 1 else "events"
+            if self._views_private_on():
+                spoken = f"{when} — {count} {noun}"
+            else:
+                shown = ", ".join(
+                    str(t) for t in list(titles)[:3])
+                spoken = f"{when} — {count} {noun}: {shown}"
+                if count > 3:
+                    spoken += f", and {count - 3} more"
+        else:
+            spoken = f"{when} — no events"
+        item.setToolTip(spoken)
+        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,
+                     spoken)
         return item
 
     def _views_fill_month_empty(self) -> None:
@@ -1514,12 +1663,8 @@ class PagesViewsMixin:
             for row in range(6):
                 for col in range(7):
                     day = grid_start + datetime.timedelta(days=row * 7 + col)
-                    item = QTableWidgetItem(str(day.day))
-                    item.setData(Qt.ItemDataRole.UserRole + 1, 0)
-                    item.setData(Qt.ItemDataRole.UserRole + 2,
-                                 day.month != first.month)
-                    item.setData(Qt.ItemDataRole.UserRole + 3, [])
-                    table.setItem(row, col, item)
+                    table.setItem(row, col, self._views_month_cell_item(
+                        day, first, 0, []))
             selected = self._views_calendar_selected_date
             offset = (selected - grid_start).days
             if 0 <= offset < 42:
@@ -1593,14 +1738,9 @@ class PagesViewsMixin:
             for row in range(6):
                 for col in range(7):
                     day = grid_start + datetime.timedelta(days=row * 7 + col)
-                    item = QTableWidgetItem(str(day.day))
-                    item.setData(Qt.ItemDataRole.UserRole + 1,
-                                 counts.get(day, 0))
-                    item.setData(Qt.ItemDataRole.UserRole + 2,
-                                 day.month != first.month)
-                    item.setData(Qt.ItemDataRole.UserRole + 3,
-                                 titles.get(day, []))
-                    table.setItem(row, col, item)
+                    table.setItem(row, col, self._views_month_cell_item(
+                        day, first, counts.get(day, 0),
+                        titles.get(day, [])))
             selected = self._views_calendar_selected_date
             offset = (selected - grid_start).days
             if 0 <= offset < 42:
@@ -1620,8 +1760,14 @@ class PagesViewsMixin:
             start = event.get("start")
             if isinstance(start, datetime.datetime) \
                     and start.date() == selected:
-                listing.addItem(self._views_event_row(event, conflicts))
+                if found < _CAL_DAY_ROW_CAP:
+                    listing.addItem(
+                        self._views_event_row(event, conflicts))
                 found += 1
+        if found > _CAL_DAY_ROW_CAP:
+            listing.addItem(
+                f"Showing the first {_CAL_DAY_ROW_CAP} of {found} "
+                "events this day.")
         if not found:
             listing.addItem("No events this day.")
         # The day panel says how many events the day holds, so
@@ -1651,12 +1797,15 @@ class PagesViewsMixin:
             self._views_agenda_filter_label.setText(
                 "All the events loaded for this month — pick a day "
                 "above to see just that one day.")
-        found = False
+        found = 0
         for event in self._views_calendar_events:
             start = event.get("start")
             if not isinstance(start, datetime.datetime):
                 continue
             if day is not None and start.date() != day:
+                continue
+            found += 1
+            if found > _CAL_AGENDA_ROW_CAP:
                 continue
             row_item = self._views_event_row(event, conflicts)
             # Tall, roomy rows — 64 px left the four Agenda rows
@@ -1666,7 +1815,10 @@ class PagesViewsMixin:
             # below the ~50 px its in-cell titles need.
             row_item.setSizeHint(QSize(0, 76))
             listing.addItem(row_item)
-            found = True
+        if found > _CAL_AGENDA_ROW_CAP:
+            listing.addItem(
+                f"Showing the first {_CAL_AGENDA_ROW_CAP} of "
+                f"{found} events — pick a day above to narrow it.")
         if not found:
             listing.addItem(
                 "No events this day." if day is not None
@@ -1759,9 +1911,18 @@ class PagesViewsMixin:
                     else:
                         lines.append(
                             f"{_event_time(event.get('start'))} {title}")
+                if len(lines) > _CAL_WEEK_CELL_LINE_CAP:
+                    extra = len(lines) - _CAL_WEEK_CELL_LINE_CAP
+                    lines = lines[:_CAL_WEEK_CELL_LINE_CAP] + [
+                        f"+{extra} more — open the day"]
                 item = QTableWidgetItem("\n".join(lines))
                 item.setData(Qt.ItemDataRole.UserRole,
                              group[0].get("id") or "")
+                item.setData(
+                    Qt.ItemDataRole.UserRole + 1,
+                    [str(e.get("id") or "") for e in group])
+                item.setData(Qt.ItemDataRole.UserRole + 2,
+                             days[col - 1].isoformat())
                 table.setItem(row, col, item)
                 if len(lines) > 1:
                     table.setRowHeight(row, len(lines) * line_h + 8)
@@ -1789,37 +1950,65 @@ class PagesViewsMixin:
     def _views_cal_step(self, delta: int) -> None:
         view = self._views_calendar_view
         if view == "Month":
+            if not self._views_cal_step_month(delta):
+                self._views_cal_update_period()
+                return
             year = self._views_calendar_page_date.year
-            month = self._views_calendar_page_date.month + delta
-            while month < 1:
-                month += 12
-                year -= 1
-            while month > 12:
-                month -= 12
-                year += 1
-            self._views_calendar_page_date = datetime.date(year, month, 1)
+            month = self._views_calendar_page_date.month
             self._views_calendar_selected_date = datetime.date(
                 year, month, min(
                     self._views_calendar_selected_date.day,
                     _calendar.monthrange(year, month)[1]))
         elif view == "Week":
-            self._views_calendar_selected_date += datetime.timedelta(
-                days=7 * delta)
+            current = self._views_calendar_selected_date
+            if delta > 0 and current > _CAL_MAX_DATE \
+                    - datetime.timedelta(days=7 * delta):
+                moved = _CAL_MAX_DATE
+            elif delta < 0 and current < _CAL_MIN_DATE \
+                    - datetime.timedelta(days=7 * delta):
+                moved = _CAL_MIN_DATE
+            else:
+                moved = self._views_cal_clamp(
+                    current + datetime.timedelta(days=7 * delta))
+            if moved == self._views_calendar_selected_date:
+                self._views_cal_update_period()
+                return
+            self._views_calendar_selected_date = moved
             self._views_calendar_page_date = \
                 self._views_calendar_selected_date.replace(day=1)
-        else:  # Agenda: step the day filter when set, else the month.
+        else:
             if self._views_agenda_day is not None:
-                self._views_agenda_day += datetime.timedelta(days=delta)
-                self._views_agenda_date.setDate(
-                    QDate(self._views_agenda_day.year,
-                          self._views_agenda_day.month,
-                          self._views_agenda_day.day))
+                current = self._views_agenda_day
+                if delta > 0 and current > _CAL_MAX_DATE \
+                        - datetime.timedelta(days=delta):
+                    moved = _CAL_MAX_DATE
+                elif delta < 0 and current < _CAL_MIN_DATE \
+                        - datetime.timedelta(days=delta):
+                    moved = _CAL_MIN_DATE
+                else:
+                    moved = self._views_cal_clamp(
+                        current + datetime.timedelta(days=delta))
+                if moved == self._views_agenda_day:
+                    self._views_cal_update_period()
+                    return
+                self._views_agenda_day = moved
+                self._views_calendar_selected_date = moved
+                self._views_calendar_page_date = moved.replace(day=1)
+                self._views_agenda_date.blockSignals(True)
+                try:
+                    self._views_agenda_date.setDate(
+                        QDate(moved.year, moved.month, moved.day))
+                finally:
+                    self._views_agenda_date.blockSignals(False)
             else:
-                self._views_cal_step_month(delta)
+                if not self._views_cal_step_month(delta):
+                    self._views_cal_update_period()
+                    return
+                self._refresh_calendar_page()
                 return
         self._refresh_calendar_page()
 
-    def _views_cal_step_month(self, delta: int) -> None:
+    def _views_cal_step_month(self, delta: int) -> bool:
         year = self._views_calendar_page_date.year
         month = self._views_calendar_page_date.month + delta
         while month < 1:
@@ -1828,12 +2017,23 @@ class PagesViewsMixin:
         while month > 12:
             month -= 12
             year += 1
+        if year < _CAL_MIN_DATE.year or year > _CAL_MAX_DATE.year:
+            return False
         self._views_calendar_page_date = datetime.date(year, month, 1)
+        return True
 
     def _on_views_cal_today(self) -> None:
         today = datetime.date.today()
         self._views_calendar_selected_date = today
         self._views_calendar_page_date = today.replace(day=1)
+        if self._views_calendar_view == "Agenda":
+            self._views_agenda_day = today
+            self._views_agenda_date.blockSignals(True)
+            try:
+                self._views_agenda_date.setDate(
+                    QDate(today.year, today.month, today.day))
+            finally:
+                self._views_agenda_date.blockSignals(False)
         self._refresh_calendar_page()
 
     def _on_views_month_cell_changed(self, row: int, col: int) -> None:
@@ -1892,6 +2092,24 @@ class PagesViewsMixin:
         item = self._views_week_table.item(row, col)
         if item is None:
             return
+        ids = item.data(Qt.ItemDataRole.UserRole + 1) or []
+        if len(ids) > 1:
+            raw_day = item.data(Qt.ItemDataRole.UserRole + 2) or ""
+            try:
+                day = datetime.date.fromisoformat(str(raw_day))
+            except ValueError:
+                day = self._views_calendar_selected_date
+            self._views_agenda_day = day
+            self._views_calendar_selected_date = day
+            self._views_calendar_page_date = day.replace(day=1)
+            self._views_agenda_date.blockSignals(True)
+            try:
+                self._views_agenda_date.setDate(
+                    QDate(day.year, day.month, day.day))
+            finally:
+                self._views_agenda_date.blockSignals(False)
+            self._views_calendar_tabs.setCurrentIndex(2)
+            return
         event_id = item.data(Qt.ItemDataRole.UserRole) or ""
         if not event_id:
             return
@@ -1901,18 +2119,30 @@ class PagesViewsMixin:
             self._views_open_event_drawer(event, "detail")
 
     def _on_views_agenda_day_changed(self, date: QDate) -> None:
-        self._views_agenda_day = date.toPython()
+        day = self._views_cal_clamp(date.toPython())
+        self._views_agenda_day = day
+        self._views_calendar_selected_date = day
+        self._views_calendar_page_date = day.replace(day=1)
         self._views_fill_agenda_list()
+        self._views_cal_update_period()
 
     def _on_views_agenda_today(self) -> None:
         today = datetime.date.today()
         self._views_agenda_day = today
-        self._views_agenda_date.setDate(
-            QDate(today.year, today.month, today.day))
+        self._views_calendar_selected_date = today
+        self._views_calendar_page_date = today.replace(day=1)
+        self._views_agenda_date.blockSignals(True)
+        try:
+            self._views_agenda_date.setDate(
+                QDate(today.year, today.month, today.day))
+        finally:
+            self._views_agenda_date.blockSignals(False)
+        self._refresh_calendar_page()
 
     def _on_views_agenda_show_all(self) -> None:
         self._views_agenda_day = None
         self._views_fill_agenda_list()
+        self._views_cal_update_period()
 
     # -- Week now-line (page-scoped 60 s timer) --------------------
     def _on_views_stack_changed(self, index: int) -> None:
@@ -1975,7 +2205,8 @@ class PagesViewsMixin:
                    + table.columnWidth(7))
             width = end - x
             top = table.rowViewportPosition(1)
-            bottom = table.rowViewportPosition(25)
+            bottom = table.rowViewportPosition(24) \
+                + table.rowHeight(24)
             if bottom <= top:
                 bottom = top + 24 * table.rowHeight(1)
             now = datetime.datetime.now()
@@ -2033,11 +2264,12 @@ class PagesViewsMixin:
         if self._views_private_on() and mode != "detail":
             return
         self._views_calendar_current_event = event
+        self._views_calendar_drawer_mode = mode
         drawer = self._views_calendar_drawer
         self._views_drawer_clear(drawer)
         lay = drawer.content_layout()
         private = self._views_private_on()
-        start = event.get("start")
+        start = event.get("event_start") or event.get("start")
         title = ("Private event" if private
                  else (event.get("title") or "(untitled event)"))
         head = QLabel(title)
@@ -2052,9 +2284,17 @@ class PagesViewsMixin:
             lay.addWidget(QLabel(when))
         if not private and event.get("location"):
             lay.addWidget(QLabel(f"Where: {event.get('location')}"))
+        if not private and event.get("recurring"):
+            note = QLabel(
+                "One occurrence of a repeating event. Edit, "
+                "move and cancel here affect this occurrence "
+                "only; the rest of the series is unchanged.")
+            note.setObjectName("muted")
+            note.setWordWrap(True)
+            lay.addWidget(note)
         conflicts = self._views_event_conflicts(
             self._views_calendar_events)
-        conflict = conflicts.get(event.get("id"))
+        conflict = conflicts.get(id(event))
         if conflict and not private:
             warn = QLabel(conflict)
             warn.setWordWrap(True)
@@ -2100,11 +2340,13 @@ class PagesViewsMixin:
         old event is untouched; if the cancel fails the drawer says
         so with a Retry, and never silently leaves two events."""
         lay.addWidget(QLabel("Edit this event — saving creates the "
-                             "edited event first, then removes the old one."))
+                             "edited event first, then removes the old one. "
+                             "Guests and details not shown here are not "
+                             "carried to the edited event."))
         title_in = QLineEdit(event.get("title") or "")
         title_in.setPlaceholderText("Title")
         lay.addWidget(title_in)
-        desc_in = QLineEdit("")
+        desc_in = QLineEdit(event.get("description") or "")
         desc_in.setPlaceholderText("Description (optional)")
         lay.addWidget(desc_in)
         loc_in = QLineEdit(event.get("location") or "")
@@ -2134,22 +2376,42 @@ class PagesViewsMixin:
         if not title:
             receipt.setText("The event needs a title.")
             return
-        start = event.get("start")
+        start = event.get("event_start") or event.get("start")
         if not isinstance(start, datetime.datetime):
             receipt.setText("This event has no time to carry over.")
             return
-        end = start + datetime.timedelta(hours=1)
-        sentence = (f"Save the edited event '{title}' on "
-                    f"{start.strftime('%d %b %Y, %I:%M %p').lstrip('0')} "
-                    f"and remove the old event "
-                    f"'{event.get('title') or ''}'.")
+        end = event.get("event_end") or event.get("end")
+        if event.get("all_day"):
+            end_day = end.date() if isinstance(
+                end, datetime.datetime) else None
+            if end_day is None or end_day <= start.date():
+                end_day = start.date() + datetime.timedelta(days=1)
+            start_arg = start.date().isoformat()
+            end_arg = end_day.isoformat()
+            sentence = (f"Save the edited all-day event '{title}' "
+                        f"on {start.strftime('%d %b %Y')} and "
+                        f"remove the old event "
+                        f"'{event.get('title') or ''}'. Guests and "
+                        "details not shown in the form are not "
+                        "carried over.")
+        else:
+            if not isinstance(end, datetime.datetime) or end <= start:
+                end = start + datetime.timedelta(hours=1)
+            start_arg = start.isoformat()
+            end_arg = end.isoformat()
+            sentence = (f"Save the edited event '{title}' on "
+                        f"{start.strftime('%d %b %Y, %I:%M %p').lstrip('0')} "
+                        f"and remove the old event "
+                        f"'{event.get('title') or ''}'. Guests and "
+                        "details not shown in the form are not "
+                        "carried over.")
         if not self._views_confirm_write(
                 "create_calendar_event", "Edit event", sentence):
             receipt.setText("Not saved — the old event is untouched.")
             return
         try:
             created = google_services.create_event(
-                title, start.isoformat(), end.isoformat(),
+                title, start_arg, end_arg,
                 description=(description or "").strip(),
                 location=(location or "").strip())
         except Exception as exc:  # noqa: BLE001
@@ -2168,7 +2430,15 @@ class PagesViewsMixin:
                 "The new event is created but the old one could "
                 f"not be removed: {gone} — press Retry to try "
                 "removing it again.")
+            old_retry = getattr(receipt, "_views_retry_button", None)
+            if old_retry is not None:
+                try:
+                    old_retry.setParent(None)
+                    old_retry.deleteLater()
+                except Exception:
+                    pass
             retry = QPushButton("Retry removing the old event")
+            receipt._views_retry_button = retry
             retry.clicked.connect(lambda: self._views_cal_cancel_retry(
                 event, receipt))
             try:
@@ -2205,7 +2475,7 @@ class PagesViewsMixin:
         event; picking one fills the form, it does not move the
         event until the user confirms."""
         lay.addWidget(QLabel("Move this event to a new time."))
-        start = event.get("start")
+        start = event.get("event_start") or event.get("start")
         start_in = QDateTimeEdit()
         start_in.setAccessibleName("Event start")
         start_in.setCalendarPopup(True)
@@ -2213,18 +2483,35 @@ class PagesViewsMixin:
         end_in.setAccessibleName("Event end")
         end_in.setCalendarPopup(True)
         if isinstance(start, datetime.datetime):
-            naive = start.replace(tzinfo=None)
+            local_start = start.astimezone() \
+                if start.tzinfo is not None else start
+            naive = local_start.replace(tzinfo=None)
             start_in.setDateTime(naive)
-            end_in.setDateTime(naive + datetime.timedelta(hours=1))
+            end = event.get("event_end") or event.get("end")
+            if isinstance(end, datetime.datetime) and end > start:
+                local_end = end.astimezone() \
+                    if end.tzinfo is not None else end
+                end_in.setDateTime(local_end.replace(tzinfo=None))
+            else:
+                end_in.setDateTime(naive + datetime.timedelta(hours=1))
         lay.addWidget(QLabel("New start:"))
         lay.addWidget(start_in)
         lay.addWidget(QLabel("New end:"))
         lay.addWidget(end_in)
-        try:
-            tzname = datetime.datetime.now().astimezone().tzname() or "local"
-        except Exception:  # noqa: BLE001
-            tzname = "local"
-        lay.addWidget(QLabel(f"Times are local ({tzname})."))
+        tz_label = QLabel("")
+        tz_label.setObjectName("muted")
+
+        def _tz_text():
+            chosen = start_in.dateTime().toPython()
+            try:
+                tzname = chosen.astimezone().tzname() or "local"
+            except Exception:
+                tzname = "local"
+            tz_label.setText(f"Times are local ({tzname}).")
+
+        _tz_text()
+        start_in.dateTimeChanged.connect(lambda _dt: _tz_text())
+        lay.addWidget(tz_label)
         receipt = QLabel("")
         receipt.setObjectName("muted")
         receipt.setWordWrap(True)
@@ -2245,47 +2532,65 @@ class PagesViewsMixin:
         row.addWidget(back)
         lay.addLayout(row)
 
-    def _views_cal_suggest(self, lay, event, start_in, end_in,
-                           receipt) -> None:
-        """Suggested times for the event's day, from the real
-        free/busy read — distinct from the committed event."""
+    def _views_cal_suggest_into(self, lay, day, duration, start_in,
+                                end_in, receipt) -> None:
         from voice_assistant.core.gui_facade import google_services
-        start = event.get("start")
-        day = start.date() if isinstance(start, datetime.datetime) \
-            else self._views_calendar_selected_date
-        # A-23: a duplicate `duration = 60` for a datetime start
-        # was dead and removed — this one assignment covers it.
-        duration = 60
+        for old in getattr(lay, "_views_suggest_widgets", []):
+            try:
+                lay.removeWidget(old)
+                old.setParent(None)
+                old.deleteLater()
+            except Exception:
+                pass
+        lay._views_suggest_widgets = []
         try:
             text = google_services.find_free_slots(
                 day.isoformat(), duration)
-        except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't suggest times. {plain_error_text(exc)}")
+        except Exception as exc:
+            receipt.setText(
+                f"Couldn't suggest times. {plain_error_text(exc)}")
             return
         blocks = _views_parse_free_blocks(str(text))
         info = QLabel(str(text))
         info.setObjectName("muted")
         info.setWordWrap(True)
         lay.addWidget(info)
+        lay._views_suggest_widgets.append(info)
         for block_start, block_end in blocks:
             btn = QPushButton(f"Use {block_start}–{block_end}")
-            btn.clicked.connect(lambda _c, s=block_start: self._views_cal_fill_slot(
-                s, duration, start_in, end_in))
+            btn.clicked.connect(
+                lambda _c, s=block_start: self._views_cal_fill_slot(
+                    s, duration, start_in, end_in, day))
             lay.addWidget(btn)
+            lay._views_suggest_widgets.append(btn)
         if not blocks:
             receipt.setText(str(text))
 
+    def _views_cal_suggest(self, lay, event, start_in, end_in,
+                           receipt) -> None:
+        start = event.get("event_start") or event.get("start")
+        day = start_in.dateTime().toPython().date()
+        end = event.get("event_end") or event.get("end")
+        duration = 60
+        if isinstance(start, datetime.datetime) \
+                and isinstance(end, datetime.datetime) and end > start:
+            duration = max(
+                5, int((end - start).total_seconds() // 60))
+        self._views_cal_suggest_into(
+            lay, day, duration, start_in, end_in, receipt)
+
     def _views_cal_fill_slot(self, block_start, duration, start_in,
-                             end_in) -> None:
-        """Fill the form from a suggested block — it does not move
-        the event until the user confirms."""
+                             end_in, day=None) -> None:
         try:
             hour, minute = (int(p) for p in block_start.split(":"))
-            base = start_in.dateTime().toPython().replace(
-                hour=hour, minute=minute, second=0, microsecond=0)
+            base_day = day or start_in.dateTime().toPython().date()
+            base = datetime.datetime(
+                base_day.year, base_day.month, base_day.day,
+                hour, minute)
             start_in.setDateTime(base)
-            end_in.setDateTime(base + datetime.timedelta(minutes=duration))
-        except Exception:  # noqa: BLE001
+            end_in.setDateTime(
+                base + datetime.timedelta(minutes=duration))
+        except Exception:
             pass
 
     def _views_cal_reschedule_save(self, event, new_start, new_end,
@@ -2297,9 +2602,18 @@ class PagesViewsMixin:
                 "That event would end before it starts — check the "
                 "start and end times.")
             return
-        sentence = (f"Move '{event.get('title') or ''}' to "
-                    f"{new_start.strftime('%d %b %Y, %I:%M %p').lstrip('0')}–"
-                    f"{new_end.strftime('%I:%M %p').lstrip('0')}.")
+        if event.get("all_day"):
+            sentence = (f"Move the all-day event "
+                        f"'{event.get('title') or ''}' to "
+                        f"{new_start.strftime('%d %b %Y')}.")
+            start_arg = new_start.date().isoformat()
+            end_arg = ""
+        else:
+            sentence = (f"Move '{event.get('title') or ''}' to "
+                        f"{new_start.strftime('%d %b %Y, %I:%M %p').lstrip('0')}–"
+                        f"{new_end.strftime('%I:%M %p').lstrip('0')}.")
+            start_arg = new_start.isoformat()
+            end_arg = new_end.isoformat()
         if not self._views_confirm_write(
                 "reschedule_calendar_event", "Reschedule event", sentence):
             receipt.setText("Not moved — the event stays where it is.")
@@ -2307,8 +2621,8 @@ class PagesViewsMixin:
         try:
             moved = google_services.reschedule_event(
                 event_id=str(event.get("id") or ""),
-                new_start=new_start.isoformat(),
-                new_end=new_end.isoformat())
+                new_start=start_arg,
+                new_end=end_arg)
         except Exception as exc:  # noqa: BLE001
             receipt.setText(f"Couldn't move the event. {plain_error_text(exc)}")
             return
@@ -2327,8 +2641,9 @@ class PagesViewsMixin:
         day cancel independently."""
         from voice_assistant.core.gui_facade import google_services
         from voice_assistant.core.gui_facade import outcome_kind
+        start = event.get("event_start") or event.get("start")
         sentence = (f"Cancel '{event.get('title') or ''}' on "
-                    f"{(event.get('start').strftime('%d %b %Y, %I:%M %p').lstrip('0')) if isinstance(event.get('start'), datetime.datetime) else ''}.")
+                    f"{(start.strftime('%d %b %Y, %I:%M %p').lstrip('0')) if isinstance(start, datetime.datetime) else ''}.")
         if not self._views_confirm_write(
                 "cancel_calendar_event", "Cancel event", sentence):
             return
@@ -2355,6 +2670,8 @@ class PagesViewsMixin:
         confirms (P3-13)."""
         if self._views_private_on():
             return
+        self._views_calendar_current_event = None
+        self._views_calendar_drawer_mode = "create"
         drawer = self._views_calendar_drawer
         self._views_drawer_clear(drawer)
         lay = drawer.content_layout()
@@ -2387,14 +2704,23 @@ class PagesViewsMixin:
         cal_in.setPlaceholderText("Calendar (primary)")
         lay.addWidget(QLabel("Calendar:"))
         lay.addWidget(cal_in)
-        try:
-            tzname = datetime.datetime.now().astimezone().tzname() or "local"
-        except Exception:  # noqa: BLE001
-            tzname = "local"
-        tz = QLabel(f"Times are local ({tzname}). A timezone offset "
-                    "in the time is honoured; a naive time is read as local.")
+        tz = QLabel("")
         tz.setObjectName("muted")
         tz.setWordWrap(True)
+
+        def _tz_text():
+            chosen = start_in.dateTime().toPython()
+            try:
+                tzname = chosen.astimezone().tzname() or "local"
+            except Exception:
+                tzname = "local"
+            tz.setText(
+                f"Times are local ({tzname}). A timezone offset "
+                "in the time is honoured; a naive time is read "
+                "as local.")
+
+        _tz_text()
+        start_in.dateTimeChanged.connect(lambda _dt: _tz_text())
         lay.addWidget(tz)
         receipt = QLabel("")
         receipt.setObjectName("muted")
@@ -2421,33 +2747,16 @@ class PagesViewsMixin:
 
     def _views_cal_suggest_create(self, lay, start_in, end_in,
                                   receipt) -> None:
-        from voice_assistant.core.gui_facade import google_services
         day = start_in.dateTime().toPython().date()
         try:
             duration = max(
                 5, int((end_in.dateTime().toPython()
                         - start_in.dateTime().toPython()).total_seconds()
                        // 60))
-        except Exception:  # noqa: BLE001
+        except Exception:
             duration = 60
-        try:
-            text = google_services.find_free_slots(
-                day.isoformat(), duration)
-        except Exception as exc:  # noqa: BLE001
-            receipt.setText(f"Couldn't suggest times. {plain_error_text(exc)}")
-            return
-        blocks = _views_parse_free_blocks(str(text))
-        info = QLabel(str(text))
-        info.setObjectName("muted")
-        info.setWordWrap(True)
-        lay.addWidget(info)
-        for block_start, block_end in blocks:
-            btn = QPushButton(f"Use {block_start}–{block_end}")
-            btn.clicked.connect(lambda _c, s=block_start: self._views_cal_fill_slot(
-                s, duration, start_in, end_in))
-            lay.addWidget(btn)
-        if not blocks:
-            receipt.setText(str(text))
+        self._views_cal_suggest_into(
+            lay, day, duration, start_in, end_in, receipt)
 
     def _views_cal_create_save(self, title, start, end, description,
                                location, calendar_id, receipt) -> None:
@@ -3203,14 +3512,22 @@ class PagesViewsMixin:
         head.setObjectName("sectionTitle")
         lay.addWidget(head)
         restored = None
-        if prefill is None and mode == "compose":
+        if prefill is None:
             try:
                 from voice_assistant.core.gui_facade import (
                     email_draft_store)
 
-                restored = email_draft_store.load_compose_draft()
+                saved = email_draft_store.load_compose_draft(
+                    mode=mode)
             except Exception:
-                restored = None
+                saved = None
+            if saved and mode == "compose":
+                restored = saved
+            elif saved and mode == "reply" and current \
+                    and saved.get("reply_key") \
+                    and saved.get("reply_key") == str(
+                        current.get("id") or ""):
+                restored = saved
             if restored:
                 prefill = restored
         draft_note = QLabel(
@@ -3231,11 +3548,21 @@ class PagesViewsMixin:
             to_in.setText(prefill.get("to") or "")
             subject_in.setText(prefill.get("subject") or "")
             body_in.setPlainText(prefill.get("body") or "")
+            if mode == "reply":
+                thread_note = QLabel(
+                    "Sent as a new message — threading isn't "
+                    "available from the inbox.")
+                thread_note.setObjectName("muted")
+                thread_note.setWordWrap(True)
+                lay.addWidget(thread_note)
         elif mode == "reply" and current:
             address = _views_sender_address(current.get("sender") or "")
             to_in.setText(address)
             subject = current.get("subject") or ""
-            if not subject.lower().startswith("re:"):
+            lowered = subject.lower()
+            if lowered.startswith("re[") and "]:" in lowered:
+                subject = "Re:" + subject[lowered.index("]:") + 2:]
+            elif not lowered.startswith("re:"):
                 subject = f"Re: {subject}"
             subject_in.setText(subject)
             quoted = (f"\n\n— — —\nOn {current.get('when') or ''}, "
@@ -3268,7 +3595,8 @@ class PagesViewsMixin:
         if prefill:
             for path in prefill.get("attachments") or []:
                 attach_list.addItem(path)
-        lay.addWidget(QLabel("Attachments (at most 5, at most 25 MB each):"))
+        lay.addWidget(QLabel(
+            "Attachments (at most 5, at most 25 MB in total):"))
         lay.addWidget(attach_list)
         receipt = QLabel("")
         receipt.setObjectName("muted")
@@ -3290,6 +3618,8 @@ class PagesViewsMixin:
             "to": to_in, "subject": subject_in, "body": body_in,
             "attach_list": attach_list, "receipt": receipt,
             "mode": mode,
+            "reply_key": (str((current or {}).get("id") or "")
+                          if mode == "reply" else ""),
             "current": current}
         to_in.textChanged.connect(self._views_compose_autosave)
         subject_in.textChanged.connect(self._views_compose_autosave)
@@ -3321,23 +3651,33 @@ class PagesViewsMixin:
             return
         if not self._views_compose_draft:
             return
+        saved = False
         try:
             from voice_assistant.core.gui_facade import (
                 email_draft_store)
 
-            email_draft_store.save_compose_draft(
+            saved = email_draft_store.save_compose_draft(
                 self._views_compose_values())
         except Exception:
-            pass
+            saved = False
+        if not saved:
+            receipt = (self._views_compose_draft or {}).get(
+                "receipt")
+            if receipt is not None:
+                receipt.setText(
+                    "This draft could not be autosaved on this "
+                    "device — keep this open or copy your words "
+                    "before closing.")
 
-    def _views_compose_clear_saved(self) -> None:
+    def _views_compose_clear_saved(self, mode="compose") -> bool:
         try:
             from voice_assistant.core.gui_facade import (
                 email_draft_store)
 
-            email_draft_store.clear_compose_draft()
+            return bool(email_draft_store.clear_compose_draft(
+                mode=mode))
         except Exception:
-            pass
+            return False
 
     def _views_compose_values(self) -> dict:
         """The draft values — from the live form widgets when the
@@ -3354,6 +3694,7 @@ class PagesViewsMixin:
                          if draft.get("body") is not None else ""),
                 "attachments": self._views_compose_attachments(),
                 "mode": draft.get("mode") or "compose",
+                "reply_key": draft.get("reply_key") or "",
                 "current": draft.get("current")}
             self._views_compose_saved = values
             return values
@@ -3385,11 +3726,21 @@ class PagesViewsMixin:
                     "At most 5 attachments per email — remove one "
                     "to add another.")
                 return
+            existing = [attach_list.item(i).text()
+                        for i in range(attach_list.count())]
+            if path in existing:
+                receipt.setText(
+                    f"'{os.path.basename(path)}' is already "
+                    "attached.")
+                return
             if not os.path.isfile(path):
                 receipt.setText(f"No such file: {path}")
                 return
             try:
                 size = os.path.getsize(path)
+                total = size + sum(
+                    os.path.getsize(item) for item in existing
+                    if os.path.isfile(item))
             except OSError:
                 receipt.setText(f"Couldn't read that file: {path}")
                 return
@@ -3398,13 +3749,21 @@ class PagesViewsMixin:
                     f"'{os.path.basename(path)}' is larger than "
                     "Gmail's 25 MB attachment ceiling.")
                 return
+            if total > _ATTACH_MAX_BYTES:
+                receipt.setText(
+                    "Those attachments together are larger than "
+                    "Gmail's 25 MB ceiling — remove one or pick "
+                    "a smaller file.")
+                return
             attach_list.addItem(path)
         receipt.setText("")
+        self._views_compose_autosave()
 
     def _views_compose_remove_file(self, attach_list) -> None:
         row = attach_list.currentRow()
         if row >= 0:
             attach_list.takeItem(row)
+            self._views_compose_autosave()
 
     def _views_compose_discard(self) -> None:
         """Closing the drawer discards the draft after a confirm
@@ -3427,9 +3786,13 @@ class PagesViewsMixin:
                     "this device is deleted too.",
                     destructive=True):
                 return
+        mode = values.get("mode") or "compose"
         self._views_compose_draft = None
         self._views_compose_saved = None
-        self._views_compose_clear_saved()
+        if not self._views_compose_clear_saved(mode):
+            self._views_toast(
+                "The autosaved draft on this device could not "
+                "be deleted — it may reappear when you compose.")
         self._views_close_drawer(self._views_inbox_drawer,
                                  self._views_inbox_main)
 
@@ -3454,8 +3817,19 @@ class PagesViewsMixin:
             if receipt is not None:
                 receipt.setText("Write the message first.")
             return
-        # Re-enforce the caps at review time (the files could
-        # have changed since they were added).
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_services)
+
+            address_error = google_services.validate_outgoing_email(
+                to, subject=subject)
+        except Exception:
+            address_error = None
+        if address_error:
+            if receipt is not None:
+                receipt.setText(str(address_error))
+            return
+        total_bytes = 0
         for path in attachments:
             if not os.path.isfile(path):
                 if receipt is not None:
@@ -3472,6 +3846,14 @@ class PagesViewsMixin:
                     receipt.setText(
                         f"'{os.path.basename(path)}' is larger than "
                         "Gmail's 25 MB attachment ceiling.")
+                return
+            total_bytes += size
+            if total_bytes > _ATTACH_MAX_BYTES:
+                if receipt is not None:
+                    receipt.setText(
+                        "Those attachments together are larger "
+                        "than Gmail's 25 MB ceiling — remove one "
+                        "or pick a smaller file.")
                 return
         drawer = self._views_inbox_drawer
         self._views_drawer_clear(drawer)
@@ -3546,9 +3928,15 @@ class PagesViewsMixin:
             return
         receipt.setText(str(result))
         self._views_toast(str(result))
+        saved_mode = (getattr(self, "_views_compose_saved", None)
+                      or {}).get("mode") or "compose"
         self._views_compose_draft = None
         self._views_compose_saved = None
-        self._views_compose_clear_saved()
+        if not self._views_compose_clear_saved(saved_mode):
+            self._views_toast(
+                "Sent, but the autosaved draft on this device "
+                "could not be deleted — it may reappear when "
+                "you compose.")
         self._views_close_drawer(self._views_inbox_drawer,
                                  self._views_inbox_main)
         self._refresh_inbox_page()
@@ -3592,6 +3980,7 @@ class PagesViewsMixin:
             self._views_contacts_empty_action)
         main_lay.addWidget(self._views_contacts_empty)
         self._views_contacts_scroll = QScrollArea()
+        self._views_contacts_scroll.setAccessibleName("Contacts")
         self._views_contacts_scroll.setWidgetResizable(True)
         self._views_contacts_scroll.setFrameShape(QFrame.NoFrame)
         self._views_contacts_inner = QWidget()
@@ -3689,9 +4078,12 @@ class PagesViewsMixin:
                 continue
             shown.append((name, details))
         total = len(self._views_contacts)
+        rendered = shown[:200]
         self._views_contacts_count.setText(
             f"{len(shown)} of {total} contact{'s' if total != 1 else ''}"
-            + (" — filtered by search" if query else ""))
+            + (" — filtered by search" if query else "")
+            + (f" — showing first {len(rendered)}, search to narrow"
+               if len(shown) > len(rendered) else ""))
         # Hunt fix (c) item 15: hide the count at zero — the
         # EmptyState ("No contacts saved yet.") is the one empty
         # line, not "0 of 0 contacts" + the empty state.
@@ -3707,6 +4099,8 @@ class PagesViewsMixin:
                 "No contacts saved yet.")
             if self._views_contacts_empty._button is not None:
                 self._views_contacts_empty._button.setText("Add contact")
+                self._views_contacts_empty._button.setAccessibleName(
+                    "Add your first contact")
             self._views_contacts_empty.show()
             self._views_contacts_scroll.hide()
             return
@@ -3715,13 +4109,15 @@ class PagesViewsMixin:
                 "No contacts match that search.")
             if self._views_contacts_empty._button is not None:
                 self._views_contacts_empty._button.setText("Clear search")
+                self._views_contacts_empty._button.setAccessibleName(
+                    "Clear contact search")
             self._views_contacts_empty.show()
             self._views_contacts_scroll.hide()
             return
         self._views_contacts_empty.hide()
         self._views_contacts_scroll.show()
         cols = self._views_contact_columns()
-        for idx, (name, details) in enumerate(shown):
+        for idx, (name, details) in enumerate(rendered):
             card = self._build_views_contact_card(name, details)
             self._views_contacts_grid.addWidget(card, idx // cols, idx % cols)
         # Every column shares the width: only the last column
@@ -3731,7 +4127,7 @@ class PagesViewsMixin:
         # column wide and its value has room on one line.
         for col in range(cols):
             self._views_contacts_grid.setColumnStretch(col, 1)
-        rows = (len(shown) + cols - 1) // cols
+        rows = (len(rendered) + cols - 1) // cols
         self._views_contacts_grid.setRowStretch(rows, 1)
         # The first contact's detail pane opens with the page:
         # two small cards over a void read as unfinished, and the
@@ -4203,16 +4599,36 @@ class PagesViewsMixin:
             return
         if new_name == name:
             return
-        if not self._views_confirm_write(
-                "rename_contact", "Rename contact",
-                f"Rename {name} to {new_name}? Every detail moves with "
-                "the new name."):
-            return
         details = []
+        target_details = []
         for person in (self._views_contacts or []):
             if person.get("person") == name:
                 details = list(person.get("details") or [])
-                break
+            elif skills_admin_schedules.person_key(
+                    person.get("person")) == \
+                    skills_admin_schedules.person_key(new_name):
+                target_details = list(person.get("details") or [])
+        same_person = skills_admin_schedules.person_key(name) == \
+            skills_admin_schedules.person_key(new_name)
+        if same_person:
+            confirm_text = (
+                f"Change the spelling of {name} to {new_name}? "
+                "Every detail stays on the same contact.")
+        elif target_details:
+            confirm_text = (
+                f"Merge {name} into the existing contact "
+                f"{new_name}? {len(details)} detail"
+                f"{'s' if len(details) != 1 else ''} move over; "
+                f"{new_name} already has {len(target_details)}. "
+                "Where both have a phone or email and they "
+                "differ, both are kept and you will be told.")
+        else:
+            confirm_text = (
+                f"Rename {name} to {new_name}? Every detail "
+                "moves with the new name.")
+        if not self._views_confirm_write(
+                "rename_contact", "Rename contact", confirm_text):
+            return
         saved = 0
         for detail in details:
             result = skills_admin_schedules.contact_card(
@@ -4223,6 +4639,12 @@ class PagesViewsMixin:
             self._views_toast(
                 f"Only {saved} of {len(details)} details moved to "
                 f"{new_name} — the old ones are untouched.")
+            return
+        if same_person:
+            self._views_toast(f"Renamed to {new_name}.")
+            self._views_close_drawer(self._views_contacts_drawer,
+                                     self._views_contacts_main)
+            self._refresh_contacts_page()
             return
         failed = 0
         for detail in details:
@@ -4237,7 +4659,25 @@ class PagesViewsMixin:
             self._refresh_contacts_page()
             self._views_contact_drawer_form(new_name)
             return
-        self._views_toast(f"Renamed to {new_name}.")
+        if target_details:
+            conflicts = []
+            for label, reader in (
+                    ("phone", skills_admin_schedules.phone_from_detail),
+                    ("email", skills_admin_schedules.email_from_detail)):
+                mine = {reader(d) for d in details if reader(d)}
+                theirs = {reader(d) for d in target_details
+                          if reader(d)}
+                if mine and theirs and not (mine & theirs):
+                    conflicts.append(label)
+            message = f"Merged {name} into {new_name}."
+            if conflicts:
+                message += (
+                    " Both kept where they differed: "
+                    + " and ".join(conflicts)
+                    + " — delete the one you no longer want.")
+            self._views_toast(message)
+        else:
+            self._views_toast(f"Renamed to {new_name}.")
         self._views_close_drawer(self._views_contacts_drawer,
                                  self._views_contacts_main)
         self._refresh_contacts_page()
@@ -4353,12 +4793,16 @@ class PagesViewsMixin:
             lambda _t: self._refresh_calls_page())
         head.addWidget(self._views_calls_search, 1)
         self._views_calls_direction = QComboBox()
+        self._views_calls_direction.setAccessibleName(
+            "Call direction filter")
         self._views_calls_direction.addItems(
             ["All directions", "Outbound", "Inbound"])
         self._views_calls_direction.currentIndexChanged.connect(
             lambda _i: self._refresh_calls_page())
         head.addWidget(self._views_calls_direction)
         self._views_calls_outcome = QComboBox()
+        self._views_calls_outcome.setAccessibleName(
+            "Call outcome filter")
         self._views_calls_outcome.addItems(["All outcomes"])
         self._views_calls_outcome.currentIndexChanged.connect(
             lambda _i: self._refresh_calls_page())
@@ -4386,6 +4830,7 @@ class PagesViewsMixin:
             "will appear here.")
         main_lay.addWidget(self._views_calls_empty)
         self._views_calls_scroll = QScrollArea()
+        self._views_calls_scroll.setAccessibleName("Calls")
         self._views_calls_scroll.setWidgetResizable(True)
         self._views_calls_scroll.setFrameShape(QFrame.NoFrame)
         self._views_calls_inner = QWidget()

@@ -891,14 +891,14 @@ class PrivacyCardTests(unittest.TestCase):
 
     def test_refresh_pin_line_set_and_unset(self):
         with mock.patch.object(
-                va_voice_pin, "has_voice_pin",
-                lambda data_dir: True):
+                va_voice_pin, "voice_pin_state",
+                lambda data_dir: "set"):
             self.mixin._refresh_voice_proof_status()
             self.assertIn("is set",
                           self.mixin.voice_pin_label.text())
         with mock.patch.object(
-                va_voice_pin, "has_voice_pin",
-                lambda data_dir: False):
+                va_voice_pin, "voice_pin_state",
+                lambda data_dir: "unset"):
             self.mixin._refresh_voice_proof_status()
             self.assertIn("No voice PIN",
                           self.mixin.voice_pin_label.text())
@@ -906,7 +906,7 @@ class PrivacyCardTests(unittest.TestCase):
     def test_clear_pin_button_clears_the_store(self):
         seen = []
         with mock.patch.object(
-                va_voice_pin, "set_voice_pin",
+                va_voice_pin, "set_owner_voice_pin",
                 lambda data_dir, pin: seen.append((data_dir, pin))):
             self.mixin._clear_voice_pin()
         self.assertEqual(len(seen), 1)

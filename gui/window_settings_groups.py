@@ -286,10 +286,16 @@ class SettingsGroupsMixin:
                 self.voice_proof_label.setText(
                     "This voice session is locked — a spoken yes "
                     "cannot approve anything until you unlock it.")
-            has = _vp.has_voice_pin(str(_cfg_mod.DATA_DIR))
+            _pin_dir = _vp.resolve_owner_pin_dir(
+                str(_cfg_mod.DATA_DIR))
+            _pin_state = _vp.voice_pin_state(_pin_dir)
             self.voice_pin_label.setText(
                 "A voice PIN is set — say \"voice PIN\" followed "
-                "by the digits to unlock a voice session." if has else
+                "by the digits to unlock a voice session."
+                if _pin_state == "set" else
+                "The stored voice PIN is damaged, so voice "
+                "unlock is off — set a new voice PIN to replace "
+                "it." if _pin_state == "corrupt" else
                 "No voice PIN is set — there is no voice unlock "
                 "until you set one.")
         except Exception:  # noqa: BLE001 — a status line never
@@ -356,10 +362,8 @@ class SettingsGroupsMixin:
                 config_module as _cfg_mod)
 
             def _pin_ok(value):
-                # Same rule as core/voice_pin.set_voice_pin:
-                # digits only, 4–8 long (MIN_PIN_LEN/MAX_PIN_LEN).
-                text = str(value or "").strip()
-                if text.isdigit() and 4 <= len(text) <= 8:
+                digits = _vp.normalize_pin_digits(value)
+                if digits is not None and 4 <= len(digits) <= 8:
                     return None
                 return (
                     "A voice PIN is 4 to 8 digits",
@@ -378,11 +382,12 @@ class SettingsGroupsMixin:
             if pin is None:
                 return
             try:
-                _vp.set_voice_pin(str(_cfg_mod.DATA_DIR), pin)
-            except ValueError:
+                _vp.set_owner_voice_pin(str(_cfg_mod.DATA_DIR), pin)
+            except ValueError as exc:
+                from voice_assistant.core.gui_facade import (
+                    plain_error_text as _plain)
                 self.voice_pin_label.setText(
-                    "A voice PIN is 4 to 8 digits — nothing was "
-                    "changed.")
+                    _plain(exc) + " Nothing was changed.")
                 return
             self._refresh_voice_proof_status()
         except Exception:  # noqa: BLE001 — Settings must still work
@@ -396,7 +401,7 @@ class SettingsGroupsMixin:
                 voice_pin as _vp)
             from voice_assistant.core.gui_facade import (
                 config_module as _cfg_mod)
-            _vp.set_voice_pin(str(_cfg_mod.DATA_DIR), "")
+            _vp.set_owner_voice_pin(str(_cfg_mod.DATA_DIR), "")
             self._refresh_voice_proof_status()
         except Exception:  # noqa: BLE001 — Settings must still work
             pass

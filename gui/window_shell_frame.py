@@ -1,4 +1,5 @@
 # Refactor Phase 1 step 5: ShellMixin panel mixin, moved verbatim from gui/window_shell.py.
+from .accessibility import install_accessibility
 from .plain_error import plain_error_text
 from .window_widgets import (
     _ASSETS,
@@ -92,6 +93,7 @@ from voice_assistant.core.gui_facade import config
 from .icons import make_icon
 import threading
 from .design_system.palette import parse_color, with_alpha
+from .touch_scroll import enable_touch_scrolling
 from .window_shell_boot import ShellBootMixin  # GAPS-28 (G-V7): boot group
 
 # E-F103 (2026-11-20): screen-share hides below this panel
@@ -178,6 +180,7 @@ class ShellFrameMixin(ShellBootMixin):
 
     def __init__(self, service_host=None):
         super().__init__()
+        install_accessibility(QApplication.instance())
         # GAPS-28 (G-V8): the background services' lifecycle owner.
         # main.py passes the process-wide host; a window built
         # without one (tests, old call sites) builds its own
@@ -551,6 +554,10 @@ class ShellFrameMixin(ShellBootMixin):
             self._splash = None
 
         self._build_ui()
+        try:
+            enable_touch_scrolling(self)
+        except Exception:
+            pass
         # Feels-alive pack (v2.5): yesterday's conversation is back on
         # screen before anything new can arrive.
         self._restore_chat_history()
@@ -700,15 +707,21 @@ class ShellFrameMixin(ShellBootMixin):
 
     def _clamp_to_visible_screen(self):
         try:
+            if self.isMaximized() or self.isFullScreen():
+                return
             frame = self.frameGeometry()
             visible = 0
             best_top_gap = None
             for screen in QGuiApplication.screens():
                 inter = screen.availableGeometry().intersected(frame)
                 area = inter.width() * inter.height()
-                if area > visible:
-                    visible = area
-                    best_top_gap = inter.y() - frame.y()
+                if area > 0:
+                    visible += area
+                    gap = inter.y() - frame.y()
+                    if inter.width() >= 200 and (
+                            best_top_gap is None or gap < best_top_gap):
+                        best_top_gap = gap
+            visible = min(visible, frame.width() * frame.height())
             if visible >= 200 * 120 and (best_top_gap or 0) <= 48:
                 return
             screen = QGuiApplication.primaryScreen()
@@ -833,7 +846,7 @@ class ShellFrameMixin(ShellBootMixin):
             pass
         super().resizeEvent(event)
         if hasattr(self, "_grip"):
-            self._grip.move(self.width() - 18, self.height() - 18)
+            self._grip.move(self.width() - 26, self.height() - 26)
             self._grip.raise_()
         # P2: the briefing summary (like the greeting and banner)
         # re-elides through the HUD's single debounced pass

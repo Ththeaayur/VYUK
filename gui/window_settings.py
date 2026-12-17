@@ -810,6 +810,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self._settings_section_desc.setWordWrap(True)
         content_col.addWidget(self._settings_section_desc)
         scroll = QScrollArea()
+        scroll.setAccessibleName("Settings")
         scroll.setWidgetResizable(True)
         # Run #29 (white page end): the scroll viewport uses the
         # default palette Base (white) where the section content

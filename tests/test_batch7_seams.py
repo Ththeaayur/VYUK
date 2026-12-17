@@ -98,17 +98,26 @@ class FacadeAndProvenanceTests(unittest.TestCase):
 
 
 class CoachTests(unittest.TestCase):
-    def test_whatsapp_and_game_need_cloud(self):
+    def test_whatsapp_online_build_local(self):
         from core import coach
 
         by_task = {e["task"]: e for e in coach.EXAMPLES}
         self.assertEqual(
-            by_task["Send a WhatsApp message"]["needs"], "cloud")
-        self.assertEqual(by_task["Build an app"]["needs"], "cloud")
-        signed_out = coach.suggest(signed_in=False)
-        tasks = {e["task"] for e in signed_out}
+            by_task["Send a WhatsApp message"]["needs"], "online")
+        self.assertEqual(by_task["Build an app"]["needs"], "local")
+        offline = coach.suggest(signed_in=True, online=False,
+                                limit=20)
+        tasks = {e["task"] for e in offline}
         self.assertNotIn("Send a WhatsApp message", tasks)
-        self.assertNotIn("Build an app", tasks)
+        signed_out = coach.suggest(signed_in=False, online=True,
+                                   limit=20)
+        tasks = {e["task"] for e in signed_out}
+        self.assertIn("Send a WhatsApp message", tasks)
+        coding = coach.suggest(foreground="Visual Studio Code",
+                               signed_in=False, online=False,
+                               limit=20)
+        tasks = {e["task"] for e in coding}
+        self.assertIn("Build an app", tasks)
 
     def test_context_suggestions(self):
         from core import coach

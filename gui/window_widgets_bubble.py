@@ -500,6 +500,7 @@ class ChatBubble(QFrame):
         self._content_layout.addWidget(self.time_lbl)
 
         self.setAccessibleName(f"Message from {who}")
+        self._sync_accessible_description()
         self.setMaximumWidth(_BUBBLE_MAX_W)
         self._refit_width()
         self._update_time_visibility()
@@ -607,9 +608,14 @@ class ChatBubble(QFrame):
         return self._content_w
 
     # -- text -------------------------------------------------
+    def _sync_accessible_description(self):
+        text = " ".join(str(self._plain_text or "").split())
+        self.setAccessibleDescription(text[:1000])
+
     def set_text(self, new_text):
         """Replace the message body (edit / regenerate) and refit."""
         self._plain_text = new_text or ""
+        self._sync_accessible_description()
         self._build_body_widgets(_split_segments_full(new_text))
         self._refit_width()
 

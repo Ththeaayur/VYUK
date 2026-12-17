@@ -117,7 +117,6 @@ CENSUS = frozenset({
     "core/skills_plus_devices.py",
     "core/skills_plus_voice_focus.py",
     "core/skills_screen_capture.py",
-    "core/skills_smart.py",
     "core/skills_system2_devices.py",
     "core/skills_system3_hardware.py",
     "core/skills_system3_power.py",
@@ -211,7 +210,6 @@ DISPOSITIONS = {
     "core/skills_plus_devices.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/skills_plus_voice_focus.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/skills_screen_capture.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
-    "core/skills_smart.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/skills_system2_devices.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/skills_system3_hardware.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/skills_system3_power.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
@@ -335,7 +333,7 @@ def test_census_matches_live_tree():
         "Files left the win32 census — if the removal is deliberate, "
         "update CENSUS and drop their DISPOSITIONS entry: "
         + ", ".join(removed))
-    assert len(CENSUS) == 79, f"census drifted to {len(CENSUS)} files"
+    assert len(CENSUS) == 78, f"census drifted to {len(CENSUS)} files"
 
 
 def test_no_import_time_win32():

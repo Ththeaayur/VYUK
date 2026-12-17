@@ -37,6 +37,7 @@ from PySide6.QtCore import (
     QTimer,
 )
 from voice_assistant.core.gui_facade import VERSION
+from .plain_error import plain_error_text
 from .design_system.flowlayout import FlowLayout
 from .design_system.switches import HudSwitch, toggle_row
 
@@ -429,9 +430,7 @@ class SettingsAdvCardsMixin:
                 _line.setWordWrap(True)
                 _model_card.addWidget(_line)
                 self._w9_model_rows[_row.name] = _line
-                if _row.modified and _row.name in (
-                        "theme", "orb_style", "sounds_enabled",
-                        "suggestions_enabled", "density"):
+                if _row.modified and _row.qsettings_key is not None:
                     _btn = QPushButton(f"Reset {_row.label}")
                     _btn.setObjectName("chipBtn")
 
@@ -447,8 +446,11 @@ class SettingsAdvCardsMixin:
                                 f"{_w9s.settings_store(_self.settings).read(_name)!r}")
                             _self._apply_saved_settings()
                             _self._apply_appearance()
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as _exc:
+                            _lbl.setText(
+                                f"{_label}: reset failed, the "
+                                "changed value is still stored. "
+                                f"{plain_error_text(_exc)}")
 
                     _btn.clicked.connect(_w9_reset)
                     _model_card.addWidget(
@@ -1929,7 +1931,8 @@ class SettingsAdvCardsMixin:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
-            approved = _fr.approve_pending_report(index)
+            approved = _fr.approve_pending_report(
+                index, expected_key=_fr.report_key(report))
         except Exception:
             approved = None
         if approved is None:
@@ -1958,7 +1961,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
-            draft = _fr.feedback_mailto(report)
+            draft = _fr.feedback_mailto(report, approved=True)
         except Exception:
             draft = None
         if not draft:
@@ -2021,7 +2024,7 @@ class SettingsAdvCardsMixin:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
-            written = _fr.export_report(report, path)
+            written = _fr.export_report(report, path, approved=True)
         except Exception:
             written = None
         if written is None:
@@ -2041,7 +2044,8 @@ class SettingsAdvCardsMixin:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
-            deleted = _fr.delete_pending_report(index)
+            deleted = _fr.delete_pending_report(
+                index, expected_key=_fr.report_key(report))
         except Exception:
             deleted = False
         if not deleted:

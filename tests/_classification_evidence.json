@@ -2797,7 +2797,7 @@
   },
   "set_microphone_mute": {
     "basis": "Mute or unmute the PC's microphone itself (the input device — use app_volume for one app's sound, set_volume_level for the speakers). Handler core.skills_media.set_microphone_mute.",
-    "class": "free"
+    "class": "confirm"
   },
   "set_process_priority": {
     "basis": "Set one running process's CPU priority (idle, below_normal, normal, above_normal, high) — higher priority gets CPU first under load. Handler core.skills_system_tuning.set_process_priority.",

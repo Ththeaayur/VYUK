@@ -1,104 +1,66 @@
-# Refactor Phase 1 step 5: ShellMixin panel mixin, moved verbatim from gui/window_shell.py.
 from pathlib import Path
-from PySide6.QtWidgets import (
-    QApplication,
-    QDialog,
-    QFrame,
-    QGraphicsDropShadowEffect,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMenu,
-    QPlainTextEdit,
-    QProgressBar,
-    QPushButton,
-    QScrollArea,
-    QSizeGrip,
-    QSplitter,
-    QSplitterHandle,
-    QStackedLayout,
-    QStackedWidget,
-    QSystemTrayIcon,
-    QVBoxLayout,
-    QWidget,
-)
 
 from .plain_error import plain_error_text
 from .design_system.dialogs import HudDialog
-from voice_assistant.core.gui_facade import VERSION
+from voice_assistant.core.gui_facade import VERSION, settings_portability
 
 
 class ShellSettingsIOMixin:
 
-    _SETTINGS_SECRET_MARKERS = ("key", "token", "secret",
-                                "password", "credential")
-
-
     def _settings_exportable(self) -> dict:
-        """Every QSettings value EXCEPT anything secret-shaped:
-        a settings file is for carrying choices between PCs,
-        never for moving keys or credentials."""
-        out = {}
-        for key in self.settings.allKeys():
-            lowered = key.lower()
-            if any(m in lowered for m in self._SETTINGS_SECRET_MARKERS):
-                continue
-            value = self.settings.value(key)
-            if isinstance(value, (str, int, float, bool, list, dict)):
-                out[key] = value
-            else:
-                out[key] = str(value)
+        out, _skipped = settings_portability.exportable_settings(
+            self.settings)
         return out
 
-
     def _settings_file_note(self, text: str):
-        # A-19: the label only exists after the Settings page is
-        # built — a call before that must not raise.
         label = getattr(self, "settings_file_label", None)
         if label is None:
             return
         try:
             label.setText(text)
             label.setVisible(True)
-        except Exception:  # noqa: BLE001 — a note never breaks export
+        except Exception:
             pass
 
-
     def _export_settings(self):
-        import json as _json
         from datetime import datetime as _dt
 
-        # P9: the export picker is an in-theme preamble now.
         path = HudDialog.pick_file(
             self, "Export settings",
             "Choose where to save your settings as a JSON file. "
             "Keys and secrets are never included.",
             "JSON files (*.json)", save=True,
-            initial="visor-settings.json")
+            initial="vyuk-settings.json")
         if not path:
             return
+        exported, skipped = settings_portability.exportable_settings(
+            self.settings)
         payload = {
             "app": "VYUK",
             "version": VERSION,
             "exported_at": _dt.now().isoformat(timespec="seconds"),
-            "settings": self._settings_exportable(),
+            "settings": exported,
         }
         try:
-            Path(path).write_text(
-                _json.dumps(payload, indent=1), encoding="utf-8")
-        except Exception as e:  # noqa: BLE001
-            self._settings_file_note(f"Couldn't write the file. {plain_error_text(e)}")
+            settings_portability.write_export_file(str(path), payload)
+        except Exception as e:
+            self._settings_file_note(
+                f"Couldn't write the file. {plain_error_text(e)}")
             return
-        self._settings_file_note(
-            f"Saved {len(payload['settings'])} settings to "
-            f"{Path(path).name}. Keys and secrets were "
-            "not included — those never leave this PC in a file.")
-
+        held = sum(len(v) for v in skipped.values())
+        note = (
+            f"Saved {len(exported)} settings to {Path(path).name}. "
+            "Keys and secrets were not included — "
+            "those never leave this PC in a file.")
+        if held:
+            note += (
+                f" {held} entries stayed behind: drafts, history, "
+                "this PC's layout and devices, and choices like "
+                "auto-act and telemetry that must be made again "
+                "on the other PC.")
+        self._settings_file_note(note)
 
     def _import_settings(self):
-        import json as _json
-
-        # P9: the import picker is an in-theme preamble now.
         path = HudDialog.pick_file(
             self, "Import settings",
             "Choose a settings file to import. Keys and secrets "
@@ -107,23 +69,44 @@ class ShellSettingsIOMixin:
         if not path:
             return
         try:
-            payload = _json.loads(
-                Path(path).read_text(encoding="utf-8"))
-            incoming = payload["settings"]
-            if not isinstance(incoming, dict):
-                raise ValueError("no settings in the file")
-        except Exception as e:  # noqa: BLE001
+            raw = Path(path).read_bytes()
+            incoming = settings_portability.parse_import_payload(
+                raw, VERSION)
+        except Exception as e:
             self._settings_file_note(
-                f"That file couldn't be read as a settings file. {plain_error_text(e)}")
+                "That file couldn't be read as a settings file. "
+                f"{plain_error_text(e)}")
             return
-        applied = 0
-        for key, value in incoming.items():
-            lowered = str(key).lower()
-            if any(m in lowered for m in self._SETTINGS_SECRET_MARKERS):
-                continue
-            self.settings.setValue(str(key), value)
-            applied += 1
-        self.settings.sync()
-        self._settings_file_note(
-            f"Imported {applied} settings. Some choices apply "
-            "the next time you connect or restart VYUK")
+        planned, skipped = settings_portability.plan_import(incoming)
+        try:
+            settings_portability.apply_import(self.settings, planned)
+        except Exception as e:
+            self._settings_file_note(
+                "Importing failed partway, so your settings were "
+                f"put back as they were. {plain_error_text(e)}")
+            return
+        note = (
+            f"Imported {len(planned)} settings. Some choices apply "
+            "the next time you connect or restart VYUK.")
+        parts = []
+        if skipped["state_or_consent"]:
+            parts.append(
+                f"{len(skipped['state_or_consent'])} choices that "
+                "must be made on this PC (auto-act, telemetry, "
+                "watching, setup progress) were not imported")
+        if skipped["secret"]:
+            parts.append(
+                f"{len(skipped['secret'])} secret-shaped entries "
+                "were refused")
+        if skipped["unknown"]:
+            parts.append(
+                f"{len(skipped['unknown'])} settings this VYUK "
+                "does not know were skipped")
+        if skipped["invalid"]:
+            parts.append(
+                f"{len(skipped['invalid'])} values in the wrong "
+                "shape were skipped ("
+                + ", ".join(sorted(skipped["invalid"])[:5]) + ")")
+        if parts:
+            note += " " + "; ".join(parts) + "."
+        self._settings_file_note(note)

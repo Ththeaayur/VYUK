@@ -59,12 +59,33 @@ _MIC_OS_DENIED_HINT = ("Windows has the microphone off for desktop "
                        "Settings \u2192 Privacy \u2192 Microphone and "
                        "turn on \u2018Let desktop apps access your "
                        "microphone\u2019.")
+_SPEAKER_HINT = ("No speaker could be opened, so you won't hear "
+                 "VYUK speak \u2014 replies still appear as text. "
+                 "Connect speakers or headphones, or pick another "
+                 "output in Settings.")
 
 
 class SessionConnectionMixin:
     """Tool/scheduler/clipboard hooks + connection lifecycle +
     mic/PTT/mute (GUI split #11 batch 2)."""
     def _on_scheduler_trigger(self, label: str, message: str):
+        is_alarm = str(label).startswith("Alarm:")
+        quiet_held = False
+        if not is_alarm:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    w7_wiring_daily)
+                allowed, _reason = w7_wiring_daily.speak_allowed(
+                    is_alarm=False)
+                quiet_held = not allowed
+            except Exception:
+                quiet_held = False
+        if quiet_held:
+            self._add_system(
+                f"Reminder (held by quiet hours, not spoken): "
+                f"{message}")
+            self._refresh_reminders()
+            return
         self._add_system(f"Reminder: {message}")
         self.earcons.done()
         self._refresh_reminders()
@@ -587,6 +608,11 @@ class SessionConnectionMixin:
                 self._show_deaf_hint(None, text=_MIC_MUTED_HINT)
             else:
                 self._show_deaf_hint(status.get("device"))
+            return
+        if status.get("output_error") \
+                and status.get("state") in ("ok", "quiet"):
+            self._deaf_since = None
+            self._show_deaf_hint(None, text=_SPEAKER_HINT)
             return
         if status.get("state") == "silent":
             now = time.monotonic()

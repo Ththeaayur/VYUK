@@ -66,6 +66,7 @@ from PySide6.QtGui import QIcon
 from voice_assistant.core.gui_facade import config
 from .icons import make_icon
 from .design_system.palette import parse_color
+from .touch_scroll import enable_touch_scrolling
 
 
 # UI P6 (D-NAV, plan §6.1): every stack page's owning primary
@@ -178,6 +179,10 @@ class ShellSidebarMixin:
         return page
 
     def _after_lazy_page_built(self, index):
+        try:
+            enable_touch_scrolling(self.pages.widget(index))
+        except Exception:
+            pass
         resolved = getattr(self, "_resolved_theme", None)
         house = {"bg": BG, "text": TEXT, "text_muted": TEXT_MUTED,
                  "accent": ACCENT}
@@ -340,7 +345,7 @@ class ShellSidebarMixin:
             "status strip", self._build_docked_status_strip))
 
         self._grip = QSizeGrip(self.shell)
-        self._grip.setFixedSize(16, 16)
+        self._grip.setFixedSize(24, 24)
         self._grip.setStyleSheet("background: transparent;")
         try:
             self._apply_main_tab_order()
@@ -438,6 +443,8 @@ class ShellSidebarMixin:
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         row.addWidget(self.setup_banner_label)
         self.setup_banner_bar = QProgressBar()
+        self.setup_banner_bar.setAccessibleName(
+            "Offline setup progress")
         self.setup_banner_bar.setObjectName("setupBar")
         self.setup_banner_bar.setRange(0, 100)
         self.setup_banner_bar.setValue(0)
@@ -487,6 +494,7 @@ class ShellSidebarMixin:
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
         sidebar_scroll = QScrollArea()
+        sidebar_scroll.setAccessibleName("Navigation")
         sidebar_scroll.setWidgetResizable(True)
         sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
         # UI Phase 5: six buttons fit the sidebar at every

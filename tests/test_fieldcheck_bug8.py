@@ -242,8 +242,8 @@ class TestPlayMusicBeliever(unittest.TestCase):
                     rungs, "_local_tracks", return_value=[]):
             out = rungs.play_music("believer")
         self.assertIn(
-            "Playing on YouTube Music: 'believer' "
-            "(playback confirmed).", out)
+            "Playing on YouTube Music (playback confirmed) - "
+            "the first result for 'believer'.", out)
 
 
 if __name__ == "__main__":

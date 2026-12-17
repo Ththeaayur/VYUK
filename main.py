@@ -329,6 +329,13 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("VYUK AI Assistant")
     app.setOrganizationName("NovaAI")
+    try:
+        from voice_assistant.gui.accessibility import (
+            install_accessibility)
+
+        install_accessibility(app)
+    except Exception:
+        pass
 
     # Bundled Sora: register the packaged faces, then make Sora
     # the application font (10 pt ≈ the stylesheet's 13 px body) so
@@ -622,7 +629,9 @@ def main():
                                      data_dir=str(_config_mod.DATA_DIR))
         if _safe["active"]:
             print(f"[safe-mode] active via {_safe['sources']}: "
-                  "local brain, builtin backend, watchers off")
+                  "local brain, builtin backend, watchers and "
+                  "telemetry off; exit from the Doctor page, "
+                  "then restart")
     except Exception as exc:  # noqa: BLE001 — startup survives
         print(f"[safe-mode] check failed, starting normally: {exc}")
 

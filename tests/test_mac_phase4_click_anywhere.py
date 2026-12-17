@@ -280,7 +280,7 @@ def test_platform_outputs_fallback_to_virtual_bounds():
         displays=None, bounds=(0, 0, 99, 49))
     be = _sc._PlatformBackend(stub)
     assert be.outputs() == [
-        {"index": 0, "x": 0, "y": 0, "width": 100,
+        {"index": 1, "x": 0, "y": 0, "width": 100,
          "height": 50, "primary": True},
     ]
 

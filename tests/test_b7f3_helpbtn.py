@@ -87,24 +87,25 @@ class HelpButtonTests(WindowBase):
 
     def test_help_button_is_circled(self):
         # The fix: its own objectName with a circled rule in the
-        # house sheet — an 18 px circle (9 px radius, 1 px rim),
+        # house sheet — a 26 px circle (12 px radius, 1 px rim),
         # not the shared borderless text-action chrome.
         btn = self._help_button()
         self.assertEqual(btn.objectName(), "activityHelpButton")
         from gui.style_sheet import PREMIUM_STYLE
         self.assertIn("QPushButton#activityHelpButton", PREMIUM_STYLE)
-        self.assertIn("border-radius: 9px", PREMIUM_STYLE)
+        self.assertIn("border-radius: 12px", PREMIUM_STYLE)
         self.assertIn("border: 1px solid", PREMIUM_STYLE)
         # The rule must actually land: the rendered button is the
-        # 18x18 circle the sheet pins (16 px content + the 1 px
+        # 26x26 circle the sheet pins (24 px content + the 1 px
         # rim each side — QSS width is the content box, so
-        # min/max 16 lands a total width of 18).
+        # min/max 24 lands a total width of 26, a touch target
+        # a finger can actually hit).
         self.window.resize(1280, 800)
         _pump(self.app, 0.8)
-        self.assertEqual(btn.width(), 18,
-                         f"help button width is not 18: {btn.width()}")
-        self.assertEqual(btn.height(), 18,
-                         f"help button height is not 18: "
+        self.assertEqual(btn.width(), 26,
+                         f"help button width is not 26: {btn.width()}")
+        self.assertEqual(btn.height(), 26,
+                         f"help button height is not 26: "
                          f"{btn.height()}")
 
     def test_help_button_opens_the_same_help(self):

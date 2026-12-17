@@ -378,7 +378,14 @@ class SessionLearningMixin:
                     return
             except Exception:  # noqa: BLE001 — the turn stands
                 pass
-        self._transcript_history.append({"role": role, "content": text})
+        try:
+            from voice_assistant.core.gui_facade import voice_pin as _vp
+
+            _display_text = _vp.redact_voice_pin_phrase(text or "")
+        except Exception:
+            _display_text = text
+        self._transcript_history.append(
+            {"role": role, "content": _display_text})
         del self._transcript_history[:-2000]
         # Wave 3 (H-03): the last-heard seam. A user transcript
         # arrives here on the GUI thread (BridgeSignals, queued)
@@ -390,10 +397,10 @@ class SessionLearningMixin:
         # reach the pixels (H-04).
         if role == "user":
             try:
-                self._mini_orb_last_heard = str(text or "")
+                self._mini_orb_last_heard = str(_display_text or "")
                 mini = getattr(self, "mini_orb", None)
                 if mini is not None:
-                    mini.set_hud(heard=str(text or ""))
+                    mini.set_hud(heard=str(_display_text or ""))
             except Exception:  # noqa: BLE001 — a HUD feed never breaks a turn
                 pass
         if role == "user":
@@ -425,7 +432,7 @@ class SessionLearningMixin:
             # in the composer as a draft for review — nothing is
             # ever sent unreviewed — and the transcript gets no
             # bubble for them.
-            if self._chat_dictation_stage(text):
+            if self._chat_dictation_stage(_display_text):
                 return
             # v5.51 (E-1/X-3): a committed user turn acks HERE —
             # the voice path's receipt point (see _ack_receipt).
@@ -433,7 +440,7 @@ class SessionLearningMixin:
             # are VYUK's machinery, not user commands: no ack.
             if not (text or "").lstrip().startswith("[") \
                     and not self._ack_is_self_sent(text):
-                self._ack_receipt(text)
+                self._ack_receipt(_display_text)
             # Phase 2 (chatbox #17): the bubble below IS the record
             # of your words — the caption no longer duplicates them
             # under the orb. It only ever previews speech live,
@@ -462,7 +469,7 @@ class SessionLearningMixin:
                 _node = self._chat_thread().get(_quote_id)
                 if _node is not None:
                     _quote_text = _node.text
-            self._add_bubble("You", text, is_user=True, spoken=_spoken,
+            self._add_bubble("You", _display_text, is_user=True, spoken=_spoken,
                              quote_id=_quote_id, quote_text=_quote_text)
             # v5.48 (programme item 19): a whole-utterance yes/no
             # while a confirmation is pending answers THAT
@@ -488,7 +495,7 @@ class SessionLearningMixin:
             # arrive here exactly once — see _learn_from_utterance.
             # Loophole batch 3 (#11): the channel rides along, so
             # a taught fact records whether it was spoken or typed.
-            self._learn_from_utterance(text, spoken=_spoken)
+            self._learn_from_utterance(_display_text, spoken=_spoken)
         else:
             # v5.49 (programme item 29): planner progress reaches
             # the GUI on THIS channel — every client's run_plan /

@@ -472,6 +472,11 @@ class ServicesConfirmMixin:
         about.setWordWrap(True)
         layout.addWidget(about)
         self._confirm_about_label = about
+        dlg.setAccessibleName(headline.text())
+        dlg.setAccessibleDescription(
+            f"{headline.text()} {about.text()} "
+            "Allow once runs it this time only. Don't allow "
+            "stops it and asks again next time.")
         if "Taint source" in str(args_summary or ""):
             warn = QLabel(
                 "Heads up: this request was prompted by content "
@@ -513,6 +518,7 @@ class ServicesConfirmMixin:
         details.setVisible(False)
         toggle = QPushButton("Details")
         toggle.setObjectName("chipBtn")
+        toggle.setAccessibleName(f"Details: {friendly}")
         toggle.setCheckable(True)
         toggle.toggled.connect(details.setVisible)
         layout.addWidget(toggle)
@@ -1043,8 +1049,9 @@ class ServicesConfirmMixin:
             # never echoed. A wrong PIN resolves nothing.
             _pin = voice_pin.parse_voice_pin_phrase(normalised)
             if _pin is not None:
+                _pin_dir = voice_pin.resolve_owner_pin_dir(DATA_DIR)
                 try:
-                    _ok = voice_pin.check_voice_pin(DATA_DIR, _pin)
+                    _ok = voice_pin.check_voice_pin(_pin_dir, _pin)
                 except Exception:  # noqa: BLE001 — unreadable: no unlock
                     _ok = False
                 if _ok:
@@ -1059,7 +1066,15 @@ class ServicesConfirmMixin:
                         pass
                 else:
                     try:
+                        _locked = voice_pin.pin_lock_seconds_remaining(
+                            _pin_dir)
+                    except Exception:  # noqa: BLE001 — caption only
+                        _locked = 0
+                    try:
                         self._add_system(
+                            "Voice unlock is locked for a few "
+                            "minutes after wrong PINs - approve on "
+                            "screen instead." if _locked else
                             "That PIN didn't match — voice stays "
                             "locked. Approve on screen, or set the "
                             "voice PIN in Settings.")

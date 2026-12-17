@@ -395,6 +395,8 @@ a = Analysis(
         "voice_assistant.core.phone_link",
         "voice_assistant.core.plugin_loader",
         "voice_assistant.core.presence",
+        "voice_assistant.core.coach",
+        "voice_assistant.core.first_run_feedback",
         "voice_assistant.core.profiles",
         "voice_assistant.core.resilience.resilience_clock",
         "voice_assistant.core.resilience.resilience_connectivity",

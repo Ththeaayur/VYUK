@@ -182,6 +182,7 @@ SHAPE_ALLOWLIST_FILES = {
 # and the memory episode dot (10 px, 5 px radius). A radius derived
 # from a fixed size is arithmetic, not a design token.
 CIRCLE_EXEMPT = {("style_sheet.py", 22), ("style_sheet.py", 9),
+                 ("style_sheet.py", 12),
                  ("window_pages_views.py", 24),
                  ("window_pages_memory.py", 5)}
 # P-7 (debug pass): the floating status strip's own radius —
@@ -452,7 +453,7 @@ class ToastTests(unittest.TestCase):
         self.assertTrue(toast.attention)
         self.assertEqual(toast.text, "Saved")
         self.assertTrue(toast._timer.isSingleShot())
-        self.assertEqual(toast._timer.interval(), TOAST_MS)
+        self.assertEqual(toast._timer.interval(), 8000)
 
 
 @unittest.skipUnless(QT_AVAILABLE, "PySide6 + QApplication required")

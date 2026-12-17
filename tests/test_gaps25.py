@@ -262,7 +262,7 @@ class VadTruthTests(unittest.TestCase):
 
 
 class SttFactoryTests(unittest.TestCase):
-    def test_exactly_four_whisper_constructions(self):
+    def test_exactly_five_whisper_constructions(self):
         sites = []
         for rel in ("core", "gui"):
             for path in sorted((ROOT / rel).rglob("*.py")):
@@ -271,7 +271,7 @@ class SttFactoryTests(unittest.TestCase):
                             encoding="utf-8")).splitlines(), 1):
                     if "WhisperModel(" in line:
                         sites.append(f"{path.relative_to(ROOT)}:{i}")
-        self.assertEqual(len(sites), 4)
+        self.assertEqual(len(sites), 5)
         self.assertTrue(any("core/voice/asr.py" in s for s in sites))
         self.assertTrue(any("local_assets_whisper.py" in s
                             for s in sites))

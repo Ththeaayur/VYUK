@@ -13,7 +13,7 @@ from voice_assistant.core.gui_facade import clipboard_monitor
 from voice_assistant.core.gui_facade import confirm_gate, failsafe, permission_jit_ask, plan_approval
 from voice_assistant.core.gui_facade import hotkey_daemon
 from voice_assistant.core.gui_facade import live_session
-from voice_assistant.core.gui_facade import scheduler
+from voice_assistant.core.gui_facade import scheduler, w7_wiring_daily
 from voice_assistant.core.gui_facade import wake_word_detector
 from .plain_error import plain_error_text
 from .window_session_status import _LIVENESS_TICK_S
@@ -131,6 +131,14 @@ class ServicesTrustMixin:
         # Callbacks first: every handler points at this window
         # and must be attached before any service starts.
         scheduler.on_trigger = lambda label, msg: self.signals.scheduler_trigger.emit(label, msg)
+        w7_wiring_daily.register_daily_alarm_handlers(
+            on_fire=lambda alarm: self.signals.scheduler_trigger.emit(
+                f"Alarm: {alarm.label}",
+                alarm.message or f"Alarm: {alarm.label}"),
+            on_missed=lambda alarm: self.signals.scheduler_trigger.emit(
+                f"Alarm: {alarm.label}",
+                f"Missed alarm: {alarm.label} was due "
+                f"{alarm.fire_at} while VYUK was not running."))
 
         hotkey_daemon.on_ptt_start = lambda: self.signals.ptt_pressed.emit()
         hotkey_daemon.on_ptt_stop = lambda: self.signals.ptt_released.emit()

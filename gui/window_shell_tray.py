@@ -142,6 +142,7 @@ class ShellTrayMixin:
                 act_quit = menu.addAction("Quit VYUK")
                 act_quit.triggered.connect(self.close)
                 tray.setContextMenu(menu)
+                tray.messageClicked.connect(self._tray_open)
                 tray.show()
                 self.tray = tray
         except Exception:  # noqa: BLE001

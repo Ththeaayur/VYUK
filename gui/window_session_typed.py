@@ -139,6 +139,35 @@ class SessionTypedMixin:
         if getattr(self, "_editing_msg_id", None) is not None:
             self._commit_edit()
             return
+        try:
+            from voice_assistant.core.gui_facade import voice_pin as _vp
+
+            _is_pin_phrase = _vp.parse_voice_pin_phrase(text) is not None
+        except Exception:
+            _is_pin_phrase = False
+        if _is_pin_phrase:
+            self.input_cmd.clear()
+            _hook = getattr(self, "_maybe_confirm_reply", None)
+            if callable(_hook):
+                _hook(text)
+            return
+        if text.strip().lower().strip(" ?.") in (
+                "stop suggesting", "stop suggestions",
+                "no more suggestions"):
+            self.input_cmd.clear()
+            try:
+                from voice_assistant.core.gui_facade import (
+                    qsettings_set as _qt_set)
+
+                _qt_set("coach/suggestions_off", True)
+                self._add_system(
+                    "Suggestions off. I will not offer "
+                    "follow-on ideas after tasks.")
+            except Exception:
+                self._add_system(
+                    "I could not save that - suggestions "
+                    "stay on.")
+            return
         self._typed_local_begin()
         # S12 (C2): remember what was sent so Up can recall it.
         hist = getattr(self, "_sent_history", None)
