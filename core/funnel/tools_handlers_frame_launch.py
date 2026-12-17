@@ -429,21 +429,36 @@ def _start_apps_inventory() -> list[dict]:
              "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
             capture_output=True, text=True, timeout=15, **kwargs)
         raw = (proc.stdout or "").strip()
-        if raw:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                # A machine with exactly one Start app makes
-                # ConvertTo-Json emit a bare object, not an array.
-                parsed = [parsed]
-            for entry in parsed or []:
-                if not isinstance(entry, dict):
-                    continue
-                name = str(entry.get("Name") or "").strip()
-                appid = str(entry.get("AppID") or "").strip()
-                if name and appid:
-                    apps.append({"name": name, "appid": appid})
+        if proc.returncode != 0 or not raw:
+            return []
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        if not isinstance(parsed, list):
+            return []
+        seen: set = set()
+        for entry in parsed:
+            if len(apps) >= 2000:
+                break
+            if not isinstance(entry, dict):
+                continue
+            name = " ".join(
+                str(entry.get("Name") or "").split())[:200]
+            appid = str(entry.get("AppID") or "").strip()
+            if not name or not appid or len(appid) > 512:
+                continue
+            if any(ch.isspace() or ord(ch) < 32 or ch in "\"'"
+                   for ch in appid):
+                continue
+            if any(ord(ch) < 32 for ch in name):
+                continue
+            key = (name.casefold(), appid)
+            if key in seen:
+                continue
+            seen.add(key)
+            apps.append({"name": name, "appid": appid})
     except Exception:  # noqa: BLE001 — best-effort; see header note
-        apps = []
+        return []
     _START_APPS_CACHE["fetched_at"] = now
     _START_APPS_CACHE["apps"] = apps
     return apps
@@ -513,29 +528,106 @@ _launch_sleep = time.sleep
 
 
 
-def _launch_evidence(target: Any, started_at: float | None) -> str | None:
+_LAUNCH_TITLE_ALIASES = {
+    "calc": ("calculator",),
+    "code": ("visual studio code",),
+    "explorer": ("file explorer", "explorer"),
+    "ms-settings": ("settings",),
+    "msedge": ("microsoft edge",),
+    "obs64": ("obs studio",),
+    "powerpnt": ("powerpoint",),
+    "taskmgr": ("task manager",),
+    "winword": ("word",),
+    "wt": ("windows terminal",),
+}
+
+
+def _launch_base(target: Any) -> str:
+    return str(target or "").replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+
+
+def _launch_title_phrases(target: Any) -> tuple:
+    base = _launch_base(target)
+    stem = base
+    for suffix in (".exe", ".cmd", ".bat", ".com", ".scr", ".lnk"):
+        if stem.endswith(suffix):
+            stem = stem[:-len(suffix)]
+            break
+    stem = stem.split(":")[0].strip()
+    if stem in _LAUNCH_TITLE_ALIASES:
+        return _LAUNCH_TITLE_ALIASES[stem]
+    if len(stem) >= 3:
+        return (stem,)
+    return ()
+
+
+def _title_matches_launch(title: Any, phrases: tuple) -> bool:
+    import re
+
+    text = str(title or "").lower()
+    for phrase in phrases:
+        if re.search(r"(?<![a-z0-9])" + re.escape(phrase)
+                     + r"(?![a-z0-9])", text):
+            return True
+    return False
+
+
+def _matching_window_titles(target: Any) -> set:
+    phrases = _launch_title_phrases(target)
+    if not phrases:
+        return set()
+    try:
+        from ..desktop import control as _control
+
+        return {str(title) for _hwnd, title in _control._enum_windows()
+                if title and _title_matches_launch(title, phrases)}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _launch_snapshot(target: Any) -> tuple:
+    before = _matching_window_titles(target)
+    foreground = None
+    try:
+        from ..desktop import control as _control
+
+        foreground = _control._foreground_title()
+    except Exception:  # noqa: BLE001
+        foreground = None
+    return before, (str(foreground) if foreground else None)
+
+
+def _process_already_running(target: Any) -> bool:
+    base = _launch_base(target)
+    if not base or ":" in base:
+        return False
+    try:
+        from .. import tool_outcome as _outcome
+
+        running, _reason = _outcome.process_running(name=base)
+        return bool(running)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _launch_evidence(target: Any, started_at: float | None,
+                     before_titles: set | None = None,
+                     before_foreground: str | None = None) -> str | None:
     """One probe for launch evidence: "process", "window" or None.
 
     Process: a psutil process whose name matches the launched exe
     basename and whose create_time is at/after the launch (a
-    long-running namesake does not count). Window: a visible or
-    foreground window title containing the app stem. Best-effort
-    on every axis — any failure reads as no evidence, never raises.
-
-    R1a (tools loopholes, seam pass 2): the process leg now uses
-    the shared core.tool_outcome.process_running helper (same
-    name + created_after rule, with its own no-psutil fallback)
-    instead of its own inline psutil scan — one probe, one rule.
-    The window leg is unchanged.
+    long-running namesake does not count). Window: the foreground
+    title, or a visible title that was not already present before
+    the launch, naming the app as a whole word or phrase (exe
+    stems that never appear in titles, like taskmgr or msedge,
+    resolve through the alias table). Best-effort on every axis —
+    any failure reads as no evidence, never raises.
     """
     try:
-        base = str(target or "").replace("\\", "/").rsplit("/", 1)[-1]
-        base = base.strip().lower()
+        base = _launch_base(target)
         if base and ":" not in base:
-            # R1a: shared helper — name match + created at/after
-            # the launch (the helper's created_after is a lower
-            # bound, so pass started_at - 1.0, as before).
-            from .. import tool_outcome as _outcome  # R1a
+            from .. import tool_outcome as _outcome
 
             _running, _reason = _outcome.process_running(
                 name=base,
@@ -543,21 +635,27 @@ def _launch_evidence(target: Any, started_at: float | None) -> str | None:
                                else float(started_at) - 1.0))
             if _running:
                 return "process"
-        stem = base[:-4] if base.endswith(".exe") else base
-        stem = stem.split(":")[0].strip()
-        if len(stem) >= 3:
+        phrases = _launch_title_phrases(target)
+        if phrases:
             try:
-                from ..desktop import control as _control  # Phase 3 D4a: control hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
+                from ..desktop import control as _control
 
-                titles: list[str] = []
                 foreground = _control._foreground_title()
-                if foreground:
-                    titles.append(foreground)
-                for _hwnd, title in _control._enum_windows():
-                    if title:
-                        titles.append(title)
-                if any(stem in title.lower() for title in titles):
+                if foreground and _title_matches_launch(
+                        foreground, phrases) and not (
+                        before_titles is not None
+                        and str(foreground) in before_titles
+                        and str(foreground) == str(
+                            before_foreground or "")):
                     return "window"
+                for _hwnd, title in _control._enum_windows():
+                    if not title:
+                        continue
+                    if before_titles is not None \
+                            and str(title) in before_titles:
+                        continue
+                    if _title_matches_launch(title, phrases):
+                        return "window"
             except Exception:  # noqa: BLE001 — no window probe here
                 pass
     except Exception:  # noqa: BLE001 — evidence probing never raises
@@ -565,10 +663,10 @@ def _launch_evidence(target: Any, started_at: float | None) -> str | None:
     return None
 
 
-
-
 def _verify_launch(target: Any, started_at: float | None,
-                   allow_process: bool = True) -> str | None:
+                   allow_process: bool = True,
+                   before_titles: set | None = None,
+                   before_foreground: str | None = None) -> str | None:
     """Poll _launch_evidence for up to ~3 s; return the evidence
     kind or None. URI/app-link and Start-apps launches pass
     allow_process=False: no process name can be matched to them,
@@ -578,7 +676,9 @@ def _verify_launch(target: Any, started_at: float | None,
         while True:
             evidence = None
             try:
-                evidence = _launch_evidence(target, started_at)
+                evidence = _launch_evidence(
+                    target, started_at, before_titles=before_titles,
+                    before_foreground=before_foreground)
             except Exception:  # noqa: BLE001 — a broken probe is no evidence
                 evidence = None
             if evidence == "window":

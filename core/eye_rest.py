@@ -264,7 +264,7 @@ def register_all(registry) -> None:
     """Register the eye-rest pack (R8-4, screen-break port)."""
     registry.register(
         name="eye_rest_timer",
-        description="20-20-20 eye-rest nudges on VYUK's scheduler: 'start' schedules a gentle notice every 20 minutes (look at something about 20 feet away for 20 seconds), 'snooze' pushes the next one back, 'stop' cancels them, 'status' reports what's left. They live in the app's memory only — closing VYUK stops them — and every result says so. Use when the user wants a reminder to rest their eyes from the screen.",
+        description="20-20-20 eye-rest nudges on VYUK's scheduler: 'start' schedules a gentle notice every 20 minutes (look at something about 20 feet away for 20 seconds), 'snooze' pushes the next one back, 'stop' cancels them, 'status' reports what's left. They persist on the app's disk now — closing VYUK keeps them — and every result says so. Use when the user wants a reminder to rest their eyes from the screen.",
         parameters={
             "type": "object",
             "properties": {

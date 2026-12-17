@@ -14,36 +14,54 @@ def _settle(seconds: float = 1.2) -> None:
     time.sleep(seconds)
 
 
-def _playback_evidence() -> bool:
-    """True when an audio render session exists (the media
-    stack's own evidence — core/skills_media's pycaw session
-    probe). Any failure = no evidence.
-
-    NOTE (v6.2.x field fix, single-source guard):
-    _audio_sessions() returns a (sessions, error) TUPLE —
-    bool() on the tuple itself is always True, so the old
-    form claimed evidence on every Windows box whether
-    anything was sounding or not, and every "audio
-    confirmed" claim built on it was vacuous. Unpack it: a
-    session list is evidence; an error or an empty list is
-    not.
-
-    NOTE (R3): this deliberately stays "a session exists",
-    NOT State-gated like _other_playback_evidence — it
-    answers a different question ("is there anything to stop
-    / anything at all behind a page that cannot speak"), and
-    a just-starting player whose stream has not gone Active
-    yet must still read as evidence here, or the stop key
-    and the page-silent fallback would miss it."""
+def _sounding_evidence(fail_closed: bool) -> bool:
     try:
         from . import skills_media
 
         sessions, err = skills_media._audio_sessions()
-        if err:
+        if err or not sessions:
             return False
-        return bool(sessions)
-    except Exception:  # noqa: BLE001
+        for session in sessions:
+            if getattr(session, "SimpleAudioVolume", None) is None:
+                continue
+            try:
+                state = session.State
+                if isinstance(state, bool):
+                    raise ValueError("boolean state")
+                sounding = int(state) == _AUDIO_SESSION_STATE_ACTIVE
+            except Exception:
+                if fail_closed:
+                    return True
+                continue
+            if not sounding:
+                continue
+            try:
+                pid = session.ProcessId
+                if isinstance(pid, bool):
+                    raise ValueError("boolean pid")
+                if int(pid) == 0:
+                    continue
+            except Exception:
+                if fail_closed:
+                    return True
+                continue
+            return True
         return False
+    except Exception:
+        return False
+
+
+def _playback_evidence() -> bool:
+    """True only when a non-system audio session is positively
+    Active (sounding now). Round 19: mere session existence
+    counted the always-present system-sounds session and
+    inactive/expired lingerers, so every audio-confirmed claim
+    built on it was vacuous on a real Windows box. Confirmation
+    callers retry, which covers a just-starting player whose
+    stream has not gone Active yet. An unreadable session is
+    not evidence here; the competing-source guard below is
+    the fail-closed reader."""
+    return _sounding_evidence(fail_closed=False)
 
 
 # WASAPI session truth (R3 — the browser-name allowlist is
@@ -94,38 +112,7 @@ def _other_playback_evidence() -> bool:
     over audio of unknown origin). Any probe failure reads
     as no evidence — the caller then judges on the page
     signal alone, never on a guess."""
-    try:
-        from . import skills_media
-
-        sessions, err = skills_media._audio_sessions()
-        if err or not sessions:
-            return False
-        for session in sessions:
-            if getattr(session, "SimpleAudioVolume", None) is None:
-                continue
-            try:
-                state = session.State
-            except Exception:  # noqa: BLE001
-                return True  # unreadable state: fail-closed
-            try:
-                sounding = int(state) == _AUDIO_SESSION_STATE_ACTIVE
-            except Exception:  # noqa: BLE001
-                return True  # unparseable state: fail-closed
-            if not sounding:
-                continue
-            try:
-                pid = session.ProcessId
-            except Exception:  # noqa: BLE001
-                return True  # unreadable owner: fail-closed
-            try:
-                if int(pid) == 0:
-                    continue  # system sounds: PID 0, no process
-            except Exception:  # noqa: BLE001
-                return True  # unparseable owner: fail-closed
-            return True
-        return False
-    except Exception:  # noqa: BLE001
-        return False
+    return _sounding_evidence(fail_closed=True)
 
 
 # ------------------------------------------------- continuity (F2)

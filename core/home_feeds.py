@@ -89,20 +89,37 @@ def parse_forecast(payload: dict) -> dict:
 
 
 def parse_news_rss(rss_text: str, limit: int = 5) -> list[dict]:
-    """One RSS document -> [{title, source}], newest first."""
+    """One RSS document -> [{title, source, date}], newest first."""
     try:
         root = _ET.fromstring(rss_text or "")
     except _ET.ParseError:
         return []
     heads = []
+    seen_titles = set()
     for item in root.iter("item"):
         title = (item.findtext("title") or "").strip()
         source = (item.findtext("source") or "").strip()
-        if title:
-            heads.append({"title": title, "source": source or "News"})
-        if len(heads) >= limit:
-            break
-    return heads
+        raw_date = (item.findtext("pubDate") or "").strip()
+        when = None
+        if raw_date:
+            try:
+                from email.utils import parsedate_to_datetime
+                when = parsedate_to_datetime(raw_date)
+            except (TypeError, ValueError):
+                when = None
+        if not title or title.lower() in seen_titles:
+            continue
+        seen_titles.add(title.lower())
+        heads.append({"title": title, "source": source,
+                      "date": raw_date, "_when": when})
+    heads.sort(
+        key=lambda h: (h["_when"] is not None,
+                       h["_when"].timestamp()
+                       if h["_when"] is not None else 0),
+        reverse=True)
+    for head in heads:
+        head.pop("_when", None)
+    return heads[:max(0, int(limit))]
 
 
 # ------------------------------------------------------------------

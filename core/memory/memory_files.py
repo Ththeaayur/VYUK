@@ -329,6 +329,9 @@ def read_fact(category, key, base=None):
     return None
 
 
+_PARSE_CACHE: dict[str, tuple[int, int, object]] = {}
+
+
 def list_facts(base=None, kinds=None):
     """All well-formed records in the store. The _expired archive
     dir is never listed (expired traits are out of recall).
@@ -349,6 +352,7 @@ def list_facts(base=None, kinds=None):
         nonlocal skipped
         skipped += 1
 
+    seen_paths = set()
     for dirpath, dirnames, filenames in os.walk(
             root, onerror=note_walk_error):
         if EXPIRED_DIRNAME in dirnames:
@@ -356,10 +360,23 @@ def list_facts(base=None, kinds=None):
         for name in sorted(filenames):
             if not name.endswith(".md"):
                 continue
+            path = os.path.join(dirpath, name)
+            seen_paths.add(path)
+            record = None
             try:
-                with open(os.path.join(dirpath, name),
-                          "r", encoding="utf-8") as handle:
-                    record = parse_record(handle.read())
+                stat = os.stat(path)
+                cached = _PARSE_CACHE.get(path)
+                if cached is not None and cached[0] == stat.st_mtime_ns \
+                        and cached[1] == stat.st_size:
+                    record = cached[2]
+                else:
+                    with open(path, "r",
+                              encoding="utf-8") as handle:
+                        record = parse_record(handle.read())
+                    if len(_PARSE_CACHE) > 20000:
+                        _PARSE_CACHE.clear()
+                    _PARSE_CACHE[path] = (
+                        stat.st_mtime_ns, stat.st_size, record)
             except (OSError, UnicodeDecodeError):
                 record = None
             if record is None:
@@ -367,22 +384,61 @@ def list_facts(base=None, kinds=None):
                 continue
             if kinds is not None and record["kind"] not in kinds:
                 continue
-            records.append(record)
+            records.append(dict(record))
+    root_prefix = root.rstrip(os.sep) + os.sep
+    for cached_path in list(_PARSE_CACHE):
+        if cached_path.startswith(root_prefix) \
+                and cached_path not in seen_paths:
+            del _PARSE_CACHE[cached_path]
     return records, skipped
 
 
 def delete_fact(category, key, base=None):
     """Removes both the hashed file and any pre-hash legacy
-    file for the same identity, so no stale copy survives."""
+    file for the same identity, so no stale copy survives.
+    The _expired archive copy goes too: a forgotten fact must
+    not survive in the archive."""
     removed = False
+    archive = os.path.join(memories_dir(base), EXPIRED_DIRNAME,
+                           expired_filename(category, key))
     for candidate in (fact_path(category, key, base=base),
-                      _legacy_fact_path(category, key, base=base)):
+                      _legacy_fact_path(category, key, base=base),
+                      archive):
         try:
             os.remove(candidate)
             removed = True
         except OSError:
             continue
     return removed
+
+
+def fact_file_exists(category, key, base=None):
+    archive = os.path.join(memories_dir(base), EXPIRED_DIRNAME,
+                           expired_filename(category, key))
+    return any(os.path.exists(candidate) for candidate in (
+        fact_path(category, key, base=base),
+        _legacy_fact_path(category, key, base=base), archive))
+
+
+def list_archived(base=None):
+    root = os.path.join(memories_dir(base), EXPIRED_DIRNAME)
+    records = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return records
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(root, name), "r",
+                      encoding="utf-8") as handle:
+                record = parse_record(handle.read())
+        except (OSError, UnicodeDecodeError):
+            record = None
+        if record is not None:
+            records.append(record)
+    return records
 
 
 def file_store_has_records(base=None):
@@ -514,9 +570,21 @@ def migrate_from_db(db_path, base=None):
                     expected[identity] = str(
                         existing.get("value", ""))
                     continue
+            migrated_kind = (
+                category.strip().lower()
+                if category.strip().lower() in ("inferred", "opinion")
+                else "fact")
+            migrated_expires = ""
+            if migrated_kind == "inferred":
+                anchor = _valid_day(row["updated_at"] or "") or \
+                    _valid_day(row["created_at"] or "")
+                if anchor:
+                    migrated_expires = (
+                        date.fromisoformat(anchor)
+                        + timedelta(days=INFERRED_TTL_DAYS)).isoformat()
             record = {
                 "category": category, "key": key,
-                "kind": "fact", "source": "db_migration",
+                "kind": migrated_kind, "source": "db_migration",
                 "provenance": f"db facts id {row['id']}",
                 "created_at": row["created_at"] or "",
                 "updated_at": row["updated_at"] or "",
@@ -524,7 +592,7 @@ def migrate_from_db(db_path, base=None):
                 "recorded_at": row["created_at"] or "",
                 "supersedes": "", "volatility": "0.3",
                 "due_date": "", "last_verified": "",
-                "expires_at": "",
+                "expires_at": migrated_expires,
                 "value": str(row["value"] or ""),
             }
             write_fact(record, base=base)
@@ -599,22 +667,52 @@ def _file_as_db_shape(record):
         "category": record["category"],
         "key": record["key"],
         "value": record["value"],
+        "source": record.get("source", "") or "unknown",
+        "provenance": record.get("provenance", ""),
+        "created_at": normalize_ts(record.get("created_at", "")),
         "updated_at": normalize_ts(record.get("updated_at", "")),
+        "valid_from": normalize_ts(record.get("valid_from", "")),
+        "valid_to": normalize_ts(record.get("valid_to", "")),
+        "due_date": normalize_day(record.get("due_date", "")),
+        "last_verified": normalize_day(
+            record.get("last_verified", "")),
+        "expires_at": normalize_day(record.get("expires_at", "")),
         "_from_file": True,
         "_kind": record["kind"],
     }
 
 
+def _valid_day(value):
+    text = normalize_day(value)
+    if not text:
+        return ""
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return ""
+
+
 def is_expired_inferred(record, today=None):
     """Forgetting-by-design: an inferred record past its expires_at
-    (created + 90 days) is out of recall."""
+    (created + 90 days) is out of recall. A missing or invalid
+    expiry is derived from the record's own dates; an inferred
+    record with no usable date at all cannot prove it is fresh,
+    so it is out of recall too (still listed, never prompted)."""
     if record.get("kind") != "inferred":
         return False
-    expires = normalize_day(record.get("expires_at", ""))
+    today_day = _valid_day(today) or date.today().isoformat()
+    expires = _valid_day(record.get("expires_at", ""))
     if not expires:
-        return False
-    today = today or date.today().isoformat()
-    return expires < today
+        for field in ("created_at", "recorded_at", "updated_at"):
+            anchor = _valid_day(record.get(field, ""))
+            if anchor:
+                expires = (date.fromisoformat(anchor)
+                           + timedelta(
+                               days=INFERRED_TTL_DAYS)).isoformat()
+                break
+    if not expires:
+        return True
+    return expires < today_day
 
 
 def dual_read(db_facts, base=None, today=None):
@@ -632,9 +730,18 @@ def dual_read(db_facts, base=None, today=None):
         merged[identity] = (normalize_ts(fact.get("updated_at", "")),
                             False, dict(fact))
     for record in file_records:
-        if record["kind"] == "opinion":
+        if record["kind"] == "opinion" or \
+                record["category"].strip().lower() == "opinion":
             continue
-        if is_expired_inferred(record, today=today):
+        expiry_record = record
+        if record["category"].strip().lower() == "inferred" and \
+                record["kind"] != "inferred":
+            expiry_record = dict(record, kind="inferred")
+        if is_expired_inferred(expiry_record, today=today):
+            continue
+        valid_to = _valid_day(record.get("valid_to", ""))
+        today_day = _valid_day(today) or date.today().isoformat()
+        if valid_to and valid_to < today_day:
             continue
         identity = (record["category"].strip().lower(),
                     record["key"].strip())

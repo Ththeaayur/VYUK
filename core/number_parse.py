@@ -53,3 +53,10 @@ def parse_number(value):
     except ValueError:
         return None
     return number if math.isfinite(number) else None
+
+
+def parse_whole_number(value):
+    number = parse_number(value)
+    if number is None or number != int(number):
+        return None
+    return int(number)

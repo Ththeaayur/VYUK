@@ -243,6 +243,7 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     "type_clipboard": ("T2", "types clipboard text into the focused app as keystrokes, incl. terminals (v5.42; paste_text parity, H16)"),
     "set_process_priority": ("T2", "reprioritises other processes - process_control parity (v5.11)"),
     "mic_control": ("T2", "unmuting the live microphone is a privacy change (B-01, Tier 7)"),
+    "set_microphone_mute": ("T2", "unmuting the live microphone is a privacy change - mic_control parity (round 22)"),
     "replace_in_file": ("T2", "rewrites file contents in place — write_file parity (v5.12) v5.47 (programme item 11, C5): the taint-only writers are gated UNTAINTED too."),
     "convert_image": ("T2", "writes to model-chosen paths outside the app data store"),
     "resize_image": ("T2", "writes to model-chosen paths outside the app data store"),
@@ -1119,7 +1120,6 @@ _FREE_BY_DESIGN: dict[str, str] = {
     # no egress. (Its `set` action is still state-changing for
     # the taint/lock splits: see _is_read_action.)
     "app_settings": "window/display session state",
-    "set_microphone_mute": "window/display session state",
     "window_control": "window/display session state",
     "window_snap": "window/display session state",
     "window_place": "window/display session state",

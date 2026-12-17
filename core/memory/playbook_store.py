@@ -288,6 +288,10 @@ class PlaybookStore:
         if not name or not steps:
             result = {"added": False, "reason": "name and steps are required"}
             return dict(result, persisted=False)
+        if not isinstance(steps, (list, tuple)) or len(steps) > 100:
+            result = {"added": False,
+                      "reason": "steps must be a list of at most 100 steps"}
+            return dict(result, persisted=False)
         for step in steps:
             if not isinstance(step, dict):
                 result = {"added": False, "reason": "steps must be dicts"}

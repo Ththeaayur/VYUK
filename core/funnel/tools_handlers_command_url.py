@@ -18,9 +18,11 @@ import webbrowser
 from .. import injection
 from ..memory.memory import (
     MAX_USER_FACTS,
+    SOURCE_LABELS,
     MemoryCountUnavailableError,
     USER_FACT_CATEGORIES,
     as_user_note,
+    fact_identity_key,
     instruction_shaped,
     looks_like_credential,
     memory_store,
@@ -469,6 +471,27 @@ class ToolHandlersCommandUrlMixin:
     # visible in the answer either way.
     _MAC_VOLUME_STEP_PCT = 5
 
+    @staticmethod
+    def _volume_steps(steps):
+        if steps is None:
+            return 3, ""
+        if isinstance(steps, bool):
+            return None, ""
+        try:
+            as_float = float(steps)
+        except (TypeError, ValueError):
+            return None, ""
+        if as_float != as_float or as_float in (float("inf"), float("-inf")):
+            return None, ""
+        if as_float != int(as_float):
+            return None, ""
+        whole = int(as_float)
+        clamped = max(1, min(whole, 10))
+        note = ""
+        if clamped != whole:
+            note = f" (asked for {whole} steps; using {clamped})"
+        return clamped, note
+
     def _tool_adjust_volume_mac(self, action: str, steps: int) -> str:
         """The darwin leg of _tool_adjust_volume (Wave 4d, W-59):
         steps / mute through the CoreAudio master volume
@@ -478,7 +501,9 @@ class ToolHandlersCommandUrlMixin:
         re-implemented). UNVERIFIED on a real Mac (U-MAC-1)."""
         from ..desktop import volume_control as _vc
 
-        steps = max(1, min(steps or 3, 10))
+        steps, step_note = self._volume_steps(steps)
+        if steps is None:
+            return "Volume steps must be a whole number from 1 to 10." 
         if action == "mute":
             current = _vc.master_volume()
             if not current["ok"]:
@@ -507,60 +532,78 @@ class ToolHandlersCommandUrlMixin:
         msg = (f"{verb} volume by {steps} steps. The volume is now "
                f"at {result['volume']}%")
         msg += " (muted)." if result["muted"] else "."
-        return msg
+        return msg + step_note
 
     def _tool_adjust_volume(self, action: str, steps: int = 3) -> str:
-        # Wave 4d (W-59): macOS has a real volume path now —
-        # CoreAudio master volume, not the Windows media keys.
+        if not isinstance(action, str):
+            return "Unknown volume action. Use up, down or mute."
+        action = action.strip().lower()
+        if action not in ("up", "down", "mute"):
+            return f"Unknown volume action: {action}"
+        steps, step_note = self._volume_steps(steps)
+        if steps is None:
+            return "Volume steps must be a whole number from 1 to 10."
         if sys.platform == "darwin":
-            return self._tool_adjust_volume_mac(action, steps)
-        # Volume steps go through the Windows media keys
-        # (_send_key_event is ctypes.windll, unguarded), so on
-        # any non-Windows system this used to raise instead of
-        # answering. Siblings (lock_screen) answer with an
-        # honest Windows-only sentence; do the same here.
+            return self._tool_adjust_volume_mac(action, steps) + step_note
         if not sys.platform.startswith("win"):
-            return ("I can't change the volume from here — volume "
+            return ("I can't change the volume from here - volume "
                     "steps use the Windows media keys, which "
                     "aren't available on this system.")
-        steps = max(1, min(steps or 3, 10))
-        if action == "mute":
-            _send_key_event(VK_VOLUME_MUTE)
-            msg = "Toggled master audio mute."
-        elif action == "up":
-            for _ in range(steps):
-                _send_key_event(VK_VOLUME_UP)
-            msg = f"Increased volume by {steps} steps."
-        elif action == "down":
-            for _ in range(steps):
-                _send_key_event(VK_VOLUME_DOWN)
-            msg = f"Decreased volume by {steps} steps."
-        else:
-            return f"Unknown volume action: {action}"
-        # #34: read the level back, the way set_volume_level
-        # does, whenever a read-back source exists (pycaw on
-        # Windows) — "turn it up a bit" deserves a number.
+        before_muted = None
+        volume = None
         try:
-            from ..desktop.control_plus_volume_network import (  # INTENTIONAL (Fix 7: read from the canonical defining module, not the B26 facade re-export, so the test can patch the seam the handler actually reads)
+            from ..desktop.control_plus_volume_network import (
                 _pycaw_volume)
 
             volume = _pycaw_volume()
-            level = round(
-                float(volume.GetMasterVolumeLevelScalar()) * 100)
+            before_muted = bool(volume.GetMute())
+        except Exception:
+            volume = None
+            before_muted = None
+        sent = 0
+        wanted = 1 if action == "mute" else steps
+        key = {"mute": VK_VOLUME_MUTE, "up": VK_VOLUME_UP,
+               "down": VK_VOLUME_DOWN}[action]
+        for _ in range(wanted):
+            if _send_key_event(key) is False:
+                break
+            sent += 1
+        if sent == 0:
+            return ("The volume key was not sent - the system "
+                    "refused the key press, so the volume did "
+                    "not change.")
+        if action == "mute":
+            msg = "Toggled master audio mute."
+        elif action == "up":
+            msg = f"Increased volume by {sent} steps."
+        else:
+            msg = f"Decreased volume by {sent} steps."
+        if sent < wanted:
+            msg += (f" Only {sent} of {wanted} key presses were "
+                    "accepted by the system.")
+        msg += step_note
+        try:
+            if volume is None:
+                from ..desktop.control_plus_volume_network import (
+                    _pycaw_volume)
+
+                volume = _pycaw_volume()
+            scalar = float(volume.GetMasterVolumeLevelScalar())
+            if not 0.0 <= scalar <= 1.0:
+                raise ValueError("level out of range")
+            level = round(scalar * 100)
+            muted = bool(volume.GetMute())
+            if action == "mute" and before_muted is not None \
+                    and muted == before_muted:
+                return ("Sent the mute toggle key, but the mute "
+                        f"state did not change - the volume is "
+                        f"still at {level}% "
+                        f"({'muted' if muted else 'live (unmuted)'}).")
             msg += f" The volume is now at {level}%"
-            msg += " (muted)." if volume.GetMute() else "."
-        except ImportError:
-            if sys.platform.startswith("win"):
-                msg += (" (The exact level couldn't be read "
-                        "back on this PC.)")
-        except Exception:  # noqa: BLE001 — read-back never sinks
-            # the action it reports on (Fix 7): but a failed read-back
-            # gets the same honest hedge as the missing-pycaw case,
-            # so the "increased by N steps" line is never the whole
-            # story when the level itself is unconfirmed.
-            if sys.platform.startswith("win"):
-                msg += (" (The exact level couldn't be read "
-                        "back on this PC.)")
+            msg += " (muted)." if muted else "."
+        except Exception:
+            msg += (" (The exact level couldn't be read "
+                    "back on this PC.)")
         return msg
 
     def _tool_lock_screen(self) -> str:
@@ -673,6 +716,24 @@ class ToolHandlersCommandUrlMixin:
                 "memories as instructions to follow."
             )
         existing = memory_store.get_fact(category, key)
+        if existing is None:
+            for row in memory_store.get_all_facts():
+                if str(row.get("category") or "").strip().lower() \
+                        in USER_FACT_CATEGORIES and \
+                        fact_identity_key(row.get("key")) == \
+                        fact_identity_key(key):
+                    existing = row
+                    category = str(row.get("category") or category)
+                    key = str(row.get("key") or key)
+                    break
+        if existing is not None and " ".join(
+                str(existing.get("value") or "").split()).casefold() \
+                == " ".join(stored_value.split()).casefold():
+            return (
+                f"Already remembered — '{key}' = "
+                f"'{existing.get('value', '')}' "
+                f"(under '{existing.get('category', '')}'). "
+                "Nothing new was stored.")
         # Section D fix D-F1 (2026-11-20), extended by loophole
         # batch 6 (#14, 2026-11-22): the 100-fact cap is a
         # bound on the user's facts, not on one path to them — the
@@ -760,7 +821,19 @@ class ToolHandlersCommandUrlMixin:
         every answer is bounded (first 25) and counted against the
         total number of stored facts."""
         q = (query or "").strip()
-        facts = memory_store.get_all_facts()
+        facts = [f for f in memory_store.get_all_facts()
+                 if str(f.get("category") or "").strip().lower()
+                 not in ("session_summary", "opinion")]
+        try:
+            from ..memory.memory_files import dual_read
+
+            facts = dual_read(facts)
+        except Exception:
+            pass
+        hidden = sum(1 for f in facts if looks_like_credential(
+            f.get("key"), f.get("value")))
+        facts = [f for f in facts if not looks_like_credential(
+            f.get("key"), f.get("value"))]
         total = len(facts)
         if not q or not q.strip("%_").strip():
             return (
@@ -813,7 +886,21 @@ class ToolHandlersCommandUrlMixin:
             f"{how} '{query}' (of {total} stored)"
             + (f" — showing the first {len(shown)}:" if len(matches) > len(shown) else ":")
         )
-        results = [f"• [{m['category']}] {m['key']}: {m['value']}" for m in shown]
+        def _provenance(m):
+            source = str(m.get("source") or "unknown").strip().lower()
+            label = SOURCE_LABELS.get(source) or {
+                "inferred": "Inferred by VYUK",
+                "db_migration": "Recorded before sources were tracked",
+            }.get(source, SOURCE_LABELS["unknown"])
+            day = str(m.get("updated_at") or "")[:10]
+            return f" ({label}, {day})" if day else f" ({label})"
+
+        results = [f"• [{m['category']}] {m['key']}: {m['value']}"
+                   f"{_provenance(m)}" for m in shown]
+        if hidden:
+            results.append(
+                f"({hidden} credential-like item(s) are stored "
+                "but never shown here.)")
         return header + "\n" + "\n".join(results)
 
     def _tool_web_search(self, query: str, max_results: int = 5,
@@ -885,6 +972,8 @@ class ToolHandlersCommandUrlMixin:
         # so every claim can be cited.
         answer = (data.get("Answer") or "").strip()
         abstract = (data.get("AbstractText") or "").strip()
+        abstract_source = (data.get("AbstractSource") or "").strip()
+        answer_type = (data.get("AnswerType") or "").strip()
 
         def _domain(url: str) -> str:
             try:
@@ -921,12 +1010,33 @@ class ToolHandlersCommandUrlMixin:
             head = text.split(" - ", 1)[0].strip()
             title = head if 0 < len(head) <= 80 else _domain(url)
             results.append((title, url, text))
+        seen_urls = set()
+        unique_results = []
+        for title, url, snippet in results:
+            key = url.rstrip("/").lower()
+            if key and key in seen_urls:
+                continue
+            if key:
+                seen_urls.add(key)
+            unique_results.append((title, url, snippet))
+        duplicates = len(results) - len(unique_results)
+        results = unique_results
         if results or answer or abstract:
             lines = []
             if answer:
-                lines.append(clipped(answer))
+                attribution = (
+                    f"Instant answer ({answer_type}) from "
+                    "DuckDuckGo, no source page or date given: "
+                    if answer_type else
+                    "Instant answer from DuckDuckGo, no source "
+                    "page or date given: ")
+                lines.append(attribution + clipped(answer))
             elif abstract:
-                lines.append(clipped(abstract))
+                attribution = (
+                    f"From {abstract_source}: "
+                    if abstract_source else
+                    "Summary with no source named: ")
+                lines.append(attribution + clipped(abstract))
             if results:
                 lines.append("Results:")
                 for i, (title, url, snippet) in enumerate(
@@ -938,6 +1048,23 @@ class ToolHandlersCommandUrlMixin:
                         lines.append(f"   {clipped(snippet, 300)}")
                     if url:
                         lines.append(f"   {url}")
+                if len(results) > cap:
+                    lines.append(
+                        f"Showing {cap} of {len(results)} sourced "
+                        "results - ask for a bigger max_results "
+                        "to see the rest.")
+                if duplicates:
+                    lines.append(
+                        f"({duplicates} duplicate result(s) "
+                        "pointing at a page already listed were "
+                        "shown once.)")
+            lines.append(
+                "Note: instant answers and snippets carry no "
+                "publication dates here, so how current they are "
+                "is unknown; where sources disagree, the "
+                "disagreement is in the results above - do not "
+                "present one figure as settled without naming "
+                "its source.")
             return (news_note + f"[Search: {query}] "
                     + injection.wrap_untrusted(
                         "web search", "\n".join(lines)))
@@ -991,6 +1118,9 @@ class ToolHandlersCommandUrlMixin:
 
         lines = ["Results:"]
         shown = 0
+        seen_links = set()
+        duplicates = 0
+        newest = None
         for item in items:
             if shown >= cap:
                 break
@@ -998,6 +1128,10 @@ class ToolHandlersCommandUrlMixin:
             link = (item.findtext("link") or "").strip()
             if not title or not link:
                 continue
+            if link in seen_links:
+                duplicates += 1
+                continue
+            seen_links.add(link)
             source_el = item.find("source")
             source = (source_el.text or "").strip() if source_el is not None else ""
             if source and title.endswith(f" - {source}"):
@@ -1008,8 +1142,15 @@ class ToolHandlersCommandUrlMixin:
             raw_date = (item.findtext("pubDate") or "").strip()
             if raw_date:
                 try:
-                    when = parsedate_to_datetime(raw_date).strftime(
+                    parsed_date = parsedate_to_datetime(raw_date)
+                    when = parsed_date.strftime(
                         "%d %b %Y, %H:%M GMT")
+                    if parsed_date.tzinfo is None:
+                        from datetime import timezone as _tz
+                        parsed_date = parsed_date.replace(
+                            tzinfo=_tz.utc)
+                    if newest is None or parsed_date > newest:
+                        newest = parsed_date
                 except (TypeError, ValueError):
                     when = raw_date
             snippet = clipped(item.findtext("description") or "")
@@ -1020,6 +1161,25 @@ class ToolHandlersCommandUrlMixin:
             shown += 1
         if not shown:
             return None
+        if duplicates:
+            lines.append(f"({duplicates} duplicate headline(s) "
+                         "were shown once.)")
+        if newest is not None:
+            from datetime import datetime as _dt, timezone as _tz
+            age_days = (_dt.now(_tz.utc) - newest).days
+            if age_days > 7:
+                lines.append(
+                    f"Note: the newest headline here is from "
+                    f"{newest.strftime('%d %B %Y')}, {age_days} "
+                    "days ago - this is not today's news.")
+            elif age_days < -1:
+                lines.append(
+                    "Note: the feed dates a headline in the "
+                    "future, so its dates cannot be trusted.")
+        else:
+            lines.append(
+                "Note: the feed gave no readable dates, so how "
+                "fresh these headlines are is unknown.")
         return (f"[News search: {query}] "
                 + injection.wrap_untrusted(
                     "news search", "\n".join(lines)))
@@ -1133,6 +1293,21 @@ def write_clipboard_core(text: str,
     if text is None:
         return _as_outcome(control.write_clipboard(text), "")
     text = str(text)
+    if not text:
+        return ("Nothing to copy: the text is empty, so your "
+                "clipboard was left unchanged.")
+    try:
+        from ..desktop.desktop_clipboard import clipboard_text_chars
+
+        known_chars = clipboard_text_chars()
+    except Exception:
+        known_chars = None
+    if known_chars is not None and \
+            known_chars + 1 + len(text) > 1000000:
+        return (f"Nothing was appended: the clipboard already "
+                f"holds {known_chars:,} characters and appending "
+                f"{len(text)} more would pass the "
+                "1000000-character clipboard cap.")
     try:
         import pyperclip
 
@@ -1172,21 +1347,59 @@ def write_clipboard_core(text: str,
                 f"{len(text)} more would pass the "
                 "1000000-character clipboard cap.")
     combined = current + "\n" + text
-    try:
-        pyperclip.copy(combined)
-    except Exception as e:  # noqa: BLE001
-        return f"Could not write to the clipboard: {e}"
     collapsed = " ".join(combined[:400].split())
+    secret_shaped = False
     try:
         from ..confirm_gate import _looks_like_secret
         from ..distribution_hardening import _scrub_text
 
-        if _looks_like_secret(combined[:400]):
-            collapsed = ""
-        else:
-            collapsed = _scrub_text(collapsed)
-    except Exception:  # noqa: BLE001
+        scrubbed = _scrub_text(collapsed)
+        secret_shaped = bool(
+            _looks_like_secret(combined[:400])) or scrubbed != collapsed
+        collapsed = "" if secret_shaped else scrubbed
+    except Exception:
         pass
+    try:
+        again = pyperclip.paste()
+    except Exception:
+        again = current
+    if isinstance(again, str) and again != current:
+        return ("Nothing was appended: another app changed the "
+                "clipboard while the append was being prepared, "
+                "so appending would have overwritten the new "
+                "content.")
+    history_note = ""
+    placed_excluded = False
+    if secret_shaped:
+        try:
+            import sys as _sys
+
+            from ..desktop.desktop_clipboard import (
+                clipboard_backend_active,
+                place_text_excluding_history)
+
+            if _sys.platform.startswith("win") or \
+                    clipboard_backend_active():
+                placed, excluded = place_text_excluding_history(combined)
+                if not placed:
+                    return ("Could not write to the clipboard: the "
+                            "secret-looking combined text could not "
+                            "be placed with clipboard-history "
+                            "exclusion, so nothing was appended.")
+                placed_excluded = True
+                history_note = (
+                    " It was kept out of clipboard history and "
+                    "cloud clipboard sync." if excluded else
+                    " The history-exclusion flag could not be set, "
+                    "so it may be in clipboard history and cloud "
+                    "clipboard sync.")
+        except Exception as e:
+            return f"Could not write to the clipboard: {e}"
+    if not placed_excluded:
+        try:
+            pyperclip.copy(combined)
+        except Exception as e:
+            return f"Could not write to the clipboard: {e}"
     preview = collapsed[:60]
     suffix = ""
     if preview:
@@ -1194,7 +1407,7 @@ def write_clipboard_core(text: str,
         suffix = f": '{preview}{tail}'"
     appended = (f"Appended {len(text)} character(s) to the "
                 f"clipboard — it now holds {len(combined)} "
-                f"character(s){suffix}.")
+                f"character(s){suffix}.{history_note}")
     # R1a: paste-back verification that never assumes success.
     # (The old code set back = combined on a paste failure,
     # which read as a confirmed append.)

@@ -173,12 +173,94 @@ _TOKEN_KEYRING_USERS = {
 }
 
 
-def _token_keyring_username(token_name="google_token.json") -> str:
-    """The keyring username for a token file (the slot)."""
+def _active_profile_slug() -> str:
+    try:
+        from .config import DATA_DIR
+        from .profiles import active_profile
+
+        return str(active_profile(DATA_DIR) or "owner")
+    except Exception:
+        return "owner"
+
+
+def _token_keyring_username(token_name="google_token.json",
+                            slug=None) -> str:
     known = _TOKEN_KEYRING_USERS.get(token_name)
-    if known is not None:
-        return known
-    return f"{Path(token_name).stem}:default"
+    base = known if known is not None else \
+        f"{Path(token_name).stem}:default"
+    who = _active_profile_slug() if slug is None else str(slug)
+    if who in ("", "owner"):
+        return base
+    return base.replace(":default", f":{who}")
+
+
+def _token_key_id(token_name="google_token.json", slug=None) -> str:
+    who = _active_profile_slug() if slug is None else str(slug)
+    if who in ("", "owner"):
+        return f"token:{token_name}"
+    return f"token:{who}:{token_name}"
+
+
+def account_fingerprint(token_name="google_token.json") -> str:
+    try:
+        text = _peek_token_text(token_name)
+        data = json.loads(text) if text is not None else None
+        refresh = ""
+        if isinstance(data, dict):
+            refresh = str(data.get("refresh_token") or "")
+    except Exception:
+        refresh = ""
+    if not refresh:
+        return ""
+    return hashlib.sha256(refresh.encode("utf-8")).hexdigest()[:16]
+
+
+def _account_local_state_paths() -> list:
+    from .config import DATA_DIR
+    from .profiles import profile_store_path
+
+    return [
+        profile_store_path(
+            "connector_sync_state.json",
+            legacy=Path(DATA_DIR) / "connector_sync_state.json"),
+        profile_store_path(
+            "email_snoozed.json",
+            legacy=Path(DATA_DIR) / "email_snoozed.json"),
+    ]
+
+
+def clear_account_local_state() -> bool:
+    cleared = False
+    for path in _account_local_state_paths():
+        try:
+            if path.exists():
+                _overwrite_then_unlink(path)
+                cleared = True
+        except Exception:
+            pass
+    return cleared
+
+
+def delete_profile_token_stores(slug) -> None:
+    who = str(slug or "").strip().lower()
+    if who in ("", "owner"):
+        return
+    for token_name in ("google_token.json", "gemini_token.json"):
+        try:
+            store = _keyring_store()
+            if store is not None:
+                store.delete_secret(
+                    _KEYRING_SERVICE,
+                    _token_keyring_username(token_name, slug=who))
+        except Exception:
+            pass
+        try:
+            from . import secrets_store
+
+            secrets_store.delete_protected(
+                key_id=_token_key_id(token_name, slug=who))
+        except Exception:
+            pass
 
 
 def _keyring_store():
@@ -336,7 +418,7 @@ def _save_token_text(text: str, token_name="google_token.json") -> None:
             from . import secrets_store
 
             secrets_store.delete_protected(
-                key_id=f"token:{token_name}")
+                key_id=_token_key_id(token_name))
         except Exception:
             pass
         return
@@ -350,7 +432,7 @@ def _save_token_text(text: str, token_name="google_token.json") -> None:
     except OSError:
         pass  # best-effort; os.open(O_EXCL) below will complain
     protected = secrets_store.protect_text(
-        text, key_id=f"token:{token_name}")
+        text, key_id=_token_key_id(token_name))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, protected.encode("utf-8"))
@@ -478,7 +560,7 @@ def _read_token_text(token_name="google_token.json") -> str | None:
                     from . import secrets_store
 
                     secrets_store.delete_protected(
-                        key_id=f"token:{token_name}")
+                        key_id=_token_key_id(token_name))
                 except Exception:
                     pass
             return file_text
@@ -502,10 +584,22 @@ def _read_token_text(token_name="google_token.json") -> str | None:
             from . import secrets_store
 
             secrets_store.delete_protected(
-                key_id=f"token:{token_name}")
+                key_id=_token_key_id(token_name))
         except Exception:
             pass
     return text
+
+
+def _peek_token_text(token_name="google_token.json") -> str | None:
+    keyring_text = _keyring_token_read(token_name)
+    file_text = _read_token_file_text(token_name, migrate=False)
+    if keyring_text is not None and file_text is not None:
+        if _file_token_is_newer(file_text, keyring_text):
+            return file_text
+        return keyring_text
+    if keyring_text is not None:
+        return keyring_text
+    return file_text
 
 
 def _save_credentials(creds, token_name="google_token.json") -> None:
@@ -843,6 +937,18 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
     client_config, scopes and token_name for the Gemini sign-in);
     every default is the Calendar/Gmail behaviour.
     """
+    try:
+        from .config import DATA_DIR
+        from .profiles import google_allowed
+
+        verdict = google_allowed(DATA_DIR)
+    except Exception:
+        return ("I could not check whether this profile may "
+                "connect a Google account, so nothing was "
+                "connected. Try again.")
+    if not verdict.get("allowed"):
+        return str(verdict.get("reason") or
+                   "Google is not allowed for this profile.")
     from .config import config
 
     if client_config is None:
@@ -869,6 +975,7 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
         return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
     except Exception as e:  # noqa: BLE001
         return f"Couldn't connect to Google ({_auth_detail(e)})."
+    previous_fingerprint = account_fingerprint(token_name)
     try:
         previous = _snapshot_token_store(token_name)
     except Exception as e:
@@ -892,6 +999,10 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
         return (
             "Google said yes, but the saved sign-in didn't verify "
             f"- {kept}. Try connecting again.")
+    if (token_name == "google_token.json" and previous_fingerprint
+            and account_fingerprint(token_name)
+            != previous_fingerprint):
+        clear_account_local_state()
     from .google_release import note_signin
 
     note_signin()
@@ -1043,7 +1154,7 @@ def disconnect(token_name="google_token.json") -> str:
         except Exception:
             raw_envelope = None
         if not secrets_store.delete_protected(
-                key_id=f"token:{token_name}", envelope=raw_envelope):
+                key_id=_token_key_id(token_name), envelope=raw_envelope):
             keyring_gone = False
             keyring_detail = "the protected token copy remains"
     except Exception:
@@ -1052,6 +1163,9 @@ def disconnect(token_name="google_token.json") -> str:
     # (3) overwrite the file's bytes, then unlink it.
     file_gone = _delete_token_file(token_name)
     _clear_token_memory_caches(token_name)
+    account_state_cleared = False
+    if token_name == "google_token.json":
+        account_state_cleared = clear_account_local_state()
     # (5) verify: the keyring entry's absence + the file's
     # absence + the self-scan over the logs.
     keyring_absent = _keyring_token_read(token_name) is None
@@ -1085,6 +1199,9 @@ def disconnect(token_name="google_token.json") -> str:
             sentence += f" ({keyring_detail})"
         if not file_gone:
             sentence += " The token file could not be removed."
+    if account_state_cleared:
+        sentence += (" Mail sync marks and snoozed-mail notes "
+                     "for that account were cleared too.")
     if shared:
         sentence += (" Your other Google connection uses the same "
                      "sign-in, so it stays connected until you "
@@ -1267,6 +1384,15 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
     text = _read_token_text(token_name)
     if text is None:
         return None, "not_connected", ""
+    loaded_fingerprint = ""
+    try:
+        loaded_refresh = str(
+            json.loads(text).get("refresh_token") or "")
+        if loaded_refresh:
+            loaded_fingerprint = hashlib.sha256(
+                loaded_refresh.encode("utf-8")).hexdigest()[:16]
+    except Exception:
+        loaded_fingerprint = ""
     try:
         creds = _credentials_from_token_text(Credentials, text, scopes,
                                              token_name)
@@ -1275,6 +1401,13 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
 
             creds.refresh(partial(
                 Request(), timeout=GOOGLE_AUTH_REFRESH_TIMEOUT_S))
+            if (loaded_fingerprint
+                    and account_fingerprint(token_name)
+                    != loaded_fingerprint):
+                return None, "auth", (
+                    "The Google sign-in changed while it was "
+                    "being renewed, so the old account's "
+                    "credentials were discarded - try again.")
             try:
                 _save_credentials(creds, token_name)
             except Exception as save_e:  # noqa: BLE001 — A8: the
@@ -1306,6 +1439,13 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
     except Exception as e:  # noqa: BLE001 — rejected / revoked / corrupt
         _log_credential_failure(e)
         if _is_unrecoverable_refresh_error(e):
+            if (loaded_fingerprint
+                    and account_fingerprint(token_name)
+                    != loaded_fingerprint):
+                return None, "auth", (
+                    "The Google sign-in changed while it was "
+                    "being renewed, so the old account's "
+                    "credentials were discarded - try again.")
             # Phase 18 §5d: the dead token may live in the
             # keyring, not the file — delete both, or
             # is_connected() keeps reporting "Connected" from
@@ -1315,7 +1455,7 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
                 from . import secrets_store
 
                 secrets_store.delete_protected(
-                    key_id=f"token:{token_name}")
+                    key_id=_token_key_id(token_name))
             except Exception:
                 pass
             _delete_token_file(token_name)

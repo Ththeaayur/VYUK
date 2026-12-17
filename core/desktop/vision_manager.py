@@ -489,10 +489,11 @@ class VisionManager:
             bounds = _virtual_screen_bounds()
             ox, oy = (bounds[0], bounds[1]) if bounds else (0, 0)
             cl, ct, cr, cb = (int(v) for v in crop_rect)
-            box = (max(0, cl - ox), max(0, ct - oy),
-                   min(screenshot.width, cr - ox),
-                   min(screenshot.height, cb - oy))
-            if box[2] <= box[0] or box[3] <= box[1]:
+            box = (cl - ox, ct - oy, cr - ox, cb - oy)
+            if (box[0] < 0 or box[1] < 0
+                    or box[2] > screenshot.width
+                    or box[3] > screenshot.height
+                    or box[2] <= box[0] or box[3] <= box[1]):
                 raise ValueError(
                     f"monitor rectangle {(cl, ct, cr, cb)} is "
                     "outside the captured desktop frame")
@@ -666,8 +667,15 @@ class VisionManager:
         if not HAS_OPENCV:
             return None
 
-        cap = cv2.VideoCapture(self.camera_index)
+        try:
+            cap = cv2.VideoCapture(self.camera_index)
+        except Exception:  # noqa: BLE001 — no camera backend: no frame
+            return None
         if not cap.isOpened():
+            try:
+                cap.release()
+            except Exception:  # noqa: BLE001 — release is best-effort
+                pass
             return None
 
         try:

@@ -713,7 +713,8 @@ def _cancel_all_forms() -> frozenset:
         base = all_stop_all_phrases()
     except Exception:  # noqa: BLE001
         base = _CANCEL_ALL_BASE
-    return base | {f"vyuk {phrase}" for phrase in base}
+    return base | {f"vyuk {phrase}" for phrase in base} | {
+        f"hey vyuk {phrase}" for phrase in base}
 
 
 def is_cancel_all_utterance(text) -> bool:
@@ -722,9 +723,9 @@ def is_cancel_all_utterance(text) -> bool:
         normalized = " ".join(str(text or "").lower().split())
     except Exception:  # noqa: BLE001 — a predicate must never raise
         return False
-    normalized = normalized.strip(" .,!?।。")
+    normalized = normalized.strip(" .,!?।。¡¿")
     normalized = normalized.replace(",", " ").replace("、", " ")
-    normalized = " ".join(normalized.split()).strip(" .,!?।。")
+    normalized = " ".join(normalized.split()).strip(" .,!?।。¡¿")
     return normalized in _cancel_all_forms()
 
 

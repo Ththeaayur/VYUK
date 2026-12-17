@@ -128,17 +128,17 @@ def set_data_dir(path) -> None:
     _DATA_DIR_OVERRIDE = None if path is None else str(path)
 
 
+_FTS5_AVAILABLE = None
+
+
 def fts5_available() -> bool:
     """True when this Python's sqlite3 offers FTS5 (knowledge.py:69)."""
-    try:
-        conn = sqlite3.connect(":memory:")
-        try:
-            conn.execute("CREATE VIRTUAL TABLE _t USING fts5(x)")
-            return True
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001
-        return False
+    global _FTS5_AVAILABLE
+    if _FTS5_AVAILABLE is None:
+        from .memory.knowledge import fts5_available as _probe
+
+        _FTS5_AVAILABLE = bool(_probe())
+    return _FTS5_AVAILABLE
 
 
 def _connect() -> sqlite3.Connection:
@@ -171,6 +171,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             indexed_at REAL NOT NULL
         )
     """)
+    columns = {row[1] for row in conn.execute(
+        "PRAGMA table_info(files)").fetchall()}
+    if "ctime" not in columns:
+        conn.execute("ALTER TABLE files ADD COLUMN ctime REAL")
+    if "ino" not in columns:
+        conn.execute("ALTER TABLE files ADD COLUMN ino INTEGER")
     conn.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS files_fts
         USING fts5(name, content, content='files', content_rowid='id')
@@ -199,6 +205,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             indexed_at REAL NOT NULL
         )
     """)
+    photo_columns = {row[1] for row in conn.execute(
+        "PRAGMA table_info(photos)").fetchall()}
+    if "ctime" not in photo_columns:
+        conn.execute("ALTER TABLE photos ADD COLUMN ctime REAL")
+    if "ino" not in photo_columns:
+        conn.execute("ALTER TABLE photos ADD COLUMN ino INTEGER")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS photo_captions (
             photo_path TEXT NOT NULL PRIMARY KEY,
@@ -210,14 +222,64 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _load_roots() -> list[str]:
+def _roots_state():
+    path = _roots_path()
     try:
-        raw = json.loads(_roots_path().read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], False
     except (OSError, ValueError):
-        return []
+        return [], True
     if not isinstance(raw, list):
-        return []
-    return [str(p) for p in raw if isinstance(p, str) and p.strip()]
+        return [], True
+    return [str(p) for p in raw
+            if isinstance(p, str) and p.strip()], False
+
+
+def _load_roots() -> list[str]:
+    return _roots_state()[0]
+
+
+def _resolved_key(path) -> str:
+    try:
+        return str(Path(str(path)).expanduser().resolve()).casefold()
+    except (OSError, RuntimeError):
+        return os.path.normpath(str(path)).casefold()
+
+
+def _canonical_roots(remembered, wanted):
+    good = []
+    bad = []
+    aliases = []
+    seen_keys = set()
+    for root in list(remembered) + list(wanted):
+        base = Path(root).expanduser()
+        if not base.is_dir():
+            if root not in bad:
+                bad.append(root)
+            continue
+        key = _resolved_key(base)
+        if key in seen_keys:
+            if str(base) not in aliases:
+                aliases.append(str(base))
+            continue
+        seen_keys.add(key)
+        good.append(base)
+    return good, bad, aliases
+
+
+def _under_prefixes(path, prefixes) -> bool:
+    return any(path == prefix
+               or path.startswith(prefix + os.sep)
+               for prefix in prefixes)
+
+
+def _fingerprint_match(stored_ctime, stored_ino, stat) -> bool:
+    if stored_ctime is not None and stored_ctime != stat.st_ctime:
+        return False
+    if stored_ino and stat.st_ino and stored_ino != stat.st_ino:
+        return False
+    return True
 
 
 def _save_roots(roots: list[str]) -> None:
@@ -249,6 +311,22 @@ def _delete_indexed_paths(predicate: str, params: tuple) -> int:
         conn.close()
 
 
+
+def _root_removal(root):
+    root = os.path.normpath(str(root))
+    root_key = _resolved_key(root)
+    spellings = [root]
+    kept = []
+    for remembered in _load_roots():
+        key = _resolved_key(remembered)
+        if key == root_key or key.startswith(root_key + os.sep):
+            if remembered not in spellings:
+                spellings.append(remembered)
+        else:
+            kept.append(remembered)
+    return root, spellings, kept
+
+
 def remove_file(path: str) -> int:
     """Remove one path from the persistent keyword index."""
     with INDEX_OPERATION_LOCK:
@@ -259,14 +337,14 @@ def remove_file(path: str) -> int:
 def remove_root(root: str) -> bool:
     """Forget a folder from the roots and both persistent indexes."""
     with INDEX_OPERATION_LOCK:
-        root = os.path.normpath(str(root))
-        prefix = root if root.endswith(os.sep) else root + os.sep
-        _delete_indexed_paths(
-            "path = ? OR substr(path, 1, ?) = ?",
-            (root, len(prefix), prefix))
+        root, spellings, kept = _root_removal(root)
+        for spelling in spellings:
+            prefix = (spelling if spelling.endswith(os.sep)
+                      else spelling + os.sep)
+            _delete_indexed_paths(
+                "path = ? OR substr(path, 1, ?) = ?",
+                (spelling, len(prefix), prefix))
         roots = _load_roots()
-        kept = [r for r in roots
-                if r != root and not r.startswith(prefix)]
         if len(kept) == len(roots):
             return False
         _save_roots(kept)
@@ -282,8 +360,7 @@ def remove_photo_root(root: str) -> int:
     folder from the remembered roots, like remove_root.
     """
     with INDEX_OPERATION_LOCK:
-        root = os.path.normpath(str(root))
-        prefix = root if root.endswith(os.sep) else root + os.sep
+        root, spellings, kept = _root_removal(root)
         db_path = _index_db_path()
         dropped = 0
         if db_path.exists():
@@ -291,44 +368,52 @@ def remove_photo_root(root: str) -> int:
             try:
                 _ensure_schema(conn)
                 with conn:
-                    dropped = int(conn.execute(
-                        "SELECT COUNT(*) FROM photos WHERE "
-                        "path = ? OR substr(path, 1, ?) = ?",
-                        (root, len(prefix), prefix)).fetchone()[0])
-                    if dropped:
+                    for spelling in spellings:
+                        prefix = (spelling
+                                  if spelling.endswith(os.sep)
+                                  else spelling + os.sep)
+                        dropped += int(conn.execute(
+                            "SELECT COUNT(*) FROM photos WHERE "
+                            "path = ? OR substr(path, 1, ?) = ?",
+                            (spelling, len(prefix),
+                             prefix)).fetchone()[0])
                         conn.execute(
                             "DELETE FROM photos WHERE "
                             "path = ? OR substr(path, 1, ?) = ?",
-                            (root, len(prefix), prefix))
+                            (spelling, len(prefix), prefix))
                         conn.execute(
                             "DELETE FROM photo_captions WHERE "
                             "photo_path = ? OR "
                             "substr(photo_path, 1, ?) = ?",
-                            (root, len(prefix), prefix))
+                            (spelling, len(prefix), prefix))
             finally:
                 conn.close()
         roots = _load_roots()
-        kept = [r for r in roots
-                if r != root and not r.startswith(prefix)]
         if len(kept) != len(roots):
             _save_roots(kept)
         return dropped
 
 
-def _readable_text(path: Path) -> str | None:
-    """File text, or None with the reason it was skipped (binary/large)."""
+def _readable_text_reason(path: Path):
     try:
         if path.stat().st_size > _INDEX_SIZE_CAP:
-            return None
+            return None, "too_large"
         with open(path, "rb") as fh:
-            head = fh.read(_INDEX_PROBE_BYTES)
-            if b"\x00" in head:
-                return None
-            fh.seek(0)
-            raw = fh.read()
+            raw = fh.read(_INDEX_SIZE_CAP + 1)
+    except FileNotFoundError:
+        return None, "vanished"
     except OSError:
-        return None
-    return raw.decode("utf-8", errors="replace")
+        return None, "unreadable"
+    if len(raw) > _INDEX_SIZE_CAP:
+        return None, "too_large"
+    if b"\x00" in raw[:_INDEX_PROBE_BYTES]:
+        return None, "binary"
+    return raw.decode("utf-8", errors="replace"), ""
+
+
+def _readable_text(path: Path) -> str | None:
+    """File text, or None with the reason it was skipped (binary/large)."""
+    return _readable_text_reason(path)[0]
 
 
 def _parse_folders(folders: str) -> list[str]:
@@ -409,25 +494,24 @@ def index_files(folders: str = "", rebuild: bool = False,
                 "ranked index to build. The live scan "
                 "(search_file_contents) still works.")
     wanted = _parse_folders(folders)
-    remembered = _load_roots()
-    roots = sorted(set(remembered) | set(wanted))
+    remembered, roots_corrupt = _roots_state()
+    if roots_corrupt and not wanted:
+        return ("The remembered index folders file is damaged, so "
+                "I don't know which folders to refresh - the "
+                "existing index is untouched. Name a folder to "
+                "index and I will remember it again.")
+    good, bad, aliases = _canonical_roots(remembered, wanted)
+    roots = [str(b) for b in good] + bad
     if not roots:
         return ("Tell me which folder to index, e.g. index_files with "
                 "folders='C:\\Users\\you\\Documents'. Nothing is indexed "
                 "until you choose the folders.")
-    bad: list[str] = []
-    good: list[Path] = []
-    for root in roots:
-        base = Path(root).expanduser()
-        if not base.is_dir():
-            bad.append(root)
-        else:
-            good.append(base)
     if not good:
         if bad:
             return ("Couldn't index — these don't exist as folders "
                     "here: " + ", ".join(bad))
         return "Nothing to index — no usable folder was given."
+    sweep_prefixes = [str(b) for b in good] + aliases
     db_path = _index_db_path()
     rebuild = _coerce_bool(rebuild)
     conn = _connect()
@@ -447,13 +531,14 @@ def index_files(folders: str = "", rebuild: bool = False,
         for (old_path,) in conn.execute(
             "SELECT path FROM files"
         ).fetchall():
-            if any(
-                old_path == str(b) or old_path.startswith(str(b) + os.sep)
-                for b in good
-            ):
+            if _under_prefixes(old_path, sweep_prefixes):
                 indexed_roots_before += 1
         new = updated = unchanged = removed = skipped = 0
         skipped_protected = 0
+        skipped_unreadable = skipped_changing = 0
+        kept_existing = 0
+        depth_pruned = linked_dirs = 0
+        counted: set[str] = set()
         # Darwin D1: the bridge counters ride alongside the FTS
         # ones; doc_skip_reasons names WHY files were skipped
         # (images held for OCR, oversize, …).
@@ -482,19 +567,37 @@ def index_files(folders: str = "", rebuild: bool = False,
                     doc_removed += 1
         now = time.time()
         for base in good:
-            base_str = str(base)
+            visited_dirs = set()
+            try:
+                base_stat = base.stat()
+                visited_dirs.add((base_stat.st_dev, base_stat.st_ino))
+            except OSError:
+                pass
             for dirpath, dirnames, filenames in os.walk(base):
                 depth = len(Path(dirpath).relative_to(base).parts)
-                if depth >= _FIND_EXPLICIT_MAX_DEPTH:
-                    dirnames[:] = []
                 kept_dirs = []
                 for dirname in sorted(dirnames):
                     if dirname in _FIND_SKIP_DIRS:
                         continue
-                    if _is_protected(Path(dirpath) / dirname):
+                    child = Path(dirpath) / dirname
+                    if _is_protected(child):
                         skipped_protected += 1
                         continue
+                    if child.is_symlink():
+                        continue
+                    try:
+                        child_stat = child.stat()
+                    except OSError:
+                        continue
+                    identity = (child_stat.st_dev, child_stat.st_ino)
+                    if identity in visited_dirs:
+                        linked_dirs += 1
+                        continue
+                    visited_dirs.add(identity)
                     kept_dirs.append(dirname)
+                if depth >= _FIND_EXPLICIT_MAX_DEPTH:
+                    depth_pruned += len(kept_dirs)
+                    kept_dirs = []
                 dirnames[:] = kept_dirs
                 for fname in sorted(filenames):
                     fpath = Path(dirpath) / fname
@@ -522,24 +625,44 @@ def index_files(folders: str = "", rebuild: bool = False,
                     if fpath.is_symlink():
                         skipped += 1
                         continue
+                    if fkey in counted:
+                        seen.add(fkey)
+                        continue
+                    counted.add(fkey)
                     try:
                         stat = fpath.stat()
                     except OSError:
-                        skipped += 1
+                        if os.path.lexists(fpath):
+                            seen.add(fkey)
+                            skipped_unreadable += 1
+                            if is_text and conn.execute(
+                                    "SELECT 1 FROM files "
+                                    "WHERE path = ?",
+                                    (fkey,)).fetchone():
+                                kept_existing += 1
+                        else:
+                            skipped += 1
                         continue
                     seen.add(fkey)
                     if not is_text:
                         _tally_doc(sync_file(fpath, stat=stat, db_path=knowledge_db_path))
                         continue
                     row = conn.execute(
-                        "SELECT id, mtime, size FROM files WHERE path = ?",
+                        "SELECT id, mtime, size, ctime, ino "
+                        "FROM files WHERE path = ?",
                         (fkey,),
                     ).fetchone()
                     if (
                         row is not None
                         and row[1] == stat.st_mtime
                         and row[2] == stat.st_size
+                        and _fingerprint_match(row[3], row[4], stat)
                     ):
+                        if row[3] is None or row[4] is None:
+                            conn.execute(
+                                "UPDATE files SET ctime = ?, "
+                                "ino = ? WHERE id = ?",
+                                (stat.st_ctime, stat.st_ino, row[0]))
                         unchanged += 1
                         # The FTS row is unchanged — but the bridge
                         # state may predate D1, so it still syncs
@@ -547,7 +670,37 @@ def index_files(folders: str = "", rebuild: bool = False,
                         # when the file is already stored).
                         _tally_doc(sync_file(fpath, stat=stat, db_path=knowledge_db_path))
                         continue
-                    text = _readable_text(fpath)
+                    text = None
+                    reason = "changing"
+                    for _attempt in range(2):
+                        text, reason = _readable_text_reason(fpath)
+                        if text is None:
+                            break
+                        try:
+                            post = fpath.stat()
+                        except OSError:
+                            text, reason = None, "vanished"
+                            break
+                        if (post.st_mtime == stat.st_mtime
+                                and post.st_size == stat.st_size
+                                and post.st_ctime == stat.st_ctime
+                                and post.st_ino == stat.st_ino):
+                            break
+                        stat = post
+                        text = None
+                        reason = "changing"
+                    if text is None and reason in (
+                            "unreadable", "changing"):
+                        if reason == "unreadable":
+                            skipped_unreadable += 1
+                            _tally_doc(sync_file(
+                                fpath, stat=stat,
+                                db_path=knowledge_db_path))
+                        else:
+                            skipped_changing += 1
+                        if row is not None:
+                            kept_existing += 1
+                        continue
                     if text is None:
                         skipped += 1
                         if row is not None:
@@ -573,10 +726,12 @@ def index_files(folders: str = "", rebuild: bool = False,
                         )
                         conn.execute(
                             "UPDATE files SET name = ?, content = ?, "
-                            "mtime = ?, size = ?, indexed_at = ? "
+                            "mtime = ?, size = ?, indexed_at = ?, "
+                            "ctime = ?, ino = ? "
                             "WHERE id = ?",
                             (fname, text, stat.st_mtime, stat.st_size,
-                             now, row[0]),
+                             now, stat.st_ctime, stat.st_ino,
+                             row[0]),
                         )
                         conn.execute(
                             "INSERT INTO files_fts (rowid, name, content) "
@@ -587,10 +742,11 @@ def index_files(folders: str = "", rebuild: bool = False,
                     else:
                         cursor = conn.execute(
                             "INSERT INTO files (path, name, content, "
-                            "mtime, size, indexed_at) "
-                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            "mtime, size, indexed_at, ctime, ino) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             (fkey, fname, text, stat.st_mtime,
-                             stat.st_size, now),
+                             stat.st_size, now, stat.st_ctime,
+                             stat.st_ino),
                         )
                         conn.execute(
                             "INSERT INTO files_fts (rowid, name, content) "
@@ -604,10 +760,8 @@ def index_files(folders: str = "", rebuild: bool = False,
                                    db_path=knowledge_db_path))
         # Files that vanished since the last index leave the index.
         for (old_path,) in conn.execute("SELECT path FROM files").fetchall():
-            if old_path not in seen and any(
-                old_path == str(b) or old_path.startswith(str(b) + os.sep)
-                for b in good
-            ):
+            if old_path not in seen and _under_prefixes(
+                    old_path, sweep_prefixes):
                 row = conn.execute(
                     "SELECT id FROM files WHERE path = ?", (old_path,)
                 ).fetchone()
@@ -624,7 +778,7 @@ def index_files(folders: str = "", rebuild: bool = False,
         # Darwin D1: bridge states the walk never saw (Office /
         # PDF files have no FTS row to vanish from) are purged
         # here, by the same seen set.
-        vanished = purge_vanished(seen, good, db_path=knowledge_db_path)
+        vanished = purge_vanished(seen, sweep_prefixes, db_path=knowledge_db_path)
         doc_removed += vanished["files"]
         # A4-filestat: the count is re-read before the success line
         # names any number — a write that did not land is reported
@@ -636,7 +790,7 @@ def index_files(folders: str = "", rebuild: bool = False,
         ).fetchone()[0]
         expected = (
             (before_total - indexed_roots_before)
-            + new + updated + unchanged
+            + new + updated + unchanged + kept_existing
         )
         if after_total != expected:
             return ("The index write didn't land as expected "
@@ -645,7 +799,7 @@ def index_files(folders: str = "", rebuild: bool = False,
                     "rebuild=true.")
     finally:
         conn.close()
-    _save_roots([str(b) for b in good] + [r for r in remembered])
+    _save_roots([str(b) for b in good] + [r for r in bad if r in remembered])
     # Darwin D1: the bounded embed pass — new passages get vectors
     # when the model is present (50/call). With no model the
     # summary says so; nothing is fabricated, and embedding never
@@ -695,6 +849,22 @@ def index_files(folders: str = "", rebuild: bool = False,
         parts.append(f"{removed} removed (no longer on disk)")
     if skipped:
         parts.append(f"{skipped} skipped (binary, too large, or unreadable)")
+    if skipped_unreadable:
+        parts.append(
+            f"{skipped_unreadable} unreadable right now (locked or "
+            "no permission; any previous index entry was kept)")
+    if skipped_changing:
+        parts.append(
+            f"{skipped_changing} still changing while being read "
+            "(previous entry kept; refresh again)")
+    if depth_pruned:
+        parts.append(
+            f"{depth_pruned} folder(s) deeper than "
+            f"{_FIND_EXPLICIT_MAX_DEPTH} levels were not indexed")
+    if linked_dirs:
+        parts.append(
+            f"{linked_dirs} linked folder(s) skipped so their "
+            "files are indexed once, under the real folder")
     if skipped_protected:
         parts.append(
             f"{skipped_protected} protected file(s)/folder(s) "
@@ -733,6 +903,10 @@ def index_files(folders: str = "", rebuild: bool = False,
     if bad:
         result += (" Note: these folders don't exist right now and "
                    "were skipped: " + ", ".join(bad) + ".")
+    if roots_corrupt:
+        result += (" Note: the remembered-folders file was "
+                   "damaged; it now holds the folder(s) from "
+                   "this run.")
     return result
 
 
@@ -768,27 +942,23 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
     lines: list[str] = []
     dead = 0
     stale = 0
+    scan_truncated = False
+    last_indexed = None
     partial_count = 0
     seen: set[str] = set()
+    total = None
+    want = cap + 1
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = sum(
-            1 for (path,) in conn.execute(
-                "SELECT path FROM files").fetchall()
-            if not _is_protected(path))
-        if total == 0:
-            return ("Nothing is indexed yet — index a folder first with "
-                    "index_files, or use search_file_contents for a live "
-                    "scan of a folder.")
         for match, is_partial in ((strict, False), (partial, True)):
-            if match is None or len(lines) >= cap:
+            if match is None or len(lines) >= want:
                 continue
             offset = 0
-            while len(lines) < cap and offset < 1000:
+            while len(lines) < want and offset < 20000:
                 batch_size = max(cap * 2, 20)
                 rows = conn.execute(
-                    "SELECT f.path, f.mtime, f.size, "
+                    "SELECT f.path, f.mtime, f.size, f.ctime, f.ino, "
                     "bm25(files_fts, 10.0, 1.0) AS rank, "
                     "snippet(files_fts, 1, '', '', ' … ', 24) AS snip "
                     "FROM files_fts JOIN files f "
@@ -800,7 +970,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                 if not rows:
                     break
                 offset += len(rows)
-                for path, mtime, size, _rank, snip in rows:
+                for path, mtime, size, ctime, ino, _rank, snip in rows:
                     if path in seen:
                         continue
                     seen.add(path)
@@ -811,34 +981,64 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                     except OSError:
                         dead += 1
                         continue
-                    if stat.st_mtime != mtime or stat.st_size != size:
+                    if (stat.st_mtime != mtime
+                            or stat.st_size != size
+                            or not _fingerprint_match(
+                                ctime, ino, stat)) \
+                            and len(lines) < cap:
                         stale += 1
                     snippet = " ".join((snip or "").split())
                     lines.append(
                         f"{path} — {snippet}" if snippet else path)
-                    if is_partial:
+                    if is_partial and len(lines) <= cap:
                         partial_count += 1
-                    if len(lines) >= cap:
+                    if len(lines) >= want:
                         break
                 if len(rows) < batch_size:
                     break
+                if offset >= 20000 and len(lines) < want:
+                    scan_truncated = True
+        last_indexed = conn.execute(
+            "SELECT MAX(indexed_at) FROM files").fetchone()[0]
+        if not lines:
+            total = sum(
+                1 for (path,) in conn.execute(
+                    "SELECT path FROM files").fetchall()
+                if not _is_protected(path))
     except sqlite3.DatabaseError:
         return ("The index query failed — the index may be from an "
                 "older build. Rebuild it with index_files and "
                 "rebuild=true.")
     finally:
         conn.close()
+    has_more = len(lines) > cap
+    lines = lines[:cap]
+    age_note = ""
+    if last_indexed and time.time() - float(last_indexed) > 86400:
+        age_note = (
+            " The index was last refreshed "
+            + _format_when(float(last_indexed))
+            + ", so files created or changed since then may not "
+            "appear - re-run index_files to refresh.")
     if not lines:
+        if not total:
+            return ("Nothing is indexed yet — index a folder first with "
+                    "index_files, or use search_file_contents for a live "
+                    "scan of a folder.")
         if dead:
-            return (f"The index mentions '{needle}' but every hit is a "
-                    "file that no longer exists — refresh the index "
-                    "with index_files and try again.")
+            return (f"The index mentions '{needle}' but every hit "
+                    "checked is a file that no longer exists — "
+                    "refresh the index with index_files and try "
+                    "again." + age_note)
         return (f"No indexed file mentions '{needle}'. The index holds "
                 f"{total} file(s) and protected files are never "
                 "searched — try different words, or refresh it "
-                "with index_files.")
+                "with index_files." + age_note)
     head = (f"Found {len(lines)} indexed file(s) mentioning '{needle}' "
             "(best match first; protected files are never shown):")
+    if has_more:
+        head += (" More matches exist beyond these - add a word "
+                 "or raise the limit to see them.")
     if partial_count:
         head += (f" {partial_count} of these match only some of "
                  "the words.")
@@ -850,6 +1050,11 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         head += (f" {stale} hit(s) changed on disk since indexing, "
                  "so their snippets may be out of date — re-run "
                  "index_files to refresh.")
+    if scan_truncated:
+        head += (" The search stopped after checking 20000 "
+                 "stale hits, so live matches may exist beyond "
+                 "them - re-run index_files to refresh.")
+    head += age_note
     return head + "\n" + "\n".join(
         f"{i + 1}. {line}" for i, line in enumerate(lines)
     )
@@ -901,7 +1106,7 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
                 if match is None and is_fts:
                     continue
                 offset = 0
-                while len(out) < cap and offset < 1000:
+                while len(out) < cap and offset < 20000:
                     batch_size = max(cap * 2, 20)
                     if is_fts:
                         rows = conn.execute(
@@ -961,7 +1166,7 @@ def disk_index_status() -> str:
                 "be built here. The live scan (search_file_contents) "
                 "still works.")
     db_path = _index_db_path()
-    roots = _load_roots()
+    roots, roots_corrupt = _roots_state()
     if not db_path.exists():
         if roots:
             return ("The disk index has folders tracked ("
@@ -991,9 +1196,21 @@ def disk_index_status() -> str:
         return ("The disk index exists but holds no files — run "
                 "index_files on a folder to fill it.")
     last_text = _format_when(last) if last else "unknown"
-    return (f"Disk index: {total} file(s) across {len(roots)} folder(s)"
+    result = (f"Disk index: {total} file(s) across {len(roots)} folder(s)"
             + (f" ({', '.join(roots)})" if roots else "")
             + f", index file {size} bytes, last indexed {last_text}.")
+    missing = [r for r in roots
+               if not Path(r).expanduser().is_dir()]
+    if missing:
+        result += (" Tracked folder(s) that don't exist right "
+                   "now: " + ", ".join(missing)
+                   + " - their indexed files are kept until the "
+                   "folder returns or you forget it.")
+    if roots_corrupt:
+        result += (" The remembered-folders file is damaged, so "
+                   "the folder list above may be incomplete - "
+                   "index a folder to rebuild it.")
+    return result
 
 # ---------------------------------------------------------------------------
 # Photo metadata index (Phase 15, item 15.4) — Tier 1 only.
@@ -1040,20 +1257,18 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
     from .skills_files5_helpers import _load_pil
 
     wanted = _parse_folders(folders)
-    remembered = _load_roots()
-    roots = sorted(set(remembered) | set(wanted))
+    remembered, roots_corrupt = _roots_state()
+    if roots_corrupt and not wanted:
+        return ("The remembered index folders file is damaged, so "
+                "I don't know which folders to refresh - the "
+                "existing photo index is untouched. Name a "
+                "folder to index and I will remember it again.")
+    good, bad, aliases = _canonical_roots(remembered, wanted)
+    roots = [str(b) for b in good] + bad
     if not roots:
         return ("Tell me which folder holds your photos, e.g. "
                 "index_photos with folders='C:\\\\Users\\\\you\\\\Pictures'. "
                 "Nothing is indexed until you choose the folders.")
-    good = []
-    bad = []
-    for root in roots:
-        base = Path(root).expanduser()
-        if base.is_dir():
-            good.append(base)
-        else:
-            bad.append(root)
     if not good:
         return ("Couldn't index photos — these don't exist as folders "
                 "here: " + ", ".join(bad))
@@ -1069,9 +1284,43 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
             conn.commit()
         new = updated = unchanged = no_date = unreadable = 0
         skipped_link = 0
+        changing = depth_pruned = linked_dirs = 0
         seen: set[str] = set()
+        counted: set[str] = set()
+        sweep_prefixes = [str(b) for b in good] + aliases
+        photo_paths = []
         for base in good:
-            for path in sorted(base.rglob("*")):
+            visited_dirs = set()
+            try:
+                base_stat = base.stat()
+                visited_dirs.add((base_stat.st_dev, base_stat.st_ino))
+            except OSError:
+                pass
+            for dirpath, dirnames, filenames in os.walk(base):
+                depth = len(Path(dirpath).relative_to(base).parts)
+                kept_dirs = []
+                for dirname in sorted(dirnames):
+                    child = Path(dirpath) / dirname
+                    if child.is_symlink():
+                        continue
+                    try:
+                        child_stat = child.stat()
+                    except OSError:
+                        continue
+                    identity = (child_stat.st_dev, child_stat.st_ino)
+                    if identity in visited_dirs:
+                        linked_dirs += 1
+                        continue
+                    visited_dirs.add(identity)
+                    kept_dirs.append(dirname)
+                if depth >= _FIND_EXPLICIT_MAX_DEPTH:
+                    depth_pruned += len(kept_dirs)
+                    kept_dirs = []
+                dirnames[:] = kept_dirs
+                for fname in sorted(filenames):
+                    photo_paths.append(Path(dirpath) / fname)
+        for path in photo_paths:
+            if True:
                 if not path.is_file():
                     continue
                 if path.suffix.lower() not in _PHOTO_EXTS:
@@ -1081,6 +1330,10 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                 if path.is_symlink():
                     skipped_link += 1
                     continue
+                if str(path) in counted:
+                    seen.add(str(path))
+                    continue
+                counted.add(str(path))
                 seen.add(str(path))
                 try:
                     stat = path.stat()
@@ -1088,10 +1341,20 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                     unreadable += 1
                     continue
                 row = conn.execute(
-                    "SELECT mtime, size FROM photos WHERE path = ?",
+                    "SELECT mtime, size, ctime, ino FROM photos "
+                    "WHERE path = ?",
                     (str(path),)).fetchone()
                 if row is not None and not _coerce_bool(rebuild):
-                    if row[0] == stat.st_mtime and row[1] == stat.st_size:
+                    if (row[0] == stat.st_mtime
+                            and row[1] == stat.st_size
+                            and _fingerprint_match(
+                                row[2], row[3], stat)):
+                        if row[2] is None or row[3] is None:
+                            conn.execute(
+                                "UPDATE photos SET ctime = ?, "
+                                "ino = ? WHERE path = ?",
+                                (stat.st_ctime, stat.st_ino,
+                                 str(path)))
                         unchanged += 1
                         continue
                 try:
@@ -1100,6 +1363,17 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                         gps = _read_gps(image)
                 except Exception:  # noqa: BLE001 — an unreadable photo is skipped, counted
                     unreadable += 1
+                    continue
+                try:
+                    post = path.stat()
+                except OSError:
+                    unreadable += 1
+                    continue
+                if (post.st_mtime != stat.st_mtime
+                        or post.st_size != stat.st_size
+                        or post.st_ctime != stat.st_ctime
+                        or post.st_ino != stat.st_ino):
+                    changing += 1
                     continue
                 if taken is None:
                     no_date += 1
@@ -1118,32 +1392,35 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                     conn.execute(
                         "INSERT INTO photos (path, name, taken_at, "
                         "taken_source, gps_lat, gps_lon, location, "
-                        "mtime, size, caption_status, indexed_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "mtime, size, caption_status, indexed_at, "
+                        "ctime, ino) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (record["path"], record["name"], record["taken_at"],
                          record["taken_source"], record["gps_lat"],
                          record["gps_lon"], record["location"],
                          record["mtime"], record["size"],
-                         record["caption_status"], record["indexed_at"]))
+                         record["caption_status"], record["indexed_at"],
+                         stat.st_ctime, stat.st_ino))
                     new += 1
                 else:
                     conn.execute(
                         "UPDATE photos SET name=?, taken_at=?, "
                         "taken_source=?, gps_lat=?, gps_lon=?, "
-                        "location=?, mtime=?, size=?, indexed_at=? "
+                        "location=?, mtime=?, size=?, indexed_at=?, "
+                        "ctime=?, ino=? "
                         "WHERE path=?",
                         (record["name"], record["taken_at"],
                          record["taken_source"], record["gps_lat"],
                          record["gps_lon"], record["location"],
                          record["mtime"], record["size"],
-                         record["indexed_at"], record["path"]))
+                         record["indexed_at"], stat.st_ctime,
+                         stat.st_ino, record["path"]))
                     updated += 1
         # Deleting a photo removes its row (purge_vanished shape).
         removed = 0
         for (old_path,) in conn.execute("SELECT path FROM photos").fetchall():
-            if old_path not in seen and any(
-                    old_path == str(b) or old_path.startswith(str(b) + os.sep)
-                    for b in good):
+            if old_path not in seen and _under_prefixes(
+                    old_path, sweep_prefixes):
                 conn.execute("DELETE FROM photos WHERE path = ?",
                              (old_path,))
                 conn.execute("DELETE FROM photo_captions WHERE photo_path = ?",
@@ -1158,7 +1435,7 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
     # bare 'index my photos' refresh could never work: no folders
     # would ever be remembered, and photo_index_status would report
     # zero folders after indexing. Found by the 15.4 voice-path test.
-    _save_roots([str(b) for b in good] + [r for r in remembered])
+    _save_roots([str(b) for b in good] + [r for r in bad if r in remembered])
     parts = [f"Photo index: {total} photo(s) across {len(good)} folder(s)"]
     if new:
         parts.append(f"{new} new")
@@ -1176,6 +1453,17 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
     if skipped_link:
         parts.append(f"{skipped_link} linked photo(s) skipped "
                      "(never followed outside the chosen folders)")
+    if changing:
+        parts.append(f"{changing} still changing while being "
+                     "read (previous entry kept; refresh again)")
+    if depth_pruned:
+        parts.append(
+            f"{depth_pruned} folder(s) deeper than "
+            f"{_FIND_EXPLICIT_MAX_DEPTH} levels were not indexed")
+    if linked_dirs:
+        parts.append(
+            f"{linked_dirs} linked folder(s) skipped so their "
+            "photos are indexed once, under the real folder")
     if bad:
         parts.append("not found: " + ", ".join(bad))
     return "; ".join(parts) + "."

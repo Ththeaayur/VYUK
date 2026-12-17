@@ -385,6 +385,15 @@ def count_proactive_speaks_today(now=None, activity_path=None):
         day, event, outcome = parsed
         if day != today or outcome != "spoken":
             continue
+        if event == "morning_briefing" and "@" in line:
+            claim = line.rsplit("claim ", 1)[-1].strip().split()[0] \
+                if "claim " in line else ""
+            zone = claim.split("@", 1)[1] if "@" in claim else ""
+            current = _briefing_zone_name(
+                moment if isinstance(moment, datetime.datetime)
+                else None)
+            if zone and zone != current:
+                continue
         key = {"morning_briefing": "briefing",
                "meeting_warning": "meeting_warning",
                "daily_nudge": "daily_nudge"}.get(event)
@@ -570,31 +579,69 @@ def collect_browser_tabs_section(tabs_fn=None):
 # the GUI tick claims, so the two paths can never double-fire).
 # ---------------------------------------------------------------------------
 
-def briefing_claimed_today(today=None, settings=None):
+def _briefing_zone_name(moment=None) -> str:
+    tz = getattr(moment, "tzinfo", None)
+    if tz is not None:
+        key = getattr(tz, "key", None)
+        if key:
+            return str(key)
+        name = tz.tzname(moment) if moment is not None else None
+        if name and name not in ("UTC",):
+            try:
+                from .daily_helpers import local_zoneinfo
+
+                zone = local_zoneinfo()
+                if getattr(zone, "key", None):
+                    return str(zone.key)
+            except Exception:
+                pass
+            return str(name)
+    try:
+        from .daily_helpers import local_zoneinfo
+
+        zone = local_zoneinfo()
+        return str(getattr(zone, "key", None) or zone)
+    except Exception:
+        return "local"
+
+
+def _briefing_claim_value(today, moment=None) -> str:
+    return "%s@%s" % (today.isoformat(), _briefing_zone_name(moment))
+
+
+def briefing_claimed_today(today=None, settings=None, moment=None):
     """True when today's briefing was already claimed (spoken).
-    `settings` is the QSettings store (the GUI passes its own);
-    None reads the default store — and a store that cannot be
-    reached reads as unclaimed, never as claimed."""
+    A morning is a local date in a zone: crossing the date line
+    westward repeats the calendar date, and that repeated date
+    in the new zone is a new morning, not yesterday's claim.
+    Legacy plain-date claims still count for that date in any
+    zone. `settings` is the QSettings store (the GUI passes its
+    own); None reads the default store — and a store that cannot
+    be reached reads as unclaimed, never as claimed."""
     from .config_spec import qsettings_get
 
     day = today or datetime.date.today()
     try:
         last = qsettings_get(_BRIEFING_CLAIM_KEY, settings=settings)
-    except Exception:  # noqa: BLE001 — an unreadable claim is unclaimed
+    except Exception:
         return False
-    return str(last or "") == day.isoformat()
+    last = str(last or "")
+    if last == day.isoformat():
+        return True
+    return last == _briefing_claim_value(day, moment)
 
 
-def claim_briefing_day(today=None, settings=None):
-    """Claim today for the briefing (claim-then-speak: the date
-    is written BEFORE the speak). Returns (ok, reason) — a write
-    that cannot persist is a refusal to speak, never a silent
-    double-fire."""
+def claim_briefing_day(today=None, settings=None, moment=None):
+    """Claim today for the briefing (claim-then-speak: the
+    date-and-zone claim is written BEFORE the speak). Returns
+    (ok, reason) — a write that cannot persist is a refusal to
+    speak, never a silent double-fire."""
     from .config_spec import qsettings_set
 
     day = today or datetime.date.today()
     try:
-        qsettings_set(_BRIEFING_CLAIM_KEY, day.isoformat(),
+        qsettings_set(_BRIEFING_CLAIM_KEY,
+                      _briefing_claim_value(day, moment),
                       settings=settings)
     except Exception as exc:  # noqa: BLE001 — an unclaimed day is unspoken
         return False, "could not claim today for the briefing (%s)" % exc
@@ -758,7 +805,7 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
     t0 = _time.monotonic()
     moment = now or datetime.datetime.now().astimezone()
     today = moment.date()
-    today_s = today.isoformat()
+    today_s = _briefing_claim_value(today, moment)
     elapsed = lambda: int(round((_time.monotonic() - t0) * 1000))
     if not _briefing_enabled(settings=settings):
         return {"ok": False, "outcome": "disabled",
@@ -769,7 +816,7 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
     target = "%02d:%02d" % (hour, minute)
     target_dt = moment.replace(hour=hour, minute=minute,
                                second=0, microsecond=0)
-    if briefing_claimed_today(today, settings=settings):
+    if briefing_claimed_today(today, settings=settings, moment=moment):
         stored = None
         try:
             from .scheduled_agents import load_last_digest
@@ -869,7 +916,7 @@ def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
     if not allowed_ceiling:
         return _withheld("ceiling", ceiling_reason,
                          "stored_unspoken", ceiling_reason)
-    claimed, claim_reason = claim_briefing_day(today, settings=settings)
+    claimed, claim_reason = claim_briefing_day(today, settings=settings, moment=moment)
     if not claimed:
         return {"ok": False, "outcome": "claim_failed",
                 "reason": claim_reason, "elapsed_ms": elapsed()}

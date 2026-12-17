@@ -165,6 +165,7 @@ from .google_services_gmail import (
     download_attachment,
     send_email,
     save_email_draft,
+    validate_outgoing_email,
     get_email_triage,
     snooze_email,
     _parse_snooze_until,

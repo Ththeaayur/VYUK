@@ -93,6 +93,19 @@ def turn_hash(turn_text: str) -> str:
         str(turn_text or "").strip().encode("utf-8")).hexdigest()
 
 
+def _redact_line(line: str) -> str:
+    try:
+        from .fleet_redaction import redact_log_text
+        return redact_log_text(line)["redacted"]
+    except Exception:
+        return line
+
+
+def _atomic_write(target: Path, text: str) -> None:
+    from . import store_base
+    target.parent.mkdir(parents=True, exist_ok=True)
+    store_base.atomic_write(target, text)
+
 def build_feedback_report(label: str, turn_text: str,
                           *, version: str | None = None) -> dict:
     """One answer-feedback report: the label + the turn hash.
@@ -153,8 +166,9 @@ def build_diagnostics_report(*, doctor_lines, ledger_sentences,
     is where content hides. The report is a FILE the user sends
     by hand (there is no support endpoint); writing it is a
     separate step (write_diagnostics_report)."""
-    doctor = [str(line).strip() for line in (doctor_lines or [])]
-    ledger = [str(line).strip()
+    doctor = [_redact_line(str(line).strip())
+              for line in (doctor_lines or [])]
+    ledger = [_redact_line(str(line).strip())
               for line in (ledger_sentences or [])]
     for line in doctor + ledger:
         if not line or "\n" in line or "\r" in line:
@@ -191,6 +205,8 @@ def diagnostics_report_is_safe(report: Any) -> bool:
                 if not isinstance(line, str) or not line.strip() \
                         or "\n" in line or "\r" in line:
                     return False
+                if _redact_line(line) != line:
+                    return False
         for key, value in report.items():
             if isinstance(value, str) and "\n" in value:
                 return False
@@ -222,10 +238,8 @@ def write_diagnostics_report(report: dict, *,
             return None
         target = Path(path) if path is not None \
             else diagnostics_report_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(report, indent=2, sort_keys=True)
-            + "\n", encoding="utf-8")
+        _atomic_write(target, json.dumps(
+            report, indent=2, sort_keys=True) + "\n")
         return target
     except Exception:  # noqa: BLE001 — a failed write is None
         return None
@@ -457,8 +471,10 @@ def record_crash_signature(exc_type: str, location: str, *,
             except Exception:  # noqa: BLE001 — a broken file restarts
                 lines = []
         lines.append(json.dumps(record, sort_keys=True))
-        lines = lines[-int(limit):] if limit and limit > 0 else lines
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cap = limit if isinstance(limit, int) and not isinstance(
+            limit, bool) and limit > 0 else CRASH_SIGNATURES_LIMIT
+        lines = lines[-cap:]
+        _atomic_write(target, "\n".join(lines) + "\n")
         return True
     except Exception:  # noqa: BLE001 — recording must never break
         return False
@@ -539,8 +555,10 @@ def record_pending_report(report: dict, *,
             except Exception:  # noqa: BLE001 — a broken file restarts
                 lines = []
         lines.append(json.dumps(report, sort_keys=True))
-        lines = lines[-int(limit):] if limit and limit > 0 else lines
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cap = limit if isinstance(limit, int) and not isinstance(
+            limit, bool) and limit > 0 else PENDING_REPORTS_LIMIT
+        lines = lines[-cap:]
+        _atomic_write(target, "\n".join(lines) + "\n")
         return True
     except Exception:  # noqa: BLE001 — recording must never break
         return False
@@ -676,19 +694,21 @@ def _write_pending_reports(reports: list[dict],
     try:
         target = Path(path) if path is not None \
             else _pending_reports_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
         lines = [json.dumps(report, sort_keys=True)
                  for report in reports]
-        target.write_text(
-            ("\n".join(lines) + "\n") if lines else "",
-            encoding="utf-8")
+        _atomic_write(target, ("\n".join(lines) + "\n") if lines else "")
         return True
     except Exception:
         return False
 
 
+def report_key(report: dict) -> str:
+    return json.dumps(report, sort_keys=True)
+
+
 def approve_pending_report(index: int, *,
-                           path: str | Path | None = None) -> dict | None:
+                           path: str | Path | None = None,
+                           expected_key: str | None = None) -> dict | None:
     """Approve the pending report at `index` (the pending_reports
     order the Settings card lists) after the user has previewed
     report_preview_text. A bug/feature report is rewritten in
@@ -702,6 +722,9 @@ def approve_pending_report(index: int, *,
         if not isinstance(index, int) or not 0 <= index < len(reports):
             return None
         report = reports[index]
+        if expected_key is not None \
+                and report_key(report) != expected_key:
+            return None
         if report.get("kind") in ("bug_report", "feature_request"):
             approved = approve_report(report)
             reports[index] = approved
@@ -714,7 +737,8 @@ def approve_pending_report(index: int, *,
 
 
 def delete_pending_report(index: int, *,
-                          path: str | Path | None = None) -> bool:
+                          path: str | Path | None = None,
+                          expected_key: str | None = None) -> bool:
     """Remove the pending report at `index` from the local file,
     for example after the user has sent it or decided not to.
     Returns True only when the file was rewritten without it.
@@ -723,33 +747,39 @@ def delete_pending_report(index: int, *,
         reports = pending_reports(path=path)
         if not isinstance(index, int) or not 0 <= index < len(reports):
             return False
+        if expected_key is not None \
+                and report_key(reports[index]) != expected_key:
+            return False
         del reports[index]
         return _write_pending_reports(reports, path)
     except Exception:
         return False
 
 
-def export_report(report: dict, path: str | Path) -> Path | None:
+def export_report(report: dict, path: str | Path, *,
+                  approved: bool = False) -> Path | None:
     """Write one approved report to `path` as exactly its preview
     text, for the user to attach or keep. An unapproved
     bug/feature report is refused: approval comes first, export
     second. Returns the path written, or None on refusal or
     failure. Never raises."""
     try:
-        if report.get("kind") in ("bug_report", "feature_request") \
-                and not report_is_approved(report):
+        if report.get("kind") in ("bug_report", "feature_request"):
+            if not report_is_approved(report):
+                return None
+        elif not approved:
             return None
         text = report_preview_text(report)
         target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        _atomic_write(target, text)
         return target
     except Exception:
         return None
 
 
 def feedback_mailto(report: dict,
-                    recipient: str | None = None) -> dict | None:
+                    recipient: str | None = None, *,
+                    approved: bool = False) -> dict | None:
     """The support email draft for one approved report:
     {"mailto", "subject", "body"} with the preview text as the
     body and SUPPORT_EMAIL as the recipient unless one is given.
@@ -757,8 +787,10 @@ def feedback_mailto(report: dict,
     in their mail app. An unapproved bug/feature report returns
     None. Never raises."""
     try:
-        if report.get("kind") in ("bug_report", "feature_request") \
-                and not report_is_approved(report):
+        if report.get("kind") in ("bug_report", "feature_request"):
+            if not report_is_approved(report):
+                return None
+        elif not approved:
             return None
         from urllib.parse import quote
 

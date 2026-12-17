@@ -230,7 +230,8 @@ FILES_TOOL_NAMES = frozenset({
     "file_control", "open_path", "find_files", "largest_files",
     "folder_size", "folder_outline", "folder_size_map",
     "file_age_report", "folder_watch_cook", "batch_rename",
-    "print_file", "copy_file_to_clipboard", "shred_file",
+    "print_file", "print_this", "scan_page",
+    "copy_file_to_clipboard", "shred_file",
     "clean_temp_files", "recent_files", "file_dialog_action",
     "drag_file_onto", "env_backup", "continuous_delete_data",
     # Writers / transformers (input + output judged by scope).

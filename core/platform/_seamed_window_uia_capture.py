@@ -116,10 +116,10 @@ class SeamedBackendWindowUiaCaptureMixin(PlatformBackend):
     def close_application(self, name: str, confirm: bool = False) -> str:
         if not name or not str(name).strip():
             return "No application name given."
-        if not confirm:
+        if confirm is not True:
             return (f"Blocked by VYUK's trust layer: closing '{name}' "
                     "needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window "
-                    "and VYUK will terminate it gracefully.")
+                    "Closing ends the process directly, so unsaved work in it may be lost.")
         handled, count = self._call("windows", "terminate", str(name))
         if not handled:
             handled, count = self._os_windows("terminate", str(name))

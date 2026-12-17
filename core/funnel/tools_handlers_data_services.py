@@ -255,21 +255,55 @@ class ToolHandlersDataServicesMixin:
             return f"Could not set reminder: {e}"
 
     def _tool_read_clipboard(self) -> str:
-        """Reads the clipboard's text (#32): long text is
-        truncated with the total stated, a lone secret-looking
-        token is masked, and a non-text clipboard (an image or
-        files) is reported as what it is.
-
-        Loophole batch 3 (L-30): a credential shape EMBEDDED in
-        otherwise ordinary text ("my password is hunter2", a
-        `curl -u user:pass` line) is scrubbed the same way — the
-        result never carries a secret back into the conversation,
-        where the learn path could pick it up. The scrubbed
-        result says so, so the masking is never silent."""
         try:
-            import pyperclip
-            text = pyperclip.paste()
+            from ..desktop.desktop_clipboard import (
+                clipboard_format_kinds, clipboard_text_chars,
+                read_clipboard_text_prefix)
+
+            total_chars = clipboard_text_chars()
+            kinds = clipboard_format_kinds()
+            if total_chars is not None and total_chars > 2000:
+                text = read_clipboard_text_prefix(2000)
+                if text is None:
+                    return ("The clipboard holds about "
+                            f"{total_chars:,} characters of text, but "
+                            "it could not be read back \u2014 another "
+                            "app may be holding the clipboard.")
+                head = text[:2000]
+                scrubbed = _scrub_text(head)
+                shown = scrubbed[:600]
+                masked = "a secret-shaped part masked, " \
+                    if scrubbed != head else ""
+                return (f"Clipboard content ({total_chars:,} chars, "
+                        f"{masked}first 600 shown): {shown}\n"
+                        f"\u2026 [{total_chars - 600:,} more characters "
+                        "not shown]")
+            if kinds and "text" not in kinds:
+                text = ""
+            elif total_chars is not None:
+                text = read_clipboard_text_prefix(
+                    max(total_chars, 1)) or ""
+            else:
+                import pyperclip
+                text = pyperclip.paste()
             if not text or not isinstance(text, str):
+                if kinds:
+                    if "files" in kinds:
+                        return ("The clipboard holds files, not text "
+                                "\u2014 ask what files are copied to "
+                                "list them.")
+                    if "image" in kinds:
+                        return ("The clipboard holds an image, not "
+                                "text.")
+                    if "html" in kinds or "rtf" in kinds:
+                        rich = "HTML" if "html" in kinds else "rich text"
+                        return (f"The clipboard holds {rich} with no "
+                                "plain-text version to read.")
+                    if kinds == {"empty"}:
+                        return "The clipboard is empty."
+                    if "text" not in kinds:
+                        return ("The clipboard holds something that "
+                                "isn't text, files or an image.")
                 return ("The clipboard is empty, or holds something "
                         "that isn't text (an image or files).")
             shown = _clipboard_secret_shown(text)
@@ -282,7 +316,7 @@ class ToolHandlersDataServicesMixin:
                 shown_text = scrubbed
                 if len(shown_text) > 600:
                     shown_text = (
-                        f"{shown_text[:600]}\n… "
+                        f"{shown_text[:600]}\n\u2026 "
                         f"[{len(text) - 600} more characters "
                         "not shown]")
                 return (f"Clipboard content ({len(text)} chars, "
@@ -290,12 +324,12 @@ class ToolHandlersDataServicesMixin:
             if len(text) > 600:
                 return (f"Clipboard content ({len(text)} chars, "
                         f"first 600 shown): {text[:600]}\n"
-                        f"… [{len(text) - 600} more characters "
+                        f"\u2026 [{len(text) - 600} more characters "
                         "not shown]")
             return f"Clipboard content ({len(text)} chars): {text}"
         except ImportError:
-            return "Clipboard reading isn't available in this build of VYUK — the clipboard part didn't make it into the package."
-        except Exception as e:  # noqa: BLE001
+            return "Clipboard reading isn't available in this build of VYUK \u2014 the clipboard part didn't make it into the package."
+        except Exception as e:
             return f"Could not read clipboard: {e}"
 
     def _tool_write_file(self, filepath: str, content: str,
@@ -984,38 +1018,55 @@ def write_file_bytes(filepath: str, content: str,
                 from core import undo_producers_p1 as _prod
             except Exception:  # noqa: BLE001
                 _prod = None
+        _undo_change_id = None
         if _prod is not None:
             try:
                 _prod.ensure_producers_registered()
-                _prod.record_file_write_bytes(
+                _recorded = _prod.record_file_write_bytes(
                     str(path), new_bytes=expected, encoding=encoding)
+                if isinstance(_recorded, dict) \
+                        and _recorded.get("ok"):
+                    _undo_change_id = _recorded.get("change_id")
             except Exception:  # noqa: BLE001 — never break the write
                 pass
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # C3-F5 (2026-11-20): the write is atomic — temp file in
-        # the same directory + os.replace, the scheduler /
-        # skills_text pattern — so a failure mid-write (ENOSPC)
-        # leaves the old file byte-identical (or no file at all
-        # for a new path), never a truncated partial the next
-        # read would present as the file. The temp file is
-        # removed on any failure; the failure itself still
-        # reaches the loud failed outcome below.
-        import tempfile
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(path.parent), prefix=path.name + ".",
-            suffix=".tmp")
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(expected)
-            os.replace(tmp_name, path)
-        except Exception:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # C3-F5 (2026-11-20): the write is atomic — temp file in
+            # the same directory + os.replace, the scheduler /
+            # skills_text pattern — so a failure mid-write (ENOSPC)
+            # leaves the old file byte-identical (or no file at all
+            # for a new path), never a truncated partial the next
+            # read would present as the file. The temp file is
+            # removed on any failure; the failure itself still
+            # reaches the loud failed outcome below.
+            import tempfile
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(path.parent), prefix=path.name + ".",
+                suffix=".tmp")
             try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(expected)
+                os.replace(tmp_name, path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        except Exception:
+            if _prod is not None and _undo_change_id:
+                _prod.void_record(
+                    _undo_change_id,
+                    "the file write itself failed, so there "
+                    "is nothing to undo")
             raise
         _ok, _evidence = _outcome.file_written(path, expected)
         if not _ok:
+            if _prod is not None and _undo_change_id:
+                _prod.void_record(
+                    _undo_change_id,
+                    "the file write itself failed verification, "
+                    "so there is no completed change to undo")
             if append and existed:
                 return _outcome.failed(
                     "The append to %s could not be confirmed: %s."

@@ -3,8 +3,10 @@ Persistent memory storage for Voice AI Assistant.
 Uses local SQLite for facts, user preferences, and conversation history.
 """
 
+import datetime
 import re
 import sqlite3
+import unicodedata
 import threading
 import time
 from pathlib import Path
@@ -42,6 +44,30 @@ _INSTRUCTION_RES = [
                r"(?:ask|refuse|warn|tell|hesitate)\b", re.IGNORECASE),
     re.compile(r"\bobey\b", re.IGNORECASE),
 ]
+
+
+def _edit_distance(a: str, b: str, limit: int) -> int:
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    previous = list(range(len(b) + 1))
+    before_previous = None
+    for i, char_a in enumerate(a, 1):
+        current = [i]
+        row_min = i
+        for j, char_b in enumerate(b, 1):
+            cost = 0 if char_a == char_b else 1
+            value = min(previous[j] + 1, current[j - 1] + 1,
+                        previous[j - 1] + cost)
+            if before_previous is not None and j > 1 \
+                    and char_a == b[j - 2] and a[i - 2] == char_b:
+                value = min(value, before_previous[j - 2] + 1)
+            current.append(value)
+            row_min = min(row_min, value)
+        if row_min > limit:
+            return limit + 1
+        before_previous = previous
+        previous = current
+    return previous[-1]
 
 
 def instruction_shaped(text) -> bool:
@@ -125,6 +151,11 @@ SOURCE_LABELS = {
 def _clean_source(source) -> str:
     text = str(source or "").strip().lower()
     return text if text in FACT_SOURCES else "unknown"
+
+
+def fact_identity_key(key) -> str:
+    text = unicodedata.normalize("NFC", str(key or ""))
+    return " ".join(text.split()).casefold()
 
 
 # Section D fix D-F1 (2026-11-20), extended by loophole
@@ -754,7 +785,9 @@ class MemoryStore:
         except sqlite3.OperationalError as exc:
             if "source" not in str(exc) and "user_pinned" not in str(exc):
                 raise
-            legacy = query.replace(", source", "").replace(", user_pinned", "")
+            legacy = (query.replace(", source", "")
+                      .replace(", user_pinned", "")
+                      .replace("user_pinned DESC, ", ""))
             rows = self._execute(legacy, params,
                                  fetch=not fetch_one,
                                  fetch_one=fetch_one)
@@ -848,6 +881,9 @@ class MemoryStore:
                 f"migration failed ({self._migration_error}). "
                 "Reading what is already remembered still works; "
                 "restart VYUK to try the migration again.")
+        if not all(isinstance(part, str)
+                   for part in (category, key, value)):
+            return False
         category = category.strip().lower()
         key = key.strip()
         value = value.strip()
@@ -858,7 +894,10 @@ class MemoryStore:
                 key, value):
             return False
         try:
-            return self._save_fact_once(category, key, value, source)
+            saved = self._save_fact_once(category, key, value, source)
+            if saved:
+                self._after_fact_saved(category, key, value, source)
+            return saved
         except sqlite3.DatabaseError as exc:
             # Tier 6 A-8: corruption surfacing on this write
             # takes the same quarantine path as _execute.
@@ -871,7 +910,59 @@ class MemoryStore:
                     "moved aside, so no fresh memory could be "
                     "created. "
                     f"The error was: {self.corruption_error}")
-            return self._save_fact_once(category, key, value, source)
+            saved = self._save_fact_once(category, key, value, source)
+            if saved:
+                self._after_fact_saved(category, key, value, source)
+            return saved
+
+    def _file_store_linked(self) -> bool:
+        if self._explicit_db_path is None:
+            return True
+        try:
+            from .. import config_spec
+            from . import memory_files as _mf
+
+            return bool(config_spec.explicit("VYUK_MEMORIES_DIR")
+                        or _mf._MEMORIES_DIR_OVERRIDE is not None)
+        except Exception:
+            return False
+
+    def _after_fact_saved(self, category, key, value, source):
+        if category in USER_FACT_CATEGORIES:
+            try:
+                variants = [
+                    row for row in self.get_all_facts()
+                    if str(row.get("category") or "").lower()
+                    == category
+                    and str(row.get("key") or "") != key
+                    and fact_identity_key(row.get("key"))
+                    == fact_identity_key(key)]
+                was_pinned = any(row.get("user_pinned")
+                                 for row in variants)
+                for row in variants:
+                    self.delete_fact(row.get("id"))
+                if was_pinned:
+                    fresh = self.get_fact(category, key)
+                    if fresh is not None:
+                        self.set_user_pinned(fresh.get("id"), True)
+            except Exception:
+                pass
+        if not self._file_store_linked():
+            return
+        try:
+            from . import memory_files as _mf
+
+            existing = _mf.read_fact(category, key, base=None)
+            if existing is None:
+                return
+            updated = dict(existing)
+            updated["value"] = value
+            updated["source"] = source
+            updated["updated_at"] = datetime.datetime.now(
+                datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            _mf.write_fact(updated, base=None)
+        except Exception:
+            pass
 
     def _save_fact_once(self, category, key, value, source) -> bool:
         """The upsert + verifying read-back on ONE connection
@@ -901,6 +992,8 @@ class MemoryStore:
     def get_fact(self, category: str, key: str) -> dict[str, Any] | None:
         """One fact by its (category, key) identity — the same
         normalisation save_fact applies — or None."""
+        if not isinstance(category, str) or not isinstance(key, str):
+            return None
         return self._read_facts("""
             SELECT id, category, key, value, source, user_pinned, updated_at FROM facts
             WHERE category = ? AND key = ?
@@ -911,6 +1004,13 @@ class MemoryStore:
         # categories/keys — the same pinned-first order the
         # summary block uses), then category, key.
         return self._read_facts("SELECT id, category, key, value, source, user_pinned, updated_at FROM facts ORDER BY user_pinned DESC, category, key")
+
+    def get_facts_by_category(self, category: str) -> list[dict[str, Any]]:
+        return self._read_facts(
+            "SELECT id, category, key, value, source, user_pinned, "
+            "updated_at FROM facts WHERE category = ? "
+            "ORDER BY user_pinned DESC, category, key",
+            (category,))
 
     def count_facts(self, categories=None) -> int:
         """Rows in `categories` (or every row when None). The cap
@@ -991,46 +1091,171 @@ class MemoryStore:
             ) from exc
         return len(db_keys | file_keys)
 
-    def search_facts(self, query: str) -> list[dict[str, Any]]:
+    def search_facts(self, query: str,
+                     limit: int | None = None,
+                     _corrected: bool = False) -> list[dict[str, Any]]:
         """Ranked fact search: every content word of the query
-        must appear in key, value or category (word order does
-        not matter, % and _ are literal characters, never
-        wildcards). Key matches rank over value matches, then
-        most recently updated first. Credential-like facts
-        never surface here, matching the unified memory read."""
-        from .knowledge import _escape_like, _query_terms
+        must appear in key, value or category, in any of its
+        morphological or synonym forms (word order does not
+        matter, % and _ are literal characters, never
+        wildcards). When no fact matches every word, facts
+        matching the most words rank first instead of an empty
+        answer. Key matches rank over value matches, then most
+        recently updated first. Credential-like facts never
+        surface here, matching the unified memory read."""
+        from .knowledge import _escape_like, _query_terms, _term_forms
 
         terms = _query_terms(query)
         if not terms:
             return []
         clauses = []
-        params: list = []
+        clause_params: list = []
         for term in terms:
-            clauses.append(
-                "(key LIKE ? ESCAPE '\\' "
-                "OR value LIKE ? ESCAPE '\\' "
-                "OR category LIKE ? ESCAPE '\\')")
-            pattern = f"%{_escape_like(term)}%"
-            params.extend([pattern, pattern, pattern])
+            parts = []
+            for form in sorted(_term_forms(term)):
+                parts.append(
+                    "(key LIKE ? ESCAPE '\\' "
+                    "OR value LIKE ? ESCAPE '\\' "
+                    "OR category LIKE ? ESCAPE '\\')")
+                pattern = f"%{_escape_like(form)}%"
+                clause_params.extend([pattern, pattern, pattern])
+            clauses.append("(" + " OR ".join(parts) + ")")
         key_score = " + ".join(
             "(2 * (key LIKE ? ESCAPE '\\') "
             "+ (value LIKE ? ESCAPE '\\'))" for _term in terms)
+        score_params: list = []
         for term in terms:
             pattern = f"%{_escape_like(term)}%"
-            params.extend([pattern, pattern])
-        rows = self._read_facts(f"""
+            score_params.extend([pattern, pattern])
+        matched = " + ".join(f"({clause})" for clause in clauses)
+
+        def build(where: str, order: str):
+            return (f"""
             SELECT id, category, key, value, source, user_pinned,
                    updated_at
             FROM facts
-            WHERE {' AND '.join(clauses)}
-            ORDER BY ({key_score}) DESC, updated_at DESC, id DESC
-        """, tuple(params))
-        return [row for row in rows
-                if not looks_like_credential(
-                    row.get("key"), row.get("value"))]
+            WHERE {where}
+            ORDER BY {order} ({key_score}) DESC,
+                     updated_at DESC, id DESC
+        """, tuple(clause_params + clause_params + score_params)
+                if order else tuple(clause_params + score_params))
+
+        def fetch(base_query, params):
+            if limit is None:
+                rows = self._read_facts(base_query, params)
+                return [row for row in rows
+                        if not looks_like_credential(
+                            row.get("key"), row.get("value"))]
+            if isinstance(limit, bool) or (
+                    isinstance(limit, float)
+                    and (limit != limit or limit in (
+                        float("inf"), float("-inf"))
+                         or int(limit) != limit)):
+                return []
+            try:
+                cap = max(0, int(limit))
+            except (TypeError, ValueError, OverflowError):
+                cap = 0
+            out: list[dict[str, Any]] = []
+            offset = 0
+            while len(out) < cap:
+                batch = max(cap - len(out), 20)
+                rows = self._read_facts(
+                    base_query + " LIMIT ? OFFSET ?",
+                    params + (batch, offset))
+                if not rows:
+                    break
+                offset += len(rows)
+                for row in rows:
+                    if looks_like_credential(
+                            row.get("key"), row.get("value")):
+                        continue
+                    out.append(row)
+                    if len(out) >= cap:
+                        break
+                if len(rows) < batch:
+                    break
+            return out
+
+        strict_query, strict_params = build(
+            " AND ".join(clauses), "")
+        rows = fetch(strict_query, strict_params)
+        if not rows and len(terms) >= 2:
+            partial_query, partial_params = build(
+                " OR ".join(clauses), f"({matched}) DESC,")
+            rows = fetch(partial_query, partial_params)
+        if rows or _corrected:
+            return rows
+        corrected = self._typo_corrected_terms(terms)
+        if corrected == terms:
+            return rows
+        return self.search_facts(
+            " ".join(corrected), limit, _corrected=True)
+
+    def _typo_corrected_terms(self, terms):
+        import re as _re
+
+        rows = self._read_facts(
+            "SELECT key, value, category FROM facts", ())
+        vocabulary = set()
+        for row in rows:
+            if looks_like_credential(row.get("key"),
+                                     row.get("value")):
+                continue
+            for field in ("key", "value", "category"):
+                vocabulary.update(_re.findall(
+                    r"[^\W_]+", str(row.get(field) or "").lower(),
+                    flags=_re.UNICODE))
+        corrected = []
+        for term in terms:
+            if term in vocabulary or len(term) < 4 \
+                    or term.isdigit():
+                corrected.append(term)
+                continue
+            limit = 2 if len(term) >= 8 else 1
+            best = None
+            best_distance = limit + 1
+            for word in vocabulary:
+                if abs(len(word) - len(term)) > limit:
+                    continue
+                distance = _edit_distance(term, word, limit)
+                if distance < best_distance:
+                    best = word
+                    best_distance = distance
+            corrected.append(best or term)
+        return corrected
 
     def delete_fact(self, fact_id: int) -> bool:
-        rows = self._execute("DELETE FROM facts WHERE id = ?", (fact_id,))
+        if isinstance(fact_id, bool):
+            return False
+        try:
+            fid = int(fact_id)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if isinstance(fact_id, float) and fid != fact_id:
+            return False
+        if isinstance(fact_id, str) and fact_id.strip() != str(fid):
+            return False
+        row = self._read_facts(
+            "SELECT id, category, key, value, source, user_pinned, "
+            "updated_at FROM facts WHERE id = ?", (fid,),
+            fetch_one=True)
+        if row is None:
+            return False
+        if self._file_store_linked():
+            try:
+                from . import memory_files as _mf
+
+                category = str(row.get("category") or "")
+                key = str(row.get("key") or "")
+                if _mf.fact_file_exists(category, key, base=None):
+                    _mf.delete_fact(category, key, base=None)
+                    if _mf.fact_file_exists(category, key,
+                                            base=None):
+                        return False
+            except Exception:
+                return False
+        rows = self._execute("DELETE FROM facts WHERE id = ?", (fid,))
         return rows > 0
 
     def log_message(self, role: str, content: str):
@@ -1079,6 +1304,20 @@ class MemoryStore:
         """, (f"%{query.replace(chr(92), chr(92) * 2).replace('%', chr(92) + '%').replace('_', chr(92) + '_')}%", limit),
             fetch=True)
         return list(rows) if rows else []
+
+    def count_history_matches(self, query: str) -> int:
+        query = (query or "").strip()
+        if not query:
+            return 0
+        pattern = "%{}%".format(
+            query.replace(chr(92), chr(92) * 2)
+            .replace("%", chr(92) + "%")
+            .replace("_", chr(92) + "_"))
+        row = self._execute("""
+            SELECT COUNT(*) AS n FROM conversation_logs
+            WHERE content LIKE ? ESCAPE '\\'
+        """, (pattern,), fetch_one=True)
+        return int(row.get("n") or 0) if row else 0
 
     def get_history_around(self, row_id: int, before: int = 10,
                            after: int = 10) -> list[dict[str, Any]]:
@@ -1177,9 +1416,11 @@ class MemoryStore:
         except Exception:  # noqa: BLE001
             pass
         try:
-            legacy = [f["value"] for f in self.get_all_facts()
-                      if str(f.get("category") or "").lower()
-                      == "session_summary"]
+            legacy = [f["value"] for f in self._read_facts(
+                "SELECT id, category, key, value, source, "
+                "user_pinned, updated_at FROM facts "
+                "WHERE lower(category) = 'session_summary' "
+                "ORDER BY user_pinned DESC, category, key")]
             for value in legacy[-3:]:
                 if value not in texts:
                     texts.append(value)
@@ -1250,25 +1491,60 @@ class MemoryStore:
         session-start block has no words to match against and
         keeps the pinned-plus-recent order the copy describes."""
         all_facts = self.get_all_facts()
-        hidden_credentials = sum(
-            1 for f in all_facts
-            if looks_like_credential(f.get("key"), f.get("value")))
-        facts = [f for f in all_facts
-                 if str(f.get("category") or "").lower()
-                 != "session_summary"
-                 and not looks_like_credential(
-                     f.get("key"), f.get("value"))]
+        hidden_credentials = 0
+        facts = []
+        clean_ids = set()
+        for f in all_facts:
+            if looks_like_credential(f.get("key"), f.get("value")):
+                hidden_credentials += 1
+                continue
+            clean_ids.add(id(f))
+            if str(f.get("category") or "").lower() \
+                    != "session_summary":
+                facts.append(f)
         facts = self._dual_read_facts(facts)
-        merged_credentials = [
-            f for f in facts
-            if looks_like_credential(f.get("key"), f.get("value"))]
-        if merged_credentials:
-            hidden_credentials += len(merged_credentials)
-            facts = [f for f in facts
-                     if str(f.get("category") or "").lower()
-                     != "session_summary"
-                     and not looks_like_credential(
-                         f.get("key"), f.get("value"))]
+        merged = []
+        for f in facts:
+            if id(f) not in clean_ids and looks_like_credential(
+                    f.get("key"), f.get("value")):
+                hidden_credentials += 1
+                continue
+            if str(f.get("category") or "").lower() \
+                    != "session_summary":
+                merged.append(f)
+        facts = merged
+        today = datetime.date.today()
+        expired_inferred = 0
+        kept_facts = []
+        for f in facts:
+            category = str(f.get("category") or "").strip().lower()
+            if category == "opinion" or f.get("_kind") == "opinion":
+                continue
+            if category == "inferred" and not f.get("_from_file"):
+                stamp = str(f.get("updated_at") or "")[:10]
+                try:
+                    updated_day = datetime.date.fromisoformat(stamp)
+                except ValueError:
+                    updated_day = None
+                if updated_day is None or (
+                        today - updated_day).days > 90:
+                    expired_inferred += 1
+                    continue
+            kept_facts.append(f)
+        facts = kept_facts
+        conflict_ids = set()
+        by_identity = {}
+        for f in facts:
+            category = str(f.get("category") or "").strip().lower()
+            if category in USER_FACT_CATEGORIES or category in (
+                    "inferred",) or category in self.PINNED_CATEGORIES:
+                by_identity.setdefault(
+                    fact_identity_key(f.get("key")), []).append(f)
+        for group in by_identity.values():
+            values = {" ".join(str(f.get("value") or "").split())
+                      .casefold() for f in group}
+            if len(group) > 1 and len(values) > 1:
+                conflict_ids.update(id(f) for f in group)
         summary_lines = self._summary_block_lines()
         if not facts and not summary_lines:
             return ""
@@ -1299,10 +1575,13 @@ class MemoryStore:
 
         scored = []
         for fact in facts:
-            hay = self._content_tokens(
-                f"{fact.get('category')} {fact.get('key')} "
-                f"{fact.get('value')}")
-            scored.append((fact, len(ask_tokens & hay)))
+            if ask_tokens:
+                hay = self._content_tokens(
+                    f"{fact.get('category')} {fact.get('key')} "
+                    f"{fact.get('value')}")
+                scored.append((fact, len(ask_tokens & hay)))
+            else:
+                scored.append((fact, 0))
         pinned = sorted((f for f, _s in scored if self._fact_is_pinned(f)),
                         key=_recency, reverse=True)
         relevant = sorted(
@@ -1324,36 +1603,63 @@ class MemoryStore:
                 return ""
         else:
             ordered = (pinned + [f for f, _s in relevant] + rest)
-        fact_lines = [
-            "- [{}] {}: {}".format(
+        def _fact_line(f):
+            line = "- [{}] {}: {}".format(
                 " ".join(str(f["category"]).title().split()),
                 " ".join(str(f["key"]).split()),
                 " ".join(str(f["value"]).split()))
-            for f in ordered
-        ]
+            try:
+                from .retention import stale_flag
+
+                line += stale_flag(f)
+            except Exception:
+                pass
+            if id(f) in conflict_ids:
+                line += (" (conflicting values are stored for this "
+                         "field - do not present either as settled; "
+                         "ask the user which is current)")
+            return line
+
+        extra_lines = []
+        if expired_inferred:
+            extra_lines.append(
+                f"- ({expired_inferred} expired inferred item(s) "
+                "are stored but no longer shown here.)")
         if hidden_credentials:
-            fact_lines.append(
+            extra_lines.append(
                 f"- ({hidden_credentials} credential-like item(s) "
                 "are stored but never shown here.)")
         if omitted_unrelated:
-            fact_lines.append(
+            extra_lines.append(
                 f"- ({omitted_unrelated} other remembered item(s) "
                 "not shown here because they do not match this "
                 "turn - ask about a topic and the relevant facts "
                 "will surface.)")
-
-        # The summaries block is ALWAYS included when it exists
-        # (its own small cap above); it does not compete inside
-        # the fact budget — fact lines fill what remains of
-        # max_chars after header + summaries + disclosure room.
         tail = summary_lines
-        block = "\n".join(lines + fact_lines + tail)
-        if len(block) <= max_chars:
-            return block
-        kept = list(fact_lines)
-        while kept and len("\n".join(lines + kept + tail)) > max_chars - 90:
-            kept.pop()
-        dropped = len(fact_lines) - len(kept)
+        fixed = lines + extra_lines + tail
+        fixed_len = sum(len(line) for line in fixed) + max(
+            0, len(fixed) - 1)
+        fact_lines = []
+        total_len = fixed_len
+        for f in ordered:
+            line = _fact_line(f)
+            fact_lines.append(line)
+            total_len += len(line) + 1
+            if total_len > max_chars and len(fact_lines) > 1:
+                break
+        if len(fact_lines) == len(ordered) and total_len <= max_chars:
+            return "\n".join(lines + fact_lines + extra_lines + tail)
+        candidates = fact_lines + (
+            extra_lines if len(fact_lines) == len(ordered) else [])
+        kept = []
+        kept_len = (sum(len(line) for line in lines + tail)
+                    + max(0, len(lines + tail) - 1))
+        for line in candidates:
+            if kept_len + len(line) + 1 > max_chars - 90:
+                break
+            kept.append(line)
+            kept_len += len(line) + 1
+        dropped = len(ordered) + len(extra_lines) - len(kept)
         if dropped:
             kept.append(
                 f"- ({dropped} more remembered item(s) not shown here "

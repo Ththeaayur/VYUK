@@ -202,6 +202,30 @@ def _parse_json(body: bytes, what: str) -> object:
         raise HomeAssistantError("server", f"{what}: unparseable JSON ({exc})") from exc
 
 
+def _clean_text(value, cap: int = 120) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(
+        "".join(ch if ch.isprintable() else " "
+                for ch in value).split())
+    if len(text) > cap:
+        text = text[:cap - 3].rstrip() + "..."
+    return text
+
+
+def _state_text(value) -> str:
+    return _clean_text(value, 64) or "unknown"
+
+
+def _valid_entity_id(entity_id) -> bool:
+    if not isinstance(entity_id, str):
+        return False
+    domain, dot, name = entity_id.partition(".")
+    return bool(dot and domain and name
+                and not any(ch.isspace() or ch in "/\\?#"
+                            for ch in entity_id))
+
+
 @dataclass
 class HomeAssistantConfig:
     """Connection settings for one Home Assistant instance.
@@ -271,13 +295,16 @@ class HomeAssistantConfig:
             raise HomeAssistantError("config", f"port out of range: {self.port!r}")
         if not self.host:
             raise HomeAssistantError("config", "a hub host is required (empty host refused)")
-        if not isinstance(self.token, str) or not self.token:
+        if (not isinstance(self.token, str) or not self.token.strip()
+                or len(self.token) > 4096
+                or any(ch.isspace() or not ch.isprintable()
+                       for ch in self.token)):
             raise HomeAssistantError("config", "a long-lived access token is required (empty token refused)")
         if (isinstance(self.timeout, bool)
                 or not isinstance(self.timeout, (int, float))
                 or self.timeout != self.timeout
                 or self.timeout in (float("inf"), float("-inf"))
-                or self.timeout <= 0):
+                or self.timeout <= 0 or self.timeout > 120):
             raise HomeAssistantError("config", f"timeout must be positive, got {self.timeout!r}")
         if self.scheme == "http" and not reach.is_lan_target(self.host).ok:
             raise HomeAssistantError(
@@ -366,7 +393,13 @@ class HomeAssistantClient:
         headers = {"Authorization": f"Bearer {cfg.token}",
                    "Accept": "application/json"}
         if data is not None:
-            body = json.dumps(data).encode("utf-8")
+            try:
+                body = json.dumps(data, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError) as exc:
+                raise HomeAssistantError(
+                    "config",
+                    "the request data could not be encoded as JSON "
+                    "(%s)" % plain_error_text(exc)) from exc
             headers["Content-Type"] = "application/json"
         conn = None
         try:
@@ -445,6 +478,9 @@ class HomeAssistantClient:
     def get_states(self, *, domain: str | None = None) -> list[dict]:
         """Return entity states (GET /api/states), optionally filtered
         to one domain client-side (the API has no domain filter)."""
+        if domain is not None and not isinstance(domain, str):
+            raise HomeAssistantError(
+                "config", f"domain must be text, got {domain!r}")
         value = self._request("GET", "/api/states")
         if not isinstance(value, list):
             raise HomeAssistantError("server", f"get_states: expected a list, got {type(value).__name__}")
@@ -456,7 +492,7 @@ class HomeAssistantClient:
 
     def get_state(self, entity_id: str) -> dict:
         """Return one entity's state (GET /api/states/<entity_id>)."""
-        if "." not in entity_id:
+        if not _valid_entity_id(entity_id):
             raise HomeAssistantError("config", f"entity_id must be domain.name, got {entity_id!r}")
         value = self._request("GET", f"/api/states/{urllib.parse.quote(entity_id, safe='')}")
         if not isinstance(value, dict):
@@ -504,10 +540,14 @@ class HomeAssistantClient:
         enriched = []
         for device in devices:
             row = dict(device)
-            row["entities"] = sorted(
-                by_device.get(str(device.get("id") or ""), []))
-            if device.get("name_by_user"):
-                row["name"] = device["name_by_user"]
+            row["entities"] = sorted(set(
+                by_device.get(str(device.get("id") or ""), [])))
+            name = _clean_text(device.get("name_by_user")) or \
+                _clean_text(device.get("name"))
+            if name:
+                row["name"] = name
+            elif "name" in row:
+                row["name"] = ""
             enriched.append(row)
         return enriched
 
@@ -564,7 +604,7 @@ class HomeAssistantClient:
         no HTTP request is made. The domain must match the entity's
         domain (light.xxx is called on domain "light", never "switch").
         """
-        if "." not in entity_id:
+        if not _valid_entity_id(entity_id):
             raise HomeAssistantError("config", f"entity_id must be domain.name, got {entity_id!r}")
         entity_domain = entity_id.split(".", 1)[0]
         if entity_domain != domain:
@@ -576,11 +616,34 @@ class HomeAssistantClient:
             raise HomeAssistantError("refused", f"HM-1 gate refused: {gate.detail}")
         if data is not None and not isinstance(data, dict):
             raise HomeAssistantError("config", "service data must be an object")
-        if data and "entity_id" in data and data["entity_id"] != entity_id:
-            raise HomeAssistantError(
-                "refused",
-                "service data named a different entity than the one "
-                "the HM-1 gate authorized; refusing")
+        if data:
+            target_keys = {"device_id", "area_id", "floor_id",
+                           "label_id", "target"} & set(data)
+            if target_keys:
+                raise HomeAssistantError(
+                    "refused",
+                    "service data named a target selector (%s) "
+                    "beyond the one entity the HM-1 gate "
+                    "authorized; refusing"
+                    % ", ".join(sorted(target_keys)))
+            if "entity_id" in data and data["entity_id"] != entity_id:
+                raise HomeAssistantError(
+                    "refused",
+                    "service data named a different entity than the one "
+                    "the HM-1 gate authorized; refusing")
+            if not all(isinstance(key, str) for key in data):
+                raise HomeAssistantError(
+                    "config", "service data keys must be text")
+            try:
+                encoded = json.dumps(data, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise HomeAssistantError(
+                    "config",
+                    "service data could not be encoded as JSON "
+                    "(%s)" % plain_error_text(exc)) from exc
+            if len(encoded) > 65536:
+                raise HomeAssistantError(
+                    "config", "service data is too large; refusing")
         payload: dict = {"entity_id": entity_id}
         if data:
             payload.update(data)
@@ -982,26 +1045,37 @@ def join_snapshot(areas, devices, states, entities=None):
         attrs = state.get("attributes") or {}
         if not isinstance(attrs, dict):
             attrs = {}
-        name = str(attrs.get("friendly_name") or
-                   state.get("entity_id") or "")
+        entity_id = state.get("entity_id")
+        entity_id = entity_id if isinstance(entity_id, str) else ""
+        name = _clean_text(attrs.get("friendly_name")) or entity_id
         return {
-            "entity_id": str(state.get("entity_id") or ""),
+            "entity_id": entity_id,
             "name": name,
-            "state": str(state.get("state") or "unknown"),
-            "last_seen": str(state.get("last_updated")
-                             or state.get("last_changed") or ""),
+            "state": _state_text(state.get("state")),
+            "last_seen": _clean_text(
+                state.get("last_updated")
+                or state.get("last_changed"), 64),
         }
 
+    hidden_entities = {
+        str(e.get("entity_id") or "") for e in entities
+        if e.get("disabled_by") or e.get("hidden_by")}
     state_by_entity = {}
     for state in states:
         view = _state_view(state)
-        if view["entity_id"]:
+        if (view["entity_id"]
+                and view["entity_id"] not in hidden_entities
+                and view["entity_id"] not in state_by_entity):
             state_by_entity[view["entity_id"]] = view
     entity_device = {}
     entity_area = {}
+    seen_entity_rows = set()
     for entity in entities:
         entity_id = str(entity.get("entity_id") or "")
-        if not entity_id:
+        if not entity_id or entity_id in seen_entity_rows:
+            continue
+        seen_entity_rows.add(entity_id)
+        if entity.get("disabled_by") or entity.get("hidden_by"):
             continue
         if entity.get("device_id"):
             entity_device[entity_id] = str(entity["device_id"])
@@ -1053,9 +1127,9 @@ def join_snapshot(areas, devices, states, entities=None):
             state_text = values.pop() if len(values) == 1 else "Mixed"
         return {
             "id": dev_id,
-            "name": str(device.get("name_by_user")
-                        or device.get("name") or dev_id
-                        or "Unnamed device"),
+            "name": (_clean_text(device.get("name_by_user"))
+                     or _clean_text(device.get("name"))
+                     or dev_id or "Unnamed device"),
             "area_id": area_id,
             "states": linked,
             "state_text": state_text,
@@ -1097,7 +1171,8 @@ def join_snapshot(areas, devices, states, entities=None):
             if area_id else []
         rooms.append({
             "area_id": area_id,
-            "name": str(area.get("name") or area_id or "Unnamed room"),
+            "name": _clean_text(area.get("name")) or area_id
+                    or "Unnamed room",
             "devices": members,
             "states": room_states,
         })
@@ -1183,12 +1258,21 @@ def _entity_name(state: dict) -> str:
     attrs = state.get("attributes") or {}
     if not isinstance(attrs, dict):
         attrs = {}
-    return str(attrs.get("friendly_name")
-               or state.get("entity_id") or "")
+    entity_id = state.get("entity_id")
+    return _clean_text(attrs.get("friendly_name")) or (
+        entity_id if isinstance(entity_id, str) else "")
 
 
 def _domain_of(entity_id: str) -> str:
     return str(entity_id or "").split(".", 1)[0]
+
+
+def _phrase_in_tokens(phrase: str, tokens: list) -> bool:
+    parts = _normalise_words(phrase).split()
+    if not parts or len(parts) > len(tokens):
+        return False
+    return any(tokens[i:i + len(parts)] == parts
+               for i in range(len(tokens) - len(parts) + 1))
 
 
 def resolve_home_entities(client, words: str,
@@ -1205,27 +1289,39 @@ def resolve_home_entities(client, words: str,
     of guessing. Never raises — a hub failure returns empty
     entities with the reason in ``error``."""
     spoken = _normalise_words(words)
-    allowlist = dict(getattr(client.scope, "allowlist", {}) or {})
+    spoken_tokens = spoken.split()
+    raw_allowlist = getattr(client.scope, "allowlist", {})
+    allowlist = dict(raw_allowlist) if isinstance(
+        raw_allowlist, dict) else {}
     room = None
-    for entity_id, room_name in sorted(allowlist.items()):
-        if _normalise_words(room_name) and (
-                _normalise_words(room_name) in spoken):
+    room_names = sorted(
+        {str(r) for r in allowlist.values() if _normalise_words(r)},
+        key=lambda r: (-len(_normalise_words(r).split()),
+                       -len(_normalise_words(r)), r))
+    for room_name in room_names:
+        if _phrase_in_tokens(room_name, spoken_tokens):
             room = room_name
             break
     wanted_domain = domain
     if wanted_domain is None:
-        for word_list, dom in _DOMAIN_WORDS:
-            if any(w in spoken for w in word_list):
+        phrases = sorted(
+            ((phrase, dom) for word_list, dom in _DOMAIN_WORDS
+             for phrase in word_list),
+            key=lambda item: -len(item[0].split()))
+        for phrase, dom in phrases:
+            if _phrase_in_tokens(phrase, spoken_tokens):
                 wanted_domain = dom
                 break
     try:
         states = client.get_states()
     except HomeAssistantError as err:
         return {"entities": [], "room": room, "domain": wanted_domain,
-                "seen": [], "error": _ha_error_line(err)}
+                "seen": [], "stale": [], "all": False,
+                "error": _ha_error_line(err)}
     except Exception as exc:  # noqa: BLE001 — hub failure: empty
         return {"entities": [], "room": room, "domain": wanted_domain,
-                "seen": [], "error": "could not read the hub (%s)" % exc}
+                "seen": [], "stale": [], "all": False,
+                "error": "could not read the hub (%s)" % plain_error_text(exc)}
     # Deny-by-default: only allowlisted entities ever resolve. A
     # device the hub sees but the user never ticked is invisible
     # to voice — the miss message says so (plan §1c D3), and the
@@ -1246,6 +1342,8 @@ def resolve_home_entities(client, words: str,
     # ("lights" minus "light" is "s"). Room and domain words are
     # dropped as whole tokens; what is left is the device name.
     tokens = spoken.split()
+    wants_all = any(t in ("all", "every", "everywhere")
+                    for t in tokens)
     if room is not None:
         room_tokens = set(_normalise_words(room).split())
         tokens = [t for t in tokens if t not in room_tokens]
@@ -1256,6 +1354,9 @@ def resolve_home_entities(client, words: str,
                 for phrase in word_list:
                     domain_tokens.update(phrase.split())
         tokens = [t for t in tokens if t not in domain_tokens]
+    tokens = [t for t in tokens
+              if t not in ("the", "a", "an", "all", "every",
+                           "everywhere", "please")]
     device_words = " ".join(tokens)
     matches = []
     for state in in_room:
@@ -1263,15 +1364,27 @@ def resolve_home_entities(client, words: str,
         if wanted_domain is not None and (
                 _domain_of(entity_id) != wanted_domain):
             continue
-        name = _entity_name(state).lower()
-        suffix = entity_id.split(".", 1)[-1].replace("_", " ")
+        attrs = state.get("attributes") or {}
+        if not isinstance(attrs, dict):
+            attrs = {}
+        name = _clean_text(attrs.get("friendly_name"), 1000).lower()
+        name_tokens = set(
+            "".join(ch if ch.isalnum() else " "
+                    for ch in name).split())
+        suffix_tokens = set(entity_id.split(".", 1)[-1].split("_"))
         if not device_words:
             matches.append(state)
             continue
-        if device_words in name or device_words in suffix:
+        wanted = set(device_words.split())
+        if wanted <= name_tokens or wanted <= suffix_tokens:
             matches.append(state)
+    stale = sorted(
+        entity_id for entity_id, room_name in allowlist.items()
+        if entity_id not in seen_entity_ids
+        and (room is None or str(room_name) == room))
     return {"entities": matches, "room": room,
-            "domain": wanted_domain, "seen": seen}
+            "domain": wanted_domain, "seen": seen,
+            "stale": stale, "all": wants_all}
 
 
 def _ha_error_line(err: HomeAssistantError) -> str:
@@ -1283,13 +1396,13 @@ def _ha_error_line(err: HomeAssistantError) -> str:
     if err.kind in ("timeout", "transport"):
         return ("I can't reach your Home Assistant — is it running?")
     if err.kind == "refused":
-        return str(err.detail or "the home gate refused the call")
+        return _clean_text(err.detail, 240) or "the home gate refused the call"
     if err.kind == "not_found":
         return ("the hub has no such device — it may have been "
                 "renamed or removed in Home Assistant")
     if err.kind == "config":
-        return str(err.detail or "the Home Assistant setup is wrong")
-    return str(err.detail or "the hub answered with an error")
+        return _clean_text(err.detail, 240) or "the Home Assistant setup is wrong"
+    return _clean_text(err.detail, 240) or "the hub answered with an error"
 
 
 def home_list(client=None) -> str:
@@ -1311,61 +1424,94 @@ def home_list(client=None) -> str:
             _ha_error_line(err))
     except Exception as exc:  # noqa: BLE001 — hub failure: honest
         return ("I can't list your smart devices — I couldn't "
-                "reach the hub (%s)." % exc)
+                "reach the hub (%s)." % plain_error_text(exc))
     joined = join_snapshot(registry.get("areas"),
                            registry.get("devices"), states,
                            registry.get("entities"))
-    allowlist = dict(getattr(client.scope, "allowlist", {}) or {})
-    allowed = sorted(allowlist)
-    lines = []
+    raw_allowlist = getattr(client.scope, "allowlist", {})
+    allowlist = dict(raw_allowlist) if isinstance(
+        raw_allowlist, dict) else {}
+    allowed = set(allowlist)
+    entries = []
     total = 0
-    rooms_with_members = 0
+    rooms_with_members = set()
     counted_devices = set()
-    for room in joined["rooms"]:
-        members = []
-        for device in room["devices"]:
-            device_key = str(device.get("id") or id(device))
-            if device_key not in counted_devices:
-                counted_devices.add(device_key)
-                total += 1
-            for state in device["states"]:
-                mark = ("can control" if state["entity_id"] in allowed
-                        else "visible, not allowlisted")
-                members.append("%s (%s, %s)"
-                               % (state["name"], state["state"], mark))
-        for state in room.get("states") or []:
-            total += 1
-            mark = ("can control" if state["entity_id"] in allowed
-                    else "visible, not allowlisted")
-            members.append("%s (%s, %s)"
-                           % (state["name"], state["state"], mark))
-        if members:
-            rooms_with_members += 1
-            lines.append("%s: %s" % (room["name"], "; ".join(members)))
-    for device in joined["unassigned_devices"]:
+
+    def _mark(state):
+        return ("can control" if state["entity_id"] in allowed
+                else "visible, not allowlisted")
+
+    def _add_device(device, room_label):
+        nonlocal total
         device_key = str(device.get("id") or id(device))
-        if device_key not in counted_devices:
+        first_sighting = device_key not in counted_devices
+        if first_sighting:
             counted_devices.add(device_key)
             total += 1
-        for state in device["states"]:
-            mark = ("can control" if state["entity_id"] in allowed
-                    else "visible, not allowlisted")
-            lines.append("No room: %s (%s, %s)"
-                         % (state["name"], state["state"], mark))
+        if device["states"]:
+            for state in device["states"]:
+                entries.append("%s: %s (%s, %s)" % (
+                    room_label, state["name"], state["state"],
+                    _mark(state)))
+                rooms_with_members.add(room_label)
+        elif first_sighting:
+            entries.append(
+                "%s: %s (unknown, the hub reports no state for it)"
+                % (room_label, device["name"]))
+            rooms_with_members.add(room_label)
+
+    for room in joined["rooms"]:
+        for device in room["devices"]:
+            _add_device(device, room["name"])
+        for state in room.get("states") or []:
+            total += 1
+            entries.append("%s: %s (%s, %s)" % (
+                room["name"], state["name"], state["state"],
+                _mark(state)))
+            rooms_with_members.add(room["name"])
+    for device in joined["unassigned_devices"]:
+        _add_device(device, "No room")
     for state in joined["unassigned_states"]:
         total += 1
-        mark = ("can control" if state["entity_id"] in allowed
-                else "visible, not allowlisted")
-        lines.append("No room: %s (%s, %s)"
-                     % (state["name"], state["state"], mark))
-    if not lines:
+        entries.append("No room: %s (%s, %s)" % (
+            state["name"], state["state"], _mark(state)))
+    if not entries:
         return ("Your Home Assistant is reachable, but I can't see "
                 "any devices in it yet.")
-    return ("I can see %d device%s in %d room%s. %s"
+    shown = entries[:50]
+    listing = "; ".join(shown)
+    if len(entries) > len(shown):
+        listing += "; and %d more not listed" % (
+            len(entries) - len(shown))
+    room_count = len(rooms_with_members - {"No room"})
+    return ("I can see %d device%s in %d room%s. %s."
             % (total, "" if total == 1 else "s",
-               rooms_with_members,
-               "" if rooms_with_members == 1 else "s",
-               " ".join(lines)))
+               room_count, "" if room_count == 1 else "s",
+               listing))
+
+
+def _home_miss_line(resolved, device) -> str:
+    seen = resolved["seen"]
+    if seen:
+        names = ", ".join(sorted(
+            {_entity_name(s) for s in seen})[:5])
+        return ("I don't see a device called '%s'%s — in that "
+                "room I can see: %s."
+                % (device,
+                   (" in the %s" % resolved["room"])
+                   if resolved["room"] else "", names))
+    stale = resolved.get("stale") or []
+    if stale:
+        return ("The allowlisted device%s %s %s not reported by "
+                "the hub — %s may have been renamed or removed "
+                "in Home Assistant; re-check the allowlist in "
+                "Settings."
+                % ("s" if len(stale) > 1 else "",
+                   ", ".join(stale[:5]),
+                   "are" if len(stale) > 1 else "is",
+                   "they" if len(stale) > 1 else "it"))
+    return ("I don't see a device called '%s' in the rooms "
+            "you've allowed." % device)
 
 
 def home_state(client, device: str) -> str:
@@ -1382,39 +1528,49 @@ def home_state(client, device: str) -> str:
         return "I can't check that — %s." % resolved["error"]
     entities = resolved["entities"]
     if not entities:
-        seen = resolved["seen"]
-        if seen:
-            names = ", ".join(sorted(
-                {_entity_name(s) for s in seen})[:5])
-            return ("I don't see a device called '%s'%s — in that "
-                    "room I can see: %s."
-                    % (device,
-                       (" in the %s" % resolved["room"])
-                       if resolved["room"] else "", names))
-        return ("I don't see a device called '%s' in the rooms "
-                "you've allowed." % device)
+        return _home_miss_line(resolved, device)
+    raw_allowlist = getattr(client.scope, "allowlist", {})
+    allowlist = dict(raw_allowlist) if isinstance(
+        raw_allowlist, dict) else {}
+    rooms = {str(allowlist.get(str(s.get("entity_id") or "")) or "")
+             for s in entities}
     lines = []
     for state in entities:
         entity_id = str(state.get("entity_id") or "")
+        label = _entity_name(state)
+        if len(rooms) > 1 and allowlist.get(entity_id):
+            label = "%s (%s)" % (label, allowlist[entity_id])
         try:
             fresh = client.get_state(entity_id)
         except HomeAssistantError as err:
             lines.append("%s — %s"
-                         % (_entity_name(state), _ha_error_line(err)))
+                         % (label, _ha_error_line(err)))
             continue
         except Exception as exc:  # noqa: BLE001 — hub failure: honest
             lines.append("%s — I couldn't reach the hub (%s)"
-                         % (_entity_name(state), exc))
+                         % (label, plain_error_text(exc)))
             continue
         if not isinstance(fresh, dict) or str(
                 fresh.get("entity_id") or "") != entity_id:
             lines.append("%s — the hub answered about a different "
                          "device, so I can't confirm its state"
-                         % _entity_name(state))
+                         % label)
             continue
-        lines.append("%s is %s"
-                     % (_entity_name(fresh),
-                        str(fresh.get("state") or "unknown")))
+        fresh_label = _entity_name(fresh)
+        if len(rooms) > 1 and allowlist.get(entity_id):
+            fresh_label = "%s (%s)" % (
+                fresh_label, allowlist[entity_id])
+        value = _state_text(fresh.get("state"))
+        if value.lower() == "unavailable":
+            lines.append(
+                "%s is unavailable — the hub can't reach it "
+                "right now" % fresh_label)
+        elif value.lower() == "unknown":
+            lines.append(
+                "%s shows unknown — the hub has no current "
+                "state for it" % fresh_label)
+        else:
+            lines.append("%s is %s" % (fresh_label, value))
     return "; ".join(lines) + "."
 
 
@@ -1458,17 +1614,7 @@ def home_control(client, device: str, action: str,
         return "I can't control that — %s." % resolved["error"]
     entities = resolved["entities"]
     if not entities:
-        seen = resolved["seen"]
-        if seen:
-            names = ", ".join(sorted(
-                {_entity_name(s) for s in seen})[:5])
-            return ("I don't see a device called '%s'%s — in that "
-                    "room I can see: %s."
-                    % (device,
-                       (" in the %s" % resolved["room"])
-                       if resolved["room"] else "", names))
-        return ("I don't see a device called '%s' in the rooms "
-                "you've allowed." % device)
+        return _home_miss_line(resolved, device)
     blocked = [s for s in entities
                if _domain_of(str(s.get("entity_id") or ""))
                in _OUT_OF_SCOPE_DOMAINS]
@@ -1479,6 +1625,18 @@ def home_control(client, device: str, action: str,
                 "other physical-security devices are out of scope "
                 "for voice control; they need a physical stop "
                 "independent of software." % names)
+    raw_allowlist = getattr(client.scope, "allowlist", {})
+    allowlist = dict(raw_allowlist) if isinstance(
+        raw_allowlist, dict) else {}
+    match_rooms = sorted({
+        str(allowlist.get(str(s.get("entity_id") or "")) or "")
+        for s in entities} - {""})
+    if (resolved["room"] is None and not resolved.get("all")
+            and len(match_rooms) > 1):
+        return ("That matches devices in more than one room "
+                "(%s) — name the room, or say 'all' if you mean "
+                "every one of them; I haven't changed anything."
+                % ", ".join(match_rooms))
     results = []
     for state in entities:
         entity_id = str(state.get("entity_id") or "")
@@ -1492,7 +1650,8 @@ def home_control(client, device: str, action: str,
             continue
         except Exception as exc:  # noqa: BLE001 — hub failure
             results.append("%s — I couldn't reach the hub (%s)"
-                           % (_entity_name(state), exc))
+                           % (_entity_name(state),
+                              plain_error_text(exc)))
             continue
         # D4 — read-back: the service call is never proof.
         try:
@@ -1505,7 +1664,8 @@ def home_control(client, device: str, action: str,
         except Exception as exc:  # noqa: BLE001 — hub failure
             results.append("%s — I asked, but I couldn't read "
                            "the state back (%s)"
-                           % (_entity_name(state), exc))
+                           % (_entity_name(state),
+                              plain_error_text(exc)))
             continue
         if not isinstance(fresh, dict) or str(
                 fresh.get("entity_id") or "") != entity_id:
@@ -1514,18 +1674,24 @@ def home_control(client, device: str, action: str,
                            "confirm the change"
                            % _entity_name(state))
             continue
-        new_state = str(fresh.get("state") or "unknown")
+        new_state = _state_text(fresh.get("state"))
+        fresh_name = _entity_name(fresh)
         expected = {"turn_on": "on", "turn_off": "off"}.get(service)
-        if expected is not None and new_state != expected:
+        if expected is not None and new_state.lower() != expected:
             results.append("%s — I asked, but it still shows %s; "
                            "check the bulb or the hub"
-                           % (_entity_name(state), new_state))
+                           % (fresh_name, new_state))
+        elif service == "toggle" and new_state.lower() in (
+                "unavailable", "unknown"):
+            results.append(
+                "%s — I asked, but it shows %s, so I can't "
+                "confirm it toggled" % (fresh_name, new_state))
         elif service == "toggle":
             results.append("%s is now %s"
-                           % (_entity_name(state), new_state))
+                           % (fresh_name, new_state))
         else:
             results.append("%s is %s"
-                           % (_entity_name(state), new_state))
+                           % (fresh_name, new_state))
     return "; ".join(results) + "."
 
 

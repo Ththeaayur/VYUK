@@ -164,3 +164,42 @@ def try_again_due(sent_at: str | None, *, now=None,
         return (current - sent).total_seconds() > TRY_AGAIN_AFTER_S
     except Exception:  # noqa: BLE001 — a broken clock never retries
         return False
+
+
+GUIDED_OFFER_DAYS = 7
+GUIDED_FIRST_SEEN_KEY = "first_run/guided_task_first_seen"
+
+
+def guided_offer_due(first_seen_stamp, *, now=None):
+    """(show, stamp_to_write) for the guided first-task offer.
+
+    The offer is a first-week prompt: it shows for
+    GUIDED_OFFER_DAYS from the first time it was seen, then
+    stops on its own even if never tried or dismissed. A
+    missing or garbled stamp starts the week now. A future
+    stamp shows. Never raises."""
+    try:
+        current = now if now is not None \
+            else datetime.now().astimezone()
+        seen = _parse_stamp(first_seen_stamp)
+        if seen is None:
+            return True, current.isoformat(timespec="seconds")
+        age_days = (current - seen).total_seconds() / 86400.0
+        return age_days <= GUIDED_OFFER_DAYS, None
+    except Exception:
+        return True, None
+
+
+def guided_offer_visible(get, set_value, *, now=None) -> bool:
+    """Read the first-seen stamp through ``get``, write it back
+    through ``set_value`` when the week starts, and say whether
+    the guided offer may still show. Never raises; a broken
+    store shows the offer rather than hiding it on a guess."""
+    try:
+        show, stamp = guided_offer_due(
+            get(GUIDED_FIRST_SEEN_KEY), now=now)
+        if stamp:
+            set_value(GUIDED_FIRST_SEEN_KEY, stamp)
+        return bool(show)
+    except Exception:
+        return True

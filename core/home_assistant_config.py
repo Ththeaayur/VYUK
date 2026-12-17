@@ -133,22 +133,40 @@ def load_ha_allowlist() -> tuple[dict, set]:
     allow = data.get("allowlist")
     if not isinstance(allow, dict):
         allow = {}
-    allow = {str(k): str(v) for k, v in allow.items()
-             if str(k).strip() and str(v).strip()}
+    allow = {k.strip(): v.strip() for k, v in allow.items()
+             if isinstance(k, str) and isinstance(v, str)
+             and k.strip() and v.strip()}
     exposed = data.get("assist_exposed")
     if not isinstance(exposed, list):
         exposed = []
-    return allow, {str(e) for e in exposed if str(e).strip()}
+    return allow, {e.strip() for e in exposed
+                   if isinstance(e, str) and e.strip()}
 
 
 def save_ha_allowlist(allowlist: dict, assist_exposed) -> bool:
     """Persist the allowlist + Assist-exposed set as one compact
     JSON value in .env. True when it landed."""
+    if allowlist is None:
+        allowlist = {}
+    if assist_exposed is None:
+        assist_exposed = set()
+    if (not isinstance(allowlist, dict)
+            or isinstance(assist_exposed, (str, bytes))
+            or not all(isinstance(k, str) and isinstance(v, str)
+                       for k, v in allowlist.items())):
+        return False
+    try:
+        exposed_items = list(assist_exposed)
+    except TypeError:
+        return False
+    if not all(isinstance(e, str) for e in exposed_items):
+        return False
+    exposed = {e.strip() for e in exposed_items if e.strip()}
     payload = {
-        "allowlist": {str(k): str(v) for k, v in dict(
-            allowlist or {}).items()},
-        "assist_exposed": sorted({str(e) for e in (
-            assist_exposed or set())}),
+        "allowlist": {k.strip(): v.strip()
+                      for k, v in allowlist.items()
+                      if k.strip() and v.strip()},
+        "assist_exposed": sorted(exposed),
     }
     try:
         save_env_setting(_ALLOWLIST_ENV_KEY,
@@ -181,9 +199,14 @@ def save_ha_token(token: str) -> tuple[bool, str]:
     when the store reports no protecting backend — a token is never
     written where it would sit in plaintext. (ok, message); the
     message never contains the token."""
-    token = str(token or "")
+    token = str(token or "").strip()
     if not token:
         return False, "A token is needed — paste the long-lived access token."
+    if (len(token) > 4096
+            or any(ch.isspace() or not ch.isprintable()
+                   for ch in token)):
+        return False, ("That token contains spaces or line breaks — "
+                       "paste the long-lived access token on its own.")
     if secrets_store.active_backend_name() == "none-plaintext":
         return False, ("No protecting store is available on this machine, "
                        "so the token can't be saved — it will be held in "
@@ -280,18 +303,40 @@ def build_ha_client_for(host, token, allowlist=None,
     from . import homeassistant as _ha
 
     host = str(host or "").strip()
-    token = str(token or "")
+    token = str(token or "").strip()
     if not host:
         return None, "no Home Assistant instance configured"
     if not token:
         return None, "no Home Assistant token stored"
+    if allowlist is None:
+        allowlist = {}
+    if assist_exposed is None:
+        assist_exposed = set()
+    if (not isinstance(allowlist, dict)
+            or isinstance(assist_exposed, (str, bytes))
+            or not all(isinstance(k, str) and isinstance(v, str)
+                       for k, v in allowlist.items())):
+        return None, ("the stored allowlist is malformed — "
+                      "re-check it in Settings")
+    try:
+        exposed_items = list(assist_exposed)
+    except TypeError:
+        return None, ("the stored allowlist is malformed — "
+                      "re-check it in Settings")
+    if not all(isinstance(e, str) for e in exposed_items):
+        return None, ("the stored allowlist is malformed — "
+                      "re-check it in Settings")
     try:
         config = _ha.HomeAssistantConfig(host=host, token=token)
     except _ha.HomeAssistantError as err:
         return None, ha_error_line(err)
     scope = reach.HomeAssistantScope(
-        expose_new=False, allowlist=dict(allowlist or {}),
-        assist_exposed=set(assist_exposed or set()))
+        expose_new=False,
+        allowlist={k.strip(): v.strip()
+                   for k, v in allowlist.items()
+                   if k.strip() and v.strip()},
+        assist_exposed={e.strip() for e in exposed_items
+                        if e.strip()})
     return _ha.HomeAssistantClient(config, scope=scope), ""
 
 

@@ -3,28 +3,72 @@ import os
 import tempfile
 from pathlib import Path
 
+_SLOT_FILES = {
+    "compose": "email_compose_draft.json",
+    "reply": "email_reply_draft.json",
+}
+_MAX_BODY_CHARS = 1000000
+_MAX_FIELD_CHARS = 2000
+_MAX_ATTACHMENTS = 20
 
-def _draft_path(path=None):
+
+def _slot(mode):
+    return mode if mode in _SLOT_FILES else "compose"
+
+
+def _draft_path(path=None, mode="compose"):
     if path is not None:
         return Path(path)
     from .config import DATA_DIR
+    from .profiles import profile_store_path
 
-    return Path(DATA_DIR) / "email_compose_draft.json"
+    name = _SLOT_FILES[_slot(mode)]
+    return profile_store_path(name, legacy=Path(DATA_DIR) / name)
+
+
+def _clean(values):
+    if not isinstance(values, dict):
+        return None
+    clean = {}
+    for field in ("to", "subject", "body", "reply_key"):
+        value = values.get(field)
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            return None
+        clean[field] = value
+    if len(clean["body"]) > _MAX_BODY_CHARS:
+        return None
+    if len(clean["to"]) > _MAX_FIELD_CHARS \
+            or len(clean["subject"]) > _MAX_FIELD_CHARS \
+            or len(clean["reply_key"]) > _MAX_FIELD_CHARS:
+        return None
+    attachments = values.get("attachments")
+    if attachments is None:
+        attachments = []
+    if not isinstance(attachments, list) \
+            or len(attachments) > _MAX_ATTACHMENTS \
+            or any(not isinstance(item, str) or not item.strip()
+                   or len(item) > _MAX_FIELD_CHARS
+                   for item in attachments):
+        return None
+    clean["attachments"] = list(attachments)
+    clean["mode"] = _slot(values.get("mode"))
+    return clean
+
+
+def _has_content(clean):
+    return bool(clean["to"].strip() or clean["subject"].strip()
+                or clean["body"].strip() or clean["attachments"])
 
 
 def save_compose_draft(values, path=None):
-    target = _draft_path(path)
-    clean = {
-        "to": str((values or {}).get("to") or ""),
-        "subject": str((values or {}).get("subject") or ""),
-        "body": str((values or {}).get("body") or ""),
-        "attachments": [str(item) for item in
-                        (values or {}).get("attachments") or []],
-        "mode": str((values or {}).get("mode") or "compose"),
-    }
-    if not (clean["to"].strip() or clean["subject"].strip()
-            or clean["body"].strip() or clean["attachments"]):
-        return clear_compose_draft(path)
+    clean = _clean(values)
+    if clean is None:
+        return False
+    if not _has_content(clean):
+        return clear_compose_draft(path, mode=clean["mode"])
+    target = _draft_path(path, mode=clean["mode"])
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
@@ -32,6 +76,8 @@ def save_compose_draft(values, path=None):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(clean, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(tmp_name, target)
         except Exception:
             try:
@@ -44,32 +90,21 @@ def save_compose_draft(values, path=None):
     return True
 
 
-def load_compose_draft(path=None):
+def load_compose_draft(path=None, mode="compose"):
     try:
         data = json.loads(
-            _draft_path(path).read_text(encoding="utf-8"))
+            _draft_path(path, mode=mode).read_text(encoding="utf-8"))
     except Exception:
         return None
-    if not isinstance(data, dict):
-        return None
-    clean = {
-        "to": str(data.get("to") or ""),
-        "subject": str(data.get("subject") or ""),
-        "body": str(data.get("body") or ""),
-        "attachments": [str(item) for item in
-                        data.get("attachments") or []
-                        if isinstance(item, str)],
-        "mode": str(data.get("mode") or "compose"),
-    }
-    if not (clean["to"].strip() or clean["subject"].strip()
-            or clean["body"].strip() or clean["attachments"]):
+    clean = _clean(data)
+    if clean is None or not _has_content(clean):
         return None
     return clean
 
 
-def clear_compose_draft(path=None):
+def clear_compose_draft(path=None, mode="compose"):
     try:
-        _draft_path(path).unlink()
+        _draft_path(path, mode=mode).unlink()
     except FileNotFoundError:
         return True
     except Exception:

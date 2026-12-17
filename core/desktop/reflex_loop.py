@@ -34,6 +34,7 @@ module exist in this file — the §9.3 test asserts that.
 
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
@@ -49,6 +50,8 @@ MAX_STRIP_W = 60             # template strip cap (§4c R-TMPL)
 MAX_STRIP_H = 40
 DIFF_THRESHOLD = 30          # same threshold as screen_diff / eyes.diff_pct
 VERIFY_CHANGED_FRACTION = 0.02
+MAX_FRAME_AGE_MS = 1000.0
+MAX_SETTLE_FRAMES = 600
 
 # Action kinds the reflex loop may send. Typing text and clipboard
 # paste are NOT here — they are slow-tier actions (10d HA-6) and a
@@ -77,6 +80,14 @@ _KEY_VK = {
 }
 for _ch in "abcdefghijklmnopqrstuvwxyz0123456789":
     _KEY_VK[_ch] = ord(_ch.upper())
+
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
 
 
 def key_vk(name: str):
@@ -291,8 +302,11 @@ def compile_rule_set(raw, *, frame_interval_ms: float = 16.7,
     if not isinstance(raw, dict):
         return None, ["rule set must be a dict"]
     roi = raw.get("roi")
-    if not roi or len(roi) != 4:
-        errors.append("rule set needs an roi [x0, y0, x1, y1]")
+    if not isinstance(roi, (list, tuple)) or len(roi) != 4 or \
+            any(_finite_number(v) is None for v in roi) or \
+            roi[2] <= roi[0] or roi[3] <= roi[1]:
+        errors.append("rule set needs an roi [x0, y0, x1, y1] "
+                      "of finite numbers with x1 > x0, y1 > y0")
         roi = [0, 0, 0, 0]
     rules = raw.get("rules")
     if not isinstance(rules, list) or not rules:
@@ -340,11 +354,28 @@ def compile_rule_set(raw, *, frame_interval_ms: float = 16.7,
                     "%s: template strip %r exceeds the %dx%d cap — "
                     "an unconfined match is refused, not attempted"
                     % (where, strip, MAX_STRIP_W, MAX_STRIP_H))
-            if trigger.get("template") is None:
+            tpl = trigger.get("template")
+            if tpl is None:
                 errors.append("%s: template rule needs a template "
                               "array" % where)
-        if kind == "timer" and trigger.get("after_ms") is None:
-            errors.append("%s: timer trigger needs after_ms" % where)
+            else:
+                try:
+                    shape = np.asarray(tpl).shape
+                    if len(shape) < 2 or shape[0] < 1 or shape[1] < 1:
+                        errors.append("%s: template array is empty"
+                                      % where)
+                except Exception:
+                    errors.append("%s: template is not an array"
+                                  % where)
+        if kind in ("probe", "diff", "template") and \
+                _finite_number(trigger.get("value")) is None:
+            errors.append("%s: trigger value %r is not a finite "
+                          "number" % (where, trigger.get("value")))
+        if kind == "timer":
+            after = _finite_number(trigger.get("after_ms"))
+            if after is None or after < 0:
+                errors.append("%s: timer trigger needs a finite "
+                              "after_ms >= 0" % where)
         a_kind = action.get("kind")
         if a_kind not in ACTION_KINDS:
             errors.append(
@@ -381,10 +412,16 @@ def compile_rule_set(raw, *, frame_interval_ms: float = 16.7,
         if a_kind == "click":
             x, y = action.get("x"), action.get("y")
             if (x, y) != ("match", "match") and (
-                    not isinstance(x, (int, float))
-                    or not isinstance(y, (int, float))):
-                errors.append("%s: click needs x/y numbers or "
-                              "'match'" % where)
+                    _finite_number(x) is None
+                    or _finite_number(y) is None):
+                errors.append("%s: click needs finite x/y numbers "
+                              "or 'match'" % where)
+        if a_kind in ("move", "scroll"):
+            for field in ("x", "y", "dx", "dy"):
+                if field in action and \
+                        _finite_number(action.get(field)) is None:
+                    errors.append("%s: %s %s is not a finite number"
+                                  % (where, a_kind, field))
         if a_kind == "hold":
             exit_spec = action.get("exit") or {}
             if not isinstance(exit_spec, dict) or not exit_spec:
@@ -392,25 +429,35 @@ def compile_rule_set(raw, *, frame_interval_ms: float = 16.7,
                     "%s: a hold with no exit is refused — every "
                     "hold needs an exit condition or timeout"
                     % where)
-            hard = action.get("hard_timeout_ms", MAX_HOLD_S * 1000)
-            try:
-                if float(hard) > MAX_HOLD_S * 1000:
-                    errors.append(
-                        "%s: hard timeout %r exceeds the %.0f s cap"
-                        % (where, hard, MAX_HOLD_S))
-            except (TypeError, ValueError):
+            hard = _finite_number(
+                action.get("hard_timeout_ms", MAX_HOLD_S * 1000))
+            if hard is None or hard <= 0:
                 errors.append("%s: bad hard_timeout_ms %r"
-                              % (where, hard))
-        cooldown = rule.get("cooldown_ms", 0)
-        try:
-            if float(cooldown) < float(frame_interval_ms):
+                              % (where,
+                                 action.get("hard_timeout_ms")))
+            elif hard > MAX_HOLD_S * 1000:
                 errors.append(
-                    "%s: cooldown %r ms is below the frame "
-                    "interval %.1f ms — a rule that could fire "
-                    "twice per frame is a bug" % (where, cooldown,
-                                                  frame_interval_ms))
-        except (TypeError, ValueError):
-            errors.append("%s: bad cooldown_ms %r" % (where, cooldown))
+                    "%s: hard timeout %r exceeds the %.0f s cap"
+                    % (where, hard, MAX_HOLD_S))
+        cooldown = _finite_number(rule.get("cooldown_ms", 0))
+        interval = _finite_number(frame_interval_ms)
+        if cooldown is None or interval is None or interval <= 0:
+            errors.append("%s: bad cooldown_ms %r"
+                          % (where, rule.get("cooldown_ms")))
+            cooldown = 0.0
+        elif cooldown < interval:
+            errors.append(
+                "%s: cooldown %r ms is below the frame "
+                "interval %.1f ms — a rule that could fire "
+                "twice per frame is a bug" % (where, cooldown,
+                                              interval))
+        max_repeats = rule.get("max_repeats")
+        if max_repeats is not None and (
+                isinstance(max_repeats, bool)
+                or not isinstance(max_repeats, int)
+                or max_repeats < 1):
+            errors.append("%s: max_repeats %r is not a positive "
+                          "whole number" % (where, max_repeats))
         verify = rule.get("verify") or {}
         if verify:
             vrect = verify.get("rect")
@@ -420,6 +467,17 @@ def compile_rule_set(raw, *, frame_interval_ms: float = 16.7,
             if verify.get("op") not in VERIFY_OPS:
                 errors.append("%s: unknown verify op %r"
                               % (where, verify.get("op")))
+            if "value" in verify and \
+                    _finite_number(verify.get("value")) is None:
+                errors.append("%s: verify value %r is not a finite "
+                              "number" % (where, verify.get("value")))
+            settle = verify.get("settle_frames", 1)
+            if isinstance(settle, bool) or \
+                    not isinstance(settle, int) or \
+                    settle < 1 or settle > MAX_SETTLE_FRAMES:
+                errors.append("%s: settle_frames %r is outside "
+                              "1..%d" % (where, settle,
+                                         MAX_SETTLE_FRAMES))
         compiled_rules.append({
             "id": rid,
             # Phase 22 (§4c): a rule names its tell; without
@@ -428,7 +486,7 @@ def compile_rule_set(raw, *, frame_interval_ms: float = 16.7,
             "state": rule.get("state"),
             "trigger": dict(trigger),
             "action": dict(action),
-            "cooldown_ms": float(cooldown or 0),
+            "cooldown_ms": float(cooldown),
             "max_repeats": rule.get("max_repeats"),
             "on_fire": dict(rule.get("on_fire") or {}),
             "verify": dict(verify),
@@ -921,6 +979,7 @@ class ReflexEngine:
         self._stimulus_at = {}
         self._holds = {}
         self._pending_verify = []
+        self._fired_since_change = set()
         self._unverified_streak = 0
         self._misses = 0
         self._pending_ruleset = None
@@ -964,6 +1023,10 @@ class ReflexEngine:
         self._state_entered_iter = self.iteration
         self._fire_counts = {}
         self._trigger_armed = {}
+        self._prev_frame = None
+        self._prev_readings = {}
+        self._pending_verify = []
+        self._fired_since_change = set()
 
     # -- holds -----------------------------------------------------
     def _release_all_holds(self, reason: str) -> list:
@@ -1078,6 +1141,13 @@ class ReflexEngine:
         got = self._frame_source()
         record["capture_ms"] = (self._clock() - t_cap) * 1000.0
         frame, frame_ts = self._normalise_frame(got)
+        if frame is not None and frame_ts is not None:
+            age_ms = (self._clock() - frame_ts) * 1000.0
+            age_cap = max(MAX_FRAME_AGE_MS,
+                          30.0 * self.frame_interval_ms)
+            if age_ms > age_cap or age_ms < -1000.0:
+                frame = None
+                record["stale_frame_age_ms"] = age_ms
         if frame is None:
             self._misses += 1
             record["outcome"] = "frame_miss"
@@ -1087,6 +1157,8 @@ class ReflexEngine:
                     "reason": (got or {}).get("reason", "")
                     if isinstance(got, dict) else ""})
                 record["outcome"] = "paused_capture_failed"
+            elif "stale_frame_age_ms" in record:
+                record["outcome"] = "frame_stale"
             record["step_ms"] = (self._clock() - t0) * 1000.0
             self._finish_record(record)
             return record
@@ -1122,6 +1194,8 @@ class ReflexEngine:
             reused = changed_fraction == 0.0
         record["diff_ms"] = (self._clock() - t_diff) * 1000.0
         record["reused"] = reused
+        if not reused:
+            self._fired_since_change = set()
         # 4. Probe reads + template matches (only what changed).
         t_read = self._clock()
         readings = {}
@@ -1194,6 +1268,20 @@ class ReflexEngine:
         self._check_verifies(frame, changed_fraction)
         # 7. Hold lifecycle + state-machine advance.
         self._advance_holds(readings, self._clock(), frame)
+        try:
+            stopped = bool(self._stop_check()) or \
+                bool(getattr(self, "_stop_requested", False))
+        except Exception:
+            stopped = True
+        if stopped:
+            self._release_all_holds("stop")
+            self.outcome = "stopped"
+            record["outcome"] = "stopped"
+            record["step_ms"] = (self._clock() - t0) * 1000.0
+            self._prev_frame = frame
+            self.iteration += 1
+            self._finish_record(record)
+            return record
         # 8. Rule match: first matching rule in the current
         # state fires, then the engine moves to the next frame.
         t_act = self._clock()
@@ -1245,17 +1333,29 @@ class ReflexEngine:
         if got is None:
             return None, None
         if isinstance(got, np.ndarray):
-            return got, self._clock()
-        if isinstance(got, dict):
+            frame, ts = got, self._clock()
+        elif isinstance(got, dict):
             if not got.get("ok", True):
                 return None, None
-            frame = got.get("frame")
-            if frame is None:
+            if got.get("frame") is None:
                 return None, None
+            frame = np.asarray(got.get("frame"))
             ts = got.get("timestamp")
-            return np.asarray(frame), \
-                float(ts) if ts is not None else self._clock()
-        return None, None
+            if ts is None:
+                ts = self._clock()
+            elif _finite_number(ts) is None:
+                return None, None
+            else:
+                ts = float(ts)
+        else:
+            return None, None
+        if frame.ndim not in (2, 3) or frame.size == 0 or \
+                frame.shape[0] < 1 or frame.shape[1] < 1:
+            return None, None
+        if frame.dtype.kind == "f" and \
+                not bool(np.isfinite(frame).all()):
+            return None, None
+        return frame, ts
 
     def _check_verifies(self, frame, _changed_fraction) -> None:
         """Check pending predicted effects on a later frame.
@@ -1271,20 +1371,28 @@ class ReflexEngine:
             rect = verify.get("rect")
             op = verify.get("op")
             if op == "changed":
-                if self._prev_frame is None:
+                clipped = _clip_rect(rect, frame.shape[1],
+                                     frame.shape[0])
+                baseline = pending.get("baseline")
+                if clipped is None:
                     value = None
-                else:
-                    clipped = _clip_rect(rect, frame.shape[1],
-                                         frame.shape[0])
-                    if clipped is None:
+                elif baseline is not None:
+                    current = frame[clipped[1]:clipped[3],
+                                    clipped[0]:clipped[2]]
+                    if current.shape != baseline.shape:
                         value = None
                     else:
-                        frac, _r, _m = roi_diff(
-                            self._prev_frame[clipped[1]:clipped[3],
-                                             clipped[0]:clipped[2]],
-                            frame[clipped[1]:clipped[3],
-                                  clipped[0]:clipped[2]])
+                        frac, _r, _m = roi_diff(baseline, current)
                         value = frac
+                elif self._prev_frame is None:
+                    value = None
+                else:
+                    frac, _r, _m = roi_diff(
+                        self._prev_frame[clipped[1]:clipped[3],
+                                         clipped[0]:clipped[2]],
+                        frame[clipped[1]:clipped[3],
+                              clipped[0]:clipped[2]])
+                    value = frac
                 ok = value is not None and value > float(
                     verify.get("value", VERIFY_CHANGED_FRACTION))
             else:
@@ -1371,6 +1479,9 @@ class ReflexEngine:
             if not matched:
                 self._trigger_armed[rid] = False
                 continue
+            if kind != "timer" and \
+                    rid in self._fired_since_change:
+                continue
             # Stimulus stamp: first frame the trigger crosses.
             if not self._trigger_armed.get(rid):
                 self._trigger_armed[rid] = True
@@ -1385,6 +1496,8 @@ class ReflexEngine:
                     self._fire_counts.get(rid, 0) >= int(max_repeats):
                 continue
             action = rule.get("action") or {}
+            if kind != "timer":
+                self._fired_since_change.add(rid)
             ok = self._do_action(rule, action, match_pos, frame)
             self._last_fired[rid] = now
             self._fire_counts[rid] = \
@@ -1410,11 +1523,24 @@ class ReflexEngine:
                     "reaction_ms": reaction})
                 verify = rule.get("verify") or {}
                 if verify:
+                    clipped = _clip_rect(
+                        verify.get("rect"), frame.shape[1],
+                        frame.shape[0])
+                    baseline = None
+                    if clipped is not None:
+                        baseline = frame[
+                            clipped[1]:clipped[3],
+                            clipped[0]:clipped[2]].copy()
+                    settle = verify.get("settle_frames", 1)
+                    if isinstance(settle, bool) or \
+                            not isinstance(settle, int):
+                        settle = 1
                     self._pending_verify.append({
                         "rule_id": rid, "iter": self.iteration,
                         "verify": verify,
-                        "settle_frames": int(
-                            verify.get("settle_frames", 1))})
+                        "baseline": baseline,
+                        "settle_frames": max(
+                            1, min(MAX_SETTLE_FRAMES, settle))})
                 on_fire = rule.get("on_fire") or {}
                 if on_fire.get("state"):
                     self.state = on_fire["state"]
@@ -1510,6 +1636,11 @@ class ReflexEngine:
         """Run until stopped, paused, or the iteration bound.
         Returns the run report (outcome, timings summary, audit).
         """
+        if max_iterations is not None and (
+                isinstance(max_iterations, bool)
+                or not isinstance(max_iterations, int)
+                or max_iterations < 0):
+            max_iterations = 0
         while self.outcome == "running":
             if max_iterations is not None and \
                     self.iteration >= max_iterations:

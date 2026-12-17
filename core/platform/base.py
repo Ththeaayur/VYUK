@@ -240,7 +240,7 @@ class PlatformBackend(abc.ABC):
 
     @abc.abstractmethod
     def close_application(self, name: str, confirm: bool = False) -> str:
-        """Gracefully terminate processes whose name matches."""
+        """Terminate processes whose name matches exactly."""
 
     # ------------------------------------------------------------------
     # Area 3 — accessibility (core/desktop/uia.py)

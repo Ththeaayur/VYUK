@@ -269,8 +269,17 @@ def google_connection_status() -> str:
             from . import google_signin as _signin
 
             email = _signin.current_account_email()
-        except Exception:  # noqa: BLE001 — the verdict stands
+            mismatched = _signin.accounts_mismatched()
+        except Exception:
             email = None
+            mismatched = False
+        if mismatched:
+            named = f" as {email}" if email else ""
+            return ("Yes - Google is connected, but the cloud "
+                    f"brain{named} and your calendar and mail "
+                    "are signed in to different Google "
+                    "accounts. Reconnect Google in Settings "
+                    "to put both on one account.")
         if email:
             return (f"Yes — Google is connected as {email}. Your "
                     "calendar and mail are on.")
@@ -299,9 +308,9 @@ def connect_google() -> str:
     once."""
     from . import google_signin as _signin
 
-    if _signin.is_signed_in():
+    if _signin.any_connected():
         email = _signin.current_account_email()
-        if email:
+        if email and not _signin.accounts_mismatched():
             return ("Google is already connected as %s. To sign in "
                     "as a different account, disconnect Google "
                     "first, then connect again." % email)

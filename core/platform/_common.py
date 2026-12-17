@@ -38,7 +38,7 @@ def fence_point(x, y, bounds=None, virtual_bounds=None):
     when `bounds` is None."""
     try:
         xi, yi = int(round(float(x))), int(round(float(y)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return x, y
     if bounds is None and virtual_bounds is not None:
         try:

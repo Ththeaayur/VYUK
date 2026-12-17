@@ -30,13 +30,39 @@ __all__ = ["PilotUnavailable", "redact_log_text", "redact_with_presidio",
            "PseudonymMap"]
 
 _DETECTORS = (
+    ("PRIVATE_KEY", re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?"
+        r"(?:-----END [A-Z ]*PRIVATE KEY-----|$)")),
+    ("SECRET_ASSIGNMENT", re.compile(
+        r"(?i)\b(?:password|passwd|pwd|pin|api[_-]?key|access[_-]?key|"
+        r"secret(?:[_-]?access)?[_-]?key|auth[_-]?token|"
+        r"refresh[_-]?token|client[_-]?secret)\s*[:=]\s*"
+        r"(?!<)[^\s\"',;]+")),
+    ("BEARER", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")),
     ("EMAIL", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("API_KEY", re.compile(
+        r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|"
+        r"sk-[A-Za-z0-9]{8,}|AIza[A-Za-z0-9_-]{20,}|"
+        r"AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|"
+        r"github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
+        r"ya29\.[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,})\b")),
+    ("JWT", re.compile(
+        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b")),
+    ("WEBHOOK", re.compile(
+        r"https://hooks\.slack\.com/services/[^\s\"']+|"
+        r"https://discord(?:app)?\.com/api/webhooks/[^\s\"']+")),
+    ("CARD", re.compile(r"\b(?:\d[ -]?){15}\d\b")),
+    ("PHONE", re.compile(
+        r"(?<![\w.])\+\d{1,3}[ -]?\d{4,5}[ -]?\d{5}\b|"
+        r"(?<![\w.])\d{5}[ -]\d{5}\b")),
+    ("IPV6", re.compile(
+        r"\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4}\b|"
+        r"\bfe80::[0-9A-Fa-f:]+\b", re.IGNORECASE)),
     ("IPV4", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
+    ("UNC_PATH", re.compile(r"\\\\[^\s\"']+")),
+    ("ENV_PATH", re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%\\[^\s\"']*")),
     ("WIN_PATH", re.compile(r"\b[A-Za-z]:\\[^\s\"']+")),
     ("UNIX_PATH", re.compile(r"(?<![\w./])/(?:home|Users|tmp|var)/[^\s\"']+")),
-    ("API_KEY", re.compile(
-        r"\b(?:sk-[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{16}|"
-        r"ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b")),
 )
 
 

@@ -109,7 +109,43 @@ def language_by_code(code: str | None) -> Language | None:
     """The table entry for a synthesis code, or None."""
     if not code:
         return None
-    return _BY_CODE.get(str(code).strip().lower())
+    return _BY_CODE.get(
+        str(code).strip().lower().replace("_", "-"))
+
+
+_LANGUAGE_ALIASES = {
+    "hi": "hi", "ja": "ja", "zh": "cmn", "es": "es", "fr": "fr-fr",
+    "it": "it", "pt": "pt-br", "chinese": "cmn",
+    "mandarin chinese": "cmn", "american english": "en-us",
+    "british english": "en-gb", "brazilian portuguese": "pt-br",
+    "espanol": "es", "francais": "fr-fr", "portugues": "pt-br",
+}
+
+
+def language_by_name(value: str | None) -> Language | None:
+    """The one language a spoken/typed name names, or None when
+    it names none or several. Codes, ISO short codes, display
+    and native names, and the common aliases resolve; a bare
+    "en" stays ambiguous between the two Englishes."""
+    text = " ".join(str(value or "").strip().lower().split())
+    if not text:
+        return None
+    entry = language_by_code(text)
+    if entry is not None:
+        return entry
+    alias = _LANGUAGE_ALIASES.get(text)
+    if alias is not None:
+        return _BY_CODE[alias]
+    hits = [e for e in LANGUAGES
+            if text == e.display.lower()
+            or text in e.label.lower().split(" — ")]
+    if len(hits) == 1:
+        return hits[0]
+    if len(text) >= 4:
+        hits = [e for e in LANGUAGES if text in e.label.lower()]
+        if len(hits) == 1:
+            return hits[0]
+    return None
 
 
 def apply_language_session(code: str) -> Language | None:
@@ -141,16 +177,25 @@ def set_preferred_language(code: str) -> Language | None:
         return None
     config.preferred_language = entry.code
     config.kokoro_voice = entry.voice
+    global _LANGUAGE_PERSIST_FAILED
+    _LANGUAGE_PERSIST_FAILED = False
     for key, value in (("PREFERRED_LANGUAGE", entry.code),
                        ("KOKORO_VOICE", entry.voice)):
         try:
-            # Resolved through the module at call time (the same
-            # seam onboarding's _persist_brain_choice uses), so the
-            # write stays patchable/observable in tests.
             _config_module.save_env_setting(key, value)
-        except Exception:  # noqa: BLE001 — persistence must not break the pick
-            pass
+        except Exception:
+            _LANGUAGE_PERSIST_FAILED = True
     return entry
+
+
+_LANGUAGE_PERSIST_FAILED = False
+
+
+def language_persist_failed() -> bool:
+    """True when the last set_preferred_language applied for
+    this session but could not be saved, so it reverts on
+    restart. Callers claiming the change must say so."""
+    return _LANGUAGE_PERSIST_FAILED
 
 
 def reply_language_directive(code: str | None = None) -> str:
@@ -295,8 +340,19 @@ def detect_reply_language(text: str | None) -> str | None:
             return "cmn"
         return None
     words = _WORD_RE.findall(text.lower())
-    if len(words) < 3:
-        return None
+    if len(words) <= 4:
+        distinctive = {
+            "gracias": "es", "hola": "es", "vale": "es",
+            "merci": "fr-fr", "bonjour": "fr-fr",
+            "grazie": "it", "ciao": "it",
+            "obrigado": "pt-br", "obrigada": "pt-br",
+        }
+        hits = {distinctive[w] for w in words if w in distinctive}
+        if len(hits) == 1 and not any(
+                w in _STOPWORDS["en"] for w in words):
+            return hits.pop()
+        if len(words) < 3:
+            return None
     hits = {code: sum(1 for w in words if w in stops)
             for code, stops in _STOPWORDS.items()}
     total = sum(hits.values())
@@ -486,9 +542,11 @@ AFFIRMATIONS_BY_LANGUAGE: dict[str, frozenset] = {
     "hi": frozenset({"हाँ", "हां", "ठीक है", "haan", "theek hai"}),
     "ja": frozenset({"はい", "うん", "そうです"}),
     "cmn": frozenset({"是的", "好的", "可以", "对", "没问题"}),
-    "es": frozenset({"sí", "vale", "de acuerdo", "claro"}),
-    "fr-fr": frozenset({"oui", "d'accord", "bien sûr"}),
-    "it": frozenset({"sì", "va bene", "certo", "d'accordo"}),
+    "es": frozenset({"sí", "si", "vale", "de acuerdo", "claro"}),
+    "fr-fr": frozenset({"oui", "d'accord", "daccord", "bien sûr",
+                        "bien sur"}),
+    "it": frozenset({"sì", "si", "va bene", "certo", "d'accordo",
+                     "daccordo"}),
     "pt-br": frozenset({"sim", "tudo bem", "claro", "certo"}),
 }
 
@@ -499,11 +557,14 @@ STOP_ALL_PHRASES_BY_LANGUAGE: dict[str, frozenset] = {
     "en-gb": frozenset({
         "stop", "stop everything", "cancel everything", "enough",
     }),
-    "hi": frozenset({"रुको", "रुक जाओ", "बंद करो", "सब बंद करो", "बस"}),
+    "hi": frozenset({"रुको", "रुक जाओ", "बंद करो", "सब बंद करो", "बस",
+                     "ruko", "ruk jao", "band karo", "sab band karo",
+                     "bas"}),
     "ja": frozenset({"止めて", "やめて", "ストップ", "全部止めて"}),
     "cmn": frozenset({"停下", "停", "停止", "全部停下", "够了"}),
     "es": frozenset({"para", "detente", "alto", "para todo", "basta"}),
-    "fr-fr": frozenset({"arrête", "stop", "arrête tout", "ça suffit"}),
+    "fr-fr": frozenset({"arrête", "arrete", "stop", "arrête tout",
+                        "arrete tout", "ça suffit", "ca suffit"}),
     "it": frozenset({"fermati", "basta", "stop", "ferma tutto"}),
     "pt-br": frozenset({"pare", "para", "chega", "pare tudo"}),
 }
@@ -734,3 +795,53 @@ def kokoro_voice_for_text(text: str | None, home_voice: str) -> str:
         return home_voice
     entry = language_by_code(code)
     return entry.voice if entry is not None else home_voice
+
+
+def reply_looks_english(text: str | None) -> bool:
+    """True when Latin-script text scores as clearly English.
+    Short or ambiguous text is False: the caller falls back to
+    the home language instead of assuming English."""
+    if not text:
+        return False
+    words = _WORD_RE.findall(str(text).lower())
+    if len(words) < 3:
+        return False
+    hits = {code: sum(1 for w in words if w in stops)
+            for code, stops in _STOPWORDS.items()}
+    best_other = max(v for k, v in hits.items() if k != "en")
+    return hits["en"] >= 3 and hits["en"] > best_other
+
+
+_NEGATION_EXCEPTIONS = (
+    "no problem", "no worries", "sin problema", "pas de problème",
+    "pas de probleme", "nessun problema", "sem problema",
+    "कोई बात नहीं", "कोई समस्या नहीं",
+)
+_NEGATION_WORDS = frozenset({
+    "no", "not", "never", "don't", "dont", "cannot", "can't",
+    "cant", "won't", "wont", "wait", "nahi", "nahin", "mat",
+    "नहीं", "मत", "नही", "nunca", "jamás", "jamas", "non", "pas",
+    "jamais", "não", "nao", "mai", "不",
+})
+_NEGATION_SUBSTRINGS = (
+    "いいえ", "だめ", "ダメ", "やめて", "ううん", "不要", "不行",
+    "不可以", "不好的", "不对",
+)
+
+
+def utterance_negates(text: str | None) -> bool:
+    """True when an utterance carries a negation in any of the
+    nine languages. A negated utterance must never count as a
+    confirmation, however affirmative its other words are:
+    "yes but don't", "claro que no", "ううん" and "不可以" are
+    refusals. "No problem" and its equivalents are not."""
+    low = " ".join(str(text or "").strip().lower().split())
+    if not low:
+        return False
+    for exception in _NEGATION_EXCEPTIONS:
+        low = low.replace(exception, " ")
+    if any(marker in low for marker in _NEGATION_SUBSTRINGS):
+        return True
+    words = [token.strip(".,!?;:।。…\"()[]{}<>|¡¿")
+             for token in re.split(r"[\s,;।。，、]+", low)]
+    return any(word in _NEGATION_WORDS for word in words if word)

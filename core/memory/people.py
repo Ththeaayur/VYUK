@@ -38,6 +38,7 @@ relationships, promises, ledgers), and nothing else.
 This module imports stdlib + the Wave 6 file store only.
 """
 
+import datetime as _datetime
 import hashlib
 import os
 from datetime import datetime
@@ -48,6 +49,24 @@ from .memory_files import (
 )
 
 PRESSURE_VALVE_MAX = 2000
+
+
+def _due_day(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return _datetime.date.fromisoformat(text)
+    except ValueError:
+        pass
+    try:
+        moment = _datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    return moment.date()
 
 
 def _now_stamp():
@@ -81,6 +100,14 @@ def write_promise(person, promise_text, due_date="", base=None):
     # two promises to the same person sharing a 48-char prefix
     # are distinct keys now, instead of silently overwriting
     # each other.
+    due_text = str(due_date or "").strip()
+    if due_text:
+        due_day = _due_day(due_text)
+        if due_day is None:
+            raise ValueError(
+                "due_date must be a real date, YYYY-MM-DD; "
+                f"got '{due_text}'. Nothing was saved.")
+        due_date = due_day.isoformat()
     promise_hash = hashlib.sha256(
         str(promise_text or "").encode("utf-8")).hexdigest()[:12]
     record = {
@@ -132,11 +159,14 @@ def overdue_promises(today, base=None):
     """Promises past their due date, oldest first. A promise
     without a due date is never overdue."""
     records, _skipped = list_facts(base=base, kinds=("promise",))
-    overdue = [record for record in records
-               if record.get("due_date", "")[:10]
-               and record["due_date"][:10] < today]
-    overdue.sort(key=lambda record: record.get("due_date", ""))
-    return overdue
+    today_day = _due_day(today) or _datetime.date.today()
+    overdue = []
+    for record in records:
+        due_day = _due_day(record.get("due_date", ""))
+        if due_day is not None and due_day < today_day:
+            overdue.append((due_day, record))
+    overdue.sort(key=lambda pair: pair[0])
+    return [record for _day, record in overdue]
 
 
 def pressure_valve(base=None):

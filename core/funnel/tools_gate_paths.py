@@ -27,6 +27,7 @@ from typing import Any
 # judged by the separate destination check below
 # (_WRITE_DESTINATION_ARGS / _protected_destination_hit).
 _FILE_READ_PATH_ARGS: dict[str, tuple[str, ...]] = {
+    "run_command": ("working_directory",),
     "read_file": ("filepath",),
     "read_pdf_text": ("path",),
     "ocr_file": ("path",),
@@ -62,6 +63,9 @@ _FILE_READ_PATH_ARGS: dict[str, tuple[str, ...]] = {
     "word_frequency": ("path",),
     # R8-7 basic-pitch port: the WAV file the handler reads.
     "audio_to_midi": ("audio_path",),
+    "print_file": ("path",),
+    "print_this": ("path",),
+    "copy_file_to_clipboard": ("path",),
 }
 
 # ------------------------------------------------------------------
@@ -97,6 +101,7 @@ _WRITE_DESTINATION_ARGS: dict[str, tuple[str, ...]] = {
     # download_file writes the fetched bytes to destination;
     # download_email_attachment saves into save_dir.
     "write_file": ("filepath",),
+    "scan_page": ("output_folder",),
     # Triage Wire Build 1: the study export/session tools write
     # their caller-chosen .apkg to output_path.
     "study_export_deck": ("output_path",),
@@ -832,6 +837,8 @@ _FOLDER_SCOPE_PATH_ARGS: dict[str, tuple[str, ...]] = {
     "folder_watch_cook": ("folder",),
     "batch_rename": ("folder",),
     "print_file": ("path",),
+    "print_this": ("path",),
+    "scan_page": ("output_folder",),
     "copy_file_to_clipboard": ("path",),
     "shred_file": ("path",),
     "clean_temp_files": (),

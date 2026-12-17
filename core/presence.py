@@ -170,6 +170,8 @@ def autostart_command() -> str:
     from .config import PROJECT_ROOT
 
     exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return f'"{exe}" --minimized'
     pythonw = exe.with_name("pythonw.exe")
     interpreter = pythonw if pythonw.exists() else exe
     main_py = PROJECT_ROOT / "main.py"

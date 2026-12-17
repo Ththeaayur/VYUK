@@ -413,6 +413,22 @@ def _geom_str(g: dict) -> str:
     return (f"({g['left']}, {g['top']}, {g['width']}x{g['height']})")
 
 
+def _geometry_value(name, value, *, size=False):
+    if isinstance(value, bool) or value is None:
+        return None, f"bad_geometry: {name} must be a whole number"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if not isinstance(value, int):
+        return None, f"bad_geometry: {name} must be a whole number"
+    if size and not 1 <= value <= 65536:
+        return None, (f"bad_geometry: {name} must be between 1 "
+                      "and 65536")
+    if not size and not -65536 <= value <= 65536:
+        return None, (f"bad_geometry: {name} must be between "
+                      "-65536 and 65536")
+    return value, None
+
+
 def _fail(reason: str, **extra) -> dict:
     out = {"ok": False, "reason": reason}
     out.update(extra)
@@ -481,7 +497,7 @@ def resolve(title: str, backend=None) -> dict:
     if not listed["ok"]:
         return _fail(listed["reason"], handle=None, title=None,
                      candidates=[])
-    query = (title or "").strip()
+    query = title.strip() if isinstance(title, str) else ""
     if not query:
         return _fail("no_match: empty title", handle=None,
                      title=None, candidates=[])
@@ -561,6 +577,23 @@ def move(handle, left: int, top: int, width: int | None = None,
     are given). Returns {"ok", "geometry" (the READ-BACK actual
     geometry), "reason"}. Success requires the read-back to
     match what was asked within +/-2 px."""
+    left, problem = _geometry_value("left", left)
+    if problem:
+        return _fail(problem, geometry=None)
+    top, problem = _geometry_value("top", top)
+    if problem:
+        return _fail(problem, geometry=None)
+    if (width is None) != (height is None):
+        return _fail("bad_geometry: width and height must be "
+                     "given together", geometry=None)
+    if width is not None:
+        width, problem = _geometry_value("width", width, size=True)
+        if problem:
+            return _fail(problem, geometry=None)
+        height, problem = _geometry_value(
+            "height", height, size=True)
+        if problem:
+            return _fail(problem, geometry=None)
     try:
         backend = _get_backend(backend)
     except _EngineUnavailable as e:
@@ -572,13 +605,13 @@ def move(handle, left: int, top: int, width: int | None = None,
     if win is None:
         return _fail("window_disappeared: the window no longer exists",
                      geometry=None)
-    asked = {"left": int(left), "top": int(top)}
+    asked = {"left": left, "top": top}
     try:
-        win.moveTo(int(left), int(top))
+        win.moveTo(left, top)
         if width is not None and height is not None:
-            win.resizeTo(int(width), int(height))
-            asked["width"] = int(width)
-            asked["height"] = int(height)
+            win.resizeTo(width, height)
+            asked["width"] = width
+            asked["height"] = height
     except Exception as e:  # noqa: BLE001
         return _fail(f"move_failed: {type(e).__name__}: {e}",
                      geometry=None)
@@ -599,6 +632,12 @@ def move(handle, left: int, top: int, width: int | None = None,
 def resize(handle, width: int, height: int, backend=None) -> dict:
     """Resize a window by handle. Same read-back contract as
     move()."""
+    width, problem = _geometry_value("width", width, size=True)
+    if problem:
+        return _fail(problem, geometry=None)
+    height, problem = _geometry_value("height", height, size=True)
+    if problem:
+        return _fail(problem, geometry=None)
     try:
         backend = _get_backend(backend)
     except _EngineUnavailable as e:
@@ -611,9 +650,9 @@ def resize(handle, width: int, height: int, backend=None) -> dict:
         return _fail("window_disappeared: the window no longer exists",
                      geometry=None)
     asked = {"left": int(win.left), "top": int(win.top),
-             "width": int(width), "height": int(height)}
+             "width": width, "height": height}
     try:
-        win.resizeTo(int(width), int(height))
+        win.resizeTo(width, height)
     except Exception as e:  # noqa: BLE001
         return _fail(f"resize_failed: {type(e).__name__}: {e}",
                      geometry=None)
@@ -804,6 +843,8 @@ def window_place(title: str, position: str | None = None,
     back and the reply reports the ACTUAL geometry. A failure is
     an honest sentence, never a silent no-op. ``backend`` is the
     injectable test seam (None = the real PyWinCtl backend)."""
+    if not isinstance(title, str) or not title.strip():
+        return "Could not place the window: give its title as text."
     if position is not None and position not in SNAP_POSITIONS:
         return (f"Could not place {title!r}: {position!r} is not a "
                 f"snap position — use one of "

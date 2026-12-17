@@ -207,6 +207,27 @@ WORD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "lamp": ("light",),
     "spreadsheet": ("excel", "xlsx", "sheet"),
     "ocr": ("scan", "text", "image"),
+    "bin": ("delete", "trash", "recycle"),
+    "sketch": ("draw", "picture", "art"),
+    "fetch": ("download", "get"),
+    "archive": ("zip", "backup", "compress"),
+    "hush": ("mute", "quiet", "silence"),
+    "pour": ("rain", "weather"),
+    "backdrop": ("wallpaper", "background"),
+    "tidy": ("clean", "organise", "organize"),
+    "squeeze": ("compress", "shrink"),
+    "stitch": ("merge", "join", "combine"),
+    "nudge": ("remind", "reminder"),
+    "busy": ("free", "calendar", "schedule"),
+    "sluggish": ("slow", "speed"),
+    "hogging": ("cpu", "process", "top"),
+    "juice": ("battery", "charge"),
+    "toss": ("flip", "coin", "random"),
+    "throw": ("roll", "dice", "random"),
+    "till": ("until", "days"),
+    "copies": ("duplicate", "duplicates"),
+    "secure": ("lock", "security", "protected"),
+    "stored": ("remember", "memory", "recall"),
 }
 
 
@@ -228,29 +249,29 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "screenshot another monitor",
                         "capture the external monitor",
                         "screenshot the other display",
-                        "second monitor screenshot"),
+                        "second monitor screenshot", 'snap my screen', 'picture of my screen'),
     "launch_application": ("open an app", "start a program", "run an application",
                            "open notepad", "open chrome", "open calculator",
-                           "open spotify", "open discord"),
+                           "open spotify", "open discord", 'bring up an app', 'fire up an app'),
     "close_application": ("shut the app", "kill the program", "quit",
                           "close chrome", "shut down chrome",
-                          "close the app"),
+                          "close the app", 'get rid of that window', 'shut that app'),
     "get_current_time_date": ("what time is it", "tell me the time", "current clock"),
     "world_clock": ("time in another city", "time zone",
                     "what time is it in", "time in tokyo",
                     "time in london", "time in new york"),
-    "get_weather": ("will it rain", "forecast today", "temperature outside",
-                    "weather today", "weather outside"),
-    "battery_info": ("how much charge", "battery level", "power left"),
-    "adjust_volume": ("louder", "quieter", "turn the sound up", "volume down"),
+    "get_weather": ("weather tomorrow", "will it rain", "forecast today", "temperature outside",
+                    "weather today", "weather outside", 'going to rain today', 'will it pour', 'rain today', 'weather and umbrella', 'need an umbrella'),
+    "battery_info": ("how much battery is left", "battery is left", "how much charge", "battery level", "power left", 'juice left in the laptop', 'charge left', 'battery percentage'),
+    "adjust_volume": ("louder", "quieter", "turn the sound up", "volume down", 'crank up the sound', 'hush the speakers', 'turn the sound down', 'mute everything'),
     "set_volume_level": ("set the loudness", "volume to a level"),
     "media_control": ("pause the music", "next song", "play pause",
                       "resume the music", "resume music",
-                      "unpause the music", "resume playback"),
+                      "unpause the music", "resume playback", 'next track', 'skip track', 'previous track', 'hold the music', 'pause playback'),
     # v5.52 (item 4): starting music had NO tool before this.
-    "play_music": ("play music", "play some music", "play a song",
+    "play_music": ("play some focus music", "focus music", "play music", "play some music", "play a song",
                    "put on some music", "play some jazz",
-                   "play despacito", "start music"),
+                   "play despacito", "start music", 'put some music on', 'put on some tunes', 'play tunes'),
     # Phase 9b (2026-12-04): "play Minesweeper" must route to
     # play_game, not to play_music ("play" alone) or to the
     # parlour games — the ROUTE-01 precedent (a tool's own
@@ -276,7 +297,7 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     # model's fallback when it does not fire.
     "phone_link_call": ("call mum", "call on my phone",
                         "call someone on my phone",
-                        "phone link call"),
+                        "phone link call", 'ring mum up', 'call someone up', 'phone someone'),
     # 10c (Wave 3 load-bearing fix-up, 2026-12-05): "resume"
     # must route to the resume tools — the ROUTE-01 precedent.
     "resume_task": ("resume my task", "resume the task",
@@ -295,37 +316,41 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "forget_lesson": ("forget that lesson",
                       "forget the lesson about",
                       "unlearn that lesson"),
-    "set_brightness": ("dim the screen", "brighter display"),
+    "set_brightness": ("dim the screen", "brighter display", 'screen is too dark', 'screen too bright', 'darken the display'),
     "web_search": ("google this", "look it up online",
                    "search the internet", "book a table",
-                   "restaurant booking", "reserve a table"),
-    "open_url": ("visit a website", "go to a page", "open a link"),
-    "remember_user_fact": ("remember this", "don't forget", "save this fact"),
-    "recall_memories": ("what do you remember", "what do you know about me"),
-    "set_reminder": ("remind me", "set an alarm for"),
-    "read_clipboard": ("what did i copy", "clipboard contents"),
-    "write_clipboard": ("copy this text", "put this on the clipboard"),
+                   "restaurant booking", "reserve a table",
+                   "search the web for", "compare hotels",
+                   "hotels in"),
+    "open_url": ("visit a website", "go to a page", "open a link", 'take me to the website', 'go to the website', "go to youtube", "open youtube", "go to a website"),
+    "remember_user_fact": ("remember this", "don't forget", "save this fact", 'keep this in mind', 'remember for later'),
+    "recall_memories": ("what do you remember", "what do you know about me", 'stored about me', 'what have you stored', 'got stored about me'),
+    "set_reminder": ("remind me", "set an alarm for", 'wake me at', 'nudge me in', 'remind me in', 'nudge me', 'wake me', "remind me to call", "reminder to call"),
+    "read_clipboard": ("what did i copy", "clipboard contents", 'what i copied', 'read the clipboard', 'clipboard contents'),
+    "write_clipboard": ("copy this text", "put this on the clipboard", 'copy to the clipboard', 'copy this to the clipboard'),
     "translations": ("translate this text", "translate to hindi",
                      "translate into", "translation of this",
                      "translate this sentence", "translate hello",
-                     "translate the text", "translate it to"),
+                     "translate the text", "translate it to", 'translate this paragraph', 'translate a paragraph'),
     "window_control": ("move the window", "move this window",
                        "move window", "maximize", "minimize"),
     "get_active_window": ("what app is open", "current window",
                           "which app is in front",
                           "foreground app", "focused window"),
     "type_text": ("type this out", "write these words",
-                  "keyboard input", "type text"),
+                  "keyboard input", "type text",
+                  "type my address into this form",
+                  "type into this form", "fill this form"),
     "press_hotkey": ("keyboard shortcut", "key combination"),
     "mouse_control": ("move the mouse", "click"),
-    "get_system_info": ("computer specs", "how is my pc", "system status"),
+    "get_system_info": ("computer specs", "how is my pc", "system status", 'how is the machine doing', 'machine status', 'pc health check', "is my pc healthy", "pc health"),
     # Audit fix Batch 2 (ROUTE-01): ocr_file and set_resolution
     # had no synonym rows, so their exact capability phrases
     # ("extract text from an image", "change display to …")
     # ranked below generic tools sharing one stem. Their own
     # descriptions state these capabilities verbatim.
     "ocr_file": ("extract text from an image", "read text from an image",
-                 "ocr an image", "text in a photo"),
+                 "ocr an image", "text in a photo", 'what does this image say', 'words out of this photo', 'read a photo'),
     "set_resolution": ("change the resolution", "display resolution",
                        "set display resolution", "screen resolution"),
     # v5.52 (item 8): her own settings live in chat now.
@@ -335,30 +360,30 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                      "make your voice charon",
                      "switch to hindi", "change the orb",
                      "your settings", "vyuk settings"),
-    "lock_screen": ("lock my pc", "secure the computer"),
-    "power_control": ("shutdown", "restart the computer", "turn off the pc", "reboot"),
-    "wifi_info": ("which wifi", "network details", "internet connection"),
+    "lock_screen": ("lock my pc", "secure the computer", 'secure my computer', 'lock up the pc'),
+    "power_control": ("shutdown", "restart the computer", "turn off the pc", "reboot", 'power down the machine', 'give the pc a reboot', 'shut the machine down', 'put the pc to sleep', 'sleep the pc', 'pc to sleep'),
+    "wifi_info": ("which wifi", "network details", "internet connection", 'which network', 'connected network', 'network am i on'),
     "get_todays_schedule": ("my day today", "meetings today", "agenda",
                             "what's my schedule today",
                             "my schedule today",
                             "show me my calendar",
                             "check my calendar",
-                            "my calendar today"),
+                            "my calendar today", 'what does my day look like', 'my day look like'),
     # Round-3 fix Q6: the briefing tool owns the morning-briefing
     # ask ("give me my morning briefing", "what's on today") — the
     # bare schedule ask ("my day today") stays with
     # get_todays_schedule, so the two never fight over one phrase.
     "get_morning_briefing": ("morning briefing", "what's on today",
                             "my briefing today", "brief me"),
-    "get_upcoming_events": ("what's coming up", "future meetings"),
+    "get_upcoming_events": ("what's coming up", "future meetings", 'next meeting when', 'how long until my next meeting', 'upcoming meetings'),
     # Stage 0 features batch 2 (Group E, 2026-11-22): the mail
     # and calendar actions — ROUTE-01 precedent, one row each.
     "find_free_slots": ("find a free slot", "when am I free",
-                        "free time today", "find me time for a meeting"),
+                        "free time today", "find me time for a meeting", 'am i busy', 'when am i free'),
     "snooze_email": ("snooze this email", "remind me about this email",
                      "snooze that mail", "bring that email back later"),
     "cancel_calendar_event": ("cancel that meeting", "delete that event",
-                              "cancel my meeting", "remove that event"),
+                              "cancel my meeting", "remove that event", 'drop the meeting', 'call off the meeting'),
     "reschedule_calendar_event": ("move that meeting", "reschedule that event",
                                   "push that meeting", "move my meeting"),
     # Stage 0 features batch 3 (Group F, 2026-11-22): the money
@@ -372,13 +397,14 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     # each.
     "notes": ("take a note", "show me my notes", "read my notes",
               "what did I note down", "note down", "jot down",
-              "take notes"),
+              "take notes", 'jot this down', 'jot it down',
+              "note this down"),
     "wishlist": ("my wishlist", "what's on my wishlist",
                  "add that to my wishlist"),
     "watchlist": ("my watchlist", "what should I watch",
                   "add that to my watchlist", "what have I watched"),
     "goal_tracker": ("my goals", "how is my goal going",
-                     "track my goal", "what are my goals"),
+                     "track my goal", "what are my goals", 'my savings goals', 'how are my goals'),
     "voice_memos": ("my voice memos", "play my voice memo",
                     "what voice memos do I have", "play that memo"),
     "transcribe_audio": ("transcribe this audio", "transcribe the recording",
@@ -390,15 +416,15 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                          "new messages", "emailed me", "messages"),
     "get_email_triage": ("what needs a reply", "which emails need a reply",
                          "triage my inbox", "summarize my emails",
-                         "summarise my inbox", "what's urgent in my mail"),
+                         "summarise my inbox", "what's urgent in my mail", 'urgent emails', 'anything urgent in my inbox'),
     "save_email_draft": ("save an email draft", "save that as a draft",
                          "draft that email", "save a draft reply"),
     "search_email": ("find an email", "look through my mail"),
-    "find_files": ("locate a file", "search my documents",
+    "find_files": ("find my budget spreadsheet", "find the invoice", "in my files", "locate a file", "search my documents",
                    "find my document", "locate a document",
-                   "find my resume"),
+                   "find my resume", 'where did i save', 'find that file', 'locate my file', 'where did i save', 'where is my file'),
     "file_control": ("delete a file", "move a file", "rename",
-                     "create a file", "make an app"),
+                     "create a file", "make an app", 'bin the old files', 'tidy up files', 'delete old downloads', 'copy a file', 'copy the file', 'bin the files', "create a file called"),
     "quick_math": ("calculate", "what is the sum", "arithmetic",
                    "multiply", "square root", "divided by",
                    "add up numbers", "times", "plus", "minus"),
@@ -410,13 +436,16 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "search youtube", "search on youtube",
                         "search youtube for",
                         "open youtube and search for a video",
-                        "watch a video on youtube"),
-    "speak_text": ("say this aloud", "read this out"),
+                        "watch a video on youtube", 'search youtube and play', 'play a youtube video'),
+    "speak_text": ("say this aloud", "read this out", 'say that out loud', 'say this out loud', 'speak aloud', 'speak this aloud'),
     "create_plan": ("make a plan", "plan my day", "steps to"),
     "run_routine": ("run my routine", "do the routine",
                     "replay my routine", "replay a routine"),
     "list_routines": ("list my routines", "show my routines",
                       "what routines do i have"),
+    "save_routine": ("save this routine", "save a routine",
+                     "save my routine", "create a routine",
+                     "make a routine"),
     # Round-3 fix #4 (T12): the plan runner — named distinctly
     # from run_routine so a plain "run my routine" still routes
     # to the planner's tool, and from create_plan so "make a
@@ -465,13 +494,15 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     # do this" shares no token with the row, so the deliberate
     # memory non-steal is untouched.
     "teach_record_sequence": ("teach me a routine",),
-    "speed_test": ("how fast is my internet", "check connection speed"),
+    "speed_test": ("how fast is my internet", "check connection speed", 'internet feels slow', 'internet is sluggish', 'connection speed test'),
     "public_ip": ("my ip address", "what is my ip"),
-    "open_path": ("open this folder", "open the file"),
-    "unit_convert": ("convert units", "how many in"),
+    "open_path": ("open this folder", "open the file",
+                    "open my budget spreadsheet",
+                    "open the spreadsheet", "open my spreadsheet"),
+    "unit_convert": ("convert units", "how many in", 'exchange rate', 'currency conversion', 'how many rupees is', 'dollars to rupees'),
     "date_calculator": ("days between dates", "date difference",
                         "how many days until", "days until",
-                        "days from today"),
+                        "days from today", 'days till', 'days until my birthday'),
     "get_crypto_price": ("bitcoin price", "crypto cost"),
     "get_stock_quote": ("share price", "stock cost", "market quote"),
     "home_control": ("turn off the lights", "turn on the lights",
@@ -482,10 +513,10 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "create_art": ("draw me a picture", "draw a picture",
                    "draw something", "make a drawing",
                    "create artwork", "paint a picture",
-                   "generate art"),
+                   "generate art", 'sketch a picture', 'sketch me', 'draw me', 'sketch', 'sketch a cat'),
     "compose_song": ("compose a song", "write a song",
                      "make a song", "create a song",
-                     "compose music", "compose a tune"),
+                     "compose music", "compose a tune", 'write a tune', 'little tune', 'make up a song'),
     "create_shortcut": ("put a shortcut on the desktop",
                         "add a shortcut", "desktop shortcut",
                         "make a shortcut", "create a shortcut"),
@@ -493,10 +524,10 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                     "whatsapp message", "message on whatsapp",
                     "send whatsapp", "whatsapp chat",
                     "whatsapp him", "whatsapp her",
-                    "whatsapp someone"),
+                    "whatsapp someone", 'whatsapp', 'shoot a whatsapp'),
     "send_email": ("reply to that email", "reply to an email",
                    "send a reply", "answer that email",
-                   "email reply"),
+                   "email reply", 'send an email', 'email to', 'fire off an email', 'write an email to', 'email', 'email someone'),
     "write_file": ("write a python script", "write code",
                    "create a script", "write a program",
                    "write a script", "python script file",
@@ -505,6 +536,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                    "make a program", "build a program",
                    "make a small game"),
     "create_calendar_event": ("schedule a meeting",
+                              "add a meeting",
+                              "add a meeting to my calendar",
                               "book a meeting",
                               "set up a meeting",
                               "create a calendar event",
@@ -515,13 +548,15 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "write_spreadsheet": ("create a spreadsheet",
                           "make a spreadsheet",
                           "excel spreadsheet",
-                          "spreadsheet file", "xlsx file"),
+                          "spreadsheet file", "xlsx file",
+                          "monthly budget in excel",
+                          "build a spreadsheet"),
     "expense_log": ("track expenses", "log an expense",
                     "how much have i spent", "spending this month",
-                    "expense total", "my expenses"),
+                    "expense total", "my expenses", 'what have i been spending', 'my spending'),
     "security_status": ("is my pc secure", "security posture",
                         "antivirus status", "defender status",
-                        "am i protected", "firewall status"),
+                        "am i protected", "firewall status", 'security check', 'is this machine protected', 'am i protected', 'run a security check'),
     "recent_files": ("recent files", "recently opened files",
                      "my downloads", "files i opened recently",
                      "downloads"),
@@ -529,7 +564,7 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                       "anything waiting", "pending items",
                       "waiting reminders"),
     "backup_files": ("back up my files", "back up my documents",
-                     "backup my files", "make a backup"),
+                     "backup my files", "make a backup", 'back up my photos', 'back up my documents', 'backup my photos'),
     "browser_read": ("read the current page", "read this page",
                      "what does this page say", "page text"),
     "countdown": ("count down", "countdown timer",
@@ -538,27 +573,173 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                     "size of my downloads folder",
                     "space this folder takes"),
     "find_duplicates": ("duplicate files", "find duplicates",
-                        "duplicated files"),
+                        "duplicated files", 'copies of the same file', 'same file twice', 'duplicate copies'),
     "download_file": ("download the report", "download a file",
-                      "download that file"),
+                      "download that file", 'fetch that file', 'fetch a file from a link', 'grab that download'),
     "ask_my_notes": ("search my notes", "what do my notes say",
-                     "find in my notes", "ask my notes"),
+                     "find in my notes", "ask my notes", 'search my notes for', 'in my notes'),
     "cancel_timer": ("stop the timer", "cancel the alarm",
                      "cancel my reminder"),
     "stopwatch": ("start a stopwatch", "time this",
-                  "stopwatch lap"),
+                  "stopwatch lap", 'start timing', 'time this for me'),
     "pomodoro": ("pomodoro session", "focus rounds",
                  "pomodoro timer"),
     "random_choice": ("flip a coin", "pick at random",
-                      "choose randomly"),
+                      "choose randomly", 'toss a coin', 'throw the dice'),
     "clean_temp_files": ("clean up", "clean my pc",
                          "temp files", "junk files",
-                         "clear temp"),
+                         "clear temp", 'clean up the pc', 'junk cleanup'),
     "search_file_contents": ("files containing",
                              "search inside files",
                              "search file contents",
-                             "grep my files"),
+                             "grep my files", 'files containing the word', 'containing invoice'),
     "use_toolbox": ("find a tool",),
+    'merge_pdfs': ('merge pdfs', 'combine pdfs', 'join pdf files', 'stitch pdfs together'),
+    'split_pdf': ('split a pdf', 'break a pdf apart', 'separate pdf pages'),
+    'resize_image': ('make an image smaller', 'shrink an image', 'image dimensions'),
+    'compress_image': ('compress a photo', 'squeeze a photo', 'reduce image size'),
+    'convert_image': ('convert an image', 'image to png', 'photo to png', 'change image format'),
+    'crop_image': ('crop a photo', 'crop an image'),
+    'zip_control': ('zip a folder', 'archive a folder', 'compress a folder', 'unzip a file'),
+    'print_file': ('print a document', 'print this file', 'send to the printer'),
+    'print_this': ('print this page', 'print what is open'),
+    'scan_page': ('scan a document', 'scan this page', 'scanner'),
+    'forget_fact': ('forget that fact', 'forget a fact about', 'delete that memory'),
+    'clear_clipboard': ('clear the clipboard', 'wipe the clipboard', 'empty the clipboard'),
+    'empty_recycle_bin': ('empty the recycle bin', 'empty the trash'),
+    'set_wallpaper': ('change the wallpaper', 'set a wallpaper', 'backdrop picture'),
+    'make_wallpaper': ('make a wallpaper', 'generate a wallpaper'),
+    'toggle_dark_mode': ('dark mode', 'switch to dark', 'light mode'),
+    'keep_awake': ('keep the pc awake', 'stop the screen sleeping', 'prevent sleep'),
+    'set_focus_assist': ('focus assist', 'silence notifications', 'do not disturb'),
+    'read_selection_aloud': ('read the selection aloud', 'read selected text'),
+    'generate_password': ('generate a password', 'make a strong password', 'new password'),
+    'grocery_list': ('grocery list', 'groceries list'),
+    'shopping_list': (('shopping list',)),
+    'savings_goal': ('savings goal', 'saving up for'),
+    'top_processes': ('top processes', 'hogging the cpu', 'eating cpu', 'using the most cpu'),
+    'network_quality': ('network quality', 'internet feels slow', 'connection quality'),
+    'largest_files': ('largest files', 'biggest files on disk', 'largest files and', 'biggest files first'),
+    'disk_health': ('disk health', 'drive health', 'smart status'),
+    'drive_info': ('free space on drive', 'disk space', 'storage space left'),
+    'list_installed_apps': ('installed apps', 'list programs installed'),
+    'uninstall_app': ('uninstall an app', 'remove a program'),
+    'list_app_updates': ('app updates', 'updates for my apps'),
+    'list_startup_programs': ('startup programs', 'starts with windows', 'autostart programs', 'starts automatically', 'start automatically with windows'),
+    'set_startup_program': ('disable startup program', 'enable startup program'),
+    'service_control': ('windows service', 'restart a service', 'stop a service'),
+    'list_services': ('list services', 'windows services'),
+    'env_var': ('environment variables', 'env variables'),
+    'registry_read': ('registry key', 'read the registry'),
+    'create_restore_point': ('create a restore point', 'system restore point'),
+    'list_restore_points': (('list restore points',)),
+    'windows_update_status': ('windows update status', 'windows updates pending'),
+    'power_requests': ('keeping the pc awake', 'preventing sleep', 'power requests', 'keeping my pc awake', 'what keeps the pc awake'),
+    'hibernate_setting': ('hibernate setting', 'enable hibernate', 'disable hibernate'),
+    'fast_startup_control': (('fast startup',)),
+    'list_users': ('user accounts', 'list users on this pc'),
+    'list_fonts': ('installed fonts', 'list fonts'),
+    'hardware_info': ('hardware specs', 'computer hardware'),
+    'gpu_info': ('graphics card', 'gpu model', 'what gpu'),
+    'list_drivers': ('device drivers', 'driver list'),
+    'set_screen_timeout': ('screen timeout', 'display turns off after'),
+    'set_refresh_rate': ('refresh rate', 'hz display'),
+    'set_screen_rotation': ('rotate the display', 'screen rotation', 'portrait display'),
+    'window_always_on_top': ('always on top window', 'pin window on top'),
+    'window_opacity': ('window transparency', 'transparent window', 'window opacity'),
+    'tile_windows': ('tile windows', 'windows side by side'),
+    'move_window_to_monitor': ('window to another monitor', 'move window to monitor'),
+    'save_window_layout': (('save window layout',)),
+    'restore_window_layout': (('restore window layout',)),
+    'add_bookmark': ('add a bookmark', 'bookmark this page'),
+    'browser_bookmarks': ('browser bookmarks', 'my bookmarks'),
+    'browser_history': ('browser history', 'browsing history'),
+    'extract_article': ('extract the article', 'article text from page'),
+    'read_page_aloud': ('read the page aloud', 'read this webpage aloud'),
+    'link_unshorten': ('unshorten a link', 'expand a short link', 'where does this link go'),
+    'sniff_link': ('is this link safe', 'check a link', 'suspicious link'),
+    'ip_geolocate': ('where is this ip', 'ip location', 'locate an ip address'),
+    'wayback_lookup': ('archived version of a page', 'wayback machine', 'old version of this page'),
+    'summarise_youtube_video': ('summarise a youtube video', 'youtube video summary'),
+    'website_status': ('is this website up', 'website down check', 'site status'),
+    'ssl_cert_info': ('ssl certificate', 'certificate expiry', 'https certificate'),
+    'ping_host': ('ping a host', 'ping a server'),
+    'dns_flush': ('flush dns', 'clear dns cache'),
+    'dns_lookup': ('dns lookup', 'resolve a hostname'),
+    'ip_renew': ('renew ip address', 'release and renew ip'),
+    'find_process_on_port': ('process using a port', 'what is on port', 'port in use'),
+    'list_local_devices': ('devices on my network', 'network devices', 'lan devices'),
+    'scan_wifi_networks': ('scan wifi networks', 'available wifi networks', 'nearby wifi'),
+    'connect_wifi': ('connect to wifi', 'join a wifi network'),
+    'forget_wifi': ('forget a wifi network', 'remove saved wifi'),
+    'saved_wifi_networks': ('saved wifi networks', 'wifi passwords'),
+    'bluetooth_devices': ('bluetooth devices', 'paired bluetooth'),
+    'eject_drive': ('eject a drive', 'safely remove usb'),
+    'safe_eject_all': (('eject all drives',)),
+    'base64_codec': ('base64 encode', 'base64 decode', 'encode base64'),
+    'case_convert': ('uppercase text', 'lowercase text', 'title case', 'uppercase', 'make uppercase', 'all caps'),
+    'text_stats': ('word count', 'count words', 'character count'),
+    'password_strength': ('password strength', 'how strong is this password'),
+    'uuid_generate': ('generate a uuid', 'new uuid'),
+    'generate_uuid': ('generate uuid', 'random uuid'),
+    'cron_explain': ('cron expression', 'explain cron'),
+    'regex_test': ('test a regex', 'regular expression test'),
+    'base_convert': ('decimal to hex', 'binary conversion', 'hex to decimal'),
+    'roman_convert': ('roman numerals', 'to roman numerals'),
+    'ip_subnet_calc': ('subnet calculator', 'ip subnet range'),
+    'nato_spell': ('nato alphabet', 'spell in nato'),
+    'morse_translate': ('morse code', 'translate to morse'),
+    'split_bill': ('split the bill', 'share the bill'),
+    'tip_and_tax': ('tip calculator', 'calculate a tip'),
+    'bmi_calculator': ('body mass index', 'my bmi'),
+    'compound_interest': (('compound interest',)),
+    'loan_payment': ('loan payment', 'monthly loan repayment', 'emi calculator'),
+    'loan_calculator': ('loan calculator', 'home loan calculation'),
+    'rent_split': ('split the rent', 'rent share each'),
+    'sunrise_sunset': ('sunrise time', 'sunset time', 'when does the sun rise'),
+    'moon_phase': ('moon phase', 'phase of the moon'),
+    'distance_between': ('distance between cities', 'how far is', 'distance from to'),
+    'speed_distance_time': ('speed distance time', 'how long to drive'),
+    'journey_time': ('journey time', 'travel time by road'),
+    'timezone_convert': ('convert time zones', 'time difference between', 'ist to london time'),
+    'oven_temp_convert': ('oven temperature conversion', 'bake at what temperature', 'fahrenheit to celsius oven'),
+    'recipe_scale': ('scale a recipe', 'recipe for more people'),
+    'spice_substitute': ('substitute ingredient', 'what can i substitute'),
+    'cooking_time_per_weight': ('cooking time', 'how long to cook', 'boil rice how long'),
+    'egg_timer_math': ('boil an egg how long', 'egg boiling time'),
+    'ring_my_phone': ('ring my phone', 'make my phone ring'),
+    'find_my_phone': ('find my phone', 'lost my phone'),
+    'list_timers': ('list my timers', 'list my reminders', 'my active timers'),
+    'ask_about_file': ('ask about a file', 'questions about this document', 'ask my files', 'summarise the report', 'what does the contract say'),
+    'read_pdf_text': ('read a pdf', 'text from a pdf', 'pdf contents'),
+    'summarise_text': ('summarise this text', 'summarize an article'),
+    'webcam_snapshot': ('webcam photo', 'take a photo with the camera', 'camera snapshot'),
+    'battery_health': ('battery health', 'battery wear', 'charge cycles'),
+    'ocr_screen': ('read text on screen', 'screen text recognition', 'text on my screen', 'read the screen text'),
+    'focus_session': ('focus session', 'focus mode timer'),
+    'get_news_headlines': ('news headlines', 'what is happening in the world', 'latest news'),
+    'record_audio': ('record my voice', 'record audio', 'audio recording'),
+    'voice_note': ('voice note', 'record a voice note'),
+    'set_timer': ('set a timer', 'timer for', 'wake me at'),
+    'download_email_attachment': ('download the attachment', 'email attachment download'),
+    'screenshot_to_text_note': ('screenshot to text', 'text in this screenshot'),
+    'coin_decision': ('toss a coin', 'flip for it'),
+    'roll_dice': ('throw the dice', 'roll the dice'),
+    'dice_roller_plus': ('throw dice',),
+    'click_text': ('click the settings button', 'click the button',
+                   'click on the button', 'click that button'),
+    'ask_screen': ('what is on my screen', "what's on my screen",
+                   'what does this error message say',
+                   'read my screen', 'what does my screen say'),
+    'run_command': ('run the tests', 'run the tests in my project',
+                    'run a command', 'run this command'),
+    'what_can_i_say': ('what can i say', 'what can you do',
+                       'what can i ask', 'how do i use vyuk',
+                       'show me what you can do'),
+    'give_feedback': ('that was wrong', 'that answer was wrong',
+                      'report a problem', 'give feedback',
+                      'send feedback'),
+    'fix_failing_test': ('fix the failing test', 'fix the bug in my project'),
 }
 
 
@@ -592,12 +773,13 @@ def _keyword_token_sets(registry: Any):
         syn_phrases = tuple(
             frozenset(query_stems(phrase))
             for phrase in TOOL_SYNONYMS.get(name, ())
-            if len(query_stems(phrase)) >= 2
-            or len(_tokens(phrase)) == 1
-            or (phrase.split()[:1]
-                and phrase.split()[0].lower()
-                in ("what", "how", "when", "where", "who")
-                and not query_stems(phrase) <= name_stems))
+            if query_stems(phrase)
+            and (len(query_stems(phrase)) >= 2
+                 or len(_tokens(phrase)) == 1
+                 or (phrase.split()[:1]
+                     and phrase.split()[0].lower()
+                     in ("what", "how", "when", "where", "who")
+                     and not query_stems(phrase) <= name_stems)))
         rows.append((
             name,
             name_stems,
@@ -610,26 +792,130 @@ def _keyword_token_sets(registry: Any):
                       for phrase in TOOL_SYNONYMS.get(name, ())),
         ))
     rows = tuple(rows)
-    _KEYWORD_TOKEN_CACHE["entry"] = (fingerprint, rows)
-    return rows
+    import math as _math
+    from collections import Counter as _Counter
+
+    document_frequency = _Counter()
+    for _name, name_stems, syn_stems, desc_stems, _phrases, _exact \
+            in rows:
+        for stem in name_stems | syn_stems | desc_stems:
+            document_frequency[stem] += 1
+    total = len(rows)
+    denominator = _math.log(1 + total / 2) or 1.0
+    weights = {
+        stem: 0.3 + 0.7 * _math.log(
+            1 + total / (1 + count)) / denominator
+        for stem, count in document_frequency.items()}
+    entry = (rows, weights)
+    _KEYWORD_TOKEN_CACHE["entry"] = (fingerprint, entry)
+    return entry
 
 
-def keyword_scores(registry: Any, query: str) -> dict[str, int]:
+_SPAN_STOP = frozenset({
+    "instead", "just", "only", "but", "and", "then", "for",
+    "with", "without",
+})
+_NEGATORS = frozenset({
+    "not", "never", "dont", "doesnt", "didnt", "wont",
+    "isnt", "arent",
+})
+
+
+def _ordered_tokens(query: str) -> list[str]:
+    return _TOKEN.findall((query or "").lower())
+
+
+def _negated_indices(tokens: list[str]) -> set[int]:
+    negated: set[int] = set()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        span = 0
+        start = index + 1
+        if token == "instead" and start < len(tokens) \
+                and tokens[start] == "of":
+            span = 2
+            start += 1
+        elif token in _NEGATORS or (
+                token == "don" and start < len(tokens)
+                and tokens[start] == "t"):
+            span = 2
+            if token == "don":
+                start += 1
+        elif token == "no" and index == 0:
+            span = 1
+        if not span:
+            index += 1
+            continue
+        taken = 0
+        cursor = start
+        while cursor < len(tokens) and taken < span:
+            word = tokens[cursor]
+            if word in _SPAN_STOP:
+                break
+            if word not in QUERY_STOPWORDS:
+                negated.add(cursor)
+                taken += 1
+            cursor += 1
+        index = max(cursor, index + 1)
+    return negated
+
+
+def _query_polarity(query: str):
+    tokens = _ordered_tokens(query)
+    negated = _negated_indices(tokens)
+    positive = {stem(word) for pos, word in enumerate(tokens)
+                if pos not in negated
+                and word not in QUERY_STOPWORDS
+                and word not in _NEGATORS
+                and word not in ("instead", "don", "t", "without")}
+    refused = {stem(tokens[pos]) for pos in negated} - positive
+    first_clause: set[str] = set()
+    for pos, word in enumerate(tokens):
+        if word in ("and", "then") and pos > 0:
+            rest = [w for w in tokens[pos + 1:]
+                    if w not in QUERY_STOPWORDS]
+            if len(first_clause) >= 2 and len(rest) >= 2:
+                break
+            first_clause = set()
+            continue
+        if pos not in negated and word not in QUERY_STOPWORDS \
+                and word not in _NEGATORS \
+                and word not in ("instead", "don", "t", "without"):
+            first_clause.add(stem(word))
+    else:
+        first_clause = set()
+    return positive, refused, first_clause
+
+
+def _positive_words(query: str) -> set[str]:
+    tokens = _ordered_tokens(query)
+    negated = _negated_indices(tokens)
+    return {word for pos, word in enumerate(tokens)
+            if pos not in negated}
+
+
+def keyword_scores(registry: Any, query: str) -> dict[str, float]:
     """B6(a) scores for every tool with a non-zero score:
     stemmed token overlap with stopwords dropped. Exact
     tool-name match wins outright; a typed token weighs name
     12, synonym-phrase 8, description 2, and a token that
     only arrived through WORD_SYNONYMS expansion weighs half
     (6/4/1), matching skill_search: the expansion is a guess
-    and must never outrank the word the user typed."""
+    and must never outrank the word the user typed. Each
+    stem is scaled by an inverse-document-frequency weight
+    (0.3 floor) so a discriminative word outranks a generic
+    one shared by many tools. Negated words never score
+    positively, and the first clause of a compound request
+    scores double because it is the first step."""
     q_raw = _tokens(query)
     if not q_raw:
         return {}
-    core = query_stems(query)
+    core, refused, first_clause = _query_polarity(query)
     exact_name = (query or "").strip().lower()
     if not core and not exact_name:
         return {}
-    expanded = (_expand(core) - core) - STOPWORD_STEMS
+    expanded = (_expand(core) - core - refused) - STOPWORD_STEMS
     # Audit fix Batch 2 (ROUTE-01): the negative-pair table
     # (below) fires BEFORE scoring, so a known confusable
     # tool is pushed to the bottom of this ranking instead of
@@ -637,24 +923,35 @@ def keyword_scores(registry: Any, query: str) -> dict[str, int]:
     # document conversion to unit_convert). An exact-name
     # query is exempt: naming a tool is intent, not confusion.
     forbidden, _reasons = _negative_forbidden(query)
-    scores: dict[str, int] = {}
+    rows, weights = _keyword_token_sets(registry)
+
+    def weighted(stems) -> float:
+        return sum(weights.get(stem, 1.0) for stem in stems)
+
+    scores: dict[str, float] = {}
     for name, name_stems, syn_stems, desc_stems, syn_phrases, exact_phrases \
-            in _keyword_token_sets(registry):
-        score = 0
+            in rows:
+        score = 0.0
         if exact_name == name:
             score += 100
-        score += 12 * len(core & name_stems)
-        score += 6 * len(expanded & name_stems)
+        score += 12 * weighted(core & name_stems)
+        score += 6 * weighted(expanded & name_stems)
         if syn_stems:
-            score += 8 * len(core & syn_stems)
-            score += 4 * len(expanded & syn_stems)
+            score += 8 * weighted(core & syn_stems)
+            score += 4 * weighted(expanded & syn_stems)
             matched = sum(1 for phrase in syn_phrases
                           if phrase <= core)
             score += 8 * min(matched, 2)
             if " ".join(q_raw) in exact_phrases:
                 score += 12
-        score += 2 * len(core & desc_stems)
-        score += len(expanded & desc_stems)
+        score += 2 * weighted(core & desc_stems)
+        score += weighted(expanded & desc_stems)
+        if first_clause:
+            score += 12 * weighted(first_clause & name_stems)
+            score += 8 * weighted(first_clause & syn_stems)
+            score += 2 * weighted(first_clause & desc_stems)
+        if refused:
+            score -= 12 * len(refused & name_stems)
         if name in forbidden and exact_name != name:
             score -= NEGATIVE_PAIR_PENALTY
         if score:
@@ -1003,12 +1300,74 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "reason": "a negated reply is not a reply",
         "unsupported": None,
     },
+    {
+        "id": "wake-me-vs-wake-word",
+        "groups": (("wake",), ("me",)),
+        "forbidden": ("train_custom_wake_word",
+                      "enable_custom_wake_model",
+                      "list_custom_wake_models",
+                      "custom_wake_model_status"),
+        "reason": "waking the user is an alarm, not a wake word",
+        "unsupported": None,
+    },
+    {
+        "id": "nudge-me-vs-nudges",
+        "groups": (("nudge",), ("me",)),
+        "forbidden": ("stand_up_nudge", "daily_nudge",
+                      "social_nudge_check"),
+        "reason": "a reminder nudge is not a habit nudge",
+        "unsupported": None,
+    },
+    {
+        "id": "keeping-awake-vs-keep-awake",
+        "groups": (("keeping", "preventing"), ("awake", "sleep")),
+        "forbidden": ("keep_awake",),
+        "reason": "asking what blocks sleep is not blocking sleep",
+        "unsupported": None,
+    },
+    {
+        "id": "link-safety-vs-phone-link",
+        "groups": (("link",), ("safe", "safety", "suspicious")),
+        "forbidden": ("phone_link_call", "phone_link_status"),
+        "reason": "a web link is not Phone Link",
+        "unsupported": None,
+    },
+    {
+        "id": "ip-located-vs-own-ip",
+        "groups": (("ip",), ("located", "location")),
+        "forbidden": ("public_ip", "ip_renew"),
+        "reason": "locating an address is not reporting your own",
+        "unsupported": None,
+    },
+    {
+        "id": "website-visit-vs-status",
+        "groups": (("website", "site"), ("take", "visit", "open", "go")),
+        "forbidden": ("website_status",),
+        "reason": "visiting a site is not checking it is up",
+        "unsupported": None,
+    },
+    {
+        "id": "image-convert-vs-unit",
+        "groups": (("convert",),
+                   ("image", "photo", "picture", "png", "jpg", "jpeg")),
+        "forbidden": ("unit_convert",),
+        "reason": "image format conversion is not unit conversion",
+        "unsupported": None,
+    },
+    {
+        "id": "number-base-vs-unit",
+        "groups": (("convert", "roman"),
+                   ("hex", "binary", "decimal", "roman", "numeral")),
+        "forbidden": ("unit_convert",),
+        "reason": "number base conversion is not unit conversion",
+        "unsupported": None,
+    },
 )
 
 
 def negative_entry_fires(entry: dict[str, Any], query: str) -> bool:
     raw = (query or "").lower()
-    words = _tokens(query)
+    words = _positive_words(query)
     if any(p in raw for p in entry.get("exclude_phrases", ())):
         return False
     if any(w.startswith(prefix) for w in words
@@ -1019,7 +1378,10 @@ def negative_entry_fires(entry: dict[str, Any], query: str) -> bool:
     groups_hit = all(
         any(w.startswith(prefix) for w in words for prefix in group)
         for group in groups)
-    phrase_hit = any(p in raw for p in entry.get("phrases", ()))
+    phrase_hit = any(
+        p in raw and (set(p.split()) & (_NEGATORS | {"no", "don"})
+                      or set(_ordered_tokens(p)) <= words)
+        for p in entry.get("phrases", ()))
     if entry.get("require_phrase"):
         return groups_hit and phrase_hit
     return groups_hit or phrase_hit

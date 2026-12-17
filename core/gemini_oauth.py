@@ -299,6 +299,33 @@ def clear_email_cache() -> None:
     _EMAIL_CACHE.clear()
 
 
+def cached_email() -> str | None:
+    try:
+        text = _token._read_token_text(GEMINI_TOKEN_FILENAME)
+        if text is None:
+            return None
+        data = json.loads(text)
+        id_token = data.get("id_token") or ""
+        parts = str(id_token).split(".")
+        if len(parts) == 3:
+            payload = parts[1]
+            payload += "=" * (-len(payload) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(payload))
+            email = claims.get("email") if isinstance(
+                claims, dict) else None
+            if email:
+                return email
+        refresh = data.get("refresh_token") or ""
+        fingerprint = hashlib.sha256(
+            refresh.encode("utf-8")).hexdigest() if refresh else ""
+        if fingerprint and _EMAIL_CACHE.get(
+                "refresh_fingerprint") == fingerprint:
+            return _EMAIL_CACHE.get("email")
+    except Exception:
+        return None
+    return None
+
+
 def resolve_auth():
     """The live session's auth decision, in priority order.
 

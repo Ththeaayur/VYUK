@@ -101,6 +101,10 @@ def _is_inferred(fact: dict) -> bool:
 def _learned_origin(fact: dict) -> str:
     """Where a learned fact came from, in the why line's words."""
     source = str(fact.get("source") or "").strip().lower()
+    if source == "learned:voice":
+        return "learned from your voice"
+    if source == "learned:text":
+        return "learned from typed text"
     if source.startswith("learned:"):
         return "learned from chat"
     return "learned from use"
@@ -130,11 +134,13 @@ def collect_inbox_rows(store, seen_ids=None, reviewed_ids=None):
     rows: list[dict] = []
 
     # -- conflicts: one row per key stored more than once --------
+    from .memory import fact_identity_key
+
     by_key: dict[str, list[dict]] = {}
     for fact in facts:
         key = str(fact.get("key") or "").strip()
         if key:
-            by_key.setdefault(key, []).append(fact)
+            by_key.setdefault(fact_identity_key(key), []).append(fact)
     for key, group in sorted(by_key.items()):
         if len(group) < 2:
             continue
@@ -153,7 +159,7 @@ def collect_inbox_rows(store, seen_ids=None, reviewed_ids=None):
             "why": why,
             "facts": sorted(group, key=lambda f: fact_epoch(f) or 0.0),
             "fact_ids": [f.get("id") for f in group],
-            "title": key,
+            "title": str(group[0].get("key") or key),
         })
         used.update(str(f.get("id")) for f in group)
 

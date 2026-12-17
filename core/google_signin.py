@@ -137,6 +137,17 @@ def is_signed_in() -> bool:
             and _token.is_connected(GOOGLE_TOKEN_FILENAME))
 
 
+def any_connected() -> bool:
+    return (_token.is_connected(GEMINI_TOKEN_FILENAME)
+            or _token.is_connected(GOOGLE_TOKEN_FILENAME))
+
+
+def accounts_mismatched() -> bool:
+    google = _token.account_fingerprint(GOOGLE_TOKEN_FILENAME)
+    gemini = _token.account_fingerprint(GEMINI_TOKEN_FILENAME)
+    return bool(google and gemini and google != gemini)
+
+
 def current_account_email() -> str | None:
     """The Google account address of the current sign-in, for
     the "this will replace …" warning and the "Signed in as …"
@@ -148,6 +159,17 @@ def current_account_email() -> str | None:
         if _token.is_connected(GEMINI_TOKEN_FILENAME):
             return _gemini.signed_in_email()
     except Exception:  # noqa: BLE001 — no address readable = None
+        return None
+    return None
+
+
+def cached_account_email() -> str | None:
+    try:
+        if accounts_mismatched():
+            return None
+        if _token.is_connected(GEMINI_TOKEN_FILENAME):
+            return _gemini.cached_email()
+    except Exception:
         return None
     return None
 
@@ -255,6 +277,18 @@ def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
                          missing_advice=None,
                          partial_message=None,
                          commit_guard=None) -> str:
+    try:
+        from .config import DATA_DIR
+        from .profiles import google_allowed
+
+        verdict = google_allowed(DATA_DIR)
+    except Exception:
+        return ("I could not check whether this profile may "
+                "connect a Google account, so nothing was "
+                "connected. Try again.")
+    if not verdict.get("allowed"):
+        return str(verdict.get("reason") or
+                   "Google is not allowed for this profile.")
     unknown = _token._unknown_scopes(scopes)
     if unknown:
         return _not_enabled_message(scopes)
@@ -262,6 +296,8 @@ def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
     if config is None:
         return _NO_CODES
     previous_email = current_account_email() if name_account else None
+    previous_fingerprint = _token.account_fingerprint(
+        GOOGLE_TOKEN_FILENAME)
     try:
         creds = _token._run_flow(config, list(scopes))
     except ImportError:
@@ -312,6 +348,11 @@ def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
         failure = _commit()
         if failure is not None:
             return failure
+        if (previous_fingerprint
+                and _token.account_fingerprint(
+                    GOOGLE_TOKEN_FILENAME)
+                != previous_fingerprint):
+            _token.clear_account_local_state()
         verdict["committed"] = True
     base = ok_message
     if missing and partial_message is not None:

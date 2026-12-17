@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import re
 import sys
 import time
@@ -298,7 +299,7 @@ def _check_printer_choice(printer: str = ""):
     error to return when the choice must be asked / the printer
     is unknown. A printer that reports Offline / PaperOut /
     PaperJam is refused with the check named, not queued blind."""
-    from .skills_system2_devices import _PRINTER_BAD_STATUS
+    from .skills_system2_devices import printer_bad_status
 
     printers = _get_printers()
     if printers is None:
@@ -318,6 +319,12 @@ def _check_printer_choice(printer: str = ""):
             return "", _error(
                 f"No printer named '{wanted}' — installed printers "
                 f"are: {names}.")
+        if len(match) > 1:
+            return "", _error(
+                f"More than one installed printer is named "
+                f"'{match[0]['name']}' — rename one in Windows "
+                "printer settings so I can tell them apart; "
+                "nothing was sent.")
         chosen = match[0]
     else:
         defaults = [p for p in printers if p.get("default")]
@@ -327,14 +334,28 @@ def _check_printer_choice(printer: str = ""):
                 "More than one printer is installed and none is "
                 f"the default ({names}) — which printer should "
                 "this go to?")
+        if len(defaults) > 1:
+            names = ", ".join(p["name"] for p in defaults)
+            return "", _error(
+                "More than one printer is flagged as the default "
+                f"({names}) — which printer should this go to?")
         chosen = defaults[0] if defaults else printers[0]
-    bad = _PRINTER_BAD_STATUS.get(chosen.get("status", ""))
+    bad = printer_bad_status(chosen.get("status", ""))
     if bad:
         return "", _error(
             f"{chosen['name']} reports {chosen.get('status')} "
             f"({bad}) — check it before printing; nothing was sent.")
-    if wanted:
-        _set_default_printer(wanted)
+    if wanted and not chosen.get("default"):
+        changed = _set_default_printer(chosen["name"])
+        lowered = changed.lower()
+        if ("refused" in lowered or "couldn't" in lowered
+                or "could not" in lowered
+                or "didn't take" in lowered
+                or "no printer named" in lowered):
+            return "", _error(
+                f"I could not make '{chosen['name']}' the default "
+                f"printer ({changed}) — nothing was sent, so it "
+                "cannot land on the wrong printer.")
     return chosen["name"], None
 
 
@@ -345,7 +366,17 @@ def _print_path(path: str, printer: str = "") -> str:
     _name, gate_error = _check_printer_choice(printer)
     if gate_error is not None:
         return gate_error
-    return _print_file(path)
+    from .funnel.tools_gate_paths import _is_protected_path
+
+    if _is_protected_path(path):
+        return _error(
+            "That file is protected (credentials, keys or app "
+            "secrets), so I will not send it to a printer.")
+    result = _print_file(path)
+    if str(printer or "").strip() and _name:
+        result += (f" It went to '{_name}', which is now the "
+                   "default printer.")
+    return result
 
 
 def print_this_handler(path: str = "", printer: str = "") -> str:
@@ -365,9 +396,19 @@ def print_this_handler(path: str = "", printer: str = "") -> str:
         _name, gate_error = _check_printer_choice(printer)
         if gate_error is not None:
             return gate_error
-        _press_hotkey("ctrl+p")
+        opened = _press_hotkey("ctrl+p")
+        if not opened.lower().startswith("pressed"):
+            return _error(
+                "I could not open the print dialog for '%s' (%s) "
+                "— nothing was sent." % (resolved["page"], opened))
         _sleep(1.5)
-        _press_hotkey("enter")
+        confirmed = _press_hotkey("enter")
+        if not confirmed.lower().startswith("pressed"):
+            return _error(
+                "The print dialog for '%s' is open but I could "
+                "not confirm it (%s) — press Enter yourself to "
+                "print, or Escape to cancel."
+                % (resolved["page"], confirmed))
         ok, evidence = _queue_check(resolved["page"])
         if ok:
             return _ok(
@@ -407,20 +448,24 @@ def printer_status_handler() -> str:
     return printer_status()
 
 
-def _scan_profile() -> dict | None:
+def _scan_profile() -> dict:
     data = _load_json_file(_data_file(_SCAN_PROFILE_FILE))
     if not data:
-        return None
+        return {}
+    profile = {}
     colour = str(data.get("colour") or "").strip().lower()
+    if colour in ("colour", "greyscale"):
+        profile["colour"] = colour
     fmt = str(data.get("format") or "").strip().lower()
+    if fmt in ("jpg", "png", "pdf"):
+        profile["format"] = fmt
     try:
         dpi = int(data.get("dpi") or 0)
     except (TypeError, ValueError):
         dpi = 0
-    if colour not in ("colour", "greyscale") or fmt not in (
-            "jpg", "png", "pdf") or dpi <= 0:
-        return None
-    return {"colour": colour, "dpi": dpi, "format": fmt}
+    if 50 <= dpi <= 2400:
+        profile["dpi"] = dpi
+    return profile
 
 
 def _save_scan_profile(profile: dict) -> bool:
@@ -460,23 +505,58 @@ def scan_page_handler(output_folder: str = "", read_back: bool = False,
             "Scanning drives the Windows Scan app, and this system "
             "is not Windows — put the page on the scanner on the "
             "Windows PC and ask there.")
+    import math
+
+    try:
+        wait_value = float(wait_s)
+    except (TypeError, ValueError):
+        return _error("The scan wait must be a number of seconds.")
+    if not math.isfinite(wait_value) or wait_value <= 0:
+        return _error("The scan wait must be a positive number "
+                      "of seconds.")
+    wait_value = min(wait_value, 600.0)
     profile = _scan_profile()
     given = {}
-    if str(colour or "").strip().lower() in ("colour", "greyscale"):
-        given["colour"] = str(colour).strip().lower()
-    if dpi and int(dpi) > 0:
-        given["dpi"] = int(dpi)
-    if str(format or "").strip().lower() in ("jpg", "png", "pdf"):
-        given["format"] = str(format).strip().lower()
-    if given and (profile is None or any(
-            given.get(k) != profile.get(k) for k in given)):
-        profile = {** (profile or {}), **given}
+    colour_value = str(colour or "").strip().lower()
+    if colour_value:
+        if colour_value not in ("colour", "greyscale"):
+            return _error(
+                f"I scan in colour or greyscale, not "
+                f"'{colour_value}' — nothing was scanned.")
+        given["colour"] = colour_value
+    if dpi not in (0, "", None):
+        if isinstance(dpi, bool):
+            return _error("Scan DPI must be a number like 300.")
+        try:
+            dpi_value = int(dpi)
+        except (TypeError, ValueError):
+            return _error("Scan DPI must be a number like 300.")
+        if not 50 <= dpi_value <= 2400:
+            return _error(
+                f"Scan DPI {dpi_value} is outside the usable "
+                "range 50 to 2400 — nothing was scanned.")
+        given["dpi"] = dpi_value
+    format_value = str(format or "").strip().lower()
+    if format_value:
+        if format_value not in ("jpg", "png", "pdf"):
+            return _error(
+                f"I save scans as jpg, png or pdf, not "
+                f"'{format_value}' — nothing was scanned.")
+        given["format"] = format_value
+    if given and any(given.get(k) != profile.get(k) for k in given):
+        profile = {**profile, **given}
         _save_scan_profile(profile)
-    if profile is None:
+    missing = [key for key in ("colour", "dpi", "format")
+               if key not in profile]
+    if missing:
+        asks = {"colour": "colour or greyscale",
+                "dpi": "the DPI (e.g. 300)",
+                "format": "jpg, png or pdf"}
+        wanted = ", ".join(asks[key] for key in missing)
         return _error(
-            "First scan — how should I scan it? Say colour or "
-            "greyscale, the DPI (e.g. 300), and jpg, png or pdf — "
-            "I'll remember it and won't ask again.")
+            "First scan — how should I scan it? Say "
+            + wanted
+            + " — I'll remember it and won't ask again.")
     folder = (Path(str(output_folder)).expanduser()
               if str(output_folder or "").strip()
               else _default_scan_folder())
@@ -490,22 +570,47 @@ def scan_page_handler(output_folder: str = "", read_back: bool = False,
     if launched.startswith("Could not launch"):
         return _error(launched + " Is the Windows Scan app installed?")
     clicked = _click_text("Scan")
-    deadline = started + max(1.0, float(wait_s or 90))
+    lowered = clicked.lower()
+    if ("could not find" in lowered or "unavailable" in lowered
+            or "isn't available" in lowered
+            or "no readable words" in lowered
+            or "ocr failed" in lowered
+            or "no text given" in lowered):
+        return _error(
+            "The Windows Scan app is open but I could not start "
+            f"the scan ({clicked}) Check the scanner is on and "
+            "selected in the app, then try again.")
+    deadline = started + max(1.0, wait_value)
+    scan_suffixes = (".jpg", ".jpeg", ".png", ".pdf", ".bmp",
+                     ".tif", ".tiff")
+    seen_sizes: dict[str, int] = {}
     found: list[Path] = []
     while time.monotonic() < deadline:
         try:
             now_files = [p for p in folder.iterdir() if p.is_file()]
         except OSError:
             now_files = []
-        found = [p for p in now_files if p.name not in before]
-        if found:
+        candidates = [p for p in now_files
+                      if p.name not in before
+                      and p.suffix.lower() in scan_suffixes]
+        stable = []
+        for candidate in candidates:
+            try:
+                size = candidate.stat().st_size
+            except OSError:
+                continue
+            if size > 0 and seen_sizes.get(candidate.name) == size:
+                stable.append(candidate)
+            seen_sizes[candidate.name] = size
+        if stable:
+            found = stable
             break
         _sleep(2.0)
     if not found:
         return _error(
             "No scan file appeared in %s after %.0f seconds — check "
             "the page is on the flatbed and the scanner is on, then "
-            "try again." % (folder, float(wait_s or 90)))
+            "try again." % (folder, wait_value))
     found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     newest = found[0]
     message = ("Scanned to %s (%d page%s in this run)."
@@ -579,11 +684,20 @@ def _parse_date(text: str, now: datetime.datetime):
 
 
 def _fmt_time(when: datetime.datetime) -> str:
+    if when.tzinfo is not None:
+        when = when.astimezone().replace(tzinfo=None)
     return when.strftime("%I:%M %p").lstrip("0")
 
 
 def _fmt_when(when: datetime.datetime, now: datetime.datetime) -> str:
-    """'today at 3:40 PM' / 'tomorrow at 7:00 AM' / a dated time."""
+    """'today at 3:40 PM' / 'tomorrow at 7:00 AM' / a dated time.
+    An aware `when` is rendered in current local time, so an
+    alarm set before travelling shows the wall time where the
+    user now is, never the old zone's numbers."""
+    if when.tzinfo is not None:
+        when = when.astimezone().replace(tzinfo=None)
+    if now.tzinfo is not None:
+        now = now.astimezone().replace(tzinfo=None)
     if when.date() == now.date():
         return "today at " + _fmt_time(when)
     if when.date() == now.date() + datetime.timedelta(days=1):
@@ -616,14 +730,19 @@ def _resolve_timer_when(duration_minutes=None, at="", date="",
             "Give either a duration ('20 minutes') or a time "
             "('at 7'), not both.")
     if has_duration:
+        if isinstance(duration_minutes, bool):
+            return None, None, None, (
+                "A timer needs a positive number of minutes.")
         try:
             minutes = float(duration_minutes)
         except (TypeError, ValueError):
             return None, None, None, (
                 f"'{duration_minutes}' isn't a number of minutes.")
-        if minutes <= 0:
+        if not math.isfinite(minutes) or minutes <= 0 \
+                or minutes > 366 * 24 * 60:
             return None, None, None, (
-                "A timer needs a positive number of minutes.")
+                "A timer needs a positive number of minutes, "
+                "up to a year.")
         if repeat_kind:
             return None, None, None, (
                 "A repeating timer needs a clock time ('at 7, "
@@ -691,8 +810,8 @@ def set_timer_handler(duration_minutes=None, at: str = "",
     at its dated time. Alarms carry the honest wake caveat
     (L-21-12): VYUK cannot wake a sleeping PC."""
     now = _now()
-    contact = str(trigger_from or "").strip()
-    text = str(message or "").strip()
+    contact = " ".join(str(trigger_from or "").split())[:100]
+    text = " ".join(str(message or "").split())[:500]
     has_time = (duration_minutes is not None
                 and str(duration_minutes).strip() != "") \
         or bool(str(at or "").strip()) \
@@ -820,6 +939,9 @@ def list_timers_handler() -> str:
                          % (alarm.status, alarm.label))
     if not lines:
         return "Nothing is waiting — no timers, alarms or reminders."
+    if len(lines) > 50:
+        lines = lines[:50] + [
+            f"\u2026and {len(lines) - 50} more waiting."]
     return "Waiting:\n" + "\n".join(lines)
 
 
@@ -831,11 +953,25 @@ def _resolve_fired_alarm(alarm_id: str):
     ringing = [a for a in _alarm_store().list()
                if a.status in ("fired", "missed")]
     if wanted:
-        for alarm in ringing:
-            if (alarm.id.lower() == wanted
-                    or alarm.label.lower() == wanted
-                    or wanted in alarm.label.lower()):
-                return alarm, None
+        exact = [a for a in ringing
+                 if a.id.lower() == wanted
+                 or a.label.lower() == wanted]
+        if len(exact) == 1:
+            return exact[0], None
+        if len(exact) > 1:
+            names = ", ".join(a.label for a in exact)
+            return None, _error(
+                "More than one ringing alarm is called "
+                f"'{alarm_id}' — which one? {names}")
+        partial = [a for a in ringing
+                   if wanted in a.label.lower()]
+        if len(partial) == 1:
+            return partial[0], None
+        if len(partial) > 1:
+            names = ", ".join(a.label for a in partial)
+            return None, _error(
+                f"'{alarm_id}' matches more than one ringing "
+                f"alarm — which one? {names}")
         names = ", ".join(a.label for a in ringing) or "none"
         return None, _error(
             f"No ringing alarm matches '{alarm_id}' — ringing now: "
@@ -851,15 +987,20 @@ def _resolve_fired_alarm(alarm_id: str):
 
 def snooze_alarm_handler(alarm_id: str = "", minutes: int = 10) -> str:
     """Snooze a ringing alarm (10 minutes by default)."""
-    alarm, error = _resolve_fired_alarm(alarm_id)
-    if error is not None:
-        return error
+    if isinstance(minutes, bool):
+        return _error("Snooze needs a whole number of minutes, "
+                      "1 to 1440.")
     try:
         mins = int(minutes)
     except (TypeError, ValueError):
-        mins = 10
-    if mins <= 0:
-        return _error("Snooze needs a positive number of minutes.")
+        return _error("Snooze needs a whole number of minutes, "
+                      "1 to 1440.")
+    if float(minutes) != mins or not 1 <= mins <= 1440:
+        return _error("Snooze needs a whole number of minutes, "
+                      "1 to 1440.")
+    alarm, error = _resolve_fired_alarm(alarm_id)
+    if error is not None:
+        return error
     snoozed = _alarm_store().snooze(alarm.id, mins, now=_now())
     if snoozed is None:
         return _error(f"Couldn't snooze '{alarm.label}' — it may "
@@ -888,10 +1029,18 @@ def cancel_timer_handler(label: str = "") -> str:
             "Which one? " + list_timers_handler())
     if _scheduler().cancel_reminder(wanted):
         return _ok("Cancelled '%s'." % wanted)
-    for alarm in _alarm_store().list(status="pending"):
-        if alarm.label.lower() == wanted.lower():
-            if _alarm_store().cancel(alarm.id):
-                return _ok("Cancelled the alarm '%s'." % alarm.label)
+    matches = [a for a in _alarm_store().list(status="pending")
+               if a.label.lower() == wanted.lower()]
+    if len(matches) > 1:
+        now = _now()
+        times = ", ".join(_fmt_when(a.fire_at, now) for a in matches)
+        return _error(
+            f"{len(matches)} alarms are called '{wanted}' "
+            f"({times}) — cancelling one by name would pick "
+            "blindly, so none was cancelled. Rename one or "
+            "dismiss them as they ring.")
+    if matches and _alarm_store().cancel(matches[0].id):
+        return _ok("Cancelled the alarm '%s'." % matches[0].label)
     return _error(f"Nothing waiting is called '{wanted}' — "
                   + list_timers_handler())
 

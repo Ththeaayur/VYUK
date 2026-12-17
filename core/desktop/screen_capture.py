@@ -484,7 +484,7 @@ class _PlatformBackend:
             raise CaptureFailed(
                 "could not read the monitor list: no displays reported")
         left, top, right, bottom = (int(v) for v in bounds)
-        return [{"index": 0, "x": left, "y": top,
+        return [{"index": 1, "x": left, "y": top,
                  "width": right - left + 1,
                  "height": bottom - top + 1, "primary": True}]
 
@@ -516,6 +516,13 @@ class _PlatformBackend:
         ox, oy = self._virtual_origin()
         box = (int(left) - ox, int(top) - oy,
                int(right) - ox, int(bottom) - oy)
+        if (box[0] < 0 or box[1] < 0 or box[2] > image.width
+                or box[3] > image.height or box[2] <= box[0]
+                or box[3] <= box[1]):
+            raise CaptureFailed(
+                "the requested region is outside the captured "
+                "desktop frame - the display arrangement may "
+                "have changed during the capture")
         return np.asarray(image.crop(box))
 
     def grab_frame(self, output: int, region):
@@ -944,6 +951,69 @@ def _clock_or_real(clock):
     return clock if clock is not None else _RealClock()
 
 
+def _whole_number(value):
+    """An int for a whole-number value, else None. Bools, NaN,
+    infinities and fractional numbers are not whole numbers;
+    an integral float or digit string is."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return None
+        return int(value) if float(value).is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("+-").isdigit():
+            return int(text)
+    return None
+
+
+def _sanitize_outputs(outputs):
+    """(outputs, error): backend monitor dicts with whole-number
+    geometry, positive size and unique indices, or a refusal.
+    A malformed entry is never dropped silently: dropping one
+    renumbers the spoken monitor shorthand, so a later index
+    could grab a different physical display."""
+    if not isinstance(outputs, (list, tuple)):
+        return None, "Could not read the monitor list: not a list."
+    clean = []
+    seen = set()
+    for entry in outputs:
+        if not isinstance(entry, dict):
+            return None, ("Could not read the monitor list: "
+                          "a monitor entry is not readable.")
+        index = _whole_number(entry.get("index"))
+        x = _whole_number(entry.get("x"))
+        y = _whole_number(entry.get("y"))
+        width = _whole_number(entry.get("width"))
+        height = _whole_number(entry.get("height"))
+        if (index is None or x is None or y is None
+                or width is None or height is None
+                or width <= 0 or height <= 0):
+            return None, ("Could not read the monitor list: "
+                          "a monitor has unreadable geometry.")
+        if index in seen:
+            return None, ("Could not read the monitor list: "
+                          f"monitor index {index} is reported "
+                          "twice, so no index can be trusted.")
+        seen.add(index)
+        item = dict(entry)
+        item.update({"index": index, "x": x, "y": y,
+                     "width": width, "height": height,
+                     "primary": bool(entry.get("primary", False))})
+        clean.append(item)
+    return clean, None
+
+
+def _outputs_or_error(backend):
+    outputs, err = _sanitize_outputs(backend.outputs())
+    if err:
+        raise CaptureFailed(err)
+    return outputs
+
+
 def _virtual_bounds(outputs: list):
     """(left, top, right, bottom) of the union of the outputs,
     or None when there are none."""
@@ -970,12 +1040,12 @@ def _validate_virtual_bbox(outputs: list, bbox):
         return None, (
             "Region must be (left, top, right, bottom) whole "
             f"numbers (got {bbox!r}).")
-    try:
-        left, top, right, bottom = (int(v) for v in bbox)
-    except (TypeError, ValueError):
+    values = [_whole_number(v) for v in bbox]
+    if any(v is None for v in values):
         return None, (
             "Region must be (left, top, right, bottom) whole "
             f"numbers (got {bbox!r}).")
+    left, top, right, bottom = values
     bounds = _virtual_bounds(outputs)
     if bounds is None:
         return None, "Could not read the monitor list: no monitors reported."
@@ -1061,16 +1131,32 @@ def _check_frame(frame, what: str):
     return arr, None
 
 
+def _check_frame_size(arr, rect, what: str):
+    """The frame's pixels are exactly the rectangle asked for,
+    or it is a failure. A monitor unplugged or resized between
+    validation and grab, or an engine ignoring the region,
+    returns a different-sized frame whose coordinates would
+    silently map wrong downstream."""
+    width = int(rect[2]) - int(rect[0])
+    height = int(rect[3]) - int(rect[1])
+    if int(arr.shape[1]) != width or int(arr.shape[0]) != height:
+        return (f"{what} returned a {int(arr.shape[1])}x"
+                f"{int(arr.shape[0])} frame for a {width}x{height} "
+                "region - the display arrangement may have "
+                "changed during the capture, so the frame is "
+                "refused rather than mapped wrong")
+    return None
+
+
 def _validate_monitor(outputs: list, monitor):
     """The monitor index, or a refusal naming it. Never a
     silent fallback to another monitor."""
-    if isinstance(monitor, bool) or not isinstance(monitor, int):
-        try:
-            monitor = int(monitor)
-        except (TypeError, ValueError):
-            return None, (
-                "Monitor must be a whole number "
-                f"(got {monitor!r}).")
+    parsed = _whole_number(monitor)
+    if parsed is None:
+        return None, (
+            "Monitor must be a whole number "
+            f"(got {monitor!r}).")
+    monitor = parsed
     known = [o["index"] for o in outputs]
     if monitor not in known:
         return None, (
@@ -1090,12 +1176,12 @@ def _validate_region(outputs: list, monitor: int, region):
         return None, (
             "Region must be (left, top, right, bottom) whole "
             f"numbers (got {region!r}).")
-    try:
-        left, top, right, bottom = (int(v) for v in region)
-    except (TypeError, ValueError):
+    values = [_whole_number(v) for v in region]
+    if any(v is None for v in values):
         return None, (
             "Region must be (left, top, right, bottom) whole "
             f"numbers (got {region!r}).")
+    left, top, right, bottom = values
     out = next(o for o in outputs if o["index"] == monitor)
     width, height = int(out["width"]), int(out["height"])
     if left < 0 or top < 0 or right <= left or bottom <= top:
@@ -1140,7 +1226,7 @@ def list_monitors(backend=None) -> dict:
     primary}], "reason"}."""
     try:
         be = _select_backend(backend)
-        outputs = be.outputs()
+        outputs = _outputs_or_error(be)
     except _EngineUnavailable as e:
         return {"ok": False, "monitors": [], "reason": e.detail}
     except Exception as e:  # noqa: BLE001
@@ -1173,7 +1259,7 @@ def grab(monitor: int = 1, region=None, backend=None,
     now = _clock_or_real(clock)
     try:
         be = _select_backend(backend)
-        outputs = be.outputs()
+        outputs = _outputs_or_error(be)
     except _EngineUnavailable as e:
         return _fail(f"engine_unavailable: {e.detail}")
     except Exception as e:  # noqa: BLE001
@@ -1211,6 +1297,10 @@ def grab(monitor: int = 1, region=None, backend=None,
     if err:
         return _fail(err + " — no new frame was available",
                      backend=name, monitor=monitor, region=region)
+    err = _check_frame_size(arr, region, "grab")
+    if err:
+        return _fail(err, backend=name, monitor=monitor,
+                     region=region)
     return _frame_dict(arr, now.monotonic(), monitor, region,
                        "fresh-grab", name)
 
@@ -1240,7 +1330,7 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
     now = _clock_or_real(clock)
     try:
         be = _select_backend(backend)
-        outputs = be.outputs()
+        outputs = _outputs_or_error(be)
     except _EngineUnavailable as e:
         return _fail(f"engine_unavailable: {e.detail}")
     except Exception as e:  # noqa: BLE001
@@ -1299,6 +1389,10 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         if err:
             return _fail(err + " — no new frame was available",
                          backend=name, monitor=monitor, region=region)
+        err = _check_frame_size(arr, region, "grab_virtual")
+        if err:
+            return _fail(err, backend=name, monitor=monitor,
+                         region=region)
         return _frame_dict(arr, now.monotonic(), monitor, region,
                            "fresh-grab", name)
     # Multi-monitor rectangle: the platform backend serves it
@@ -1320,6 +1414,10 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         if err:
             return _fail(err + " — no new frame was available",
                          backend="platform", monitor=None, region=vbox)
+        err = _check_frame_size(arr, vbox, "grab_virtual")
+        if err:
+            return _fail(err, backend="platform", monitor=None,
+                         region=vbox)
         return _frame_dict(arr, now.monotonic(), None, vbox,
                            "fresh-grab", "platform")
     if name == "imagegrab":
@@ -1343,6 +1441,10 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
     if err:
         return _fail(err + " — no new frame was available",
                      backend="imagegrab", monitor=None, region=vbox)
+    err = _check_frame_size(arr, vbox, "grab_virtual")
+    if err:
+        return _fail(err, backend="imagegrab", monitor=None,
+                     region=vbox)
     return _frame_dict(arr, now.monotonic(), None, vbox,
                        "fresh-grab", "imagegrab")
 
@@ -1354,7 +1456,7 @@ def virtual_screen_bounds(backend=None):
     to measure the screen any more."""
     try:
         be = _select_backend(backend)
-        outputs = be.outputs()
+        outputs = _outputs_or_error(be)
     except Exception:  # noqa: BLE001 — unmeasurable is None
         return None
     return _virtual_bounds(outputs)
@@ -1408,7 +1510,7 @@ def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
                           f"(got {target_fps})."}
     try:
         be = _select_backend(backend)
-        outputs = be.outputs()
+        outputs = _outputs_or_error(be)
     except _EngineUnavailable as e:
         return {"ok": False, "monitor": None, "region": None,
                 "target_fps": None,
@@ -1477,7 +1579,19 @@ def latest_frame(backend=None, clock=None) -> dict:
     if guard_due and monitor is not None and region is not None:
         _LOOP["guard_checked_at"] = time.monotonic()
         try:
-            outputs = be.outputs()
+            outputs = _outputs_or_error(be)
+        except Exception:
+            outputs = None
+        if outputs is not None and not any(
+                o["index"] == int(monitor) for o in outputs):
+            stop_capture()
+            return _fail(
+                f"monitor {monitor} is no longer present - it "
+                "may have been unplugged, so the capture loop "
+                "was stopped instead of serving its last frame",
+                backend=getattr(be, "backend_name", "injected"),
+                monitor=monitor, region=region)
+        try:
             out = next(
                 o for o in outputs if o["index"] == int(monitor))
             vbox = (int(out["x"]) + region[0],
@@ -1508,6 +1622,14 @@ def latest_frame(backend=None, clock=None) -> dict:
     if err:
         return _fail(err,
                      backend=getattr(be, "backend_name", "injected"))
+    if _LOOP["region"] is not None:
+        err = _check_frame_size(arr, _LOOP["region"],
+                                "latest_frame")
+        if err:
+            return _fail(
+                err, backend=getattr(be, "backend_name",
+                                     "injected"),
+                monitor=_LOOP["monitor"], region=_LOOP["region"])
     return _frame_dict(arr, float(stamp), _LOOP["monitor"],
                        _LOOP["region"], "latest-buffered",
                        getattr(be, "backend_name", "injected"))

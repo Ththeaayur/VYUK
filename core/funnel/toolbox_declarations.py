@@ -140,7 +140,7 @@ def _unsupported_task_message(query: str) -> str | None:
 #: 88, screenshot 68, battery 42) while the audit's
 #: false-confidence rows fail on margin/ratio/name-token
 #: grounds even before this floor is reached.
-INLINE_MIN_SCORE = 30.0
+INLINE_MIN_SCORE = 25.0
 
 
 def find_may_inline(query: str, scores: dict[str, float],

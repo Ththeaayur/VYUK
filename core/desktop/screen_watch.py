@@ -246,6 +246,10 @@ def match_watch_command(text: str) -> bool | None:
             # or be followed only by a screen/watch word — anything
             # else after it (a film, a show, …) is not a stop.
             idx = lowered.find(phrase)
+            before = lowered[:idx].rstrip()
+            if before.endswith(("don't", "do not", "never",
+                                "not", "no")):
+                continue
             rest = lowered[idx + len(phrase):].strip()
             if rest == "" or rest.startswith(
                     ("my screen", "the screen", "screen",

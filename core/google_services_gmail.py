@@ -795,8 +795,12 @@ def _snooze_path(path=None):
     feedback_report precedent."""
     if path is not None:
         return Path(path)
-    from .config import DATA_DIR  # noqa: E402
-    return DATA_DIR / "email_snoozed.json"
+    from .config import DATA_DIR
+    from .profiles import profile_store_path
+
+    return profile_store_path(
+        "email_snoozed.json",
+        legacy=DATA_DIR / "email_snoozed.json")
 
 
 def _load_snoozed(path=None):
@@ -1246,27 +1250,119 @@ def download_attachment(message_id: str = "", filename: str = "",
     return _outcome.verified(result + ".", evidence)
 
 
-def _outgoing_header_error(to, cc, subject, in_reply_to):
+def _split_address_field(value):
+    pieces = []
+    current = []
+    in_quote = False
+    escaped = False
+    depth = 0
+    for ch in str(value or ""):
+        if escaped:
+            current.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            current.append(ch)
+            escaped = True
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            current.append(ch)
+            continue
+        if not in_quote and ch == "<":
+            depth += 1
+        elif not in_quote and ch == ">":
+            depth = max(0, depth - 1)
+        if not in_quote and depth == 0 and ch in ",;":
+            pieces.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    pieces.append("".join(current))
+    return pieces
+
+
+def _valid_address(addr):
+    if not addr or len(addr) > 254 or addr.count("@") != 1:
+        return False
+    local, domain = addr.split("@")
+    if not local or len(local) > 64:
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    allowed = set("abcdefghijklmnopqrstuvwxyz"
+                  "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                  "!#$%&'*+-/=?^_`{|}~.")
+    if any(ch not in allowed for ch in local):
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if not label or len(label) > 63:
+            return False
+        if label.startswith("-") or label.endswith("-"):
+            return False
+        if any(not (ch.isascii() and (ch.isalnum() or ch == "-"))
+               for ch in label):
+            return False
+    top = labels[-1]
+    return len(top) >= 2 and top.isalpha() and top.isascii()
+
+
+def _parse_address_field(value):
+    addresses = []
+    for piece in _split_address_field(value):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if "<" not in piece and " " in piece:
+            words = piece.split()
+            if all("@" in word for word in words):
+                for word in words:
+                    if not _valid_address(word):
+                        return None, word
+                    addresses.append(word)
+                continue
+        _display, addr = parseaddr(piece)
+        if not _valid_address(addr):
+            return None, piece
+        addresses.append(addr)
+    return addresses, None
+
+
+def _outgoing_header_error(to, cc, subject, in_reply_to,
+                           thread_id=""):
     for name, value in (("recipient", to), ("cc", cc),
                         ("subject", subject),
-                        ("in_reply_to", in_reply_to)):
+                        ("in_reply_to", in_reply_to),
+                        ("thread_id", thread_id)):
         text = str(value or "")
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
             return (f"That {name} contains a line break or control "
                     "character, so I did not send it - check it "
                     "and try again.")
-    for name, value in (("recipient", to), ("cc", cc)):
-        for piece in str(value or "").split(","):
-            piece = piece.strip()
-            if not piece:
-                continue
-            _display, addr = parseaddr(piece)
-            local, sep, domain = addr.partition("@")
-            if not sep or not local or "." not in domain:
-                return (f"'{piece}' is not an email address, so I "
-                        "did not send it - resolve the name in "
-                        "contacts first.")
+    if str(thread_id or "").strip() \
+            and any(ch.isspace() for ch in str(thread_id).strip()):
+        return ("That thread_id contains a space, so I did not "
+                "send it - check it and try again.")
+    reply_ref = str(in_reply_to or "").strip()
+    if reply_ref and " " in reply_ref and not all(
+            part.startswith("<") and part.endswith(">")
+            for part in reply_ref.split()):
+        return ("That in_reply_to is not a message id, so I did "
+                "not send it - check it and try again.")
+    for value in (to, cc):
+        _addresses, bad = _parse_address_field(value)
+        if bad is not None:
+            return (f"'{bad}' is not an email address, so I "
+                    "did not send it - resolve the name in "
+                    "contacts first.")
     return None
+
+
+def validate_outgoing_email(to, cc="", subject=""):
+    return _outgoing_header_error(to, cc, subject, "")
 
 
 def _is_ambiguous_send_error(exc) -> bool:
@@ -1284,10 +1380,13 @@ def _is_ambiguous_send_error(exc) -> bool:
 
 def _email_recipients(to: str, cc: str) -> list:
     addresses = []
+    seen = set()
     for value in (to, cc):
-        for piece in str(value or "").split(","):
-            _display, addr = parseaddr(piece.strip())
-            if addr and addr not in addresses:
+        parsed, _bad = _parse_address_field(value)
+        for addr in parsed or []:
+            key = addr.casefold()
+            if key not in seen:
+                seen.add(key)
                 addresses.append(addr)
     return addresses
 
@@ -1336,15 +1435,25 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     from email.message import EmailMessage
     from pathlib import Path as _Path
 
-    to = (to or "").strip()
-    cc = (cc or "").strip()
-    subject = (subject or "").strip()
+    from . import tool_outcome as _outcome
+
+    to = str(to or "").strip()
+    cc = str(cc or "").strip()
+    subject = str(subject or "").strip()
+    thread_id = str(thread_id or "").strip()
+    in_reply_to = str(in_reply_to or "").strip()
     body = body if isinstance(body, str) else str(body or "")
     if not to:
-        return "I need an address to send that to — who should the email go to?"
-    header_error = _outgoing_header_error(to, cc, subject, in_reply_to)
+        return _outcome.failed(
+            "I need an address to send that to — who should the "
+            "email go to?", "no recipient")
+    if not body.strip():
+        return _outcome.failed(
+            "That email has no message in it, so I did not send "
+            "it - tell me what to write first.", "empty body")
+    header_error = _outgoing_header_error(
+        to, cc, subject, in_reply_to, thread_id)
     if header_error is not None:
-        from . import tool_outcome as _outcome
         return _outcome.failed(header_error, "bad email header")
     from .privacy_copy import message_with_disclosure
     body = message_with_disclosure(body)
@@ -1358,34 +1467,48 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         if isinstance(attachments, str):
             attachments = [attachments]
         if not isinstance(attachments, list):
-            return "attachments must be a list of file paths."
+            return _outcome.failed(
+                "attachments must be a list of file paths.",
+                "bad attachments")
         if len(attachments) > 5:
-            return "at most 5 attachments per email."
+            return _outcome.failed(
+                "at most 5 attachments per email.",
+                "too many attachments")
         for item in attachments:
             if not isinstance(item, str) or not item.strip():
-                return "each attachment must be a file path."
+                return _outcome.failed(
+                    "each attachment must be a file path.",
+                    "bad attachment")
             path = _Path(item.strip())
             from .funnel.tools_gate_paths import _is_protected_path
             if _is_protected_path(str(path)):
-                from . import tool_outcome as _outcome
                 return _outcome.failed(
                     "I won't attach %s — that is a protected "
                     "credential or key file, and emailing it "
                     "would hand the secret to the recipient."
                     % path.name, "protected attachment")
             if not path.is_file():
-                return ("could not attach %s — no such file."
-                        % item.strip())
-            if path.stat().st_size > _ATTACHMENT_MAX_BYTES:
-                return ("could not attach %s — it is larger than"
-                        " Gmail's 25 MB attachment ceiling."
-                        % item.strip())
+                return _outcome.failed(
+                    "could not attach %s — no such file."
+                    % item.strip(), "attachment missing")
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return _outcome.failed(
+                    "could not attach %s — it could not be read."
+                    % item.strip(), "attachment unreadable")
+            if size > _ATTACHMENT_MAX_BYTES:
+                return _outcome.failed(
+                    "could not attach %s — it is larger than"
+                    " Gmail's 25 MB attachment ceiling."
+                    % item.strip(), "attachment too large")
             attach_paths.append(path)
         if sum(p.stat().st_size for p in attach_paths) \
                 > _ATTACHMENT_MAX_BYTES:
-            return ("those attachments together are larger than "
-                    "Gmail's 25 MB ceiling - send fewer or "
-                    "smaller files.")
+            return _outcome.failed(
+                "those attachments together are larger than "
+                "Gmail's 25 MB ceiling - send fewer or "
+                "smaller files.", "attachments too large")
     svc, failure = _write_service_or_failure(
         "gmail", "your mail", GMAIL_SEND_SCOPE, "sending")
     if svc is None:
@@ -1404,11 +1527,21 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         message["In-Reply-To"] = in_reply_to
         message["References"] = in_reply_to
     message.set_content(body)
+    total_bytes = 0
     for path in attach_paths:
         try:
-            data = path.read_bytes()
+            with path.open("rb") as handle:
+                data = handle.read(_ATTACHMENT_MAX_BYTES + 1)
         except OSError as exc:
-            return ("could not attach %s (%s)." % (path, exc))
+            return _outcome.failed(
+                "could not attach %s (%s)." % (path, exc),
+                "attachment unreadable")
+        total_bytes += len(data)
+        if total_bytes > _ATTACHMENT_MAX_BYTES:
+            return _outcome.failed(
+                "those attachments together are larger than "
+                "Gmail's 25 MB ceiling - send fewer or "
+                "smaller files.", "attachments too large")
         mime, _encoding = mimetypes.guess_type(str(path))
         if mime is None:
             mime = "application/octet-stream"
@@ -1493,22 +1626,29 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
     import base64
     from email.message import EmailMessage
 
-    to = (to or "").strip()
-    cc = (cc or "").strip()
-    subject = (subject or "").strip()
+    from . import tool_outcome as _outcome
+
+    to = str(to or "").strip()
+    cc = str(cc or "").strip()
+    subject = str(subject or "").strip()
+    thread_id = str(thread_id or "").strip()
+    in_reply_to = str(in_reply_to or "").strip()
     body = body if isinstance(body, str) else str(body or "")
     if not to:
-        return "I need an address to save that draft for — who should the email go to?"
-    header_error = _outgoing_header_error(to, cc, subject, in_reply_to)
+        return _outcome.failed(
+            "I need an address to save that draft for — who "
+            "should the email go to?", "no recipient")
+    header_error = _outgoing_header_error(
+        to, cc, subject, in_reply_to, thread_id)
     if header_error is not None:
-        from . import tool_outcome as _outcome
         return _outcome.failed(header_error, "bad email header")
     from .privacy_copy import message_with_disclosure
     body = message_with_disclosure(body)
     svc, failure = _write_service_or_failure(
         "gmail", "your mail", GMAIL_COMPOSE_SCOPE, "saving a draft")
     if svc is None:
-        return failure
+        return _outcome.failed(
+            failure, "gmail service unavailable")
     message = EmailMessage()
     message["To"] = to
     if cc:
@@ -1536,7 +1676,16 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
             "; the attempt did not succeed",
             what="email")
         if _is_scope_error(e):
-            return _scope_missing_message("saving a draft")
+            return _outcome.failed(
+                _scope_missing_message("saving a draft"),
+                "scope missing")
+        if _is_ambiguous_send_error(e):
+            return _outcome.unverified(
+                "The connection dropped while saving that "
+                "draft, so it may have been saved - check "
+                "your Gmail drafts before saving it again, "
+                f"or there could be two. ({_short(e)})",
+                "draft save outcome unknown")
         return _outcome.failed(
             f"Couldn't save that draft just now ({_short(e)}).",
             "gmail draft save failed")

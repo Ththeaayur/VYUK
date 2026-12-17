@@ -34,8 +34,8 @@ import os
 from pathlib import Path
 
 from .disk_index import (
-    INDEX_OPERATION_LOCK, _load_roots, _readable_text, index_files,
-    remove_file, remove_root)
+    INDEX_OPERATION_LOCK, _load_roots, _readable_text,
+    _readable_text_reason, index_files, remove_file, remove_root)
 from .memory.knowledge import KnowledgeStore
 
 # Plain text: mirrors disk_index._INDEX_EXTS — the FTS index and
@@ -71,8 +71,21 @@ OCR_HELD_REASON = (
 LOCAL_LICENCE = "local"
 
 
+_STORE_CACHE: dict[str, KnowledgeStore] = {}
+
+
 def _store(db_path=None):
-    return KnowledgeStore(db_path=db_path)
+    from .memory.knowledge import knowledge_db_path
+
+    key = os.path.abspath(str(db_path or knowledge_db_path()))
+    store = _STORE_CACHE.get(key)
+    if store is not None and not os.path.exists(key):
+        store.close()
+        store = None
+    if store is None:
+        store = KnowledgeStore(db_path=db_path)
+        _STORE_CACHE[key] = store
+    return store
 
 
 def _is_protected(path) -> bool:
@@ -136,8 +149,13 @@ def extract_file_text(path):
         return None, "protected file - never indexed"
     suffix = path.suffix.lower()
     if suffix in TEXT_EXTS:
-        text = _readable_text(path)
+        text, reason = _readable_text_reason(path)
         if text is None:
+            if reason == "unreadable":
+                return None, ("unreadable: the file could not be "
+                              "read (locked or no permission)")
+            if reason == "vanished":
+                return None, "unreadable: the file vanished"
             return None, "binary or larger than 2 MB"
         return text, ""
     if suffix in IMAGE_EXTS:
@@ -206,12 +224,27 @@ def sync_file(path, stat=None, text=None, db_path=None):
     if (state is not None
             and state["mtime"] == stat.st_mtime
             and state["size"] == stat.st_size):
-        return {"ok": True, "status": "unchanged",
-                "source": source,
-                "passages": int(state["passages"]), "reason": ""}
+        if text is None:
+            return {"ok": True, "status": "unchanged",
+                    "source": source,
+                    "passages": int(state["passages"]),
+                    "reason": ""}
+        stored = [row["passage"] for row in
+                  store.get_document_passages(source)]
+        if stored == chunk_text(text):
+            return {"ok": True, "status": "unchanged",
+                    "source": source,
+                    "passages": int(state["passages"]),
+                    "reason": ""}
     if text is None:
         text, reason = extract_file_text(source)
         if text is None:
+            if str(reason).startswith("unreadable"):
+                return {"ok": True, "status": "skipped",
+                        "source": source,
+                        "passages": int(state["passages"])
+                        if state is not None else 0,
+                        "reason": reason, "removed": 0}
             # Was stored, now unextractable: the stale passages
             # leave the store rather than lying about content
             # that is no longer there.
@@ -239,7 +272,7 @@ def sync_file(path, stat=None, text=None, db_path=None):
          for index, passage in enumerate(chunks)],
         mtime=stat.st_mtime, size=stat.st_size,
         passages=len(chunks))
-    verified = len(store.get_document_passages(source))
+    verified = store.count_document_passages(source)
     if verified != len(chunks):
         # The write did not land as expected — correct the
         # bridge state to the verified count, never claim more.
@@ -270,35 +303,32 @@ def purge_vanished(seen, roots, db_path=None):
     # kept returning search hits. The seen set is casefolded
     # too, for the same reason.
     seen_cf = {str(p).casefold() for p in (seen or ())}
-    files = 0
-    passages = 0
+    roots_cf = [str(r).casefold() for r in (roots or ())]
+    vanished = []
     for state in store.list_file_states():
         source = state["source"]
-        if source.casefold() in seen_cf:
-            continue
         source_cf = source.casefold()
-        under_root = any(
-            source_cf == str(r).casefold()
-            or source_cf.startswith(str(r).casefold() + os.sep)
-            for r in (roots or ()))
-        if not under_root:
+        if source_cf in seen_cf:
             continue
-        removed = store.delete_documents_by_source(source)
-        files += 1
-        passages += removed["documents"]
-    return {"files": files, "passages": passages}
+        if any(source_cf == root
+               or source_cf.startswith(root + os.sep)
+               for root in roots_cf):
+            vanished.append(source)
+    removed = store.delete_documents_by_sources(vanished)
+    return {"files": len(vanished),
+            "passages": removed["documents"]}
 
 
 def reset_document_store(db_path=None):
     """Drop every disk-bridged document + bridge state (the
     rebuild path: a full re-index re-syncs everything)."""
     store = _store(db_path=db_path)
-    files = 0
-    passages = 0
-    for state in store.list_file_states():
-        removed = store.delete_documents_by_source(state["source"])
-        files += 1
-        passages += removed["documents"]
+    states = store.list_file_states()
+    state_sources = {s["source"] for s in states}
+    removed = store.delete_documents_by_sources(
+        [s["source"] for s in states])
+    files = len(states)
+    passages = removed["documents"]
     # Orphans: documents with no bridge state (a state row lost
     # under an older build) still leave the store. B-L11(a): the
     # sweep paginates past list_document_files' per-call cap
@@ -313,12 +343,12 @@ def reset_document_store(db_path=None):
         if not batch:
             break
         for entry in batch:
-            if store.get_file_state(entry["source"]) is None:
+            if entry["source"] not in state_sources:
                 orphans.append(entry["source"])
         offset += len(batch)
-    for source in orphans:
-        removed = store.delete_documents_by_source(source)
-        files += 1
+    if orphans:
+        removed = store.delete_documents_by_sources(orphans)
+        files += len(orphans)
         passages += removed["documents"]
     return {"files": files, "passages": passages}
 

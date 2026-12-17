@@ -88,18 +88,41 @@ def list_stored_facts(base=None, kinds=None):
     return visible
 
 
-def delete_one(category, key, base=None):
-    """Delete one fact from the file store. DB rows are NOT
-    deleted by the dashboard in this wave (the frozen DB is
-    rollback material; a DB-side delete would break rollback) —
-    the record states that plainly when the key is DB-only."""
-    if delete_fact(category, key, base=base):
-        return {"deleted": True, "category": category, "key": key,
-                "note": "file record deleted"}
-    return {"deleted": False, "category": category, "key": key,
-            "note": "no file record for this key (DB rows are "
-                    "not deleted by the dashboard — the frozen "
-                    "DB is rollback material)"}
+def delete_one(category, key, base=None, store=None):
+    """Delete one fact from every store that holds it: the file
+    record (including the expired archive) and, on the live
+    store, the DB row. Deleting only one copy left the other
+    to resurrect the fact in the prompt. A scoped base with no
+    store deletes the file copy only and says so."""
+    file_deleted = delete_fact(category, key, base=base)
+    target = store
+    if target is None and base is None:
+        try:
+            from .memory import memory_store as target
+        except Exception:
+            target = None
+    db_deleted = False
+    db_note = ""
+    if target is None:
+        db_note = "no memory store given: DB row not deleted"
+    else:
+        try:
+            row = target.get_fact(category, key)
+            if row is not None:
+                db_deleted = bool(target.delete_fact(row.get("id")))
+                if not db_deleted:
+                    db_note = "DB row could not be deleted"
+        except Exception as exc:
+            db_note = f"DB row could not be deleted: {exc}"
+    deleted = bool(file_deleted or db_deleted)
+    note = ("file record deleted" if file_deleted else
+            "no file record for this key")
+    if db_deleted:
+        note += "; DB row deleted"
+    if db_note:
+        note += "; " + db_note
+    return {"deleted": deleted, "category": category, "key": key,
+            "note": note}
 
 
 def wipe_all(confirm="", base=None, store=None):
@@ -120,6 +143,7 @@ def wipe_all(confirm="", base=None, store=None):
                 "reason": "wipe requires confirm='WIPE ALL' exactly"}
     root = memories_dir(base)
     wiped = 0
+    wipe_failed = 0
     if os.path.isdir(root):
         for dirpath, dirnames, filenames in os.walk(root):
             # Tier 6 A-18: the _expired archive is wiped too —
@@ -132,8 +156,10 @@ def wipe_all(confirm="", base=None, store=None):
                     os.remove(os.path.join(dirpath, name))
                     wiped += 1
                 except OSError:
+                    wipe_failed += 1
                     continue
     db_wiped = 0
+    db_failed = 0
     db_note = ""
     target = store
     if target is None and base is None:
@@ -154,8 +180,11 @@ def wipe_all(confirm="", base=None, store=None):
             try:
                 if target.delete_fact(row.get("id")):
                     db_wiped += 1
-            except Exception:  # noqa: BLE001 — one bad row
-                continue  # must not stop the wipe
+                else:
+                    db_failed += 1
+            except Exception:
+                db_failed += 1
+                continue
     receipt = os.path.join(root, "wipe_receipt.json") \
         if os.path.isdir(root) else None
     if receipt:
@@ -166,7 +195,11 @@ def wipe_all(confirm="", base=None, store=None):
         except OSError:
             pass
     result = {"wiped": wiped, "db_wiped": db_wiped,
-              "refused": False}
+              "refused": False,
+              "failed": wipe_failed + db_failed,
+              "remains_note": (
+                  "conversation logs, episodes and session "
+                  "summaries are not facts and were not wiped")}
     if db_note:
         result["db_note"] = db_note
     return result

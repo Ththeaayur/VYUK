@@ -391,8 +391,11 @@ def _spotify_app_rung(q: str, tried: list):
     if q:
         if _launch_spotify("spotify:search:" + quote(q)):
             if _confirm_audio_evidence():
-                return (f"Playing in the Spotify app: '{q}' "
-                        "(audio confirmed).")
+                return (f"Opened the search in Spotify for '{q}'; "
+                        "audio is playing, but a Spotify search "
+                        "does not start the track by itself, so I "
+                        "couldn't confirm it is the track you "
+                        "asked for.")
             return (f"Opened the search in Spotify for "
                     f"'{q}'; couldn't confirm playback "
                     "started.")
@@ -429,8 +432,8 @@ def _ytm_rung(q: str, tried: list, schedule: bool = False):
             # the wording says so — "(audio confirmed)" would
             # misdescribe a media+MediaSession confirmation
             # made while the audio session read quiet.
-            return (f"Playing on YouTube Music: '{q}' "
-                    "(playback confirmed)." if q else
+            return (f"Playing on YouTube Music (playback "
+                    f"confirmed) - the first result for '{q}'." if q else
                     "Playing on YouTube Music (playback confirmed).")
         return (f"Opened YouTube Music in my browser and "
                 f"started the first result for '{q}'; couldn't "
@@ -485,8 +488,9 @@ def _web_rung(q: str, tried: list, schedule: bool = False):
             if schedule:
                 _schedule_continuity("spotify-web", q)
             # v5.59 (BR-5): triangulated wording, as above.
-            return (f"Playing on Spotify in my browser: "
-                    f"'{q}' (playback confirmed)." if q else
+            return (f"Playing on Spotify in my browser "
+                    f"(playback confirmed) - the first result "
+                    f"for '{q}'." if q else
                     "Playing on Spotify in my browser "
                     "(playback confirmed).")
         return ("Opened Spotify in my browser and started "
@@ -505,8 +509,13 @@ def _local_rung(q: str, tried: list):
     if tracks:
         pick = tracks[0]
         if q:
-            named = [t for t in tracks
-                     if q.lower() in t.stem.lower()]
+            needle = q.lower()
+            exact = [t for t in tracks if t.stem.lower() == needle]
+            word = [t for t in tracks
+                    if re.search(r"(?<![a-z0-9])" + re.escape(needle)
+                                 + r"(?![a-z0-9])", t.stem.lower())]
+            named = exact or word or [t for t in tracks
+                                      if needle in t.stem.lower()]
             if named:
                 pick = named[0]
             else:
@@ -541,9 +550,11 @@ def playback_status(result_text: str) -> str:
     string: "verified" (a rung confirmed audio/playback),
     "unverified" (a source started but confirmation failed),
     or "failed" (no source started / anything else)."""
-    text = str(result_text or "")
-    if AUDIO_CONFIRMED_MARKER in text \
-            or PLAYBACK_CONFIRMED_MARKER in text:
+    text = str(result_text or "").strip()
+    if (text.startswith(("Playing ", "Spotify is playing"))
+            and (AUDIO_CONFIRMED_MARKER in text
+                 or PLAYBACK_CONFIRMED_MARKER in text)
+            and UNCONFIRMED_MARKER not in text):
         return "verified"
     if UNCONFIRMED_MARKER in text:
         return "unverified"

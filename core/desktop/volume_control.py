@@ -403,6 +403,25 @@ def _pct(fraction: float) -> int:
     return int(round(float(fraction) * 100))
 
 
+def _pct_checked(fraction):
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
+        return None
+    value = float(fraction)
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    if not 0.0 <= value <= 1.0:
+        return None
+    return int(round(value * 100))
+
+
+def _muted_checked(muted):
+    if isinstance(muted, bool):
+        return muted
+    if isinstance(muted, int) and muted in (0, 1):
+        return bool(muted)
+    return None
+
+
 def _stem(name: str) -> str:
     """'chrome.exe' -> 'chrome'; 'System sounds' unchanged."""
     lowered = (name or "").strip().lower()
@@ -459,7 +478,7 @@ def _resolve(sessions: list, pid, name, session_index):
         if session_index is None:
             lines = ", ".join(
                 f"{c.get('name')} (session {i}, "
-                f"{_pct(c.get('volume', 0))}%, "
+                f"{_pct_checked(c.get('volume'))}%, "
                 f"{'muted' if c.get('muted') else 'live'})"
                 for i, c in enumerate(candidates))
             return None, (
@@ -488,7 +507,7 @@ def _resolve(sessions: list, pid, name, session_index):
         return matches[0], None
     lines = ", ".join(
         f"{s.get('name')} (pid {s.get('pid')}, "
-        f"{_pct(s.get('volume', 0))}%, "
+        f"{_pct_checked(s.get('volume'))}%, "
         f"{'muted' if s.get('muted') else 'live'})"
         for s in matches)
     return None, (
@@ -502,8 +521,8 @@ def _session_public(entry: dict, index: int) -> dict:
     return {
         "pid": entry.get("pid"),
         "name": entry.get("name"),
-        "volume": _pct(entry.get("volume", 0)),
-        "muted": bool(entry.get("muted")),
+        "volume": _pct_checked(entry.get("volume")),
+        "muted": _muted_checked(entry.get("muted")),
         "state": entry.get("state", "unknown"),
         "session": index,
     }
@@ -541,8 +560,17 @@ def list_sessions(backend=None) -> dict:
                               "so apps can't be listed by volume — "
                               "and the master volume could not be "
                               f"read either: {e}"}
-        state = ("muted" if current["muted"]
-                 else f"{_pct(current['volume'])}%")
+        level = _pct_checked(current.get("volume")) \
+            if isinstance(current, dict) else None
+        muted = _muted_checked(current.get("muted")) \
+            if isinstance(current, dict) else None
+        if level is None or muted is None:
+            return {"ok": False, "sessions": [],
+                    "reason": "macOS has no per-app audio sessions, "
+                              "so apps can't be listed by volume - "
+                              "and the master volume could not be "
+                              "read either."}
+        state = "muted" if muted else f"{level}%"
         return {"ok": False, "sessions": [],
                 "reason": "macOS has no per-app audio sessions, so "
                           "apps can't be listed by volume — the "
@@ -558,10 +586,17 @@ def list_sessions(backend=None) -> dict:
     per_pid: dict = {}
     sessions = []
     for entry in raw:
-        pid = entry.get("pid")
-        index = per_pid.get(pid, 0)
-        per_pid[pid] = index + 1
-        sessions.append(_session_public(entry, index))
+        if not isinstance(entry, dict):
+            return {"ok": False, "sessions": [],
+                    "reason": "An audio session could not be read."}
+        public = _session_public(entry, per_pid.get(entry.get("pid"), 0))
+        if public["volume"] is None or public["muted"] is None:
+            return {"ok": False, "sessions": [],
+                    "reason": f"{entry.get('name') or 'An app'} has an "
+                              "unreadable volume or mute state, so "
+                              "the session list cannot be trusted."}
+        per_pid[entry.get("pid")] = public["session"] + 1
+        sessions.append(public)
     return {"ok": True, "sessions": sessions, "reason": ""}
 
 
@@ -698,13 +733,13 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
         except (TypeError, ValueError):
             expected_pct = None
         if (expected_pct is not None
-                and _pct(target.get("volume", 0)) != expected_pct):
+                and _pct_checked(target.get("volume")) != expected_pct):
             return {"ok": False, "pid": target.get("pid"),
                     "name": target.get("name"), "volume": None,
                     "muted": None,
                     "reason": f"{target.get('name')} (pid "
                               f"{target.get('pid')}) now reads "
-                              f"{_pct(target.get('volume', 0))}%, not the "
+                              f"{_pct_checked(target.get('volume'))}%, not the "
                               f"expected {expected_pct}% — the audio "
                               "sessions changed since the listing, so "
                               "nothing was changed. List again and retry."}
@@ -723,18 +758,18 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
     # Tier 5 L32(b): the pre-change read-back, reported in the
     # result so a wrong-session pick is visible.
     try:
-        prev_level = _pct(be.session_volume(key))
-        prev_muted = bool(be.session_muted(key))
-    except Exception:  # noqa: BLE001 — pre-change read is best-effort
-        prev_level = _pct(target.get("volume", 0))
-        prev_muted = bool(target.get("muted"))
+        prev_level = _pct_checked(be.session_volume(key))
+        prev_muted = _muted_checked(be.session_muted(key))
+    except Exception:
+        prev_level = _pct_checked(target.get("volume"))
+        prev_muted = _muted_checked(target.get("muted"))
     try:
         if wanted_level is not None:
             be.set_session_volume(key, wanted_level / 100.0)
         if mute is not None:
             be.set_session_mute(key, mute)
-        now_level = _pct(be.session_volume(key))
-        now_muted = bool(be.session_muted(key))
+        now_level = _pct_checked(be.session_volume(key))
+        now_muted = _muted_checked(be.session_muted(key))
     except SessionDead:
         return {"ok": False, "pid": target.get("pid"),
                 "name": target.get("name"), "volume": None,
@@ -748,6 +783,15 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
                 "muted": None,
                 "reason": f"Could not change {target.get('name')}'s "
                           f"volume: {e}"}
+    if now_level is None or now_muted is None:
+        return {"ok": False, "pid": target.get("pid"),
+                "name": target.get("name"), "volume": now_level,
+                "muted": now_muted,
+                "previous_volume": prev_level,
+                "previous_muted": prev_muted,
+                "reason": f"{target.get('name')}'s volume or mute "
+                          "state could not be read back, so the "
+                          "change is not confirmed."}
     if wanted_level is not None and abs(now_level - wanted_level) > _READBACK_TOLERANCE_PCT:
         return {"ok": False, "pid": target.get("pid"),
                 "name": target.get("name"), "volume": now_level,
@@ -800,8 +844,16 @@ def master_volume(backend=None) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "volume": None, "muted": None,
                 "reason": f"Could not read the master volume: {e}"}
-    return {"ok": True, "volume": _pct(current["volume"]),
-            "muted": bool(current["muted"]), "reason": ""}
+    level = _pct_checked(current.get("volume")) \
+        if isinstance(current, dict) else None
+    muted = _muted_checked(current.get("muted")) \
+        if isinstance(current, dict) else None
+    if level is None or muted is None:
+        return {"ok": False, "volume": level, "muted": muted,
+                "reason": "The speaker volume or mute state could "
+                          "not be read."}
+    return {"ok": True, "volume": level,
+            "muted": muted, "reason": ""}
 
 
 def set_master_volume(level, backend=None) -> dict:
@@ -825,8 +877,15 @@ def set_master_volume(level, backend=None) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "volume": None, "muted": None,
                 "reason": f"Could not set the master volume: {e}"}
-    now_level = _pct(current["volume"])
-    now_muted = bool(current["muted"])
+    now_level = _pct_checked(current.get("volume")) \
+        if isinstance(current, dict) else None
+    now_muted = _muted_checked(current.get("muted")) \
+        if isinstance(current, dict) else None
+    if now_level is None or now_muted is None:
+        return {"ok": False, "volume": now_level, "muted": now_muted,
+                "reason": "The speaker volume or mute state could "
+                          "not be read back, so the change is not "
+                          "confirmed."}
     if abs(now_level - wanted) > _READBACK_TOLERANCE_PCT:
         return {"ok": False, "volume": now_level, "muted": now_muted,
                 "reason": f"Asked for {wanted}% master volume but the "
@@ -852,8 +911,15 @@ def master_mute(mute, backend=None) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "volume": None, "muted": None,
                 "reason": f"Could not change the master mute: {e}"}
-    now_level = _pct(current["volume"])
-    now_muted = bool(current["muted"])
+    now_level = _pct_checked(current.get("volume")) \
+        if isinstance(current, dict) else None
+    now_muted = _muted_checked(current.get("muted")) \
+        if isinstance(current, dict) else None
+    if now_level is None or now_muted is None:
+        return {"ok": False, "volume": now_level, "muted": now_muted,
+                "reason": "The speaker volume or mute state could "
+                          "not be read back, so the change is not "
+                          "confirmed."}
     if now_muted != mute:
         return {"ok": False, "volume": now_level, "muted": now_muted,
                 "reason": f"Asked for master "

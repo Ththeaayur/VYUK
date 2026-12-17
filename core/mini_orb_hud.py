@@ -215,6 +215,10 @@ def timer_ring(alarms, now: datetime, seen_totals: dict):
         return None
     alarm_id = str(getattr(alarm, "id", ""))
     fire_at = getattr(alarm, "fire_at")
+    if fire_at.tzinfo is not None and now.tzinfo is None:
+        now = now.astimezone()
+    elif fire_at.tzinfo is None and now.tzinfo is not None:
+        fire_at = fire_at.astimezone()
     remaining = max(0.0, (fire_at - now).total_seconds())
     total = seen_totals.get(alarm_id)
     if total is None:

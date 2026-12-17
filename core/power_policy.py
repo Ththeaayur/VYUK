@@ -4,10 +4,10 @@ display; this module is the policy).
 
 Policy (measured, not just flagged — see test_v556_power.py):
   * on battery (not charging): watcher cadence throttled
-    (steady poll x4, x8 at <=20%) AND local inference throttled
-    (inference factor 0.5 — the consumer seam local_client
-    reads; this module only publishes the factor, it does not
-    reach into the local brain);
+    (steady poll x4, x8 at <=20%); a local-inference factor
+    (0.5 on battery) is published for a future consumer — no
+    production code reads it yet, so no surface may claim
+    local inference is throttled;
   * on a metered connection: model downloads AND updates
     paused (downloads_allowed() / updates_allowed() go False);
   * on AC and unmetered (or metered-unknown): everything
@@ -71,12 +71,10 @@ Wiring (what this module does vs what callers do):
     the metered half is policy-complete but not yet enforced
     at the download call sites: the PF-7 surface shows the
     pause state honestly either way.
-  * Local inference: local_client reads
-    local_inference_factor(policy) — a 1.0 / 0.5 factor, not
-    a kill switch: throttled inference still answers, slower
-    (fewer parallel / smaller batches at the consumer's
-    discretion). The consumer call site is likewise a
-    coordinator integration step, not edited here.
+  * Local inference: local_inference_factor(policy) publishes
+    a 1.0 / 0.5 factor, but no production consumer reads it
+    yet (round 15 audit) — it is a seam, not a behaviour, and
+    policy_summary/reason do not claim it.
 
 This module is PURE stdlib + lazy psutil + a lazy optional
 winrt attempt. It imports nothing from the tree, so watchers
@@ -95,6 +93,38 @@ LOW_BATTERY_PERCENT = 20
 #: Local-inference factor on battery (1.0 = full speed).
 BATTERY_INFERENCE_FACTOR = 0.5
 
+MAX_MINUTES_LEFT = 7 * 24 * 60
+POLL_FALLBACK_SECONDS = 30
+
+
+def _valid_percent(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    if number < 0 or number > 100:
+        return None
+    return int(round(number))
+
+
+def _valid_charging(value):
+    return value if isinstance(value, bool) else None
+
+
+def _valid_minutes_left(secs):
+    if isinstance(secs, bool) or not isinstance(secs, (int, float)):
+        return None
+    number = float(secs)
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    if number <= 0:
+        return None
+    minutes = int(round(number / 60))
+    if minutes < 1 or minutes > MAX_MINUTES_LEFT:
+        return None
+    return minutes
+
 
 def detect_battery(reader=None):
     """Battery state: {"percent", "charging", "minutes_left"}
@@ -112,12 +142,13 @@ def detect_battery(reader=None):
             battery = psutil.sensors_battery()
         if battery is None:
             return None
-        percent = int(round(float(battery.percent)))
-        charging = bool(battery.power_plugged)
-        minutes = None
-        secs = getattr(battery, "secsleft", None)
-        if isinstance(secs, (int, float)) and secs > 0:
-            minutes = int(round(secs / 60))
+        percent = _valid_percent(getattr(battery, "percent", None))
+        if percent is None:
+            return None
+        charging = _valid_charging(
+            getattr(battery, "power_plugged", None))
+        minutes = _valid_minutes_left(
+            getattr(battery, "secsleft", None))
         return {"percent": percent, "charging": charging,
                 "minutes_left": minutes}
     except Exception:  # noqa: BLE001 — absent reading, never raise
@@ -194,14 +225,11 @@ def current_policy(*, battery=None, metered=None,
     charging = None
     percent = None
     if isinstance(battery, dict):
-        charging = bool(battery.get("charging"))
-        try:
-            percent = int(battery.get("percent"))
-        except (TypeError, ValueError):
-            percent = None
-    if charging:
+        charging = _valid_charging(battery.get("charging"))
+        percent = _valid_percent(battery.get("percent"))
+    if charging is True:
         power_source = "ac"
-    elif isinstance(battery, dict):
+    elif charging is False and percent is not None:
         power_source = "battery"
     else:
         power_source = "unknown"
@@ -219,8 +247,11 @@ def current_policy(*, battery=None, metered=None,
         pct = f" {percent}%" if percent is not None else ""
         reasons.append(f"on battery{pct} — background checks "
                        f"slowed x{multiplier}")
+    elif power_source == "ac":
+        reasons.append("on AC power — full speed")
     else:
-        reasons.append("on AC power (or no battery) — full speed")
+        reasons.append(
+            "power source unknown (no battery reading) — full speed")
     if metered_bool:
         reasons.append("metered connection — downloads paused")
     elif metered is False:
@@ -249,24 +280,28 @@ def watcher_poll_seconds(base_seconds, policy=None):
     the policy's multiplier — the MEASURABLE cadence delta
     PF-12's acceptance line demands. Never raises."""
     try:
+        if isinstance(base_seconds, bool):
+            return float(POLL_FALLBACK_SECONDS)
         base = float(base_seconds)
+        if base != base or base in (float("inf"), float("-inf")) \
+                or base <= 0:
+            return float(POLL_FALLBACK_SECONDS)
         if not isinstance(policy, dict):
             return base
         if policy.get("throttle_watchers"):
             mult = policy.get("watcher_multiplier")
-            try:
-                mult = float(mult)
-            except (TypeError, ValueError):
+            if isinstance(mult, bool) or not isinstance(
+                    mult, (int, float)):
                 mult = float(BATTERY_MULTIPLIER)
-            if mult < 1:
-                mult = 1.0
+            else:
+                mult = float(mult)
+            if mult != mult or mult in (float("inf"), float("-inf")):
+                mult = float(BATTERY_MULTIPLIER)
+            mult = min(max(mult, 1.0), 64.0)
             return base * mult
         return base
     except Exception:  # noqa: BLE001
-        try:
-            return float(base_seconds)
-        except Exception:  # noqa: BLE001
-            return base_seconds
+        return float(POLL_FALLBACK_SECONDS)
 
 
 def downloads_allowed(policy=None):
@@ -276,6 +311,13 @@ def downloads_allowed(policy=None):
         if isinstance(policy, dict):
             return not bool(policy.get("pause_downloads"))
         return True
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def downloads_still_allowed():
+    try:
+        return downloads_allowed(current_policy())
     except Exception:  # noqa: BLE001
         return True
 
@@ -296,7 +338,14 @@ def local_inference_factor(policy=None):
     try:
         if isinstance(policy, dict):
             factor = policy.get("local_inference_factor")
-            return float(factor) if factor is not None else 1.0
+            if isinstance(factor, bool) or not isinstance(
+                    factor, (int, float)):
+                return 1.0
+            number = float(factor)
+            if number != number or number in (
+                    float("inf"), float("-inf")):
+                return 1.0
+            return min(max(number, 0.0), 1.0)
         return 1.0
     except Exception:  # noqa: BLE001
         return 1.0
@@ -338,10 +387,12 @@ def policy_summary(policy=None):
             bits.append(
                 f"On battery{f' ({pct}%)' if pct is not None else ''} "
                 f"— background checks slowed "
-                f"x{policy.get('watcher_multiplier', BATTERY_MULTIPLIER)}, "
-                f"local inference throttled")
-        else:
+                f"x{policy.get('watcher_multiplier', BATTERY_MULTIPLIER)}")
+        elif policy.get("power_source") == "ac":
             bits.append("On AC power — full speed")
+        else:
+            bits.append(
+                "Power source unknown (no battery reading) — full speed")
         if policy.get("metered") is True:
             bits.append("metered connection — downloads + updates paused")
         elif policy.get("metered") is False:

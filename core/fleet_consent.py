@@ -58,7 +58,11 @@ def build_bundle(sections, redact_fn=None):
         if redact_fn is not None:
             result = redact_fn(content)
             redacted = result["redacted"]
-            log = result["log"]
+            log = list(result["log"])
+            name_result = redact_fn(name)
+            if name_result["redacted"] != name:
+                name = name_result["redacted"]
+                log = log + list(name_result["log"])
         else:
             redacted, log = content, []
         out_sections.append({"name": name, "content": redacted,

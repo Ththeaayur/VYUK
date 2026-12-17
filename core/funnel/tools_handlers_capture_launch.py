@@ -19,8 +19,10 @@ from .tools_handlers_frame_launch import (
     _deliver_frame,
     _frame_result_text,
     _marks_suffix,
+    _launch_snapshot,
     _match_start_app,
     _ocr_captured_frame,
+    _process_already_running,
     _start_apps_inventory,
     _verify_launch,
 )
@@ -735,13 +737,24 @@ class ToolHandlersCaptureLaunchMixin:
         # (the Windows leg's shutil.which rung, same honesty).
         resolved = shutil.which(raw)
         if resolved:
+            proc = None
             try:
-                _track_launched_process(subprocess.Popen(
-                    [resolved] + list(arg_list)))
+                proc = subprocess.Popen([resolved] + list(arg_list))
+                _track_launched_process(proc)
             except Exception as e:  # noqa: BLE001
                 return f"Could not launch {raw}: {e}"
             if self._mac_launch_verify(Path(resolved).name):
                 return f"Launched {raw} successfully."
+            exit_code = None
+            try:
+                exit_code = proc.poll()
+            except Exception:  # noqa: BLE001
+                exit_code = None
+            if exit_code:
+                return (
+                    f"{raw} started but exited immediately "
+                    f"(exit code {exit_code}), so it did not stay "
+                    "open.")
             return (f"Launched {raw}: it started, but no process "
                     "could be confirmed yet — it may still be "
                     "loading, so give it a moment.")
@@ -750,7 +763,16 @@ class ToolHandlersCaptureLaunchMixin:
                 "or give the full path to the program.")
 
     def _tool_launch_app(self, app_name: str, arguments: str = "") -> str:
-        raw = (app_name or "").strip()
+        if not isinstance(app_name, str):
+            return ("No application name given — tell me which app "
+                    "to open by its plain name.")
+        if arguments is not None and not isinstance(arguments, str):
+            return ("The arguments were not text, so nothing was "
+                    "launched. Pass plain arguments only.")
+        raw = app_name.strip()
+        if len(raw) > 500:
+            return ("That application name is too long to be an app "
+                    "name, so nothing was launched.")
         if not raw:
             return "No application name given — tell me which app to open."
         if any(ch in self._SHELL_METACHARS for ch in raw):
@@ -850,13 +872,24 @@ class ToolHandlersCaptureLaunchMixin:
                     "was opened."
                 )
             try:
+                before_titles, before_fg = _launch_snapshot(target)
                 started_at = time.time()
                 os.startfile(target)  # noqa: S606 — fixed alias target
-                # v5.42 (H1): app links can't be process-verified —
-                # window evidence only, and unverifiable keeps an
-                # honest middle verdict, never a plain success.
                 confirmed = _verify_launch(
-                    target, started_at, allow_process=False)
+                    target, started_at, allow_process=False,
+                    before_titles=before_titles,
+                    before_foreground=before_fg)
+                if not confirmed and before_titles:
+                    already = (
+                        f"{app_name} was already open — the app link "
+                        "was sent to the running app, so no new "
+                        "window was confirmed.")
+                    if arg_list:
+                        already += (
+                            f" The arguments ('{arg_text}') were not "
+                            "passed: Windows app links like this one "
+                            "can't take command-line arguments.")
+                    return already
                 if arg_list:
                     # App links have no command line to attach
                     # arguments to — launched as always, and the
@@ -887,27 +920,48 @@ class ToolHandlersCaptureLaunchMixin:
         # Executable targets: resolve first, launch shell-free.
         resolved = shutil.which(target)
         if resolved:
+            was_running = _process_already_running(resolved)
+            before_titles, before_fg = _launch_snapshot(resolved)
+            proc = None
             try:
                 started_at = time.time()
                 if resolved.lower().endswith((".cmd", ".bat")):
-                    # Batch launchers can't be CreateProcess'd directly;
-                    # cmd /c with the RESOLVED path as a single list item
-                    # is still shell-injection-free (no user text in it).
-                    _track_launched_process(subprocess.Popen(
-                        ["cmd", "/c", resolved] + arg_list))
+                    proc = subprocess.Popen(
+                        ["cmd", "/c", resolved] + arg_list)
                 else:
-                    _track_launched_process(subprocess.Popen(
-                        [resolved] + arg_list))
+                    proc = subprocess.Popen([resolved] + arg_list)
+                _track_launched_process(proc)
             except Exception as e:  # noqa: BLE001
                 return f"Could not launch {app_name}: {e}"
-            # v5.42 (H1): the spawn succeeded, so an unconfirmed
-            # app is "started but not confirmed yet" — never a
-            # failure, never a plain success either.
-            if _verify_launch(resolved, started_at):
+            if _verify_launch(resolved, started_at,
+                              before_titles=before_titles,
+                              before_foreground=before_fg):
                 if arg_list:
                     return (f"Launched {app_name} successfully "
                             f"(arguments: {arg_text}).")
                 return f"Launched {app_name} successfully."
+            exit_code = None
+            try:
+                exit_code = proc.poll() if proc is not None else None
+            except Exception:  # noqa: BLE001
+                exit_code = None
+            if exit_code:
+                return (
+                    f"{app_name} started but exited immediately "
+                    f"(exit code {exit_code}), so it did not stay "
+                    "open. Check the arguments and that the app "
+                    "is installed correctly.")
+            if was_running:
+                already = (
+                    f"{app_name} was already running — the launch "
+                    "request was sent to the running app, so no "
+                    "new copy was confirmed.")
+                if arg_list:
+                    already += (
+                        f" The arguments ('{arg_text}') were passed "
+                        "to the running app; whether it acted on "
+                        "them was not confirmed.")
+                return already
             unconfirmed = (
                 f"Launched {app_name}: it started, but no process "
                 "or window could be confirmed yet — it may still "
@@ -928,18 +982,44 @@ class ToolHandlersCaptureLaunchMixin:
             entry, candidates = _match_start_app(
                 _start_apps_inventory(), raw)
             if entry is not None:
+                before_titles, before_fg = _launch_snapshot(
+                    entry["name"])
+                proc = None
                 try:
                     started_at = time.time()
-                    subprocess.Popen(
+                    proc = subprocess.Popen(
                         ["explorer.exe",
                          f"shell:AppsFolder\\{entry['appid']}"])
+                    _track_launched_process(proc)
                 except Exception as e:  # noqa: BLE001
                     return f"Could not launch {app_name}: {e}"
-                # v5.42 (H1): an AppsFolder launch has no process
-                # name to match — window evidence only, and
-                # unverifiable keeps an honest middle verdict.
                 confirmed = _verify_launch(
-                    entry["name"], started_at, allow_process=False)
+                    entry["name"], started_at, allow_process=False,
+                    before_titles=before_titles,
+                    before_foreground=before_fg)
+                if not confirmed:
+                    exit_code = None
+                    try:
+                        exit_code = proc.poll()
+                    except Exception:  # noqa: BLE001
+                        exit_code = None
+                    if exit_code:
+                        return (
+                            f"{app_name} did not open: the Start "
+                            "menu launch exited immediately "
+                            f"(exit code {exit_code}).")
+                    if before_titles:
+                        already = (
+                            f"{app_name} was already open — the "
+                            "launch request was sent to the running "
+                            "app, so no new window was confirmed.")
+                        if arg_list:
+                            already += (
+                                f" The arguments ('{arg_text}') were "
+                                "not passed: apps opened from the "
+                                "Start menu like this one can't take "
+                                "command-line arguments.")
+                        return already
                 if arg_list:
                     # The AppsFolder verb has no command line to
                     # attach arguments to — launched anyway, and
@@ -967,13 +1047,28 @@ class ToolHandlersCaptureLaunchMixin:
                     "confirmed yet — it may still be loading."
                 )
             if candidates:
-                names = ", ".join(sorted(
+                unique_names = sorted(
                     {c["name"] for c in candidates},
-                    key=str.casefold))
+                    key=str.casefold)
+                if len(unique_names) == 1:
+                    appids = ", ".join(
+                        c["appid"] for c in candidates[:5])
+                    extra = (f" and {len(candidates) - 5} more"
+                             if len(candidates) > 5 else "")
+                    return (
+                        f"{len(candidates)} apps are all named "
+                        f"'{unique_names[0]}' ({appids}{extra}) — "
+                        "nothing was launched, because the name "
+                        "alone cannot tell them apart. Open the "
+                        "right one from the Start menu once, or "
+                        "give the full path to the program.")
+                shown = ", ".join(unique_names[:10])
+                extra = (f" and {len(unique_names) - 10} more"
+                         if len(unique_names) > 10 else "")
                 return (
                     f"More than one app matches '{app_name}': "
-                    f"{names} — nothing was launched. Tell me "
-                    "which one you meant."
+                    f"{shown}{extra} — nothing was launched. "
+                    "Tell me which one you meant."
                 )
 
         # Not on PATH. On Windows, os.startfile also consults the App
@@ -981,6 +1076,8 @@ class ToolHandlersCaptureLaunchMixin:
         # failure is a REAL failure we report, never a fake success.
         if sys.platform.startswith("win"):
             try:
+                was_running = _process_already_running(target)
+                before_titles, before_fg = _launch_snapshot(target)
                 started_at = time.time()
                 if arg_list:
                     # os.startfile's arguments parameter passes the
@@ -992,11 +1089,18 @@ class ToolHandlersCaptureLaunchMixin:
                 # v5.42 (H1): startfile proves no spawn, so with no
                 # evidence within the window the honest verdict is
                 # "did not appear" — never a success claim.
-                if _verify_launch(target, started_at):
+                if _verify_launch(target, started_at,
+                                  before_titles=before_titles,
+                                  before_foreground=before_fg):
                     if arg_list:
                         return (f"Launched {app_name} successfully "
                                 f"(arguments: {arg_text}).")
                     return f"Launched {app_name} successfully."
+                if was_running:
+                    return (
+                        f"{app_name} was already running — the "
+                        "launch request was sent to the running "
+                        "app, so no new copy was confirmed.")
                 return (
                     f"{app_name} did not appear: no process or "
                     "window showed up after launching, so nothing "

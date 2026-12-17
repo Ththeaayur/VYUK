@@ -923,7 +923,15 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
         return {"text": str(args.get("text", ""))}
     if name in ("send_email", "save_email_draft"):
         from ..privacy_copy import message_with_disclosure
+        sender = None
+        try:
+            from ..google_signin import cached_account_email
+
+            sender = cached_account_email()
+        except Exception:
+            sender = None
         view = {
+            "from": sender or "your connected Google account",
             "to": args.get("to", ""),
             "subject": args.get("subject", ""),
             "body": message_with_disclosure(
@@ -1066,8 +1074,9 @@ def _send_key_event(vk_code: int):
     # (_tool_adjust_volume) already guards on sys.platform.
     from ..desktop.cursor_input import _sendinput_key
 
-    _sendinput_key(vk_code)
-    _sendinput_key(vk_code, key_up=True)
+    down = _sendinput_key(vk_code)
+    up = _sendinput_key(vk_code, key_up=True)
+    return bool(down and up)
 from .tools_gate_replay import (REPLAY_MAX_STEPS, _REPLAY_FORBIDDEN_ARG_KEYS, replay_program_error, replay_trace_error)  # refactor P1 step 3 (replay concern, moved verbatim)
 from .tools_gate_netlane import (CURL_CFFI_LANE_NAME, CURL_CFFI_LANE_CLASS, CURL_CFFI_IMPERSONATE_ALLOWLIST, CURL_CFFI_COOKIE_SOURCE, curl_cffi_lane_class, curl_cffi_lane_needs_confirmation, playwright_cookies_ok)  # refactor P1 step 3 (netlane concern, moved verbatim)
 from .tools_gate_trial import (TRIAL_BLOCKED_TOOL_FRAGMENTS, trial_tool_blocked, windows_mcp_telemetry_preset_ok)  # refactor P1 step 3 (trial concern, moved verbatim)

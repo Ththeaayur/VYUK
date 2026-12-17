@@ -89,17 +89,24 @@ def knowledge_db_path(base=None):
     return str(profile_store_path(KNOWLEDGE_FILENAME))
 
 
+_FTS5_AVAILABLE = None
+
+
 def fts5_available():
     """True when this Python's sqlite3 offers FTS5."""
+    global _FTS5_AVAILABLE
+    if _FTS5_AVAILABLE is not None:
+        return _FTS5_AVAILABLE
     try:
         conn = sqlite3.connect(":memory:")
         try:
             conn.execute("CREATE VIRTUAL TABLE _t USING fts5(x)")
-            return True
+            _FTS5_AVAILABLE = True
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
-        return False
+        _FTS5_AVAILABLE = False
+    return _FTS5_AVAILABLE
 
 
 def sqlite_vec_available():
@@ -267,12 +274,52 @@ def _query_terms(query) -> list:
     return seen
 
 
+_TERM_SYNONYMS = {
+    "bill": ("invoice",),
+    "invoice": ("bill",),
+    "doctor": ("physician",),
+    "physician": ("doctor",),
+    "vehicle": ("car", "bike", "motorcycle"),
+    "car": ("vehicle", "automobile"),
+    "automobile": ("car", "vehicle"),
+    "bike": ("motorcycle", "vehicle"),
+    "motorcycle": ("bike", "vehicle"),
+    "live": ("reside", "lives"),
+    "reside": ("live", "lives"),
+    "birthday": ("birth",),
+    "birth": ("birthday",),
+    "manager": ("boss",),
+    "boss": ("manager",),
+    "phone": ("mobile",),
+    "mobile": ("phone",),
+    "photo": ("picture", "image"),
+    "picture": ("photo", "image"),
+    "image": ("photo", "picture"),
+    "song": ("music",),
+    "music": ("song",),
+    "movie": ("film",),
+    "film": ("movie",),
+    "mother": ("mom",),
+    "mom": ("mother",),
+    "father": ("dad",),
+    "dad": ("father",),
+    "spouse": ("wife", "husband"),
+    "wife": ("spouse",),
+    "husband": ("spouse",),
+    "job": ("work", "occupation"),
+    "occupation": ("job", "work"),
+}
+
+
 def _term_forms(term: str) -> set:
     """The morphological family of one query term."""
     if term.isdigit() or len(term) <= 2:
         return {term}
     stem = _stem_word(term)
     forms = {term, stem}
+    for synonym in _TERM_SYNONYMS.get(term, ()):
+        forms.update({synonym, _stem_word(synonym),
+                      synonym + "s", synonym + "es"})
     for base in (term, stem):
         forms.update({base + "s", base + "es", base + "ing",
                       base + "ed", base + "d"})
@@ -372,9 +419,13 @@ class _LockedConnection:
             return
         object.__setattr__(self, "_conn", None)
         try:
-            conn.close()
+            if conn.in_transaction:
+                conn.rollback()
         finally:
             object.__getattribute__(self, "_store")._lock.release()
+
+
+_INITIALISED_DB_PATHS: set[str] = set()
 
 
 class KnowledgeStore:
@@ -383,27 +434,42 @@ class KnowledgeStore:
 
     def __init__(self, db_path=None):
         self.db_path = str(db_path or knowledge_db_path())
-        # Tier 6 A-10: per-instance lock, held across each
-        # method's connection use (via _LockedConnection).
         self._lock = threading.Lock()
+        self._conn = None
         self._init_db()
 
     def _connect(self):
         self._lock.acquire()
         try:
-            conn = sqlite3.connect(self.db_path, check_same_thread=False,
-                                   timeout=30)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=30000")
-            return _LockedConnection(self, conn)
+            if self._conn is None:
+                conn = sqlite3.connect(
+                    self.db_path, check_same_thread=False,
+                    timeout=30)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=30000")
+                self._conn = conn
+            return _LockedConnection(self, self._conn)
         except Exception:
             self._lock.release()
             raise
+
+    def close(self):
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     def _init_db(self):
         directory = os.path.dirname(self.db_path)
         if directory:
             os.makedirs(directory, exist_ok=True)
+        key = os.path.abspath(self.db_path)
+        if key in _INITIALISED_DB_PATHS:
+            try:
+                if os.path.getsize(self.db_path) > 0:
+                    return
+            except OSError:
+                pass
         conn = self._connect()
         try:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -480,6 +546,7 @@ class KnowledgeStore:
                 "CREATE INDEX IF NOT EXISTS idx_file_index_source_nocase "
                 "ON file_index(source COLLATE NOCASE)")
             conn.commit()
+            _INITIALISED_DB_PATHS.add(key)
         finally:
             conn.close()
 
@@ -575,6 +642,52 @@ class KnowledgeStore:
         finally:
             conn.close()
 
+    def delete_documents_by_sources(self, sources):
+        sources = list(dict.fromkeys(str(s) for s in sources))
+        if not sources:
+            return {"documents": 0, "vectors": 0, "files": 0}
+        conn = self._connect()
+        try:
+            documents = 0
+            vectors = 0
+            with conn:
+                for start in range(0, len(sources), 400):
+                    chunk = sources[start:start + 400]
+                    marks = ",".join("?" for _ in chunk)
+                    ids = [r["id"] for r in conn.execute(
+                        "SELECT id FROM documents "
+                        f"WHERE source IN ({marks})", chunk).fetchall()]
+                    if ids:
+                        for id_start in range(0, len(ids), 400):
+                            id_chunk = ids[id_start:id_start + 400]
+                            id_marks = ",".join(
+                                "?" for _ in id_chunk)
+                            vectors += conn.execute(
+                                "SELECT COUNT(*) FROM embeddings "
+                                f"WHERE doc_rowid IN ({id_marks})",
+                                id_chunk).fetchone()[0]
+                            conn.execute(
+                                "DELETE FROM embeddings "
+                                f"WHERE doc_rowid IN ({id_marks})",
+                                id_chunk)
+                            if fts5_available():
+                                conn.execute(
+                                    "DELETE FROM documents_fts "
+                                    f"WHERE rowid IN ({id_marks})",
+                                    id_chunk)
+                            conn.execute(
+                                "DELETE FROM documents "
+                                f"WHERE id IN ({id_marks})", id_chunk)
+                        documents += len(ids)
+                    conn.execute(
+                        "DELETE FROM file_index "
+                        f"WHERE source IN ({marks})", chunk)
+            return {"documents": documents,
+                    "vectors": int(vectors),
+                    "files": len(sources)}
+        finally:
+            conn.close()
+
     def replace_documents_by_source(self, source, documents,
                                     mtime=None, size=None,
                                     passages=None):
@@ -653,25 +766,11 @@ class KnowledgeStore:
                 (root, pattern)).fetchall()]
         finally:
             conn.close()
-        files = 0
-        passages = 0
-        vectors = 0
-        for source in sources:
-            removed = self.delete_documents_by_source(source)
-            files += 1
-            passages += removed["documents"]
-            vectors += removed["vectors"]
-        if state_sources:
-            conn = self._connect()
-            try:
-                for source in state_sources:
-                    if source not in sources:
-                        conn.execute(
-                            "DELETE FROM file_index WHERE source = ?",
-                            (source,))
-                conn.commit()
-            finally:
-                conn.close()
+        removed = self.delete_documents_by_sources(
+            list(dict.fromkeys(sources + state_sources)))
+        files = len(sources)
+        passages = removed["documents"]
+        vectors = removed["vectors"]
         return {"files": files, "passages": passages,
                 "vectors": vectors}
 
@@ -814,6 +913,20 @@ class KnowledgeStore:
                 "ORDER BY id", (source,)).fetchall()
             return [dict(row) for row in rows
                     if not _protected_disk_source(dict(row))]
+        finally:
+            conn.close()
+
+    def count_document_passages(self, source):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT doc_id, COUNT(*) AS n FROM documents "
+                "WHERE source = ? GROUP BY doc_id",
+                (source,)).fetchall()
+            return sum(
+                int(row["n"]) for row in rows
+                if not _protected_disk_source(
+                    {"doc_id": row["doc_id"], "source": source}))
         finally:
             conn.close()
 

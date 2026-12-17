@@ -490,7 +490,7 @@ class CorePacksMixin:
         )
         self.register(
             name="close_application",
-            description="Close/terminate an application by process name (graceful terminate). Requires confirm=true. For one window of an app rather than the whole app, window_control closes a single window.",
+            description="Close/terminate an application by process name (terminate directly). Requires confirm=true. For one window of an app rather than the whole app, window_control closes a single window.",
             parameters={
                 "type": "object",
                 "properties": {

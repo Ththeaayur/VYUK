@@ -51,15 +51,15 @@ def triangulate_playback(media_playing, media_session_playing,
     suite pins every vote combination deliberately."""
     if player_error or media_state == "error":
         return "error"
+    if media_state == "paused":
+        return "paused"
+    if media_state == "ended":
+        return "ended"
     true_votes = sum(1 for v in (media_playing,
                                  media_session_playing,
                                  audio_playing) if v is True)
     if true_votes >= 2:
         return "playing"
-    if media_state == "paused":
-        return "paused"
-    if media_state == "ended":
-        return "ended"
     return "unknown"
 
 
@@ -78,17 +78,21 @@ def mpv_ipc_verdict(ipc: dict) -> str:
     if not isinstance(ipc, dict):
         return "unknown"
     eof = ipc.get("eof_reached", ipc.get("eof-reached"))
-    if eof:
+    if eof is True:
         return "ended"
     paused = ipc.get("pause", ipc.get("paused"))
-    if paused:
+    if paused is True:
         return "paused"
+    if eof not in (True, False, None) or paused not in (True, False, None):
+        return "unknown"
     pos = ipc.get("time_pos", ipc.get("time-pos"))
-    if pos is None:
+    if pos is None or isinstance(pos, bool):
         return "unknown"
     try:
         pos_f = float(pos)
     except (TypeError, ValueError):
+        return "unknown"
+    if pos_f != pos_f or pos_f in (float("inf"), float("-inf")):
         return "unknown"
     return "playing" if pos_f >= 0 else "unknown"
 

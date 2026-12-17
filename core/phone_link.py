@@ -272,19 +272,9 @@ def matches_phone_link_status(text: str) -> bool:
 
 def _normalize_number(raw):
     """Digits-only number (no '+'), or None when not a number."""
-    if raw is None:
-        return None
-    text = re.sub(r"[\s\-().]", "", str(raw).strip())
-    if text.startswith("+"):
-        text = text[1:]
-    if not text or not all(ch.isdecimal() for ch in text):
-        return None
-    import unicodedata
+    from .skills_admin_helpers import phone_digits
 
-    text = "".join(str(unicodedata.digit(ch)) for ch in text)
-    if not 7 <= len(text) <= 15:
-        return None
-    return text
+    return phone_digits(raw)
 
 
 def _looks_like_number(raw) -> bool:
@@ -296,12 +286,9 @@ def _looks_like_number(raw) -> bool:
 
 def _phone_from_detail(detail: str):
     """The phone number in one contact detail, or None."""
-    text = str(detail or "").strip()
-    if not text:
-        return None
-    if text.lower().startswith("phone:"):
-        text = text[len("phone:"):].strip()
-    return _normalize_number(text)
+    from .skills_admin_helpers import phone_from_detail
+
+    return phone_from_detail(detail)
 
 
 def phone_number_from_detail(detail: str):
@@ -323,10 +310,13 @@ def _default_contacts_loader():
 def _name_for_number(number, contacts_loader=None):
     """The contact name for a digits-only number, or None
     (Wave 4a, W-06 — the status answer names who the owner is
-    talking to). Exact-digits match only: a number stored with
-    a different digit string (no country code vs with) does
-    not match, and a number shared by two names refuses with
-    None — never guess, never pick the first."""
+    talking to). The same subscriber in a different format
+    (country code vs trunk zero) matches; a number shared by
+    two different people refuses with None — never guess,
+    never pick the first. Spelling variants of one name are
+    one person."""
+    from .skills_admin_helpers import person_key, same_phone
+
     digits = _normalize_number(number)
     if digits is None:
         return None
@@ -335,14 +325,14 @@ def _name_for_number(number, contacts_loader=None):
                  else _default_contacts_loader())
     except Exception:  # noqa: BLE001 — contacts unreadable = no name
         return None
-    names = set()
+    names = {}
     for person, detail in cards:
-        if _phone_from_detail(detail) == digits:
+        if same_phone(_phone_from_detail(detail), digits):
             name = str(person or "").strip()
             if name:
-                names.add(name)
+                names.setdefault(person_key(name), name)
     if len(names) == 1:
-        return next(iter(names))
+        return next(iter(names.values()))
     return None
 
 
@@ -364,22 +354,31 @@ def resolve_phone_link_target(target, contacts_loader=None):
                  else _default_contacts_loader())
     except Exception as exc:  # noqa: BLE001 — contacts unreadable
         return None, None, "could not read the contact cards: %s" % exc
+    from .skills_admin_helpers import person_key, same_phone
+
     persons: dict[str, str] = {}
     for person, _detail in cards:
-        key = person.strip().casefold()
+        key = person_key(person)
         if key:
             persons.setdefault(key, person.strip())
-    if given.casefold() not in persons:
+    if person_key(given) not in persons:
         return None, None, (
             "no contact called '%s' — save their number first "
             "with contact_card" % given)
-    name = persons[given.casefold()]
+    name = persons[person_key(given)]
     numbers: dict[str, str] = {}
     for person, detail in cards:
-        if person.strip().casefold() != given.casefold():
+        if person_key(person) != person_key(given):
             continue
         number = _phone_from_detail(detail)
-        if number is not None:
+        if number is None:
+            continue
+        for known in list(numbers):
+            if same_phone(number, known):
+                if len(number) > len(known):
+                    numbers[number] = numbers.pop(known)
+                break
+        else:
             numbers.setdefault(number, str(detail).strip())
     if not numbers:
         return None, None, (
