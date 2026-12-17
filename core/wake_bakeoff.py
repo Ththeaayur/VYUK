@@ -54,6 +54,7 @@ without naming its corpus and rig run is inventing it.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 # Section-10 wake targets (the bar every head and every custom
@@ -155,12 +156,32 @@ def evaluate_head(head: str, clips: list[ScoredClip], threshold: float,
             "wake bake-off: no corpus supplied; the negative-playback "
             "corpus is form-gated and not bundled — supply a corpus "
             "path or do not run")
-    if negative_hours <= 0:
+    if isinstance(negative_hours, bool) \
+            or not isinstance(negative_hours, (int, float)) \
+            or not math.isfinite(negative_hours) \
+            or negative_hours <= 0:
         raise ValueError("wake bake-off: negative_hours must be positive")
     if not clips:
         raise ValueError("wake bake-off: no scored clips supplied")
-    if not 0.0 <= threshold <= 1.0:
+    if isinstance(threshold, bool) \
+            or not isinstance(threshold, (int, float)) \
+            or not math.isfinite(threshold) \
+            or not 0.0 <= threshold <= 1.0:
         raise ValueError("wake bake-off: threshold must be in [0, 1]")
+    for clip in clips:
+        if isinstance(clip.score, bool) \
+                or not isinstance(clip.score, (int, float)) \
+                or not math.isfinite(clip.score) \
+                or not 0.0 <= clip.score <= 1.0 \
+                or not isinstance(clip.is_positive, bool) \
+                or (clip.distance_m is not None and (
+                    isinstance(clip.distance_m, bool)
+                    or not isinstance(clip.distance_m, (int, float))
+                    or not math.isfinite(clip.distance_m)
+                    or clip.distance_m < 0)):
+            raise ValueError(
+                "wake bake-off: clip scores must be numbers in "
+                "[0, 1] with a true/false label")
     positives = [c for c in clips if c.is_positive]
     if distance_m is not None:
         positives = [c for c in positives

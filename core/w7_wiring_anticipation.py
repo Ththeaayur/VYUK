@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -530,6 +531,11 @@ def _dispatch_step(tool: str, args: dict, step: str) -> bool:
     from .funnel.tools_registry import tools as registry
     result = registry.execute(tool, dict(args))
     if isinstance(result, dict) and result.get("status") == "success":
+        from .funnel.tool_result import is_refusal_text
+        if is_refusal_text(str(result.get("result", "") or "")):
+            raise AnticipationStepError(
+                f"step {step!r} -> {tool} refused: "
+                f"{result.get('result', '')}")
         return True
     if isinstance(result, dict):
         kind = result.get("kind") or "error"
@@ -605,6 +611,25 @@ def run_anticipation_routine(name: str) -> str:
         return (f"No anticipation routine named {name!r} — check "
                 "the name (routines are listed by the routines "
                 "listing).")
+    key = routine.name.strip().lower()
+    with _ANTICIPATION_RUN_LOCK:
+        if key in _ANTICIPATION_RUNNING:
+            return (f"Anticipation routine {routine.name!r} is already "
+                    "running - the second run was not started, so its "
+                    "steps do not run twice at once.")
+        _ANTICIPATION_RUNNING.add(key)
+    try:
+        return _run_anticipation_routine_claimed(routine)
+    finally:
+        with _ANTICIPATION_RUN_LOCK:
+            _ANTICIPATION_RUNNING.discard(key)
+
+
+_ANTICIPATION_RUN_LOCK = threading.Lock()
+_ANTICIPATION_RUNNING = set()
+
+
+def _run_anticipation_routine_claimed(routine) -> str:
     resolutions: list = []
 
     def _recording(step, routine_name):

@@ -2180,6 +2180,7 @@ class MemoryActivityMixin:
             h.addWidget(btn)
         details_btn = QPushButton("Details")
         details_btn.setObjectName("activityTextAction")
+        details_btn.setAccessibleName(f"Details: {goal}")
         details_btn.clicked.connect(
             lambda _=False, p=prog: self._show_plan_details(p))
         h.addWidget(details_btn)

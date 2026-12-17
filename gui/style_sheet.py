@@ -171,7 +171,7 @@ QPushButton#activityTextAction:focus { border: ${FOCUS_BORDER}; }
    side, 9 px radius) so it reads as a button. Its own
    objectName: activityTextAction is shared by the Details /
    pending / Refresh buttons, which stay borderless. */
-QPushButton#activityHelpButton { background: transparent; border: 1px solid ${TEXT_MUTED}; border-radius: 9px; min-width: 16px; max-width: 16px; min-height: 16px; max-height: 16px; padding: 0px; color: ${TEXT_MUTED}; font-size: ${TYPE_BODY}px; }
+QPushButton#activityHelpButton { background: transparent; border: 1px solid ${TEXT_MUTED}; border-radius: 12px; min-width: 24px; max-width: 24px; min-height: 24px; max-height: 24px; padding: 0px; color: ${TEXT_MUTED}; font-size: ${TYPE_BODY}px; }
 QPushButton#activityHelpButton:hover { color: ${TEXT}; border-color: ${TEXT}; }
 QPushButton#activityHelpButton:focus { border: ${FOCUS_BORDER}; }
 QLabel#cardHint { color: ${TEXT_FAINT}; font-size: ${TYPE_CAPTION}px; }

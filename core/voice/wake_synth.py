@@ -44,6 +44,30 @@ from ..wake_enrolment import MIN_ENROLMENT_UTTERANCES
 
 MIN_POSITIVES = MIN_ENROLMENT_UTTERANCES  # 5, the enrolment bar
 MIN_NEGATIVES = 8
+MIN_CLIP_S = 0.25
+MAX_CLIP_S = 10.0
+MIN_POSITIVE_RMS = 300.0
+MAX_CLIPPED_FRACTION = 0.01
+MAX_WAV_FILES = 2000
+
+
+def _clip_problem(clip, *, positive: bool) -> str | None:
+    array = np.asarray(clip)
+    if array.ndim != 1 or array.dtype.kind not in "iu":
+        return "is not mono integer PCM"
+    if not MIN_CLIP_S * SAMPLE_RATE <= array.size \
+            <= MAX_CLIP_S * SAMPLE_RATE:
+        return (f"is {array.size / SAMPLE_RATE:.2f} s; clips must "
+                f"be {MIN_CLIP_S}-{MAX_CLIP_S:.0f} s")
+    values = array.astype(np.float64)
+    if positive:
+        rms = float(np.sqrt(np.mean(values * values)))
+        if rms < MIN_POSITIVE_RMS:
+            return "is silent or too quiet to enrol from"
+        clipped = float(np.mean(np.abs(values) >= 32767))
+        if clipped > MAX_CLIPPED_FRACTION:
+            return "is clipped at full scale"
+    return None
 
 # Everyday phrases that are NOT the wake phrase. Rendered in the
 # same voices as the positives, they are the synthetic negatives
@@ -168,9 +192,31 @@ def build_dataset(phrase: str, positives: list[np.ndarray],
     if len(negatives) < MIN_NEGATIVES:
         raise ValueError(
             f"need at least {MIN_NEGATIVES} negatives, got {len(negatives)}")
-    for i, clip in enumerate(list(positives) + list(negatives)):
-        if np.asarray(clip).size == 0:
-            raise ValueError(f"clip {i} is empty audio")
+    for label, clips, positive in (("positive", positives, True),
+                                   ("negative", negatives, False)):
+        for i, clip in enumerate(clips):
+            problem = _clip_problem(clip, positive=positive)
+            if problem is not None:
+                raise ValueError(f"{label} clip {i} {problem}")
+    positive_keys = [np.asarray(c, dtype=np.int16).tobytes()
+                     for c in positives]
+    negative_keys = [np.asarray(c, dtype=np.int16).tobytes()
+                     for c in negatives]
+    if len(set(positive_keys)) < MIN_POSITIVES:
+        raise ValueError(
+            f"need at least {MIN_POSITIVES} different positive "
+            f"utterances, got {len(set(positive_keys))} "
+            "(identical copies do not count)")
+    if len(set(negative_keys)) < MIN_NEGATIVES:
+        raise ValueError(
+            f"need at least {MIN_NEGATIVES} different negatives, "
+            f"got {len(set(negative_keys))} "
+            "(identical copies do not count)")
+    if set(positive_keys) & set(negative_keys):
+        raise ValueError(
+            "the same clip appears as both a positive and a "
+            "negative; the dataset would teach the phrase as "
+            "not-the-phrase")
     out_dir = Path(out_dir)
     pos_dir = out_dir / "positives"
     neg_dir = out_dir / "negatives"
@@ -208,8 +254,24 @@ def build_dataset_from_wavs(phrase: str, wav_dir: str | Path,
         raise ValueError(
             f"{wav_dir} needs positives/ and negatives/ subfolders "
             "of .wav files")
-    positives = [read_wav_16k(p) for p in sorted(pos_dir.glob("*.wav"))]
-    negatives = [read_wav_16k(p) for p in sorted(neg_dir.glob("*.wav"))]
+    def _read(folder: Path) -> list[np.ndarray]:
+        paths = sorted(folder.glob("*.wav"))
+        if len(paths) > MAX_WAV_FILES:
+            raise ValueError(
+                f"{folder} holds {len(paths)} .wav files; at most "
+                f"{MAX_WAV_FILES} are read")
+        clips = []
+        for path in paths:
+            try:
+                clips.append(read_wav_16k(path))
+            except Exception as exc:
+                raise ValueError(
+                    f"{path.name} could not be read as a WAV "
+                    f"file: {exc}") from None
+        return clips
+
+    positives = _read(pos_dir)
+    negatives = _read(neg_dir)
     return build_dataset(phrase, positives, negatives, out_dir,
                          provenance="wav-files")
 
@@ -232,8 +294,17 @@ def build_dataset_synthetic(phrase: str, *, voices: tuple[str, ...] = DEFAULT_VO
     available, reason = engine_available()
     if not available:
         raise ValueError(f"synthetic rendering unavailable: {reason}")
-    if renders_per_voice < 1:
+    if isinstance(renders_per_voice, bool) \
+            or not isinstance(renders_per_voice, int) \
+            or renders_per_voice < 1:
         raise ValueError("renders_per_voice must be at least 1")
+    normalised = " ".join(str(phrase).lower().split())
+    if any(" ".join(str(text).lower().split()) == normalised
+           for text in negative_phrases):
+        raise ValueError(
+            "a negative phrase is the wake phrase itself; the "
+            "dataset would teach the phrase as not-the-phrase")
+    voices = tuple(dict.fromkeys(voices))
     positives: list[np.ndarray] = []
     failures: list[str] = []
     for voice in voices:
@@ -273,9 +344,21 @@ def load_dataset(dataset_dir: str | Path) -> tuple[list[np.ndarray], list[np.nda
     manifest_path = dataset_dir / "manifest.json"
     if not manifest_path.is_file():
         raise ValueError(f"{dataset_dir} is not a dataset (no manifest.json)")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        raise ValueError(
+            f"{dataset_dir} manifest.json is unreadable") from None
+    if not isinstance(manifest, dict) or not manifest.get("phrase"):
+        raise ValueError(
+            f"{dataset_dir} manifest.json does not name a phrase")
     positives = [read_wav_16k(p) for p in
                  sorted((dataset_dir / "positives").glob("*.wav"))]
     negatives = [read_wav_16k(p) for p in
                  sorted((dataset_dir / "negatives").glob("*.wav"))]
+    if len(positives) < MIN_POSITIVES or len(negatives) < MIN_NEGATIVES:
+        raise ValueError(
+            f"dataset holds {len(positives)} positives and "
+            f"{len(negatives)} negatives; the bars are "
+            f"{MIN_POSITIVES} and {MIN_NEGATIVES}")
     return positives, negatives, manifest

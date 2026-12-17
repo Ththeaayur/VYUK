@@ -327,6 +327,7 @@ class StatusStrip(QWidget):
             f" background: {AMBER}; border-radius: 6px; padding: 0; }}"
         )
         self.dot_button.setAccessibleName("System status")
+        self.dot_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.dot_button.clicked.connect(self._toggle_popover)
         layout.addWidget(self.dot_button)
         self.word_button = QPushButton("Offline")
@@ -427,6 +428,8 @@ class StatusStrip(QWidget):
             )
         self.word_button.setText(word)
         description = f"System status: {word}. Tap for the numbers."
+        self.dot_button.setAccessibleName(f"System status: {word}")
+        self.word_button.setAccessibleName(f"System status: {word}")
         self.dot_button.setAccessibleDescription(description)
         self.word_button.setAccessibleDescription(description)
         if self._popover is not None and self._popover.isVisible():

@@ -61,9 +61,16 @@ class MemoryWatchersMixin:
         except Exception:  # noqa: BLE001 — sleeptime off, watchers still run
             _sleeptime_hook = None
         try:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    power_policy as _power_policy)
+                _power_policy_fn = _power_policy.watcher_policy_fn()
+            except Exception:  # noqa: BLE001
+                _power_policy_fn = None
             engine = WatcherEngine(
                 on_event=lambda kind, message: self.signals.watcher_event.emit(
                     kind, message),
+                power_policy=_power_policy_fn,
                 # Sleeptime idle trigger (2026-11-03): the
                 # watcher's away episode arms one sleeptime pass
                 # through the existing idle gate. The hook is
@@ -130,11 +137,36 @@ class MemoryWatchersMixin:
                     qsettings_get(f"watchers/{suffix}", settings=self.settings)):
                 return  # this kind is muted — no chat, no speech (already logged above)
             self._add_system(message)
-            self._maybe_speak_watcher_notice(kind, message)
+            spoken = self._maybe_speak_watcher_notice(kind, message)
+            if not spoken:
+                try:
+                    from .accessibility import announce
+                    announce(message,
+                             assertive=kind == "battery_critical",
+                             widget=self)
+                except Exception:
+                    pass
+            self._tray_notice_if_hidden(kind, message)
         except Exception:  # noqa: BLE001
             pass
 
     # -------------------------------- N1 (v5.44): call-aware gate
+
+    def _tray_notice_if_hidden(self, kind, message):
+        try:
+            if self.isVisible() and not self.isMinimized():
+                return False
+            tray = getattr(self, "tray", None)
+            if tray is None:
+                return False
+            from PySide6.QtWidgets import QSystemTrayIcon
+            icon = (QSystemTrayIcon.MessageIcon.Warning
+                    if kind == "battery_critical"
+                    else QSystemTrayIcon.MessageIcon.Information)
+            tray.showMessage("VYUK", str(message)[:300], icon, 8000)
+            return True
+        except Exception:
+            return False
 
     def _foreground_call_app(self):
         """The foreground process name when it is a known call
@@ -334,9 +366,9 @@ class MemoryWatchersMixin:
             connected = bool(getattr(self, "_connected", False)) or bool(
                 getattr(live_session, "is_connected", False))
             if not connected:
-                return
+                return False
             if not (self.worker and self.worker.loop):
-                return
+                return False
             now = time.monotonic()
             if self._in_call():
                 if kind == "battery_critical":
@@ -350,7 +382,7 @@ class MemoryWatchersMixin:
                     self._queue_call_notice(kind, message)
                 else:
                     self._queue_call_notice(kind, message)
-                return
+                return True
             if self._held_call_notices():
                 # The call has cleared and held notices are
                 # waiting: this notice joins them and the whole
@@ -363,9 +395,9 @@ class MemoryWatchersMixin:
                     for k, _m in self._held_call_notices())
                 if has_critical or now - self._last_watcher_spoken >= 90.0:
                     self._deliver_call_digest(now)
-                return
+                return True
             if kind != "battery_critical" and now - self._last_watcher_spoken < 90.0:
-                return
+                return False
             self._last_watcher_spoken = now
             self.earcons.alert()
             notice = (
@@ -375,8 +407,9 @@ class MemoryWatchersMixin:
             asyncio.run_coroutine_threadsafe(
                 live_session.send_text(notice),
                 self.worker.loop)
+            return True
         except Exception:  # noqa: BLE001
-            pass
+            return False
 
     def closeEvent(self, event):
         # W-76 (timeline): the last session before shutdown never

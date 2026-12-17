@@ -89,9 +89,10 @@ class _TypedConfirmDialog(HudDialog):
         self.add_title("Reset settings",
                        eyebrow="Destructive action")
         self.add_body(
-            "Clear all VYUK settings back to defaults? Your "
+            "Clear VYUK's app settings back to defaults? Your "
             "memories, milestones and licence file are kept. "
-            "Your .env (keys) is NOT touched. VYUK will "
+            "Your .env is NOT touched, so keys, voice, language "
+            "and brain choices stay as they are. VYUK will "
             "re-onboard on next launch.\n\n"
             "Type Reset to confirm.")
         self._edit = QLineEdit(self)
@@ -444,6 +445,12 @@ class PagesSystemMixin:
                 "color: %s;" % DANGER)
             self.btn_w10_reset.clicked.connect(
                 self._w10_doctor_reset)
+            self.btn_w10_exit_safe = QPushButton("Exit safe mode")
+            self.btn_w10_exit_safe.clicked.connect(
+                self._w10_doctor_exit_safe_mode)
+            _d_layout.addWidget(
+                self.btn_w10_exit_safe,
+                alignment=Qt.AlignmentFlag.AlignLeft)
             _d_layout.addWidget(
                 self.btn_w10_reset,
                 alignment=Qt.AlignmentFlag.AlignLeft)
@@ -484,7 +491,9 @@ class PagesSystemMixin:
             from voice_assistant.core.gui_facade import w10_wiring as _w10
             _lic = _w10.licence_status(str(_cfg_mod.DATA_DIR))
             _bak = _w10.backup_status(str(_cfg_mod.DATA_DIR))
-            _safe = "SAFE MODE active — local brain, watchers off." \
+            _safe = ("SAFE MODE active - local brain, builtin "
+                     "backend, watchers and telemetry off. "
+                     "Exit safe mode below, then restart.") \
                 if _w10.is_safe_mode_active(
                     data_dir=str(_cfg_mod.DATA_DIR)) else ""
             self._w10_doctor_status.setText(
@@ -501,6 +510,17 @@ class PagesSystemMixin:
                 + (f" {_safe}" if _safe else ""))
         except Exception:  # noqa: BLE001
             pass
+
+    def _w10_doctor_exit_safe_mode(self):
+        try:
+            from voice_assistant.core.gui_facade import config_module as _cfg_mod
+            from voice_assistant.core.gui_facade import w10_wiring as _w10
+            result = _w10.exit_safe_mode(
+                data_dir=str(_cfg_mod.DATA_DIR))
+            self._w10_doctor_status.setText(str(result.get("message") or ""))
+        except Exception as exc:
+            self._w10_doctor_status.setText(
+                f"Exit safe mode failed. {plain_error_text(exc)}")
 
     def _w10_doctor_verify(self):
         """v5.65 (Wave 10 — EY-H): manifest hash-check, reported.
@@ -645,9 +665,15 @@ class PagesSystemMixin:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             self.settings.clear()
+            self.settings.sync()
+            if self.settings.allKeys():
+                raise RuntimeError(
+                    "some settings are still stored after clearing")
             self._w10_doctor_status.setText(
-                "Settings reset to defaults. Restart VYUK to "
-                "re-onboard; memories, milestones and .env kept.")
+                "App settings reset to defaults. Restart VYUK to "
+                "re-onboard; memories, milestones and .env kept, "
+                "so keys, voice, language and brain choices "
+                "stay as they are.")
         except Exception as exc:  # noqa: BLE001
             try:
                 self._w10_doctor_status.setText(

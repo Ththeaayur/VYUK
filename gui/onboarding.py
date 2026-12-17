@@ -480,6 +480,7 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
             " background: transparent; border: none;")
         root.addWidget(self._step_label)
         self._step_bar = QProgressBar()
+        self._step_bar.setAccessibleName("Setup step progress")
         self._step_bar.setRange(0, len(_FIRST_RUN_STEPS))
         self._step_bar.setValue(0)
         self._step_bar.setTextVisible(False)

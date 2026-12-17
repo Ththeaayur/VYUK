@@ -147,17 +147,20 @@ def citizenship_model(settings_values=None):
 
 def clean_uninstall_info():
     """What VYUK stores on this PC, so uninstalling can be
-    verified as clean. Locations are the real ones: settings
-    live in the Windows registry under VYUK's entry, and app
-    data under the install's data/ directory (memories,
-    milestones, activity log). The installer-provided one-click
-    uninstaller is still to come — this text does not claim one
-    exists; it lists what to remove and check by hand
-    until the installer confirms what it removes on its
-    own."""
+    verified as clean. Locations are the real ones: GUI
+    settings live in the Windows registry under
+    HKCU\\Software\\NovaAI\\Nova (QSettings), app settings in
+    the .env file beside the program, and app data under
+    Local AppData\\VYUK. The uninstaller's Delete-my-data
+    choice removes all three plus the auto-start entry; it
+    cannot remove saved provider keys from Windows Credential
+    Manager or the browser extension from the browser, so
+    those are named as manual steps instead of being silently
+    left behind."""
     return {
-        "settings_location": "the Windows registry, under "
-                             "VYUK's entry there",
+        "settings_location": "the Windows registry and the "
+                             ".env settings file beside the "
+                             "program",
         "data_locations": (
             "your VYUK data folder under Local AppData: "
             "memories, milestones log, activity log, "
@@ -167,7 +170,10 @@ def clean_uninstall_info():
             "Windows Settings. 3) Choose Delete my data in "
             "the uninstaller if you want stored facts gone "
             "too - deleting them deletes everything she "
-            "remembers."),
+            "remembers. 4) Saved provider keys stay in "
+            "Windows Credential Manager and the VYUK "
+            "extension stays in your browser - remove those "
+            "there if you want them gone."),
         "owed": "",
     }
 

@@ -177,6 +177,7 @@ class PagesActivityMixin:
             self._activity_headline("scheduled",
                                     help_text=_scheduled_help))
         self.reminders_scroll = QScrollArea()
+        self.reminders_scroll.setAccessibleName("Reminders")
         self.reminders_scroll.setWidgetResizable(True)
         self.reminders_scroll.setFrameShape(QFrame.Shape.NoFrame)
         _reminders_content = QWidget()
@@ -893,6 +894,7 @@ class PagesActivityMixin:
         _hist_time_label.setObjectName("muted")
         _hist_filter_row.addWidget(_hist_time_label)
         self._history_time = QComboBox()
+        self._history_time.setAccessibleName("History time range")
         self._history_time.addItems(
             ["All time", "Last 7 days", "Last 30 days"])
         self._history_time.currentTextChanged.connect(
@@ -951,6 +953,8 @@ class PagesActivityMixin:
         _ml_time_label.setObjectName("muted")
         _ml_filter_row.addWidget(_ml_time_label)
         self._mission_log_time = QComboBox()
+        self._mission_log_time.setAccessibleName(
+            "Mission log time range")
         self._mission_log_time.addItems(
             ["All time", "Last 7 days", "Last 30 days"])
         self._mission_log_time.currentTextChanged.connect(

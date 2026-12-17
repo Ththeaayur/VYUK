@@ -145,7 +145,7 @@ class MemoryRoutinesMixin:
             injected = (
                 "[Notice, not from the user: a scheduled routine "
                 f"is due. Run the routine named '{flat_name}' "
-                "now - use the run_routine tool.]")
+                "now - use the run_routine tool." + late_note + "]")
             self._note_self_sent(injected)
             try:
                 future = asyncio.run_coroutine_threadsafe(

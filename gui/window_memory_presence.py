@@ -1058,14 +1058,18 @@ class MemoryPresenceMixin:
                 btime = str(qsettings_get(
                     "presence/briefing_time", settings=_settings)
                     or "07:30")
-                last = str(qsettings_get(
-                    "presence/briefing_last_date", settings=_settings)
-                    or "")
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        morning_briefing as _mb_claim)
+                except Exception:
+                    from core.gui_facade import (
+                        morning_briefing as _mb_claim)
                 briefing = {
                     "enabled": enabled,
                     "time": btime,
                     "claimed_today": (
-                        last == today
+                        _mb_claim.briefing_claimed_today(
+                            settings=_settings)
                         or getattr(self, "_briefing_fired_date", None)
                         == today),
                 }

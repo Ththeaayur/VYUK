@@ -42,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -110,7 +111,18 @@ def slug_for(phrase: str) -> str:
     """Filesystem slug for a phrase: lowercase words joined with
     underscores, nothing else. A phrase that slugs to nothing is
     refused by the caller, never stored under a weird name."""
-    return "_".join(phrase.strip().lower().split())
+    return "_".join(
+        phrase.strip().lower().replace("'", "").split())
+
+
+_SLUG_RE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+
+
+def validate_slug(slug) -> str:
+    if not isinstance(slug, str) or not _SLUG_RE.match(slug) \
+            or len(slug) > 80:
+        raise ValueError(f"not a valid model name: {slug!r}")
+    return slug
 
 
 @dataclass
@@ -157,24 +169,50 @@ class WakeModelCard:
 
     @classmethod
     def from_dict(cls, data: dict) -> "WakeModelCard":
+        if not isinstance(data, dict):
+            raise ValueError("model card is not a record")
+
+        def _count(name: str) -> int:
+            value = data.get(name, 0)
+            if isinstance(value, bool) \
+                    or not isinstance(value, int) or value < 0:
+                raise ValueError(f"model card {name} is not a count")
+            return value
+
+        def _accuracy(name: str):
+            value = data.get(name)
+            if value is None:
+                return None
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value) \
+                    or not 0.0 <= value <= 1.0:
+                raise ValueError(
+                    f"model card {name} is not an accuracy")
+            return float(value)
+
+        voices = data.get("voices") or []
+        if not isinstance(voices, list) or not all(
+                isinstance(v, str) for v in voices):
+            raise ValueError("model card voices is not a list of names")
         return cls(
             phrase=str(data.get("phrase", "")),
-            slug=str(data.get("slug", "")),
+            slug=validate_slug(data.get("slug", "")),
             threshold=_validate_threshold(
                 data.get("threshold", _DEFAULT_THRESHOLD)),
-            feature_dim=int(data.get("feature_dim", FEATURE_DIM)),
-            n_mels=int(data.get("n_mels", N_MELS)),
-            window_frames=int(data.get("window_frames", WINDOW_FRAMES)),
-            train_accuracy=data.get("train_accuracy"),
-            heldout_accuracy=data.get("heldout_accuracy"),
-            n_positive=int(data.get("n_positive", 0)),
-            n_negative=int(data.get("n_negative", 0)),
-            epochs=int(data.get("epochs", 0)),
+            feature_dim=_count("feature_dim") or FEATURE_DIM,
+            n_mels=_count("n_mels") or N_MELS,
+            window_frames=_count("window_frames") or WINDOW_FRAMES,
+            train_accuracy=_accuracy("train_accuracy"),
+            heldout_accuracy=_accuracy("heldout_accuracy"),
+            n_positive=_count("n_positive"),
+            n_negative=_count("n_negative"),
+            epochs=_count("epochs"),
             provenance=str(data.get("provenance", "")),
-            voices=list(data.get("voices") or []),
+            voices=list(voices),
             sha256=str(data.get("sha256", "")),
             created_at=str(data.get("created_at", "")),
-            evaluated_section10=bool(data.get("evaluated_section10", False)),
+            evaluated_section10=data.get("evaluated_section10") is True,
         )
 
 
@@ -217,6 +255,8 @@ class WakeModel:
         if x.shape[1] != FEATURE_DIM:
             raise ValueError(
                 f"expected {FEATURE_DIM} features, got {x.shape[1]}")
+        if not np.isfinite(x).all():
+            raise ValueError("features must be finite numbers")
         _, out = self._forward(x)
         return out
 
@@ -283,6 +323,7 @@ class WakeModel:
         would certify bytes that do not exist yet."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        validate_slug(card.slug)
         model_path = directory / (card.slug + _MODEL_SUFFIX)
         card_path = directory / (card.slug + _CARD_SUFFIX)
         np.savez(model_path, w1=self.w1, b1=self.b1, w2=self.w2, b2=self.b2)
@@ -310,10 +351,20 @@ class WakeModel:
         if not card_path.is_file():
             raise ValueError(f"no model card at {card_path} — a model "
                              "without its card is refused")
-        card = WakeModelCard.from_dict(
-            json.loads(card_path.read_text(encoding="utf-8")))
+        try:
+            card = WakeModelCard.from_dict(
+                json.loads(card_path.read_text(encoding="utf-8")))
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError(
+                f"model card at {card_path} is unreadable") from None
+        if card.slug != model_path.stem:
+            raise ValueError(
+                f"model card names {card.slug!r} but the file is "
+                f"{model_path.name}; refusing to run it")
         digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
-        if card.sha256 and card.sha256 != digest:
+        if not card.sha256 or card.sha256 != digest:
             raise ValueError(
                 f"model {model_path.name} fails its sha256 check — "
                 "the file changed after training; refusing to run it")
@@ -323,12 +374,27 @@ class WakeModel:
                 f"model {model_path.name} was trained under different "
                 f"features ({card.feature_dim}/{card.n_mels}/"
                 f"{card.window_frames}) — refusing to run it")
-        data = np.load(model_path)
+        try:
+            with np.load(model_path) as data:
+                weights = {name: np.asarray(data[name], dtype=np.float32)
+                           for name in ("w1", "b1", "w2", "b2")}
+        except Exception:
+            raise ValueError(
+                f"model {model_path.name} is not a readable "
+                "model file") from None
+        expected = {"w1": (FEATURE_DIM, _HIDDEN), "b1": (_HIDDEN,),
+                    "w2": (_HIDDEN, 1), "b2": (1,)}
+        for name, shape in expected.items():
+            if weights[name].shape != shape \
+                    or not np.isfinite(weights[name]).all():
+                raise ValueError(
+                    f"model {model_path.name} has a damaged {name} "
+                    "layer; refusing to run it")
         model = cls(threshold=card.threshold)
-        model.w1 = np.asarray(data["w1"], dtype=np.float32)
-        model.b1 = np.asarray(data["b1"], dtype=np.float32)
-        model.w2 = np.asarray(data["w2"], dtype=np.float32)
-        model.b2 = np.asarray(data["b2"], dtype=np.float32)
+        model.w1 = weights["w1"]
+        model.b1 = weights["b1"]
+        model.w2 = weights["w2"]
+        model.b2 = weights["b2"]
         model.card = card
         return model
 
@@ -369,6 +435,12 @@ def get_active(directory: str | Path | None = None) -> dict | None:
         return None
     if not isinstance(data, dict) or "slug" not in data:
         return None
+    try:
+        validate_slug(data["slug"])
+        if "threshold" in data:
+            _validate_threshold(data["threshold"])
+    except ValueError:
+        return None
     return data
 
 
@@ -380,6 +452,7 @@ def set_active(slug: str, threshold: float | None = None,
     intent. Setting the pointer does NOT enable wake."""
     directory = Path(directory) if directory is not None else models_dir()
     directory.mkdir(parents=True, exist_ok=True)
+    validate_slug(slug)
     model_path = directory / (slug + _MODEL_SUFFIX)
     if not model_path.is_file():
         raise ValueError(f"no trained model named {slug!r} — train it first")
@@ -404,6 +477,26 @@ def clear_active(directory: str | Path | None = None) -> bool:
         return False
     path.unlink()
     return not path.exists()
+
+
+def delete_model(slug: str,
+                 directory: str | Path | None = None) -> bool:
+    """Delete a trained model and its card from the store, and
+    clear the active pointer when it named this model. Returns
+    True when a model file or card was removed. The slug is
+    validated, so deletion can never leave the store."""
+    validate_slug(slug)
+    directory = Path(directory) if directory is not None else models_dir()
+    removed = False
+    for suffix in (_MODEL_SUFFIX, _CARD_SUFFIX):
+        path = directory / (slug + suffix)
+        if path.is_file() or path.is_symlink():
+            path.unlink()
+            removed = True
+    active = get_active(directory)
+    if active is not None and active.get("slug") == slug:
+        clear_active(directory)
+    return removed
 
 
 class StreamingWakeScorer:
@@ -438,6 +531,10 @@ class StreamingWakeScorer:
             chunk = np.asarray(pcm, dtype=np.int16).reshape(-1)
         if chunk.size == 0:
             return False
+        if now is not None and (isinstance(now, bool)
+                                or not isinstance(now, (int, float))
+                                or not math.isfinite(now)):
+            return False
         now = time.monotonic() if now is None else float(now)
         self._pcm = np.concatenate([self._pcm, chunk])
         # Keep only what the window needs: the 0.8 s window plus
@@ -452,7 +549,14 @@ class StreamingWakeScorer:
         if self._pcm.size < SAMPLE_RATE // 2:  # need 0.5 s before scoring
             return False
         vector = clip_to_vector(self._pcm)
-        score = float(self.model.predict_proba(vector)[0])
+        try:
+            score = float(self.model.predict_proba(vector)[0])
+        except Exception:
+            self.last_score = None
+            return False
+        if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+            self.last_score = None
+            return False
         self.last_score = score
         if score < self.threshold:
             return False

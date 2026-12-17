@@ -637,14 +637,22 @@ class ChatNavMixin:
             # only: the same chip row is docked on Home, and showing the
             # offer there puts it back on Home. _chat_mode is True on the
             # Chat page, False when the panel is docked on Home.
+            _offer_visible = True
             try:
                 from voice_assistant.core.gui_facade import (
-                    qsettings_get as _qt_get)
+                    first_run_feedback as _frf)
+                from voice_assistant.core.gui_facade import (
+                    qsettings_get as _qt_get,
+                    qsettings_set as _qt_set)
                 _task_done = bool(
                     _qt_get("first_run/guided_task_done"))
+                _offer_visible = _frf.guided_offer_visible(
+                    _qt_get, _qt_set)
             except Exception:  # noqa: BLE001 — unreadable: offer it
                 _task_done = False
-            if not _task_done and getattr(self, "_chat_mode", False):
+                _offer_visible = True
+            if (not _task_done and _offer_visible
+                    and getattr(self, "_chat_mode", False)):
                 items.insert(0, (
                     "Open Notepad and type my name", "spark",
                     lambda: self._on_suggestion_clicked(

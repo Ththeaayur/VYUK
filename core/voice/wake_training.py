@@ -79,19 +79,23 @@ def _split_phrases(raw: str | None) -> list[str]:
 
 
 def _clamp_int(value, default: int, low: int, high: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(low, min(high, number))
 
 
 def _clamp_float(value, default: float, low: float, high: float) -> float:
+    if isinstance(value, bool):
+        return default
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
-    if number != number:  # NaN
+    if number != number or number in (float("inf"), float("-inf")):
         return default
     return max(low, min(high, number))
 
@@ -112,7 +116,7 @@ def train_custom_wake_word(phrase: str = "", voices: str = "",
     <slug>.card.json, and the result reports the held-out
     accuracy honestly — including when it is bad.
     """
-    phrase = str(phrase or "").strip().lower()
+    phrase = " ".join(str(phrase or "").lower().split())
     errors = CustomWakeEnrolment(phrase=phrase).validation_errors
     if errors:
         return ("That phrase cannot be a custom wake word: "
@@ -123,8 +127,12 @@ def train_custom_wake_word(phrase: str = "", voices: str = "",
     epochs = _clamp_int(epochs, _DEFAULT_EPOCHS, 1, 500)
     threshold = _clamp_float(threshold, _DEFAULT_THRESHOLD, 0.05, 0.99)
     renders = _clamp_int(renders_per_voice, 4, 1, 10)
-    voice_list = _split_voices(voices)
+    voice_list = list(dict.fromkeys(_split_voices(voices)))
     negative_list = _split_phrases(negative_phrases)
+    if phrase in negative_list:
+        return ("That phrase cannot be a custom wake word: it is "
+                "also listed as a negative phrase, which would "
+                "teach the model the phrase means not-the-phrase.")
     if not _TRAINING_LOCK.acquire(blocking=False):
         return ("A custom wake-word training run is already going — "
                 "wait for it to finish before starting another.")
@@ -243,7 +251,9 @@ def enable_custom_wake_model(model: str = "",
                  if threshold is not None else None)
     try:
         from .wake_model import WakeModel as _WakeModel
+        from .wake_model import validate_slug
 
+        validate_slug(slug)
         model_path = models_dir() / (slug + ".npz")
         loaded = _WakeModel.load(model_path)
     except ValueError as exc:

@@ -857,6 +857,11 @@ if _GL_AVAILABLE:
 
         def mouseMoveEvent(self, event: QMouseEvent):  # noqa: N802
             pos = event.position()
+            if self._press_pos is not None and not event.buttons():
+                self._press_pos = None
+                self._orbiting = False
+                self._panning_cam = False
+                self._press_target = None
             if self._press_pos is not None \
                     and (event.buttons()
                          & (Qt.MouseButton.LeftButton

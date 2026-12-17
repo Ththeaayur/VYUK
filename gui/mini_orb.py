@@ -54,6 +54,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget)
 
+from .accessibility import announce
 from .orb_palette import TEAL_TRIPLE, THEME_TRIPLES
 from .orb_palette import orb_triple as _orb_triple
 from .style_tokens import AMBER, ORB_TEAL_RIM
@@ -112,13 +113,24 @@ def clamp_orb_pos(pos, rects, size=SIZE):
 
 def orb_visible_fraction(pos, rects, size=SIZE):
     px, py = int(pos[0]), int(pos[1])
-    visible = 0
+    pieces = []
     for x, y, w, h in rects:
-        iw = min(px + size, x + w) - max(px, x)
-        ih = min(py + size, y + h) - max(py, y)
-        if iw > 0 and ih > 0:
-            visible += iw * ih
-    return visible / float(size * size)
+        left, top = max(px, x), max(py, y)
+        right = min(px + size, x + w)
+        bottom = min(py + size, y + h)
+        if right > left and bottom > top:
+            pieces.append((left, top, right, bottom))
+    xs = sorted({v for piece in pieces for v in (piece[0], piece[2])})
+    ys = sorted({v for piece in pieces for v in (piece[1], piece[3])})
+    visible = 0
+    for left, right in zip(xs, xs[1:]):
+        for top, bottom in zip(ys, ys[1:]):
+            if any(pl <= left and pr >= right and pt <= top
+                   and pb >= bottom for pl, pt, pr, pb in pieces):
+                visible += (right - left) * (bottom - top)
+    return min(1.0, visible / float(size * size))
+
+
 _DRAG_THRESHOLD = 4  # px of movement before a press becomes a drag
 _HOLD_MS = 350  # press-and-hold without move -> push-to-talk. Under
 # the ~400 ms double-click interval, so two quick presses still read
@@ -703,6 +715,7 @@ class MiniOrb(QWidget):
             pretty = (self._state.replace("_", " ").title()
                       if self._state else "Unknown")
             self.setToolTip(f"VYUK — {pretty}")
+            self.setAccessibleName(f"VYUK mini orb — {pretty}")
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -737,13 +750,24 @@ class MiniOrb(QWidget):
         the first waiting item in the tooltip, allowlisted by the
         caller (core/mini_orb_nudge labels already are)."""
         try:
+            was_waiting = bool(getattr(self, "nudge_waiting", False))
             self.nudge_waiting = bool(waiting)
             self.visualizer.nudge_waiting = bool(waiting)
             if waiting and label:
                 self.setToolTip("VYUK — something waits: %s"
                                 % str(label))
+                self.setAccessibleName(
+                    "VYUK mini orb — something waits: %s"
+                    % str(label))
             elif waiting:
                 self.setToolTip("VYUK — something waits, tap to hear")
+                self.setAccessibleName(
+                    "VYUK mini orb — something waits")
+            if waiting and not was_waiting:
+                announce(
+                    "VYUK: something waits"
+                    + (f": {label}" if label else ""),
+                    assertive=True, widget=self)
             else:
                 self.set_state(self._state)
             self.visualizer.update()
@@ -759,6 +783,8 @@ class MiniOrb(QWidget):
             if on:
                 self.setToolTip(
                     "VYUK — watching your screen, tap to stop")
+                self.setAccessibleName(
+                    "VYUK mini orb — watching your screen")
             else:
                 self.set_state(self._state)
             self.visualizer.update()
@@ -1196,6 +1222,25 @@ class MiniOrb(QWidget):
         self._double_click_fired = True
         self._fire(self.on_double_click)
 
+    def _cancel_press(self):
+        if not hasattr(self, "_hold_timer"):
+            return
+        was_holding = self._holding
+        self._press_global = None
+        self._press_window_pos = None
+        self._dragging = False
+        self._holding = False
+        self._double_click_fired = False
+        self._press_window = None
+        self._hold_timer.stop()
+        self._tap_timer.stop()
+        if was_holding:
+            self._fire(self.on_ptt_release)
+
+    def hideEvent(self, event):  # noqa: N802 (Qt naming)
+        self._cancel_press()
+        super().hideEvent(event)
+
     def mousePressEvent(self, event):  # noqa: N802 (Qt naming)
         if event.button() == Qt.MouseButton.LeftButton:
             # A press landing while a tap is pending is the second
@@ -1244,6 +1289,11 @@ class MiniOrb(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):  # noqa: N802 (Qt naming)
+        if self._press_global is not None and not (
+                event.buttons() & Qt.MouseButton.LeftButton):
+            self._cancel_press()
+            event.accept()
+            return
         if self._press_global is not None:
             if self._holding:
                 # A hold never moves the orb.
@@ -1460,6 +1510,7 @@ class MiniOrb(QWidget):
         return menu
 
     def contextMenuEvent(self, event):  # noqa: N802 (Qt naming)
+        self._cancel_press()
         menu = self.build_context_menu()
         menu.exec(event.globalPos())
         menu.deleteLater()

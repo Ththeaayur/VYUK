@@ -51,10 +51,13 @@ class VerifierGate:
     def __init__(self, verifier=None, verifier_threshold: float = 0.5,
                  window_s: float = VERIFIER_WINDOW_S):
         if (isinstance(verifier_threshold, bool)
+                or not isinstance(verifier_threshold, (int, float))
                 or not math.isfinite(verifier_threshold)
-                or not 0.0 <= verifier_threshold <= 1.0):
-            raise ValueError("verifier threshold must be in [0, 1]")
-        if not math.isfinite(window_s) or window_s <= 0:
+                or not 0.0 < verifier_threshold <= 1.0):
+            raise ValueError("verifier threshold must be in (0, 1]")
+        if isinstance(window_s, bool) \
+                or not isinstance(window_s, (int, float)) \
+                or not math.isfinite(window_s) or window_s <= 0:
             raise ValueError("verifier window must be positive")
         self.verifier_threshold = verifier_threshold
         self.window_s = window_s
@@ -71,7 +74,9 @@ class VerifierGate:
         gate cannot confirm anything and must not pretend to."""
         return cls(verifier=None)
 
-    def confirm(self, verifier_score: float | None) -> bool:
+    def confirm(self, verifier_score: float | None,
+                *, fired_at: float | None = None,
+                now: float | None = None) -> bool:
         """True only when a verifier MODEL is installed, a score
         exists, and it clears the bar. A score handed to a gate
         with no verifier installed NEVER confirms — there is no
@@ -79,6 +84,16 @@ class VerifierGate:
         None (no verifier, failed inference) NEVER confirms."""
         if not self.available or verifier_score is None:
             return False
+        if (fired_at is None) != (now is None):
+            return False
+        if fired_at is not None:
+            if isinstance(fired_at, bool) or isinstance(now, bool) \
+                    or not isinstance(fired_at, (int, float)) \
+                    or not isinstance(now, (int, float)) \
+                    or not math.isfinite(fired_at) \
+                    or not math.isfinite(now) \
+                    or not 0.0 <= now - fired_at <= self.window_s:
+                return False
         if isinstance(verifier_score, bool):
             return False
         try:
@@ -90,11 +105,15 @@ class VerifierGate:
         return score >= self.verifier_threshold
 
     def decide(self, primary_fired: bool,
-               verifier_score: float | None) -> str:
+               verifier_score: float | None,
+               *, fired_at: float | None = None,
+               now: float | None = None) -> str:
         """'wake' / 'suppressed' / 'no-fire', for logging."""
         if not primary_fired:
             return "no-fire"
-        return "wake" if self.confirm(verifier_score) else "suppressed"
+        return "wake" if self.confirm(
+            verifier_score, fired_at=fired_at, now=now) \
+            else "suppressed"
 
     def combined_false_accept_estimate(
             self, primary_fa_per_hour: float,
@@ -103,7 +122,12 @@ class VerifierGate:
         rate, valid only under independence of the two models'
         false accepts. Labelled estimate everywhere it is used;
         a rig run's measured joint rate supersedes it."""
-        if (not math.isfinite(primary_fa_per_hour)
+        if (isinstance(primary_fa_per_hour, bool)
+                or isinstance(verifier_fa_rate, bool)
+                or not isinstance(primary_fa_per_hour, (int, float))
+                or not isinstance(verifier_fa_rate, (int, float))
+                or not math.isfinite(primary_fa_per_hour)
+                or not math.isfinite(verifier_fa_rate)
                 or primary_fa_per_hour < 0
                 or not 0.0 <= verifier_fa_rate <= 1.0):
             raise ValueError("invalid rates for combined estimate")

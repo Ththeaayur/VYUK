@@ -121,6 +121,7 @@ class PrivacyDashboardWidget(QWidget):
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("Category:"))
         self.category_box = QComboBox()
+        self.category_box.setAccessibleName("Category")
         self.category_box.addItem("All")
         self.category_box.currentTextChanged.connect(
             self._on_filter_changed)

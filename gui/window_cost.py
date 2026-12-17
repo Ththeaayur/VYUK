@@ -177,6 +177,7 @@ def build_cost_dialog(parent=None, db_path=None):
     cap_row = QHBoxLayout()
     cap_row.setContentsMargins(0, 0, 0, 0)
     cap_bar = QProgressBar()
+    cap_bar.setAccessibleName("Daily cap used")
     cap_bar.setRange(0, 1000)
     cap_bar.setValue(0)
     cap_bar.setTextVisible(False)

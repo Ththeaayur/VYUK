@@ -170,7 +170,8 @@ class MemoryWebMixin:
                 _widget.deleteLater()
             del _item
         group = None
-        for f in ordered:
+        rendered = ordered[:200]
+        for f in rendered:
             when_group = _mem_recency_group(_fact_epoch(f))
             if when_group != group:
                 group = when_group
@@ -207,7 +208,7 @@ class MemoryWebMixin:
         # graph is rebuilt just above; setting it before would
         # read the previous facts and leave the header stale for
         # a whole show whenever the store changed under Web view.
-        self._set_mem_count_label(len(shown), total)
+        self._set_mem_count_label(len(rendered), total)
         self._sync_mem_filter_button()
         self._on_mem_selection_changed()
         self._refresh_memory_sections(all_facts, view)

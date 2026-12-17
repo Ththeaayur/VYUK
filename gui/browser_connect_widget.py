@@ -403,6 +403,14 @@ class BrowserConnectWidget(QWidget):
             return {"state": "attached",
                     "message": "Attached to your browser. "
                                "The add-on is connected."}
+        import sys as _sys
+        if not status.get("host_registered") and _sys.platform in (
+                "win32", "darwin"):
+            return {"state": "extension-unavailable",
+                    "message": ("Couldn't register the browser host "
+                                f"({status.get('host_message', '')}) - "
+                                "the add-on cannot reach VYUK until "
+                                "that is fixed.")}
         browser = _route.detect_browser() or "chrome"
         ready = False
         try:

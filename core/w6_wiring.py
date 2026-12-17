@@ -447,7 +447,9 @@ def remember_promise(person, promise_text, due_date="", base=None) -> dict:
     path = people.write_promise(
         person, promise_text, due_date=due_date,
         base=base if base is not None else _W6_BASE)
-    return {"path": str(path), "person": person, "due_date": due_date}
+    due_day = people._due_day(due_date)
+    return {"path": str(path), "person": person,
+            "due_date": due_day.isoformat() if due_day else ""}
 
 
 def remember_opinion(topic, opinion_text, base=None) -> dict:
@@ -741,10 +743,16 @@ def remember_person_tool(args: dict, base=None) -> dict:
 
 def remember_promise_tool(args: dict, base=None) -> dict:
     args = args or {}
-    return remember_promise(str(args.get("person", "")),
-                            str(args.get("promise_text", "")),
-                            due_date=str(args.get("due_date", "")),
-                            base=base)
+    try:
+        result = remember_promise(
+            str(args.get("person", "")),
+            str(args.get("promise_text", "")),
+            due_date=str(args.get("due_date", "")),
+            base=base)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    result["ok"] = True
+    return result
 
 
 def overdue_promises_tool(args: dict, base=None) -> dict:

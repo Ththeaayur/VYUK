@@ -1040,6 +1040,11 @@ class MemoryWeb2DCanvas(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent):  # noqa: N802
         pos = event.position()
+        if self._press_pos is not None and not event.buttons():
+            self._press_pos = None
+            self._press_node = None
+            self._drag_node = None
+            self._panning = False
         if self._press_pos is not None \
                 and (event.buttons() & Qt.MouseButton.LeftButton):
             moved = (pos - self._press_pos).manhattanLength()

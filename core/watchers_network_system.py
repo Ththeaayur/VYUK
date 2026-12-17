@@ -30,12 +30,18 @@ def _probe_battery():
         battery = psutil.sensors_battery()
         if battery is None:
             return None
-        minutes = None
-        secs = getattr(battery, "secsleft", None)
-        if isinstance(secs, (int, float)) and secs > 0:
-            minutes = int(round(secs / 60))
-        return (int(round(battery.percent)),
-                bool(battery.power_plugged), minutes)
+        from .power_policy import _valid_charging, _valid_minutes_left
+        from .power_policy import _valid_percent
+
+        percent = _valid_percent(getattr(battery, "percent", None))
+        if percent is None:
+            return None
+        minutes = _valid_minutes_left(
+            getattr(battery, "secsleft", None))
+        return (percent,
+                _valid_charging(
+                    getattr(battery, "power_plugged", None)),
+                minutes)
     except Exception:  # noqa: BLE001 — a broken probe disables its watcher
         return None
 

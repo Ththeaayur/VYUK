@@ -394,6 +394,7 @@ def activity_error_row_widget(list_widget, item, text, *,
     if details:
         details_btn = QPushButton("Details")
         details_btn.setObjectName("activityTextAction")
+        details_btn.setAccessibleName(f"Details: {text}")
         details_btn.clicked.connect(
             lambda _=False, it=item: list_widget.itemDoubleClicked.emit(
                 it, 0))

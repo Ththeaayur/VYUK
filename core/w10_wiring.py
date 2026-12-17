@@ -27,6 +27,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -221,17 +222,27 @@ def apply_safe_mode(config_obj, data_dir=None, env=None) -> dict:
     sources = _safemode.safe_mode_sources(data_dir=data_dir, env=env)
     active = _safemode.is_safe_mode(data_dir=data_dir, env=env)
     if not active:
-        return {"active": False, "sources": sources}
-    try:
-        config_obj.brain_engine = "local"
-    except Exception:  # noqa: BLE001 — best effort on the singleton
-        pass
-    try:
-        config_obj.local_backend = "builtin"
-    except Exception:  # noqa: BLE001
-        pass
+        return {"active": False, "sources": sources, "applied": []}
+    applied = []
+    for field, value in (("brain_engine", "local"),
+                         ("local_backend", "builtin"),
+                         ("telemetry_enabled", False)):
+        try:
+            setattr(config_obj, field, value)
+            if getattr(config_obj, field, None) == value:
+                applied.append(field)
+        except Exception:
+            pass
+    applied.append("watchers_off")
     os.environ["VYUK_SAFE_MODE_ACTIVE"] = "1"
-    return {"active": True, "sources": sources}
+    return {"active": True, "sources": sources, "applied": applied,
+            "not_applied": ["minimal_ui", "animations_off"],
+            "exit": "Doctor page, Exit safe mode, then restart"}
+
+
+def exit_safe_mode(data_dir=None, env=None) -> dict:
+    result = _safemode.exit_safe_mode(data_dir=data_dir, env=env)
+    return result
 
 
 def is_safe_mode_active(env=None, data_dir=None) -> bool:
@@ -243,24 +254,37 @@ def is_safe_mode_active(env=None, data_dir=None) -> bool:
 
 
 # ---------------------------------------------------------------- PF-27
+_BACKUP_FAILED_ATTEMPTS: dict = {}
+_BACKUP_RETRY_THROTTLE_SECONDS = 900
+
+
 def backup_tick(now: datetime, data_dir: str, settings: dict) -> dict:
     """One scheduled-backup tick for the live RoutineScheduler tick.
 
-    Due -> create a bundle under data/backups/, prune to retention
-    (8 bundles / 512 MB, newest never pruned), advance the schedule
-    record. Not due -> {"ran": False}. A failure is RECORDED on the
-    schedule record (PF-27: reported, never silent) and returned.
+    Due -> create a bundle under data/backups/, verify it reads
+    back clean (a bundle that fails its own verification is
+    deleted, the failure recorded, and retention does not prune
+    older good bundles for it), prune to retention (8 bundles /
+    512 MB, newest never pruned), advance the schedule record.
+    Not due -> {"ran": False}. A failure is RECORDED on the
+    schedule record (PF-27: reported, never silent) and returned;
+    repeated failures are throttled in-process so a broken setup
+    does not retry (and rewrite the record) on every scheduler
+    tick, while fixing the passphrase retries at once.
     """
     record = _backup.load_schedule_record(data_dir)
     backups_dir = os.path.join(data_dir, BACKUP_DIRNAME)
     stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    passphrase_present = bool(_backup.get_backup_passphrase(data_dir))
+    if _backup.is_due(record, now):
+        last = _BACKUP_FAILED_ATTEMPTS.get(os.path.abspath(data_dir))
+        if last is not None and last[1] == passphrase_present and (
+                time.monotonic() - last[0]
+                < _BACKUP_RETRY_THROTTLE_SECONDS):
+            return {"ran": False, "record": record,
+                    "throttled": True}
 
     def _run():
-        # Loophole batch 3 (#10): a scheduled backup runs only
-        # under the stored passphrase — without one the run
-        # refuses (the refusal is recorded on the schedule record
-        # by schedule_tick, never silent), and the bundle is an
-        # encrypted .vyukbak, never a plain .zip.
         passphrase = _backup.get_backup_passphrase(data_dir)
         if not passphrase:
             raise ValueError(
@@ -269,14 +293,36 @@ def backup_tick(now: datetime, data_dir: str, settings: dict) -> dict:
                 "before scheduled backups can run")
         out_path = os.path.join(backups_dir,
                                 f"vyuk-backup-{stamp}.vyukbak")
+        n = 2
+        while os.path.exists(out_path):
+            out_path = os.path.join(
+                backups_dir, f"vyuk-backup-{stamp}-{n}.vyukbak")
+            n += 1
         report = _backup.create_backup(data_dir, settings, out_path,
                                        passphrase=passphrase)
+        check = _backup.verify_bundle(out_path, passphrase=passphrase)
+        if not check["ok"]:
+            try:
+                os.unlink(out_path)
+            except OSError:
+                pass
+            raise ValueError(
+                "the new backup did not verify after writing (%s) "
+                "- it was deleted and older backups were kept"
+                % _backup._verify_failure_reason(check))
         _backup.prune_backups(backups_dir, BACKUP_RETENTION_COUNT,
                               BACKUP_RETENTION_BYTES)
         return report
 
     result = _backup.schedule_tick(record, now, _run)
-    _backup.save_schedule_record(data_dir, result["record"])
+    if result.get("ran"):
+        _backup.save_schedule_record(data_dir, result["record"])
+        key = os.path.abspath(data_dir)
+        if result.get("ok"):
+            _BACKUP_FAILED_ATTEMPTS.pop(key, None)
+        else:
+            _BACKUP_FAILED_ATTEMPTS[key] = (
+                time.monotonic(), passphrase_present)
     return result
 
 

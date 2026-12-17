@@ -29,6 +29,7 @@ into that shape at summon time.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 MODULE_VERSION = "5.64.0"
@@ -98,6 +99,45 @@ class SummonModel:
 Rect = tuple[int, int, int, int]  # (x, y, width, height)
 
 
+def _valid_rect(rect) -> Rect | None:
+    try:
+        values = tuple(rect)
+    except TypeError:
+        return None
+    if len(values) != 4:
+        return None
+    out = []
+    for value in values:
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(number) or not number.is_integer():
+            return None
+        out.append(int(number))
+    if out[2] <= 0 or out[3] <= 0:
+        return None
+    return tuple(out)
+
+
+def _valid_screens(screens: list[dict]) -> list[dict]:
+    out = []
+    for screen in screens or []:
+        if not isinstance(screen, dict):
+            continue
+        geometry = _valid_rect(screen.get("geometry"))
+        work_area = _valid_rect(screen.get("work_area"))
+        if geometry is None or work_area is None:
+            continue
+        item = dict(screen)
+        item["geometry"] = geometry
+        item["work_area"] = work_area
+        out.append(item)
+    return out
+
+
 def _contains(rect: Rect, px: int, py: int) -> bool:
     x, y, w, h = rect
     return x <= px < x + w and y <= py < y + h
@@ -110,9 +150,19 @@ def choose_monitor_for_cursor(cursor: tuple[int, int],
     Returns ``None`` when ``screens`` is empty (no monitor known —
     the caller must then refuse to summon rather than guess).
     """
+    screens = _valid_screens(screens)
     if not screens:
         return None
-    px, py = cursor
+    try:
+        px, py = cursor
+        if isinstance(px, bool) or isinstance(py, bool):
+            raise ValueError("bool is not a coordinate")
+        px, py = float(px), float(py)
+        if not (math.isfinite(px) and math.isfinite(py)):
+            raise ValueError("cursor is not finite")
+        px, py = int(px), int(py)
+    except (TypeError, ValueError, OverflowError):
+        return screens[0]
     for screen in screens:
         if _contains(screen["geometry"], px, py):
             return screen
@@ -152,12 +202,28 @@ def summon_geometry(cursor: tuple[int, int],
     ``rect`` and the chosen screen's ``work_area``; ``rect`` is
     ``None`` when no screen is known.
     """
+    if (isinstance(width, bool) or isinstance(height, bool)
+            or not isinstance(width, int)
+            or not isinstance(height, int)
+            or width <= 0 or height <= 0):
+        return {"rect": None, "work_area": None,
+                "reason": "invalid-size"}
     screen = choose_monitor_for_cursor(cursor, screens)
     if screen is None:
         return {"rect": None, "work_area": None,
                 "reason": "no-screens-known"}
     work_area = screen["work_area"]
-    cx, cy = cursor
+    try:
+        cx, cy = cursor
+        if isinstance(cx, bool) or isinstance(cy, bool):
+            raise ValueError("bool is not a coordinate")
+        cx, cy = float(cx), float(cy)
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            raise ValueError("cursor is not finite")
+        cx, cy = int(cx), int(cy)
+    except (TypeError, ValueError, OverflowError):
+        cx = work_area[0] + work_area[2] // 2
+        cy = work_area[1] + work_area[3] // 2
     rect = (cx + CURSOR_GAP, cy + CURSOR_GAP, width, height)
     rect = clamp_rect_to_work_area(rect, work_area)
     return {"rect": rect, "work_area": work_area, "reason": "ok"}
@@ -273,6 +339,7 @@ if _QT_AVAILABLE:
             search_row.addWidget(OrbMark(24))
             self.search = QLineEdit(self)
             self.search.setObjectName("summonSearch")
+            self.search.setAccessibleName("Ask VYUK")
             self.search.setFixedHeight(36)
             self.search.setPlaceholderText(
                 "Ask VYUK…  ↑↓ to choose · Enter to ask · Esc to close")

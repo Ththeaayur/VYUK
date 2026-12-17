@@ -268,6 +268,8 @@ async def run_mic_loop(
 
         seeded = False  # a sustained barge-in seeded `voiced`
                         # with this chunk already counted (A4)
+        if is_speaking() and not voiced:
+            pre_roll_pcm = b""
         if is_speaking():
             # Phase 14 (14e): the assistant started speaking on
             # this chunk's rising edge (the loop's own

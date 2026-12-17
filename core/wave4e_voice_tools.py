@@ -34,6 +34,8 @@ updates the install receives, so both ask first.
 
 from __future__ import annotations
 
+import re
+
 import json
 import os
 from pathlib import Path
@@ -189,6 +191,14 @@ def enter_hands_free() -> str:
 # W-24 — coach: what can I say?
 # ---------------------------------------------------------------------------
 
+def _coach_online() -> bool:
+    try:
+        from .degradation import cloud_reachable
+        return bool(cloud_reachable())
+    except Exception:
+        return False
+
+
 def _coach_signed_in() -> bool:
     """The Google sign-in state for the coach's availability
     filter — False on any failure (the coach then offers only
@@ -211,8 +221,11 @@ def what_can_i_say(about: str = "") -> str:
     from .funnel.tools_registry import tools as _tools
 
     signed_in = _coach_signed_in()
+    online = _coach_online()
     about = (about or "").strip()
-    if "stop" in about.lower():
+    if re.fullmatch(
+            r"(how (do|can) i )?stop( vyuk| talking| it| you)?",
+            about.lower().strip(" ?.")):
         return _coach.LIVE_STOP_NOTE
     foreground = ""
     try:
@@ -223,17 +236,22 @@ def what_can_i_say(about: str = "") -> str:
     except Exception:
         foreground = ""
     if about:
-        found = _coach.answer_how_do_i(about, signed_in=signed_in)
+        found = _coach.answer_how_do_i(
+            about, signed_in=signed_in, online=online)
         if found is not None:
-            return (f"To {found['task']}, say '{found['say']}'. "
+            line = (f"To {found['task']}, say '{found['say']}'. "
                     f"{found['happens']}")
+            if found.get("unavailable"):
+                line += (f" Right now {found['unavailable']}, "
+                         f"so it will not work yet.")
+            return line
         suggestions = _coach.speak_suggestions(
             _coach.suggest(foreground=foreground,
-                           signed_in=signed_in))
+                           signed_in=signed_in, online=online))
         return (f"I don't have a set phrase for '{about}'. "
                 f"{suggestions}")
     count = len(_tools.get_declarations())
-    return (f"{_coach.speak_suggestions(_coach.suggest(foreground=foreground, signed_in=signed_in))} "
+    return (f"{_coach.speak_suggestions(_coach.suggest(foreground=foreground, signed_in=signed_in, online=online))} "
             f"That's three starters. There are {count} tools in "
             f"all, and some need sign-in, internet, or a paired "
             f"phone. Ask 'what can I say about' something to get "
@@ -257,11 +275,17 @@ def give_feedback(kind: str, text: str, category: str = "") -> str:
     problem needs a category ('wrong answer', 'did the wrong
     thing', 'did nothing', 'crashed', 'too slow')."""
     from .feedback_report import (
-        FEEDBACK_CARD_LOCATION, SUPPORT_EMAIL, build_bug_report,
+        FEEDBACK_CARD_LOCATION, PENDING_REPORTS_LIMIT,
+        SUPPORT_EMAIL, build_bug_report,
         build_feature_request, build_feedback_report,
-        count_pending_reports, pending_reports,
-        record_pending_report)
+        count_pending_reports, feedback_enabled,
+        pending_reports, record_pending_report)
 
+    if not feedback_enabled():
+        return ("Feedback is turned off, so nothing was "
+                "recorded. Turn it on in "
+                f"{FEEDBACK_CARD_LOCATION} first, then tell me "
+                "again.")
     kind = (kind or "").strip().lower()
     text = (text or "").strip()
     category = (category or "").strip()
@@ -290,20 +314,23 @@ def give_feedback(kind: str, text: str, category: str = "") -> str:
         return str(exc)
     except ValueError as exc:
         return str(exc)
+    evicting = count_pending_reports() >= PENDING_REPORTS_LIMIT
     if not record_pending_report(report):
         return ("I built the report but could not file it - "
                 "nothing was recorded. Try again.")
     # A4-filestat: filed is claimed only when a re-read of the
     # pending file shows this report in it.
-    stored = [r for r in pending_reports()
-              if r.get("generated_at") == report.get("generated_at")]
+    stored = [r for r in pending_reports() if r == report]
     total = count_pending_reports()
     if not stored:
         return ("I tried to file the report but it is not in the "
                 "pending file - nothing was recorded. Try again.")
+    evicted = (" The pending list was full, so the oldest "
+               "waiting report was removed to make room."
+               if evicting else "")
     return (f"Filed as {'an' if what == 'idea' else 'a'} {what} "
             f"(pending - {total} waiting in all): "
-            f"'{preview}'. Nothing has been sent and nothing leaves "
+            f"'{preview}'.{evicted} Nothing has been sent and nothing leaves "
             f"this machine. To send it, open {FEEDBACK_CARD_LOCATION}: "
             f"preview the exact text there, approve it, then open "
             f"an email draft to {SUPPORT_EMAIL} or export it to a "
@@ -431,10 +458,35 @@ def get_news_headlines() -> str:
     for head in shown:
         title = str(head.get("title") or "").strip()
         source = str(head.get("source") or "").strip()
+        date = str(head.get("date") or "").strip()
         lines.append(f"• {title}"
-                     + (f" — {source}" if source else ""))
+                     + (f" — {source}" if source else "")
+                     + (f" ({date})" if date else ""))
     if total > len(shown):
         lines.append(f"… and {total - len(shown)} more.")
+    dates = []
+    for head in shown:
+        raw = str(head.get("date") or "").strip()
+        if not raw:
+            continue
+        try:
+            from email.utils import parsedate_to_datetime
+            parsed = parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            continue
+        if parsed is not None:
+            dates.append(parsed)
+    if dates:
+        from datetime import datetime, timezone
+        newest = max(dates)
+        if newest.tzinfo is None:
+            newest = newest.replace(tzinfo=timezone.utc)
+        age_days = (datetime.now(timezone.utc) - newest).days
+        if age_days > 2:
+            lines.append(
+                f"Note: the newest headline is from "
+                f"{newest.strftime('%d %B %Y')}, {age_days} days "
+                "ago - this feed is not current.")
     return "\n".join(lines)
 
 

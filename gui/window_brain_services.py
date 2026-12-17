@@ -1572,15 +1572,27 @@ class BrainServicesMixin:
             return
         try:
             current = module.current_account_email()
-        except Exception:  # noqa: BLE001 — no address = no warning
+            any_connected = module.any_connected()
+            mismatched = module.accounts_mismatched()
+        except Exception:
             current = None
-        if current:
+            any_connected = False
+            mismatched = False
+        if current and not mismatched:
             # P9: the replace-account warning is an in-theme
             # confirm now, not a stock message box.
             if not HudDialog.confirm(
                     self, "Connect Google",
                     f"VYUK is already connected to Google as {current}.\n\n"
                     "Signing in again will replace that account — the "
+                    "calendar and mail sending will move to the new "
+                    "account. Continue?"):
+                return
+        elif any_connected:
+            if not HudDialog.confirm(
+                    self, "Connect Google",
+                    "VYUK already has a Google sign-in.\n\n"
+                    "Signing in again will replace that account - the "
                     "calendar and mail sending will move to the new "
                     "account. Continue?"):
                 return
@@ -1629,6 +1641,19 @@ class BrainServicesMixin:
         if module is None:
             self.world_feedback_label.setText(
                 "Google services are unavailable in this build.")
+            return
+        try:
+            already = module.is_connected()
+        except Exception:
+            already = False
+        if already and not HudDialog.confirm(
+                self, "Connect Google",
+                "VYUK already has a Google sign-in for calendar "
+                "and mail.\n\nConnecting with your own project "
+                "will replace that account - calendar and mail "
+                "will move to the account you pick, while the "
+                "cloud brain stays on its current account. "
+                "Continue?"):
             return
         self._set_world_busy(True)
         self.world_feedback_label.setText(

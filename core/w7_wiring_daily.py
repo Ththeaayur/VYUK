@@ -167,8 +167,8 @@ def daily_tick(now=None, store_path=None) -> dict:
     tick and nothing else."""
     global _DAILY_STARTUP_DONE, _DAILY_STARTUP_STORE, _LAST_DAILY_TICK
     moment = now or datetime.datetime.now()
-    if moment.tzinfo is not None:
-        moment = moment.astimezone().replace(tzinfo=None)
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
     path = str(daily_store_path(store_path))
     store = daily.AlarmStore(path)
     newly_missed = []

@@ -170,14 +170,23 @@ class WatcherEngineWatchersMixin:
         # 3-tuple with the OS time-left estimate.
         percent, charging = reading[0], reading[1]
         minutes_left = reading[2] if len(reading) > 2 else None
-        percent = int(percent)
+        from .power_policy import _valid_charging, _valid_percent
+
+        percent = _valid_percent(percent)
+        if percent is None:
+            return
+        charging = _valid_charging(charging)
+        if charging is None:
+            self._last_batt_percent = percent
+            self._last_batt_charging = None
+            return
         # N9/N10 bookkeeping: the last reading (fast-poll check)
         # and the observed drain history. Charging ends a
         # discharge episode — the history (and the forecast's
         # one-shot) reset, so the next discharge projects from
         # its own samples only.
         self._last_batt_percent = percent
-        self._last_batt_charging = bool(charging)
+        self._last_batt_charging = charging
         if charging:
             self._batt_history = []
             self._batt_forecast_fired = False

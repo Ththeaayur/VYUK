@@ -43,6 +43,7 @@ before, and this module neither enables nor disables it.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -55,7 +56,7 @@ from .wake_bakeoff import (
     evaluate_head,
 )
 
-_PHRASE_RE = re.compile(r"^[a-z][a-z' ]*[a-z]$|^[a-z]$")
+_WORD_RE = re.compile(r"^[a-z]+(?:'[a-z]+)?$")
 _EXISTING_PHRASES = ("via oak", "hey via oak", "hey vyuk")
 
 # Minimum enrolment utterances before evaluation is even
@@ -75,7 +76,9 @@ class CustomWakeEnrolment:
     audio_stored_here: bool = False  # invariant: always False
 
     def __post_init__(self) -> None:
-        self.phrase = self.phrase.strip().lower()
+        self.phrase = " ".join(self.phrase.lower().split()) \
+            if isinstance(self.phrase, str) else ""
+        self.audio_stored_here = False
 
     @property
     def validation_errors(self) -> list[str]:
@@ -83,13 +86,27 @@ class CustomWakeEnrolment:
         words = self.phrase.split()
         if not 2 <= len(words) <= 4:
             errors.append("phrase must be 2-4 words")
-        if self.phrase and not _PHRASE_RE.match(self.phrase):
+        if self.phrase and not all(_WORD_RE.match(w) for w in words):
             errors.append("phrase may contain only letters, spaces, "
                           "apostrophes")
         if self.phrase in _EXISTING_PHRASES:
             errors.append("phrase duplicates an existing wake phrase")
-        if self.utterances < 0:
-            errors.append("utterance count cannot be negative")
+        if isinstance(self.utterances, bool) \
+                or not isinstance(self.utterances, int) \
+                or self.utterances < 0:
+            errors.append("utterance count must be a whole number "
+                          "of zero or more")
+        if self.distance_m is not None and (
+                isinstance(self.distance_m, bool)
+                or not isinstance(self.distance_m, (int, float))
+                or not math.isfinite(self.distance_m)
+                or not 0 < self.distance_m <= 50):
+            errors.append("distance must be a number of metres "
+                          "above zero")
+        if self.accent is not None and (
+                not isinstance(self.accent, str)
+                or len(self.accent) > 64):
+            errors.append("accent tag must be short text")
         return errors
 
     @property
@@ -140,7 +157,11 @@ def evaluate_custom_phrase(
             phrase=enrolment.phrase, shipped=False,
             reason=(f"under-enrolled: {enrolment.utterances} utterances, "
                     f"need >= {MIN_ENROLMENT_UTTERANCES}"))
-    if not corpus_path or negative_hours <= 0 or not clips:
+    if not corpus_path or not clips \
+            or isinstance(negative_hours, bool) \
+            or not isinstance(negative_hours, (int, float)) \
+            or not math.isfinite(negative_hours) \
+            or negative_hours <= 0:
         return CustomPhraseEvaluation(
             phrase=enrolment.phrase, shipped=False,
             reason="not-measured: no rig corpus / scores supplied")

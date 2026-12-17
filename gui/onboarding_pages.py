@@ -2453,6 +2453,8 @@ class PagesMixin:
             layout.addLayout(row)
             self._setup_rows[stage] = state_lbl
         self.setup_progress = QProgressBar()
+        self.setup_progress.setAccessibleName(
+            "Offline setup progress")
         self.setup_progress.setRange(0, 100)
         self.setup_progress.setValue(0)
         self.setup_progress.setTextVisible(False)

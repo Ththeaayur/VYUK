@@ -341,6 +341,10 @@ class PagesMemoryMixin:
         self.mem_export_label.setVisible(False)
         layout.addWidget(self.mem_export_label)
         self.mem_cat_filter = QComboBox(page)
+        self.mem_cat_filter.setAccessibleName(
+            "Memory category filter")
+        self.mem_cat_filter.setFocusPolicy(
+            Qt.FocusPolicy.NoFocus)
         # Hidden state holder, never a visible control: hide it
         # explicitly so it can never paint at the page corner.
         self.mem_cat_filter.setVisible(False)

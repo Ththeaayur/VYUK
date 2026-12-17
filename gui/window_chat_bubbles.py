@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import memory_store
 
+from .accessibility import announce
 from .icons import make_icon
 from .motion import DURATION_QUICK_MS, EASE_PANEL
 from .style import ACCENT_2, AMBER
@@ -164,6 +165,7 @@ class ChatBubblesMixin:
         self._find_matches = []
         self._find_index = -1
         self._find_store_total = 0
+        self._find_capped = False
         if query:
             _loaded_ids = set()
             # Tree accessor looked up, not called — see
@@ -184,9 +186,11 @@ class ChatBubblesMixin:
                     if _node is not None and _node.store_id is not None:
                         _loaded_ids.add(_node.store_id)
             try:
-                _stored = memory_store.search_history(query, 50) or []
+                _stored = memory_store.search_history(query, 51) or []
             except Exception:  # noqa: BLE001 — find never breaks on the store
                 _stored = []
+            self._find_capped = len(_stored) > 50
+            _stored = _stored[:50]
             _older = [r for r in _stored
                       if r.get("id") not in _loaded_ids]
             self._find_store_total = len(_older)
@@ -199,7 +203,9 @@ class ChatBubblesMixin:
         _older_n = getattr(self, "_find_store_total", 0)
         if total:
             _label = (f"{total} match{'es' if total != 1 else ''}")
-            if _older_n:
+            if getattr(self, "_find_capped", False):
+                _label += "+ (newest 50 in older history)"
+            elif _older_n:
                 _label += (f" ({_older_n} in older history)")
             self.find_count.setText(_label)
         else:
@@ -1054,28 +1060,52 @@ class ChatBubblesMixin:
         """Friendly inline notice — replaces popup dialogs."""
         self._show_page(0)
         self._add_system(text)
+        announce(text, widget=self)
 
     def show_toast(self, text: str, attention: bool = False):
-        """Phase 0: one in-app toast at the window's top-right.
-
-        The shared HudToast, for confirmations that have no other
-        surface — it announces and auto-dismisses; it never
-        carries an action (the undo bar / button on the page does
-        that). Any previous toast is replaced, so toasts never
-        stack. _notify stays the chat-line notice; this is the
-        toast for call sites that must not yank the user to Home.
-        """
-        from .design_system import HudToast
         from .plain_error import plain_display_text
 
-        text = plain_display_text(text)
-        old = getattr(self, "_active_toast", None)
-        if old is not None:
-            try:
-                old.hide()
-                old.deleteLater()
-            except Exception:  # noqa: BLE001 — a dead toast is gone
-                pass
+        text = " ".join(plain_display_text(text).split())
+        if not text:
+            return False
+        attention = bool(attention)
+        queue = getattr(self, "_toast_queue", None)
+        if queue is None:
+            queue = self._toast_queue = []
+        active = getattr(self, "_active_toast", None)
+        if active is not None and not getattr(active, "_dismissed", True):
+            if active.text == text and active.attention == attention:
+                active.restart()
+                return True
+            if attention and not active.attention:
+                if (active.text, False) not in queue:
+                    queue.insert(0, (active.text, False))
+                active.on_dismiss = None
+                self._active_toast = None
+                active.dismiss()
+                return self._show_toast_now(text, attention)
+            if (text, attention) in queue:
+                return True
+            if len(queue) >= 5:
+                drop = next((i for i, (_t, att) in enumerate(queue)
+                             if not att), None)
+                if drop is None and not attention:
+                    self._toast_dropped = getattr(
+                        self, "_toast_dropped", 0) + 1
+                    return False
+                queue.pop(drop if drop is not None else 0)
+                self._toast_dropped = getattr(
+                    self, "_toast_dropped", 0) + 1
+            if attention:
+                queue.insert(0, (text, attention))
+            else:
+                queue.append((text, attention))
+            return True
+        return self._show_toast_now(text, attention)
+
+    def _show_toast_now(self, text, attention):
+        from .design_system import HudToast
+
         try:
             animate = bool(self._animate_enabled())
         except Exception:
@@ -1083,10 +1113,20 @@ class ChatBubblesMixin:
         toast = HudToast(self, text, attention=attention,
                          animate=animate)
         self._active_toast = toast
-        # Phase 0: a toast is born on demand, after the
-        # appearance pass — theme it from the window's stored
-        # resolved theme, or it paints house colours on Light.
         _resolved = getattr(self, "_resolved_theme", None)
         if _resolved:
             toast.set_theme(_resolved)
-        toast.show_at_parent_corner()
+        toast.on_dismiss = self._toast_dismissed
+        if not toast.show_at_parent_corner():
+            return False
+        return True
+
+    def _toast_dismissed(self, toast):
+        if getattr(self, "_active_toast", None) is toast:
+            self._active_toast = None
+        queue = getattr(self, "_toast_queue", None) or []
+        while queue:
+            text, attention = queue.pop(0)
+            if self._show_toast_now(text, attention):
+                return
+            self._toast_dropped = getattr(self, "_toast_dropped", 0) + 1

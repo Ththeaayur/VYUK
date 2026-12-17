@@ -2107,8 +2107,8 @@ class DoctorPage(QWidget):
             ["VYUK %s" % str(_VERSION),
              "Generated %s" % str(report["generated_at"]),
              "",
-             "Doctor summary:"] + doctor_lines
-            + ["", "Ledger excerpt:"] + ledger_sentences
+             "Doctor summary:"] + list(report["doctor"])
+            + ["", "Ledger excerpt:"] + list(report["ledger"])
             + ["",
                "This file is saved on your machine — nothing is "
                "uploaded. Send it to support yourself."])

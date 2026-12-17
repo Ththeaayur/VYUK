@@ -716,6 +716,7 @@ def build_task_row_widget(rendered, parent=None):
         layout.addWidget(num_lbl)
     details_btn = QPushButton("Details")
     details_btn.setObjectName("activityTextAction")
+    details_btn.setAccessibleName(f"Details: {title}")
     details_text = rendered.get("details_text", "")
     details_btn.clicked.connect(
         lambda _=False, t=title, s=state, d=details_text, p=parent: (

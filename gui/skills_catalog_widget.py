@@ -437,7 +437,7 @@ class SkillsCatalogWidget(QWidget):
         layout.addWidget(self.search_input)
 
         self.skills_list = QListWidget()
-        self.skills_list.setAccessibleName("Skills")
+        self.skills_list.setAccessibleName("Skills list")
         self.skills_list.setObjectName("skillsList")
         self._delegate = _CatalogueDelegate(self.skills_list)
         self.skills_list.setItemDelegate(self._delegate)

@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import (
+    language_persist_failed,
     set_preferred_language,
 )
 
@@ -28,6 +29,16 @@ class BrainVoiceMixin:
         entry = set_preferred_language(str(code))
         if entry is not None:
             self._apply_kokoro_voice(entry.voice)
+            if language_persist_failed():
+                self._note_settings_feedback(
+                    f"Reply language {entry.label} applies for "
+                    "this session only — saving it failed, so "
+                    "it reverts on restart.")
+            else:
+                self._note_settings_feedback(
+                    f"Reply language: {entry.label} — the local "
+                    "brain from the next reply, the cloud "
+                    "brains from the next connect.")
 
     def _on_voice_auto_switch_toggled(self, on: bool):
         config.voice_auto_switch = bool(on)

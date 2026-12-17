@@ -4,6 +4,7 @@ Part of the composed BrainMixin in gui/window_brain.py;
 methods moved verbatim from there.
 """
 
+from .accessibility import announce
 from .plain_error import plain_display_text, plain_error_text
 import threading
 import time
@@ -219,6 +220,7 @@ class BrainLocalMixin:
         if progress.get("complete"):
             if getattr(self, "_banner_was_incomplete", False):
                 self._banner_was_incomplete = False
+                announce("VYUK is fully set up", widget=self)
                 self._banner_done_until = time.monotonic() + 4.0
                 _earcons = getattr(self, "earcons", None)
                 if _earcons is not None:

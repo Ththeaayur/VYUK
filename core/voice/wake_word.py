@@ -57,6 +57,7 @@ from ..config import config  # Phase 3 V1a-2: config stays flat
 # Post-fire refractory for the Vosk path (the legacy paths keep
 # their own longer cooldowns below).
 _WAKE_REFRACTORY_S = 2.5
+WAKE_POLL_S = 0.06
 
 
 def _normalize_wake_phrase(phrase) -> str:
@@ -481,10 +482,11 @@ class WakeWordDetector:
             self._custom_model_slug = None
             return True, "custom wake model disarmed"
         try:
-            from .wake_model import WakeModel, models_dir
+            from .wake_model import WakeModel, models_dir, validate_slug
         except Exception as exc:  # noqa: BLE001
             return False, f"custom wake model unavailable: {exc}"
         try:
+            validate_slug(str(slug))
             model_path = models_dir() / (str(slug) + ".npz")
             model = WakeModel.load(model_path)
         except ValueError as exc:
@@ -884,7 +886,7 @@ class WakeWordDetector:
                     except Exception:
                         pass
                     self._fire_wake(gen, chunk, _WAKE_REFRACTORY_S, epoch=epoch)
-                time.sleep(0.06)
+                time.sleep(WAKE_POLL_S)
                 continue
 
             try:
@@ -917,7 +919,7 @@ class WakeWordDetector:
                             print(f"[WakeWord] Vocal cadence trigger detected (prior: {prior_avg:.2f}, burst: {recent_avg:.2f})")
                             self._fire_wake(gen, None, 4.0, epoch=epoch)
 
-            time.sleep(0.06)
+            time.sleep(WAKE_POLL_S)
 
 
 wake_word_detector = WakeWordDetector()

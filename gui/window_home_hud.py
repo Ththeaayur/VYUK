@@ -616,6 +616,7 @@ class HomeHudMixin:
         self._home_dl_detail_label = detail
         bar = QProgressBar()
         bar.setObjectName("homeDownloadBar")
+        bar.setAccessibleName("Download progress")
         bar.setRange(0, 100)
         bar.setValue(0)
         bar.setTextVisible(False)

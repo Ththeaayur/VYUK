@@ -452,53 +452,100 @@ def check_watched_folders() -> str:
 def forget_fact(fact: str = "") -> str:
     """\"Forget that I like coffee\" (W-41). The funnel's confirm
     gate already asked — this handler deletes every stored fact
-    whose key or value mentions the phrase, and names what went.
-    A later 'What do I like?' no longer says coffee. Never raises."""
+    whose key or value mentions the phrase, across the DB, the
+    file store and the expired archive, and names what went.
+    A later 'What do I like?' no longer says coffee. Partial
+    failures are named, never folded into a clean claim.
+    Never raises."""
     phrase = str(fact or "").strip()
     if not phrase:
         return "Forget what? Tell me the fact to forget."
     try:
         store = _memory_store()
+        from .memory import memory_files as _mf
         from .memory.knowledge import _query_terms
+        from .memory.memory import looks_like_credential
 
         terms = _query_terms(phrase)
-        matches = [
-            row for row in (store.get_all_facts() or [])
-            if terms and all(
+
+        def _matches(row):
+            return bool(terms) and all(
                 term in (
                     str(row.get("category") or "") + " "
                     + str(row.get("key") or "") + " "
                     + str(row.get("value") or "")).lower()
-                for term in terms)]
-    except Exception as exc:  # noqa: BLE001
+                for term in terms)
+
+        def _shown(row):
+            if looks_like_credential(row.get("key"),
+                                     row.get("value")):
+                return str(row.get("key") or "a stored credential")
+            return str(row.get("value") or row.get("key") or "")
+
+        db_matches = [row for row in (store.get_all_facts() or [])
+                      if _matches(row)]
+        db_identities = {
+            (str(row.get("category") or "").strip().lower(),
+             str(row.get("key") or "").strip())
+            for row in db_matches}
+        file_records, _skipped = _mf.list_facts(base=None)
+        file_matches = [
+            record for record in file_records
+            if _matches(record) and (
+                str(record.get("category") or "").strip().lower(),
+                str(record.get("key") or "").strip())
+            not in db_identities]
+        archived_matches = [
+            record for record in _mf.list_archived(base=None)
+            if _matches(record) and (
+                str(record.get("category") or "").strip().lower(),
+                str(record.get("key") or "").strip())
+            not in db_identities]
+    except Exception as exc:
         return "I couldn't look up that fact just now (%s)." % exc
-    if not matches:
+    total = len(db_matches) + len(file_matches) + len(archived_matches)
+    if not total:
         return ("I don't have anything stored about %r — nothing "
                 "to forget." % phrase)
     forgotten = 0
+    failed = 0
     shown = []
-    for row in matches:
+    for row in db_matches:
         try:
             if store.delete_fact(int(row.get("id"))):
                 forgotten += 1
-                from .memory.memory import looks_like_credential
-
-                if looks_like_credential(row.get("key"),
-                                         row.get("value")):
-                    shown.append(
-                        str(row.get("key") or "a stored credential"))
-                else:
-                    shown.append(
-                        str(row.get("value") or row.get("key") or ""))
-        except Exception:  # noqa: BLE001 — one bad row never blocks the rest
-            continue
+                shown.append(_shown(row))
+            else:
+                failed += 1
+        except Exception:
+            failed += 1
+    for record in file_matches + archived_matches:
+        try:
+            _mf.delete_fact(record.get("category", ""),
+                            record.get("key", ""), base=None)
+            if _mf.fact_file_exists(record.get("category", ""),
+                                    record.get("key", ""),
+                                    base=None):
+                failed += 1
+            else:
+                forgotten += 1
+                shown.append(_shown(record))
+        except Exception:
+            failed += 1
     if not forgotten:
         return ("I found %d fact(s) about %r but couldn't forget "
-                "them — try again." % (len(matches), phrase))
-    if forgotten == 1:
+                "them — try again." % (total, phrase))
+    named = "; ".join(shown[:3])
+    if len(shown) > 3:
+        named += "; and %d more" % (len(shown) - 3)
+    if forgotten == 1 and not failed:
         return "Forgotten — %s." % (shown[0] or phrase)
-    return ("Forgotten — %d facts about %r: %s."
-            % (forgotten, phrase, "; ".join(shown[:3])))
+    result = ("Forgotten — %d facts about %r: %s."
+              % (forgotten, phrase, named))
+    if failed:
+        result += (" %d matching fact(s) could not be forgotten "
+                   "and are still stored." % failed)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -564,11 +611,13 @@ def review_learned(limit: int = 5) -> str:
     for row in rows[:limit]:
         facts = row.get("facts") or []
         for fact in facts[:3]:
-            lines.append("- %s: %s (%s — %s)" % (
+            day = str(fact.get("updated_at") or "")[:10]
+            lines.append("- %s: %s (%s — %s%s)" % (
                 fact.get("key") or "?",
                 fact.get("value") or "?",
                 row.get("kind") or "?",
-                row.get("why") or ""))
+                row.get("why") or "",
+                ", last updated " + day if day else ""))
     if len(rows) > limit:
         lines.append("... and %d more — ask again to hear them."
                      % (len(rows) - limit))

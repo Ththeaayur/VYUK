@@ -35,18 +35,38 @@ this module neither renames nor replaces it.
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 
-# Cosine-similarity bar for "same speaker". Deliberately high:
-# a lock that waves strangers through is worse than no lock.
 DEFAULT_VERIFY_THRESHOLD = 0.75
+MIN_VERIFY_THRESHOLD = 0.5
+MIN_EMBEDDING_DIM = 16
+MAX_EMBEDDING_DIM = 4096
+MAX_FAILED_ATTEMPTS = 5
+LOCKOUT_S = 600.0
+
+
+def _valid_speaker_id(speaker_id) -> bool:
+    return (isinstance(speaker_id, str)
+            and 0 < len(speaker_id.strip()) <= 64
+            and speaker_id.strip() == speaker_id)
 
 
 def _normalise(vector: list[float]) -> list[float] | None:
-    norm = math.sqrt(sum(v * v for v in vector))
-    if norm <= 0 or not vector:
+    try:
+        values = [float(v) for v in vector]
+    except (TypeError, ValueError):
         return None
-    return [v / norm for v in vector]
+    if not values or any(isinstance(v, bool) for v in vector):
+        return None
+    if not MIN_EMBEDDING_DIM <= len(values) <= MAX_EMBEDDING_DIM:
+        return None
+    if any(not math.isfinite(v) for v in values):
+        return None
+    norm = math.sqrt(sum(v * v for v in values))
+    if norm <= 0 or not math.isfinite(norm):
+        return None
+    return [v / norm for v in values]
 
 
 def _cosine(a: list[float], b: list[float]) -> float | None:
@@ -68,7 +88,18 @@ class VoiceLock:
 
     threshold: float = DEFAULT_VERIFY_THRESHOLD
     embedder: object = None
+    clock: object = None
     _templates: dict[str, list[float]] = field(default_factory=dict)
+    _failures: dict[str, int] = field(default_factory=dict)
+    _locked_until: dict[str, float] = field(default_factory=dict)
+
+    def _now(self) -> float:
+        try:
+            value = float(self.clock()) if callable(self.clock) \
+                else time.monotonic()
+        except Exception:
+            return time.monotonic()
+        return value if math.isfinite(value) else time.monotonic()
 
     @property
     def engine_available(self) -> bool:
@@ -79,15 +110,22 @@ class VoiceLock:
         Returns False (and stores nothing) for a degenerate
         embedding. Raw audio is never accepted here."""
         normalised = _normalise(embedding)
-        if normalised is None:
+        if normalised is None or not _valid_speaker_id(speaker_id):
             return False
         self._templates[speaker_id] = normalised
+        self._failures.pop(speaker_id, None)
+        self._locked_until.pop(speaker_id, None)
         return True
 
     def enrolled(self, speaker_id: str) -> bool:
-        return speaker_id in self._templates
+        return _valid_speaker_id(speaker_id) \
+            and speaker_id in self._templates
 
     def forget(self, speaker_id: str) -> bool:
+        if not _valid_speaker_id(speaker_id):
+            return False
+        self._failures.pop(speaker_id, None)
+        self._locked_until.pop(speaker_id, None)
         return self._templates.pop(speaker_id, None) is not None
 
     def verify(self, speaker_id: str,
@@ -95,22 +133,45 @@ class VoiceLock:
         """Verify a fresh embedding against the enrolled template.
 
         Returns a dict with `status`: 'verified' / 'rejected' /
-        'not-enrolled' / 'unavailable'. 'unavailable' is the
+        'locked' / 'not-enrolled' / 'unavailable'. Repeated
+        rejections lock the speaker for LOCKOUT_S; a correct
+        embedding is refused while locked, and locked attempts
+        do not extend the lock. 'unavailable' is the
         v5.58 product state (no cleared engine, or no usable
         embedding) — and it is NOT a pass: callers must treat
         anything but 'verified' as "do not treat as the owner".
         """
-        if speaker_id not in self._templates:
+        if not _valid_speaker_id(speaker_id) \
+                or speaker_id not in self._templates:
             return {"status": "not-enrolled", "score": None}
+        if isinstance(self.threshold, bool) \
+                or not isinstance(self.threshold, (int, float)) \
+                or not math.isfinite(self.threshold) \
+                or not MIN_VERIFY_THRESHOLD <= self.threshold <= 1:
+            return {"status": "unavailable", "score": None}
+        now = self._now()
+        locked_until = self._locked_until.get(speaker_id, 0.0)
+        if now < locked_until:
+            return {"status": "locked", "score": None,
+                    "retry_after_s": locked_until - now}
         normalised = _normalise(embedding)
         if normalised is None:
             return {"status": "unavailable", "score": None}
         score = _cosine(self._templates[speaker_id], normalised)
-        if score is None:
+        if score is None or not math.isfinite(score):
             return {"status": "unavailable", "score": None}
-        return {"status": ("verified" if score >= self.threshold
-                            else "rejected"),
-                "score": score}
+        if score >= self.threshold:
+            self._failures.pop(speaker_id, None)
+            self._locked_until.pop(speaker_id, None)
+            return {"status": "verified", "score": score}
+        failures = self._failures.get(speaker_id, 0) + 1
+        self._failures[speaker_id] = failures
+        if failures >= MAX_FAILED_ATTEMPTS:
+            self._locked_until[speaker_id] = now + LOCKOUT_S
+            self._failures[speaker_id] = 0
+            return {"status": "locked", "score": None,
+                    "retry_after_s": LOCKOUT_S}
+        return {"status": "rejected", "score": score}
 
 
 # Phase 18 §2 (D-PROV-3 / R-18-1): the owner-voice call site.

@@ -321,6 +321,7 @@ class HudDialog(QDialog):
         label.setObjectName("hudCountdown")
         label.setWordWrap(True)
         bar = QProgressBar()
+        bar.setAccessibleName("Time left to answer")
         bar.setObjectName("hudCountdownBar")
         bar.setRange(0, total_ms)
         bar.setValue(total_ms)

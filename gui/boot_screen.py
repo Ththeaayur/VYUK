@@ -155,6 +155,7 @@ class BootScreen(QWidget):
         col.addWidget(self._status)
 
         self._progress = QProgressBar()
+        self._progress.setAccessibleName("Boot progress")
         self._progress.setRange(0, 100)
         self._progress.setValue(0)
         self._progress.setTextVisible(False)

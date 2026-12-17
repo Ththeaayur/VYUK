@@ -47,6 +47,15 @@ from voice_assistant.core.gui_facade import (
 from voice_assistant.core.gui_facade import skills_money_helpers as _helpers
 from voice_assistant.core.gui_facade import skills_notes as _notes
 
+
+def _clean_state(value):
+    if not isinstance(value, str):
+        return "unknown"
+    text = " ".join(
+        "".join(ch if ch.isprintable() else " "
+                for ch in value).split())
+    return text[:64] or "unknown"
+
 class _PageWorker(QThread):
     """Run one blocking callable off the GUI thread (Tier 2 Group
     B): the Devices refresh / control and the money-alert check
@@ -370,7 +379,8 @@ class NotesPage(QWidget):
         else:
             self._notes_list.setVisible(True)
             self._notes_list.clear()
-            for entry in shown:
+            rendered = shown[:500]
+            for entry in rendered:
                 title = _notes_first_line(entry)
                 marker = "Pinned — " if entry.get("pinned") else ""
                 item = QListWidgetItem(
@@ -379,7 +389,11 @@ class NotesPage(QWidget):
                 self._notes_list.addItem(item)
             query = self._search.text().strip()
             self._count_label.setVisible(True)
-            if query:
+            if len(shown) > len(rendered):
+                self._count_label.setText(
+                    f"Showing first {len(rendered)} of "
+                    f"{len(shown)} notes - search to narrow")
+            elif query:
                 self._count_label.setText(
                     f"{len(shown)} of {total} notes")
             else:
@@ -1684,6 +1698,9 @@ class DevicesPage(QWidget):
             f"{view.get('last_seen') or '—'}"))
         btns = QHBoxLayout()
         details = _chip("Details")
+        details.setAccessibleName(
+            "Details: " + str(view.get("name")
+                              or view.get("entity_id") or ""))
         details.clicked.connect(
             lambda _c=False, v=view, r=room_name: self._open_entity_detail(v, r))
         btns.addWidget(details)
@@ -1709,6 +1726,9 @@ class DevicesPage(QWidget):
                                    "state for this device."))
         btns = QHBoxLayout()
         details = _chip("Details")
+        details.setAccessibleName(
+            "Details: " + str(device.get("name")
+                              or "Unnamed device"))
         details.clicked.connect(
             lambda _c=False, d=device, r=room_name:
                 self._open_device_detail(d, r))
@@ -1816,13 +1836,14 @@ class DevicesPage(QWidget):
         if getattr(self, "_control_busy", False):
             return
         self._control_busy = True
-        self._control_pending = {"status": status, "name": name}
+        self._control_pending = {"status": status, "name": name,
+                                 "action": action}
         status.setText("Sending…")
 
         def _control():
             try:
                 before = client.get_state(entity_id)
-                old_state = str((before or {}).get("state") or "unknown")
+                old_state = _clean_state((before or {}).get("state"))
             except Exception:  # noqa: BLE001 — the old state stays unknown
                 old_state = "unknown"
             try:
@@ -1836,7 +1857,7 @@ class DevicesPage(QWidget):
                         after.get("entity_id") or "") != entity_id:
                     return {"stage": "unconfirmed",
                             "old_state": old_state}
-                new_state = str((after or {}).get("state") or "unknown")
+                new_state = _clean_state((after or {}).get("state"))
             except Exception:  # noqa: BLE001 — the call landed, the
                 # confirm read failed: say exactly that.
                 return {"stage": "unconfirmed", "old_state": old_state}
@@ -1876,7 +1897,23 @@ class DevicesPage(QWidget):
                 f"didn't confirm the change. "
                 f"{self._error_line(result.get('error'))}")
             return
-        new_state = str(result.get("new_state") or "unknown")
+        new_state = _clean_state(result.get("new_state"))
+        action = pending.get("action")
+        expected = {"turn_on": "on", "turn_off": "off"}.get(action)
+        if expected is not None and new_state.lower() != expected:
+            status.setText(
+                f"Still {new_state} — the hub didn't confirm "
+                f"the change. Check the device or the hub.")
+            self.refresh()
+            return
+        if action == "toggle" and new_state.lower() in (
+                "unavailable", "unknown"):
+            status.setText(
+                f"Sent — but the device shows {new_state}, so "
+                f"the toggle isn't confirmed. Refresh to "
+                f"re-read it.")
+            self.refresh()
+            return
         status.setText(f"{name} is {new_state} — confirmed by the hub.")
         _call_win(self._win, "_views_toast",
                   f"{name} is {new_state} — confirmed by the hub.")

@@ -420,6 +420,7 @@ class SensesPage(QWidget):
             self._sense_rows[pid] = self._matrix_words[(pid, "app")]
             if on_open_permissions is not None:
                 btn = QPushButton("Permissions")
+                btn.setAccessibleName(f"{name} permissions")
                 btn.clicked.connect(
                     lambda _checked=False: on_open_permissions())
                 self._sense_buttons[pid] = btn
@@ -558,6 +559,8 @@ class SensesPage(QWidget):
         # by refresh_timeline from the kinds actually present,
         # so it never offers a kind with nothing under it.
         self.timeline_kind_filter = QComboBox()
+        self.timeline_kind_filter.setAccessibleName(
+            "Timeline kind filter")
         self.timeline_kind_filter.addItem("All kinds")
         self.timeline_kind_filter.currentTextChanged.connect(
             lambda _text: self.refresh_timeline())

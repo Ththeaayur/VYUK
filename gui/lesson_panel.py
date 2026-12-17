@@ -270,6 +270,7 @@ class LessonPanel(Card):
 
         mastery_row = QHBoxLayout()
         self.mastery_bar = QProgressBar()
+        self.mastery_bar.setAccessibleName("Lesson mastery")
         self.mastery_bar.setObjectName("lessonMasteryBar")
         self.mastery_bar.setRange(0, 100)
         self.mastery_bar.setValue(0)

@@ -30,6 +30,10 @@ FAST_POLL_SECONDS = 5  # N10 (v5.45): while any watcher is confirming
 
 SUPPRESS_SECONDS = 60  # same kind never re-fires within this window
 
+EMIT_FLOOD_LIMIT = 20
+EMIT_FLOOD_WINDOW_SECONDS = 60
+PRIORITY_KINDS = frozenset({"alarm", "battery_critical"})
+
 class WatcherEngineLifecycleMixin:
     def __init__(self, on_event, probes=None, poll_seconds=POLL_SECONDS,
                  now_fn=datetime.now, timeline_reader=None,
@@ -86,6 +90,8 @@ class WatcherEngineLifecycleMixin:
         self._generation = 0
 
         self._last_emitted: dict[tuple[str, str], datetime] = {}
+        self._emit_times: list = []
+        self._held_recorded: set = set()
 
         # Health tracking (v5.42) — never raises, never changes
         # event behaviour. _probe_last_success maps probe name ->
@@ -246,7 +252,8 @@ class WatcherEngineLifecycleMixin:
                 return fast
             if self._last_batt_charging is False \
                     and self._last_batt_percent is not None \
-                    and self._last_batt_percent < 25:
+                    and self._last_batt_percent < 25 \
+                    and not getattr(self, "_batt_low_fired", False):
                 return fast
             if self._dl_changed_last_tick:
                 return fast
@@ -316,6 +323,17 @@ class WatcherEngineLifecycleMixin:
         except Exception:  # noqa: BLE001 — a malformed scan is no scan
             return None
 
+    def _record_held(self, kind, message, reason):
+        entry = (kind, message, reason)
+        if entry in self._held_recorded:
+            return
+        if len(self._held_recorded) >= 100:
+            self._held_recorded.clear()
+        self._held_recorded.add(entry)
+        self._write_timeline(
+            "notice_held",
+            f"Notice held ({reason}), not yet told: {message}")
+
     def _emit(self, kind: str, message: str, out: list,
               value=None, unit=None) -> bool:
         """Deliver one event; returns True iff it was delivered.
@@ -353,16 +371,40 @@ class WatcherEngineLifecycleMixin:
                 _allowed, _reason = _w7.quiet_gate_for_watchers(
                     self._now_fn())
                 if not _allowed:
+                    self._record_held(kind, message, "quiet hours")
                     return False
             except Exception:  # noqa: BLE001 — a gate failure must not silence notices
                 pass
         now = self._now_fn()
         key = (kind, message)
         with self._emit_lock:
+            stale = [k for k, at in self._last_emitted.items()
+                     if not 0 <= (now - at).total_seconds()
+                     < SUPPRESS_SECONDS]
+            for k in stale:
+                del self._last_emitted[k]
+            while len(self._last_emitted) >= 500:
+                self._last_emitted.pop(next(iter(self._last_emitted)))
             last = self._last_emitted.get(key)
-            if last is not None and (now - last).total_seconds() < SUPPRESS_SECONDS:
+            if last is not None:
                 return False
-            self._last_emitted[key] = now
+            self._emit_times = [
+                at for at in self._emit_times
+                if 0 <= (now - at).total_seconds()
+                < EMIT_FLOOD_WINDOW_SECONDS]
+            if (kind not in PRIORITY_KINDS
+                    and len(self._emit_times) >= EMIT_FLOOD_LIMIT):
+                flood = True
+            else:
+                flood = False
+                self._last_emitted[key] = now
+                self._emit_times.append(now)
+        if flood:
+            self._record_held(kind, message, "notice flood bound")
+            return False
+        self._held_recorded = {
+            entry for entry in self._held_recorded
+            if entry[:2] != key}
         # N7 (v5.45): a delivered notice's structured measurement
         # is recorded for the timeline append that follows it.
         if value is not None:
