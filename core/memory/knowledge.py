@@ -54,7 +54,7 @@ import time
 import heapq
 
 from ..config import DATA_DIR
-from .. import config_spec
+from .. import config_spec, store_base
 
 KNOWLEDGE_FILENAME = "knowledge_v561.db"
 E5_SMALL_DIMS = 384
@@ -442,11 +442,10 @@ class KnowledgeStore:
         self._lock.acquire()
         try:
             if self._conn is None:
-                conn = sqlite3.connect(
+                conn = store_base.connect(
                     self.db_path, check_same_thread=False,
-                    timeout=30)
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA busy_timeout=30000")
+                    timeout=30, row_factory=sqlite3.Row,
+                    pragmas=("PRAGMA busy_timeout=30000",))
                 self._conn = conn
             return _LockedConnection(self, self._conn)
         except Exception:

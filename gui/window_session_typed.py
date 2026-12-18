@@ -1063,10 +1063,11 @@ class SessionTypedMixin:
             return False
         if _hf.matches_exit_command(text):
             _hf.exit_mode(state)
+            saved = False
             try:
-                _hf.save_mode(state)
+                saved = bool(_hf.save_mode(state))
             except Exception:  # noqa: BLE001 — persistence never breaks exit
-                pass
+                saved = False
             apply_home = getattr(self, "_exit_hands_free_mode", None)
             if apply_home is not None:
                 try:
@@ -1076,7 +1077,11 @@ class SessionTypedMixin:
             try:
                 self._add_system(
                     "Hands-free mode is off. "
-                    "Back to the normal Home screen.")
+                    "Back to the normal Home screen."
+                    if saved else
+                    "Hands-free mode is off for this session, but "
+                    "that could not be saved - it may come back "
+                    "next launch. Check the disk.")
             except Exception:  # noqa: BLE001 — posting never breaks
                 pass
             return True

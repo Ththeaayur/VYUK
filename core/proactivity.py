@@ -107,6 +107,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from . import store_base
 from .store_base import try_load_row_json
 from .anticipation_gates import MIN_EVIDENCE_SAMPLES
 
@@ -702,10 +703,10 @@ def default_db_path() -> Path:
 def _connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     db_path = Path(db_path) if db_path else default_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    return store_base.connect(
+        str(db_path),
+        pragmas=("PRAGMA journal_mode=WAL",
+                 "PRAGMA foreign_keys=ON"))
 
 
 def init_store(db_path: Optional[Path] = None) -> None:

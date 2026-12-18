@@ -84,7 +84,7 @@ class BridgeSignals(QObject):
     # Delivered queued on the GUI thread like the rest.
     transcript_chunk_received = Signal(str, str)
     tool_executed = Signal(str, str)
-    scheduler_trigger = Signal(str, str)
+    scheduler_trigger = Signal(str, str, bool)
     clipboard_content = Signal(str)
     wake_word_triggered = Signal()
     summon_requested = Signal()

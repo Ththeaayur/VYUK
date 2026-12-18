@@ -241,13 +241,19 @@ def pending_folder(request_id):
     folder comes from the call's raw args, never from the
     masked summary — a clipped summary must never decide
     which folder gets remembered."""
+    if isinstance(request_id, bool) or isinstance(
+            request_id, float):
+        return None
     try:
         rid = int(request_id)
     except (TypeError, ValueError):
         return None
+    import time as _time
+
     with _pending_lock:
         entry = _pending.get(rid)
-    if entry is None:
+    if entry is None or entry.get("resolved") \
+            or entry["expires_at"] <= _time.time():
         return None
     return entry.get("folder")
 
@@ -293,6 +299,9 @@ def resolve_pending(request_id, approved, via: str = "voice") -> bool:
     """
     import time as _time
 
+    if isinstance(request_id, bool) or isinstance(
+            request_id, float):
+        return False
     try:
         rid = int(request_id)
     except (TypeError, ValueError):
@@ -552,6 +561,12 @@ def clear_batch_for_kind(tool_name: str) -> None:
                 _clear(tool_name)
         if not seen:
             _clear_batch_for_kind_local(tool_name)
+        for _name in ("core.funnel.tools_gate",
+                      "voice_assistant.core.funnel.tools_gate"):
+            _mod = sys.modules.get(_name)
+            _revoke = getattr(_mod, "revoke_screen_scope", None)
+            if _revoke is not None:
+                _revoke()
     except Exception:  # noqa: BLE001 — never break the revoke
         pass
 
@@ -678,13 +693,20 @@ def request_confirmation(tool_name: str, args: dict | None = None,
         except Exception:  # noqa: BLE001 — unreadable: no note
             pass
     tainted_now, (tsource, tsources) = _taint_context()
+    try:
+        from . import injection as _inj_seg
+
+        tsegment = _inj_seg.taint_segment()
+    except Exception:
+        tsegment = None
     with _lock:
         handler = _handler
         arity = _handler_arity
     batch_key = None
     batch_revoke_seq = None
     if tainted_now:
-        named = ", ".join(tsources) if tsources else str(tsource)
+        named = clean_display_text(
+            ", ".join(tsources) if tsources else str(tsource))
         summary = (f"⚠ Taint source: {named} — untrusted content "
                    f"prompted this. Action: {tool_name}. {summary}")
         # A1 (P0-1): sensitive asks NEVER batch — they always prompt
@@ -713,7 +735,8 @@ def request_confirmation(tool_name: str, args: dict | None = None,
             batch_key = (tool_name, _canonical_args_digest(args),
                          id(handler),
                          tuple(sorted(str(s) for s in tsources))
-                         if tsources else (str(tsource),))
+                         if tsources else (str(tsource),),
+                         tsegment)
             # F-F403: capture the revocation generation with the
             # key — a revoke of this kind landing after this
             # point must stop this ask's decision from seeding
@@ -777,7 +800,14 @@ def request_confirmation(tool_name: str, args: dict | None = None,
                         "— denying this call pauses it (resume it "
                         "in Settings).")
 
-    timeout = max(0.1, float(timeout_s))
+    try:
+        timeout = float(timeout_s)
+    except (TypeError, ValueError):
+        timeout = DEFAULT_TIMEOUT_S
+    if isinstance(timeout_s, bool) or not timeout == timeout \
+            or timeout in (float("inf"), float("-inf")):
+        timeout = DEFAULT_TIMEOUT_S
+    timeout = min(max(0.1, timeout), 600.0)
     # v5.48 (programme item 19): register the pending entry BEFORE
     # the handler thread starts, so a resolve_pending() racing the
     # popup still finds its request.
@@ -945,7 +975,7 @@ def _log_decision(tool_name: str, approved: bool, reason: str,
 from .confirm_gate_scrub import (
     _SENSITIVE_KEYS, FULL_FIDELITY_KEYS, _NONCRITICAL_CLIP,
     _KNOWN_SECRET_PREFIXES, _B64_RUN, _HEX_RUN, _looks_like_secret,
-    _is_sensitive, summarize_args,
+    _is_sensitive, summarize_args, clean_display_text,
 )
 
 # INTENTIONAL (skills split B18): the allowlist family moved to

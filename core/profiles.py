@@ -825,9 +825,15 @@ def switch_profile(base, slug, pin, *, now=None):
         if attempts >= LOCK_AFTER_WRONG:
             locked_until = now + datetime.timedelta(minutes=LOCK_MINUTES)
             profile["locked_until"] = locked_until.isoformat(timespec="seconds")
-            _save_registry(base, registry)
+            recorded = _save_registry(base, registry)
             _audit(base, "switch_locked", target_slug,
                    "three wrong PINs — switching locked for 10 minutes")
+            if not recorded:
+                return {"ok": False,
+                        "reason": "three wrong PINs — switching is locked "
+                                  "for 10 minutes in this session; the "
+                                  "lock could not be recorded, so check "
+                                  "the disk before restarting"}
             return {"ok": False,
                     "reason": "three wrong PINs — switching is locked for "
                               "10 minutes"}

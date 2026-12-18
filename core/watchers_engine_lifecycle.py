@@ -91,7 +91,8 @@ class WatcherEngineLifecycleMixin:
 
         self._last_emitted: dict[tuple[str, str], datetime] = {}
         self._emit_times: list = []
-        self._held_recorded: set = set()
+        self._held_recorded: dict = {}
+        self._priority_emit_times: list = []
 
         # Health tracking (v5.42) — never raises, never changes
         # event behaviour. _probe_last_success maps probe name ->
@@ -327,9 +328,9 @@ class WatcherEngineLifecycleMixin:
         entry = (kind, message, reason)
         if entry in self._held_recorded:
             return
-        if len(self._held_recorded) >= 100:
-            self._held_recorded.clear()
-        self._held_recorded.add(entry)
+        while len(self._held_recorded) >= 100:
+            self._held_recorded.pop(next(iter(self._held_recorded)))
+        self._held_recorded[entry] = True
         self._write_timeline(
             "notice_held",
             f"Notice held ({reason}), not yet told: {message}")
@@ -392,18 +393,26 @@ class WatcherEngineLifecycleMixin:
                 at for at in self._emit_times
                 if 0 <= (now - at).total_seconds()
                 < EMIT_FLOOD_WINDOW_SECONDS]
-            if (kind not in PRIORITY_KINDS
-                    and len(self._emit_times) >= EMIT_FLOOD_LIMIT):
-                flood = True
+            self._priority_emit_times = [
+                at for at in self._priority_emit_times
+                if 0 <= (now - at).total_seconds()
+                < EMIT_FLOOD_WINDOW_SECONDS]
+            if kind in PRIORITY_KINDS:
+                flood = (len(self._priority_emit_times)
+                         >= EMIT_FLOOD_LIMIT)
             else:
-                flood = False
+                flood = len(self._emit_times) >= EMIT_FLOOD_LIMIT
+            if not flood:
                 self._last_emitted[key] = now
-                self._emit_times.append(now)
+                if kind in PRIORITY_KINDS:
+                    self._priority_emit_times.append(now)
+                else:
+                    self._emit_times.append(now)
         if flood:
             self._record_held(kind, message, "notice flood bound")
             return False
         self._held_recorded = {
-            entry for entry in self._held_recorded
+            entry: True for entry in self._held_recorded
             if entry[:2] != key}
         # N7 (v5.45): a delivered notice's structured measurement
         # is recorded for the timeline append that follows it.

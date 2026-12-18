@@ -150,11 +150,13 @@ class ReceiptStore:
             lineno = idx + 1
             line = lines[idx]
             bad = None
+            parse_failed = False
             try:
                 rec = json.loads(line)
             except ValueError as exc:
                 rec = None
                 bad = exc
+                parse_failed = True
             if bad is None and (
                     not isinstance(rec, dict)
                     or rec.get("type") not in (
@@ -163,9 +165,15 @@ class ReceiptStore:
                 bad = ValueError(
                     "expected an attempt/outcome/dispatched record")
             if rec is None:
+                receipt_shaped = line.lstrip().startswith(
+                    ('{"type": "attempt"', '{"type":"attempt"',
+                     '{"type": "outcome"', '{"type":"outcome"',
+                     '{"type": "dispatched"',
+                     '{"type":"dispatched"'))
                 torn_tail = (
-                    pos == len(nonblank) - 1
-                    and records
+                    parse_failed
+                    and (records or receipt_shaped)
+                    and pos == len(nonblank) - 1
                     and raw and not raw.endswith(b"\n"))
                 if torn_tail and self._recover_torn_tail(raw, lines, idx):
                     break

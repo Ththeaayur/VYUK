@@ -755,13 +755,27 @@ def tool_search_text(decl: dict) -> str:
 _KEYWORD_TOKEN_CACHE: dict = {}
 
 
+def _registry_cache_key(registry: Any):
+    generation = getattr(registry, "generation", None)
+    tools_map = getattr(registry, "_tools", None)
+    if isinstance(generation, int) and isinstance(tools_map, dict):
+        return (id(registry), generation, len(tools_map))
+    return None
+
+
 def _keyword_token_sets(registry: Any):
-    decls = registry.get_declarations()
-    fingerprint = hash(tuple(
-        (d.get("name", ""), d.get("description", "")) for d in decls))
+    cache_key = _registry_cache_key(registry)
     cached = _KEYWORD_TOKEN_CACHE.get("entry")
-    if cached is not None and cached[0] == fingerprint:
+    if cache_key is not None and cached is not None \
+            and cached[0] == cache_key and cached[2] is registry:
         return cached[1]
+    decls = registry.get_declarations()
+    if cache_key is None:
+        cache_key = hash(tuple(
+            (d.get("name", ""), d.get("description", ""))
+            for d in decls))
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
     rows = []
     for decl in decls:
         name = decl["name"]
@@ -806,8 +820,20 @@ def _keyword_token_sets(registry: Any):
         stem: 0.3 + 0.7 * _math.log(
             1 + total / (1 + count)) / denominator
         for stem, count in document_frequency.items()}
-    entry = (rows, weights)
-    _KEYWORD_TOKEN_CACHE["entry"] = (fingerprint, entry)
+    stem_index: dict[str, list[int]] = {}
+    exact_index: dict[str, list[int]] = {}
+    name_to_row: dict[str, int] = {}
+    for position, row in enumerate(rows):
+        name_to_row[row[0]] = position
+        stems = set(row[1]) | set(row[2]) | set(row[3])
+        for phrase in row[4]:
+            stems |= phrase
+        for stem in stems:
+            stem_index.setdefault(stem, []).append(position)
+        for phrase in row[5]:
+            exact_index.setdefault(phrase, []).append(position)
+    entry = (rows, weights, stem_index, exact_index, name_to_row)
+    _KEYWORD_TOKEN_CACHE["entry"] = (cache_key, entry, registry)
     return entry
 
 
@@ -923,33 +949,46 @@ def keyword_scores(registry: Any, query: str) -> dict[str, float]:
     # document conversion to unit_convert). An exact-name
     # query is exempt: naming a tool is intent, not confusion.
     forbidden, _reasons = _negative_forbidden(query)
-    rows, weights = _keyword_token_sets(registry)
+    rows, weights, stem_index, exact_index, name_to_row = \
+        _keyword_token_sets(registry)
 
-    def weighted(stems) -> float:
-        return sum(weights.get(stem, 1.0) for stem in stems)
+    def weighted(query_stems, row_stems) -> float:
+        return sum(weights.get(stem, 1.0)
+                   for stem in query_stems if stem in row_stems)
+
+    candidates: set[int] = set()
+    for stem in core | expanded | first_clause | refused:
+        candidates.update(stem_index.get(stem, ()))
+    candidates.update(exact_index.get(" ".join(q_raw), ()))
+    if exact_name in name_to_row:
+        candidates.add(name_to_row[exact_name])
+    for name in forbidden:
+        if name in name_to_row:
+            candidates.add(name_to_row[name])
 
     scores: dict[str, float] = {}
-    for name, name_stems, syn_stems, desc_stems, syn_phrases, exact_phrases \
-            in rows:
+    for position in sorted(candidates):
+        name, name_stems, syn_stems, desc_stems, syn_phrases, \
+            exact_phrases = rows[position]
         score = 0.0
         if exact_name == name:
             score += 100
-        score += 12 * weighted(core & name_stems)
-        score += 6 * weighted(expanded & name_stems)
+        score += 12 * weighted(core, name_stems)
+        score += 6 * weighted(expanded, name_stems)
         if syn_stems:
-            score += 8 * weighted(core & syn_stems)
-            score += 4 * weighted(expanded & syn_stems)
+            score += 8 * weighted(core, syn_stems)
+            score += 4 * weighted(expanded, syn_stems)
             matched = sum(1 for phrase in syn_phrases
                           if phrase <= core)
             score += 8 * min(matched, 2)
             if " ".join(q_raw) in exact_phrases:
                 score += 12
-        score += 2 * weighted(core & desc_stems)
-        score += weighted(expanded & desc_stems)
+        score += 2 * weighted(core, desc_stems)
+        score += weighted(expanded, desc_stems)
         if first_clause:
-            score += 12 * weighted(first_clause & name_stems)
-            score += 8 * weighted(first_clause & syn_stems)
-            score += 2 * weighted(first_clause & desc_stems)
+            score += 12 * weighted(first_clause, name_stems)
+            score += 8 * weighted(first_clause, syn_stems)
+            score += 2 * weighted(first_clause, desc_stems)
         if refused:
             score -= 12 * len(refused & name_stems)
         if name in forbidden and exact_name != name:
@@ -1366,8 +1405,12 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
 
 
 def negative_entry_fires(entry: dict[str, Any], query: str) -> bool:
-    raw = (query or "").lower()
-    words = _positive_words(query)
+    return _negative_entry_fires(
+        entry, (query or "").lower(), _positive_words(query))
+
+
+def _negative_entry_fires(entry: dict[str, Any], raw: str,
+                          words: set[str]) -> bool:
     if any(p in raw for p in entry.get("exclude_phrases", ())):
         return False
     if any(w.startswith(prefix) for w in words
@@ -1399,8 +1442,10 @@ def _negative_forbidden(query: str) -> tuple[set[str], list[str]]:
     """
     forbidden: set[str] = set()
     reasons: list[str] = []
+    raw = (query or "").lower()
+    words = _positive_words(query)
     for entry in NEGATIVE_PAIRS:
-        if negative_entry_fires(entry, query):
+        if _negative_entry_fires(entry, raw, words):
             forbidden.update(entry["forbidden"])
             reasons.append(entry["id"])
     return forbidden, reasons

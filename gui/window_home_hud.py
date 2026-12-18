@@ -5958,7 +5958,12 @@ class HomeHudMixin:
                 _hf.enter_mode(state, source="gui-switch")
             else:
                 _hf.exit_mode(state)
-            _hf.save_mode(state)
+            if not _hf.save_mode(state):
+                add = getattr(self, "_add_system", None)
+                if add is not None:
+                    add("Hands-free mode changed for this session, "
+                        "but that could not be saved - it may not "
+                        "survive a restart. Check the disk.")
         except Exception:  # noqa: BLE001 — the switch never breaks Home
             pass
         self._apply_hands_free_mode()
@@ -5973,7 +5978,13 @@ class HomeHudMixin:
             state = getattr(self, "_hands_free_state", None)
             if state is not None:
                 _hf.exit_mode(state)
-                _hf.save_mode(state)
+                if not _hf.save_mode(state):
+                    add = getattr(self, "_add_system", None)
+                    if add is not None:
+                        add("Hands-free mode is off for this "
+                            "session, but that could not be saved "
+                            "- it may come back next launch. "
+                            "Check the disk.")
             switch = getattr(self, "home_hands_free_pill", None)
             if switch is not None:
                 switch.setChecked(False)

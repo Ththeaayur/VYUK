@@ -536,6 +536,16 @@ def _card_from_person(person):
                       _vcard.escape_value(str(person["org"]))))
     if person.get("title"):
         props.append(("TITLE", {}, str(person["title"])))
+    if person.get("birthday"):
+        props.append(("BDAY", {}, str(person["birthday"]).strip()))
+    if person.get("address"):
+        props.append(("ADR", {}, ";;%s;;;;" % _vcard.escape_value(
+            str(person["address"]).strip())))
+    if person.get("url"):
+        props.append(("URL", {}, str(person["url"]).strip()))
+    if person.get("nickname"):
+        props.append(("NICKNAME", {},
+                      str(person["nickname"]).strip()))
     return {"properties": props}
 
 
@@ -576,7 +586,11 @@ def export_vcards(contacts_json, output_path):
                               if isinstance(e, str)})),
                 str(contact.get("note") or ""),
                 str(contact.get("org") or ""),
-                str(contact.get("title") or ""))
+                str(contact.get("title") or ""),
+                str(contact.get("birthday") or ""),
+                str(contact.get("address") or ""),
+                str(contact.get("url") or ""),
+                str(contact.get("nickname") or ""))
             if identity in seen_keys:
                 duplicates_skipped += 1
                 continue
@@ -616,6 +630,12 @@ def export_vcards(contacts_json, output_path):
             if person_out[field] != expected:
                 raise ValueError(
                     f"vCard round-trip lost a {field[:-1]}.")
+        for field in ("birthday", "address", "url", "nickname"):
+            wanted = str(person_in.get(field) or "").strip()
+            if wanted and person_out.get(field, "") != wanted:
+                raise ValueError(
+                    f"vCard round-trip lost the {field}.")
+    replaced_existing = os.path.isfile(path)
     tmp_path = path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
@@ -624,6 +644,17 @@ def export_vcards(contacts_json, output_path):
               "people": check["people"]}
     if duplicates_skipped:
         result["duplicates_skipped"] = duplicates_skipped
+    if replaced_existing:
+        result["replaced_existing"] = True
+    carried = {"name", "phones", "emails", "note", "org", "title",
+               "birthday", "address", "url", "nickname"}
+    not_carried = sorted({
+        str(key) for contact in contacts
+        if isinstance(contact, dict)
+        for key, value in contact.items()
+        if key not in carried and value not in (None, "", [], {})})
+    if not_carried:
+        result["not_carried"] = not_carried
     return result
 
 

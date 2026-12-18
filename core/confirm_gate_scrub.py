@@ -173,6 +173,19 @@ def _looks_like_secret(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+_DISPLAY_STRIP = dict.fromkeys(
+    [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF, 0x061C]
+    + list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)))
+
+
+def clean_display_text(text) -> str:
+    out = _ANSI_CSI.sub("", str(text))
+    out = out.translate(_DISPLAY_STRIP)
+    return "".join(
+        ch if (ch >= " " and ch != "\x7f") else " " for ch in out)
+
+
 def _mask_nested(value):
     """A nested value with every string leaf masked.
 
@@ -293,7 +306,7 @@ def summarize_args(args: dict | None, limit: int = 300,
         normal_parts.append(f"{key}={text}")
     head = ", ".join(critical_parts)
     if not normal_parts:
-        return head if head else "(no arguments)"
+        return clean_display_text(head) if head else "(no arguments)"
     budget = limit - (len(head) + 2 if head else 0)
     kept = []
     used = 0
@@ -307,5 +320,6 @@ def summarize_args(args: dict | None, limit: int = 300,
         used += extra
     summary = ", ".join(kept)
     if head:
-        return f"{head}, {summary}" if summary else head
-    return summary
+        return clean_display_text(
+            f"{head}, {summary}" if summary else head)
+    return clean_display_text(summary)

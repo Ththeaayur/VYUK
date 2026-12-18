@@ -175,6 +175,12 @@ class _FunnelBase(unittest.TestCase):
         _fresh_state()
 
     def _set_taint(self, kind):
+        if kind is not None and va_inj.tainted() \
+                and va_inj.taint_kind() == kind:
+            va_inj.note_untrusted(
+                "web page",
+                SOFT_TEXT if kind == "soft" else HARD_TEXT)
+            return
         va_inj.clear_taint(force=True)
         if kind == "soft":
             va_inj.note_untrusted("web page", SOFT_TEXT)
@@ -186,6 +192,7 @@ class _FunnelBase(unittest.TestCase):
 
     def _execute(self, args, taint="soft"):
         self._set_taint(taint)
+        va_tg.revoke_screen_scope()
         before_calls = len(type(self).calls)
         before_ran = len(type(self).ran)
         try:

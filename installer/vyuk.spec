@@ -793,6 +793,7 @@ a = Analysis(
         "voice_assistant.core.skills_plus",
         "voice_assistant.core.sound_pools_v564",
         "voice_assistant.core.state_bus",
+        "voice_assistant.core.store_base",
         "voice_assistant.core.status_strip",
         "voice_assistant.core.summary",
         "voice_assistant.core.taskwake",

@@ -367,17 +367,25 @@ def main():
         instance_lock = presence._FailOpenLock()
     if instance_lock is None:
         if sent_files:
+            delivered = False
             try:
                 from voice_assistant.core.file_qa import (
                     deliver_to_running_instance)
-                deliver_to_running_instance(sent_files)
+                result = deliver_to_running_instance(sent_files)
+                delivered = bool(
+                    isinstance(result, dict)
+                    and result.get("delivered"))
             except Exception:  # noqa: BLE001 — handoff never raises
-                pass
+                delivered = False
             HudDialog.information(
                 None,
                 "VYUK",
                 "VYUK is already running — your file was handed to "
-                "it. Ask it about the file by voice.",
+                "it. Ask it about the file by voice."
+                if delivered else
+                "VYUK is already running, but your file could not "
+                "be handed to it. Open VYUK and hand the file "
+                "over again.",
             )
         else:
             HudDialog.information(

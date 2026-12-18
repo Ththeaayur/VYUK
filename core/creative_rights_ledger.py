@@ -82,7 +82,7 @@ def classify_licence(licence_name):
 
 def _connect(db_path):
     path = guard_path(db_path)
-    conn = sqlite3.connect(path)
+    conn = store_base.connect(path)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS assets ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"

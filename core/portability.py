@@ -76,38 +76,51 @@ def _safe_relpath(base: str, path: str) -> str:
     return rel
 
 
-def _collect_memories(data_dir: str) -> tuple[dict[str, bytes], list[str]]:
+def _collect_memories(data_dir: str):
     memories_dir = os.path.join(data_dir, "memories")
     out: dict[str, bytes] = {}
     unreadable: list[str] = []
+    skipped: list[str] = []
+    if os.path.islink(memories_dir):
+        unreadable.append("memories (a link, not followed)")
+        return out, unreadable, skipped
+    if os.path.exists(memories_dir) and not os.path.isdir(memories_dir):
+        unreadable.append("memories (not a folder)")
+        return out, unreadable, skipped
     if not os.path.isdir(memories_dir):
-        return out, unreadable
+        return out, unreadable, skipped
     for root, dirs, files in os.walk(memories_dir):
         dirs[:] = [d for d in dirs
                    if not os.path.islink(os.path.join(root, d))]
         for name in sorted(files):
-            if not name.endswith(".md"):
-                continue
             full = os.path.join(root, name)
-            if os.path.islink(full):
-                unreadable.append(name)
-                continue
             rel = _safe_relpath(memories_dir, full)
             if not rel:
                 continue
+            rel = rel.replace(os.sep, "/")
+            if not name.lower().endswith(".md"):
+                skipped.append(rel)
+                continue
+            if os.path.islink(full):
+                unreadable.append(rel)
+                continue
             try:
                 with open(full, "rb") as fh:
-                    out[MEMORIES_PREFIX + rel.replace(os.sep, "/")] = fh.read()
+                    out[MEMORIES_PREFIX + rel] = fh.read()
             except OSError:
-                unreadable.append(rel.replace(os.sep, "/"))
-    return out, unreadable
+                unreadable.append(rel)
+    return out, unreadable, skipped
 
 
-def _collect_milestones(data_dir: str) -> tuple[bytes, int]:
+def _collect_milestones(data_dir: str):
     """(verbatim valid lines, count of skipped malformed lines)."""
     path = os.path.join(data_dir, "milestones.jsonl")
+    if os.path.islink(path):
+        return b"", 0, "milestones is a link, not followed"
+    if os.path.exists(path) and not os.path.isfile(path):
+        return b"", 0, "milestones is not a file"
     if not os.path.isfile(path):
-        return b"", 0
+        return b"", 0, None
     good: list[str] = []
     skipped = 0
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -125,7 +138,7 @@ def _collect_milestones(data_dir: str) -> tuple[bytes, int]:
             else:
                 skipped += 1
     blob = ("\n".join(good) + "\n").encode("utf-8") if good else b""
-    return blob, skipped
+    return blob, skipped, None
 
 
 def export_bundle(data_dir: str, settings: dict, out_path: str,
@@ -145,16 +158,27 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
     core/backup.py); the report carries ``encrypted: True``.
     """
     from .backup import _NO_PASSPHRASE_MSG
+    from .backup import _SECRET_SETTING_KEY
     from .backup import encrypt_backup_blob
 
     if not passphrase:
         raise ValueError(_NO_PASSPHRASE_MSG)
+    _secret_keys = sorted(
+        str(k) for k in settings
+        if _SECRET_SETTING_KEY.search(str(k)))
+    if _secret_keys:
+        raise ValueError(
+            "settings carry secret-shaped keys (%s) - a bundle "
+            "never holds keys or tokens, so nothing was written"
+            % ", ".join(_secret_keys))
     try:
         settings_blob = json.dumps(settings, indent=2, sort_keys=True).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ValueError(f"settings are not JSON-serialisable: {exc}") from exc
-    memories, memories_unreadable = _collect_memories(data_dir)
-    milestones_blob, milestones_skipped = _collect_milestones(data_dir)
+    memories, memories_unreadable, memories_skipped = (
+        _collect_memories(data_dir))
+    milestones_blob, milestones_skipped, milestones_error = (
+        _collect_milestones(data_dir))
 
     entries: dict[str, bytes] = {SETTINGS_NAME: settings_blob}
     entries.update(memories)
@@ -186,8 +210,10 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         "settings_keys": len(settings),
         "memory_files": len(memories),
         "memories_unreadable": memories_unreadable,
+        "memories_skipped": memories_skipped,
         "milestone_lines": manifest["milestone_lines"],
         "milestones_skipped_malformed": milestones_skipped,
+        "milestones_error": milestones_error,
         "total_entries": len(entries),
     }
 
@@ -224,6 +250,12 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
         if len(name_list) != len(set(name_list)):
             result["failed"] = ["bundle has duplicate entries"]
             return result
+        if len({n.casefold() for n in name_list}) != len(name_list):
+            result["failed"] = [
+                "bundle has entries that differ only by letter "
+                "case, which would overwrite each other on "
+                "Windows"]
+            return result
         try:
             manifest = json.loads(zf.read(MANIFEST_NAME).decode("utf-8"))
         except (KeyError, ValueError, UnicodeDecodeError) as exc:
@@ -233,6 +265,19 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
             result["failed"] = ["manifest-not-an-object"]
             return result
         result["manifest"] = manifest
+        if manifest.get("format") not in (
+                BUNDLE_FORMAT, "vyuk-backup-v2"):
+            result["failed"].append(
+                "format-mismatch: %r is not a VYUK bundle format"
+                % (manifest.get("format"),))
+        _skipped_count = manifest.get("milestones_skipped_malformed")
+        if _skipped_count is not None and (
+                not isinstance(_skipped_count, int)
+                or isinstance(_skipped_count, bool)
+                or _skipped_count < 0):
+            result["failed"].append(
+                "manifest-milestones_skipped_malformed-not-a-count: "
+                "%r" % (_skipped_count,))
         hashes = manifest.get("hashes") or {}
         if not isinstance(hashes, dict) or not all(
                 isinstance(k, str) and isinstance(v, str)
@@ -347,6 +392,14 @@ def import_bundle(bundle_path: str, target_data_dir: str,
             dest = os.path.join(memories_dir, *rel.split("/"))
             if _safe_relpath(memories_dir, dest) == "":
                 report["failed"].append(f"{name}: escapes memories dir")
+                continue
+            _real_base = os.path.realpath(memories_dir)
+            _real_dest = os.path.realpath(dest)
+            if _real_dest != _real_base and not _real_dest.startswith(
+                    _real_base + os.sep):
+                report["failed"].append(
+                    f"{name}: destination escapes the memories "
+                    "folder through a link, not applied")
                 continue
             try:
                 os.makedirs(os.path.dirname(dest), exist_ok=True)

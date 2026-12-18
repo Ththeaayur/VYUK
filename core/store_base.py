@@ -502,6 +502,10 @@ def atomic_write(path, data) -> str:
     removed on the next write."""
     if isinstance(data, str):
         data = data.encode("utf-8")
+    elif not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(
+            "atomic_write data must be str or bytes, not %s"
+            % type(data).__name__)
     target = Path(path)
     directory = target.parent if str(target.parent) else Path(".")
     directory.mkdir(parents=True, exist_ok=True)
@@ -574,11 +578,17 @@ def save_json_store(path, obj, expect=None, **dump_kwargs) -> str:
     raises OSError and writes nothing, so a damaged store
     is never silently wiped by the next save. A missing or
     zero-byte file is simply replaced. Returns the path."""
+    payload = json.dumps(obj, **dump_kwargs).encode("utf-8")
     target = Path(path)
     try:
         existing = target.read_bytes()
-    except OSError:
+    except FileNotFoundError:
         existing = b""
+    except OSError as exc:
+        raise OSError(
+            "refusing to overwrite store %s: the existing file "
+            "could not be read to check it first (%s)"
+            % (target, exc)) from exc
     if existing.strip():
         corrupt = False
         try:
@@ -592,8 +602,7 @@ def save_json_store(path, obj, expect=None, **dump_kwargs) -> str:
             raise OSError(
                 "refusing to overwrite corrupt store %s: "
                 "could not set the damaged file aside" % target)
-    return atomic_write(
-        target, json.dumps(obj, **dump_kwargs).encode("utf-8"))
+    return atomic_write(target, payload)
 
 
 def append_line(path, line: str, fsync: bool = False) -> None:
@@ -602,7 +611,19 @@ def append_line(path, line: str, fsync: bool = False) -> None:
     mid-append), a terminator is written first so the new
     record is never glued onto the partial one and lost
     with it. The torn bytes stay in place for the reader to
-    skip or name. Creates parent directories."""
+    skip or name. Creates parent directories. One call is one
+    record: a non-string line, or a line carrying an embedded
+    newline, refuses plainly instead of forging extra records."""
+    if not isinstance(line, str):
+        raise TypeError(
+            "append_line line must be str, not %s"
+            % type(line).__name__)
+    body = line.rstrip("\n")
+    if (not body.strip() or "\n" in body or "\r" in line
+            or len(line) - len(body) > 1):
+        raise ValueError(
+            "append_line line must be a single record without "
+            "embedded newlines")
     target = Path(path)
     with _APPEND_LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -639,16 +660,38 @@ def _is_sqlite_corruption(exc) -> bool:
 def _quarantine_bad_sqlite(path) -> bool:
     target = Path(path)
     try:
-        if target.stat().st_size == 0:
+        size = target.stat().st_size
+        if size == 0:
             return False
         with open(target, "rb") as handle:
-            header = handle.read(len(_SQLITE_HEADER))
+            header = handle.read(100)
     except OSError:
         return False
-    if header == _SQLITE_HEADER:
-        return False
-    return quarantine_file(
-        target, sidecars=_SQLITE_SIDECARS) is not None
+    if header[:len(_SQLITE_HEADER)] != _SQLITE_HEADER:
+        return quarantine_file(
+            target, sidecars=_SQLITE_SIDECARS) is not None
+    if len(header) < 100:
+        return quarantine_file(
+            target, sidecars=_SQLITE_SIDECARS) is not None
+    page_size = int.from_bytes(header[16:18], "big")
+    if page_size == 1:
+        page_size = 65536
+    page_count = int.from_bytes(header[28:32], "big")
+    def _sidecar_live(suffix):
+        try:
+            return Path(str(target) + suffix).stat().st_size > 0
+        except OSError:
+            return False
+    sidecar_live = any(
+        _sidecar_live(suffix) for suffix in _SQLITE_SIDECARS)
+    if (not sidecar_live
+            and 512 <= page_size <= 65536
+            and page_size & (page_size - 1) == 0
+            and page_count > 0
+            and size < page_size * page_count):
+        return quarantine_file(
+            target, sidecars=_SQLITE_SIDECARS) is not None
+    return False
 
 
 def connect(path, timeout=5.0, check_same_thread=True,
@@ -666,10 +709,16 @@ def connect(path, timeout=5.0, check_same_thread=True,
     quarantined with its sidecars before connecting, so the
     store reopens empty with the damaged bytes preserved
     instead of raising DatabaseError on every read and
-    write forever. A valid-header file that SQLite itself
-    calls malformed when the pragmas touch it gets the same
-    treatment once. A locked or read-only database is never
-    moved aside: only corruption verdicts quarantine."""
+    write forever. A valid-header file truncated short of
+    the page count its own header declares is quarantined
+    the same way, unless a live journal or WAL sidecar says
+    SQLite still has recovery to do. A valid-header file
+    that SQLite itself calls malformed when the pragmas or
+    the schema probe touch it gets the same treatment once,
+    so a store connecting without pragmas recovers too
+    instead of raising on every query forever. A locked or
+    read-only database is never moved aside: only
+    corruption verdicts quarantine."""
     if str(path) != ":memory:":
         _quarantine_bad_sqlite(path)
     conn = sqlite3.connect(str(path), timeout=timeout,
@@ -679,6 +728,9 @@ def connect(path, timeout=5.0, check_same_thread=True,
     try:
         for pragma in pragmas:
             conn.execute(pragma)
+        if str(path) != ":memory:":
+            conn.execute(
+                "SELECT name FROM sqlite_master LIMIT 1").fetchone()
     except sqlite3.DatabaseError as exc:
         if str(path) == ":memory:" or not _is_sqlite_corruption(exc):
             conn.close()

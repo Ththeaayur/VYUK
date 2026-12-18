@@ -95,6 +95,7 @@ import hmac
 import io
 import json
 import math
+import re
 import os
 import shutil
 import sqlite3
@@ -209,7 +210,12 @@ _NO_PASSPHRASE_MSG = (
     "a backup without a passphrase is refused, never written "
     "in plaintext")
 _MAX_BUNDLE_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_BUNDLE_FILE_BYTES = _MAX_BUNDLE_UNCOMPRESSED_BYTES + 64 * 1024 * 1024
+_MAX_BUNDLE_ENTRIES = 100_000
 _BACKUP_LOCK = threading.RLock()
+_SECRET_SETTING_KEY = re.compile(
+    r"(^|_)(api_?key|secret|password|passphrase|access_token|"
+    r"refresh_token|auth_token|private_key)($|_)", re.IGNORECASE)
 
 
 def _utcnow() -> str:
@@ -299,6 +305,10 @@ def _read_bundle_zip(bundle_path: str, passphrase: str | None
     refuse a legacy plain ZIP / a missing passphrase with a
     plain-words reason. The error is None on success."""
     try:
+        if os.path.getsize(bundle_path) > _MAX_BUNDLE_FILE_BYTES:
+            return None, (
+                "bundle-too-large: the bundle file exceeds the "
+                "%d byte restore limit" % _MAX_BUNDLE_FILE_BYTES)
         with open(bundle_path, "rb") as fh:
             blob = fh.read()
     except OSError as exc:
@@ -324,6 +334,10 @@ def set_backup_passphrase(data_dir: str, passphrase: str) -> str:
     path written. An empty passphrase clears it instead."""
     from .secrets_store import protect_bytes
 
+    if passphrase and not str(passphrase).strip():
+        raise ValueError(
+            "a passphrase of only spaces is not a passphrase - "
+            "type a real one, or clear it instead")
     path = os.path.join(data_dir, PASSPHRASE_FILENAME)
     if not passphrase:
         envelope = None
@@ -372,6 +386,11 @@ def get_backup_passphrase(data_dir: str) -> str | None:
         return None
 
 
+def backup_passphrase_unreadable(data_dir: str) -> bool:
+    path = os.path.join(data_dir, PASSPHRASE_FILENAME)
+    return os.path.isfile(path) and get_backup_passphrase(data_dir) is None
+
+
 def has_backup_passphrase(data_dir: str) -> bool:
     """True when a backup passphrase is stored for this data dir."""
     return get_backup_passphrase(data_dir) is not None
@@ -389,36 +408,49 @@ def _safe_relpath(base: str, path: str) -> str:
     return rel
 
 
-def _collect_memories(data_dir: str) -> tuple[dict[str, bytes], list[str]]:
+def _collect_memories(data_dir: str):
     memories_dir = os.path.join(data_dir, "memories")
     out: dict[str, bytes] = {}
     unreadable: list[str] = []
+    skipped: list[str] = []
+    if os.path.islink(memories_dir):
+        unreadable.append("memories (a link, not followed)")
+        return out, unreadable, skipped
+    if os.path.exists(memories_dir) and not os.path.isdir(memories_dir):
+        unreadable.append("memories (not a folder)")
+        return out, unreadable, skipped
     if not os.path.isdir(memories_dir):
-        return out, unreadable
+        return out, unreadable, skipped
     for root, dirs, files in os.walk(memories_dir):
         dirs[:] = [d for d in dirs
                    if not os.path.islink(os.path.join(root, d))]
         for name in sorted(files):
-            if not name.endswith(".md"):
-                continue
             full = os.path.join(root, name)
-            if os.path.islink(full):
-                unreadable.append(name)
-                continue
             rel = _safe_relpath(memories_dir, full)
             if not rel:
                 continue
+            rel = rel.replace(os.sep, "/")
+            if not name.lower().endswith(".md"):
+                skipped.append(rel)
+                continue
+            if os.path.islink(full):
+                unreadable.append(rel)
+                continue
             try:
                 with open(full, "rb") as fh:
-                    out[MEMORIES_PREFIX + rel.replace(os.sep, "/")] = fh.read()
+                    out[MEMORIES_PREFIX + rel] = fh.read()
             except OSError:
-                unreadable.append(rel.replace(os.sep, "/"))
-    return out, unreadable
+                unreadable.append(rel)
+    return out, unreadable, skipped
 
 
 def _collect_milestones(data_dir: str) -> tuple[bytes, int, str | None]:
     path = os.path.join(data_dir, "milestones.jsonl")
-    if not os.path.isfile(path) or os.path.islink(path):
+    if os.path.islink(path):
+        return b"", 0, "milestones is a link, not followed"
+    if os.path.exists(path) and not os.path.isfile(path):
+        return b"", 0, "milestones is not a file"
+    if not os.path.isfile(path):
         return b"", 0, None
     good: list[str] = []
     skipped = 0
@@ -453,6 +485,10 @@ def _collect_assistant_db(data_dir: str
     caller omits the entry and records the reason — a snapshot
     failure never fails the whole bundle."""
     path = os.path.join(data_dir, ASSISTANT_DB_NAME)
+    if os.path.islink(path):
+        return None, "assistant database is a link, not followed", 0
+    if os.path.exists(path) and not os.path.isfile(path):
+        return None, "assistant database is not a file", 0
     if not os.path.isfile(path):
         return None, "absent", 0
     tmp = None
@@ -630,6 +666,14 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
             "Export refused: the bundle cannot overwrite your live "
             "data folder - choose a destination outside it, or in "
             "its backups folder.")
+    _secret_keys = sorted(
+        str(k) for k in settings
+        if _SECRET_SETTING_KEY.search(str(k)))
+    if _secret_keys:
+        raise ValueError(
+            "settings carry secret-shaped keys (%s) - a bundle "
+            "never holds keys or tokens, so nothing was written"
+            % ", ".join(_secret_keys))
     try:
         settings_blob = json.dumps(
             settings, indent=2, sort_keys=True).encode("utf-8")
@@ -638,7 +682,8 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
             f"settings are not JSON-serialisable: {exc}") from exc
     milestones_blob, milestones_skipped, milestones_error = (
         _collect_milestones(data_dir))
-    memories, memories_unreadable = _collect_memories(data_dir)
+    memories, memories_unreadable, memories_skipped = (
+        _collect_memories(data_dir))
     assistant_blob, assistant_error, transcripts_stripped = (
         _collect_assistant_db(data_dir))
     entries: dict[str, bytes] = {SETTINGS_NAME: settings_blob}
@@ -712,6 +757,7 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
         "coverage_missing": coverage_missing,
         "coverage_unreadable": coverage_unreadable,
         "memories_unreadable": memories_unreadable,
+        "memories_skipped": memories_skipped,
         "milestones_error": milestones_error,
         "size_bytes": os.path.getsize(out_path),
     }
@@ -746,8 +792,20 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
     with zf:
         name_list = zf.namelist()
         names = set(name_list)
+        if len(name_list) > _MAX_BUNDLE_ENTRIES:
+            result["failed"] = [
+                "bundle-too-many-entries: %d entries exceeds "
+                "the %d entry restore limit"
+                % (len(name_list), _MAX_BUNDLE_ENTRIES)]
+            return result
         if len(name_list) != len(names):
             result["failed"] = ["bundle has duplicate entries"]
+            return result
+        if len({n.casefold() for n in name_list}) != len(name_list):
+            result["failed"] = [
+                "bundle has entries that differ only by letter "
+                "case, which would overwrite each other on "
+                "Windows"]
             return result
         if MANIFEST_NAME not in names:
             result["failed"] = ["manifest-missing"]
@@ -789,10 +847,25 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 "section, so it is not a complete VYUK backup")
         for stamp_key in ("created_at", "exported_at"):
             stamp = manifest.get(stamp_key)
-            if stamp is not None and _parse_utc(
-                    stamp if isinstance(stamp, str) else "") is None:
+            parsed = _parse_utc(
+                stamp if isinstance(stamp, str) else "")
+            if stamp is not None and parsed is None:
                 result["failed"].append(
                     f"manifest-{stamp_key}-unreadable: {stamp!r}")
+            elif parsed is not None and (
+                    parsed.timestamp()
+                    > datetime.now(timezone.utc).timestamp()
+                    + 86400):
+                result["failed"].append(
+                    f"manifest-{stamp_key}-in-the-future: {stamp!r}")
+        for count_key in ("milestones_skipped_malformed",
+                          "transcripts_stripped", "milestone_lines"):
+            count = manifest.get(count_key)
+            if count is not None and (
+                    not isinstance(count, int)
+                    or isinstance(count, bool) or count < 0):
+                result["failed"].append(
+                    f"manifest-{count_key}-not-a-count: {count!r}")
         uncompressed = sum(
             info.file_size for info in zf.infolist())
         if uncompressed > _MAX_BUNDLE_UNCOMPRESSED_BYTES:
@@ -821,6 +894,31 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
             shape_error = _section_shape_error(name, blob)
             if shape_error:
                 result["failed"].append(shape_error)
+        if not result["failed"] and SETTINGS_NAME in names:
+            try:
+                _settings = json.loads(
+                    zf.read(SETTINGS_NAME).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                _settings = None
+            _claimed = manifest.get("settings_keys")
+            if isinstance(_settings, dict) and _claimed is not None \
+                    and _claimed != sorted(_settings.keys()):
+                result["failed"].append(
+                    "manifest-settings_keys-mismatch: the manifest "
+                    "does not list the settings the bundle holds")
+        if not result["failed"] and MILESTONES_NAME in names:
+            _claimed_lines = manifest.get("milestone_lines")
+            if isinstance(_claimed_lines, int) and not isinstance(
+                    _claimed_lines, bool):
+                _blob = zf.read(MILESTONES_NAME)
+                _actual = (len(_blob.decode(
+                    "utf-8", errors="replace").splitlines())
+                    if _blob else 0)
+                if _claimed_lines != _actual:
+                    result["failed"].append(
+                        "manifest-milestone_lines-mismatch: the "
+                        "manifest counts %d lines, the bundle "
+                        "holds %d" % (_claimed_lines, _actual))
     result["ok"] = not result["failed"] and not result["missing"]
     return result
 
@@ -1339,6 +1437,11 @@ def export_my_data(destination=None, *, data_dir=None,
     data_dir = str(data_dir or _DD)
     passphrase = get_backup_passphrase(data_dir)
     if not passphrase:
+        if backup_passphrase_unreadable(data_dir):
+            raise ValueError(
+                "Export refused: your stored backup passphrase "
+                "could not be read - set it again in Settings "
+                "(Advanced, Backup passphrase) first.")
         raise ValueError(_NO_PASSPHRASE_EXPORT_MSG)
     settings = collect_portability_settings(
         _cfg, qsettings_get=qsettings_get)
@@ -1352,6 +1455,7 @@ def export_my_data(destination=None, *, data_dir=None,
         raise ValueError(
             "Export refused: %s is a folder - name a bundle file "
             "to write instead." % out_path)
+    _replaced_existing = os.path.isfile(out_path)
     try:
         report = create_backup(data_dir, settings, out_path,
                                passphrase=passphrase,
@@ -1395,10 +1499,23 @@ def export_my_data(destination=None, *, data_dir=None,
         _left_out.append("could not read milestones")
     if report.get("assistant_db_error") not in (None, "absent"):
         _left_out.append("could not snapshot the assistant database")
+    if report.get("memories_skipped"):
+        _left_out.append(
+            "files in the memories folder that are not memory "
+            "files: " + ", ".join(
+                sorted(report["memories_skipped"])[:5]))
     if _left_out:
         report["sentence"] += (
-            " Left out, because the files were locked or "
-            "unreadable: " + "; ".join(_left_out) + ".")
+            " Left out: " + "; ".join(_left_out) + ".")
+    report["replaced_existing"] = _replaced_existing
+    if _replaced_existing:
+        report["sentence"] += (
+            " It replaced the file that was already there.")
+    if not out_path.lower().endswith(BUNDLE_SUFFIX):
+        report["sentence"] += (
+            " Despite its name it is an encrypted VYUK bundle, "
+            "not a plain archive - a %s name would say so."
+            % BUNDLE_SUFFIX)
     return report
 
 
@@ -1433,6 +1550,11 @@ def import_my_data(bundle_path=None, *, data_dir=None,
     data_dir = str(data_dir or _DD)
     passphrase = get_backup_passphrase(data_dir)
     if not passphrase:
+        if backup_passphrase_unreadable(data_dir):
+            raise ValueError(
+                "Import refused: your stored backup passphrase "
+                "could not be read - set it again in Settings "
+                "(Advanced, Backup passphrase) first.")
         raise ValueError(_NO_PASSPHRASE_IMPORT_MSG)
     if bundle_path:
         bundle = str(bundle_path)

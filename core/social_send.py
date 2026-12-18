@@ -929,6 +929,17 @@ def _record_receipt(recipient, number, outcome, reason, draft_id,
         return False, str(exc)
 
 
+def _attempt_unresolved(draft_id) -> bool:
+    if not draft_id:
+        return False
+    for receipt in _receipts(limit=50):
+        data = receipt.get("data") or {}
+        if str(data.get("draft_id") or "") != str(draft_id):
+            continue
+        return data.get("outcome") == "send_attempted"
+    return False
+
+
 def _receipts(limit: int = _RECEIPT_LIMIT) -> list:
     try:
         from . import record_family as _rf
@@ -1090,6 +1101,8 @@ def _action_status(platform=None, _va_reader=None):
                        state.get("press_enter_heard")),
                    "send_mode": state.get("send_mode"),
                    "text_sha256": state.get("text_sha256"),
+                   "send_attempt_unresolved": _attempt_unresolved(
+                       state.get("draft_id")),
                    "note": "the message text is never stored — "
                            "only its SHA-256"}
     va = voice_access_status(reader=_va_reader)
@@ -1391,9 +1404,15 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
                      platform=platform,
                      draft_id=state.get("draft_id"),
                      guard=guard_reason)
-    _record_receipt(name, number, "send_attempted",
-                    "vyuk_press", state.get("draft_id"),
-                    platform=platform)
+    recorded, receipt_err = _record_receipt(
+        name, number, "send_attempted", "vyuk_press",
+        state.get("draft_id"), platform=platform)
+    if not recorded:
+        return _fail(
+            "the send attempt could not be recorded (%s), so "
+            "nothing was pressed - fix the disk and send again"
+            % (receipt_err or "receipt not recorded"),
+            platform=platform, draft_id=state.get("draft_id"))
     presser = _presser if _presser is not None else key_presser
     try:
         pressed = presser() if presser is not None \
@@ -1460,7 +1479,8 @@ def _action_verify(draft_id, text, _reader=None):
     # Phase 14 (14b): VYUK's own press confirms the send exactly
     # like the owner's spoken "press Enter" — the thread read-back
     # still has to prove it landed.
-    pressed = bool(state.get("vyuk_pressed"))
+    pressed = bool(state.get("vyuk_pressed")) or _attempt_unresolved(
+        state.get("draft_id"))
     confirmed = heard or pressed
     screen = read_screen_probe(reader=_reader)
     if screen is None:
@@ -1562,7 +1582,7 @@ def _action_verify(draft_id, text, _reader=None):
                         "send_confirmed_but_not_observed",
                         state.get("draft_id"), platform=platform)
         _clear_state()
-        who = ("VYUK pressed Enter" if mode == "vyuk"
+        who = ("VYUK pressed Enter" if pressed
                else "you said 'press Enter'")
         return _fail("%s, but the message was not seen in the "
                      "thread — the send did not land. Outcome: "

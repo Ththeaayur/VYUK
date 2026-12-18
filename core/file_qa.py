@@ -177,31 +177,60 @@ def _data_dir():
     return DATA_DIR
 
 
+_SEND_TO_TTL_SECONDS = 3600.0
+_SEND_TO_CAP = 50
+
+
+def _send_to_entries(raw, now):
+    entries = []
+    if not isinstance(raw, list):
+        return entries
+    for item in raw:
+        if isinstance(item, str) and item:
+            entries.append({"path": item, "ts": now})
+        elif isinstance(item, dict) and isinstance(
+                item.get("path"), str) and item["path"]:
+            try:
+                ts = float(item.get("ts"))
+            except (TypeError, ValueError):
+                continue
+            if now - ts <= _SEND_TO_TTL_SECONDS:
+                entries.append({"path": item["path"], "ts": ts})
+    return entries[-_SEND_TO_CAP:]
+
+
 def deliver_to_running_instance(paths) -> dict:
     """Send-to handoff: VYUK is already running (single-instance
     lock held), so a second launch cannot open a second window.
     The file paths are written to the send-to inbox in the data
     dir; the running instance polls it and picks them up as current
-    context. Returns {"delivered": bool, "reason": str}."""
+    context. Entries carry a timestamp and expire after an hour,
+    so a crash before the poll cannot resurrect a stale file as
+    current context days later. A corrupt inbox is set aside,
+    never silently reset over queued paths. Returns
+    {"delivered": bool, "reason": str}."""
     import json
+    import time
+
+    from . import store_base
 
     inbox = os.path.join(str(_data_dir()), _SEND_TO_INBOX_NAME)
     try:
         os.makedirs(str(_data_dir()), exist_ok=True)
+        now = time.time()
         existing = []
         if os.path.isfile(inbox):
             try:
                 with open(inbox, encoding="utf-8") as fh:
-                    existing = json.loads(fh.read())
-            except Exception:  # noqa: BLE001 — a corrupt inbox is reset
+                    existing = _send_to_entries(
+                        json.loads(fh.read()), now)
+            except Exception:
+                store_base.quarantine_file(inbox)
                 existing = []
-        if not isinstance(existing, list):
-            existing = []
-        merged = existing + [str(p) for p in paths or [] if p]
-        tmp_inbox = inbox + ".tmp"
-        with open(tmp_inbox, "w", encoding="utf-8") as fh:
-            json.dump(merged, fh)
-        os.replace(tmp_inbox, inbox)
+        merged = existing + [
+            {"path": str(p), "ts": now} for p in paths or [] if p]
+        merged = merged[-_SEND_TO_CAP:]
+        store_base.atomic_write(inbox, json.dumps(merged))
         return {"delivered": True, "reason": ""}
     except Exception as exc:  # noqa: BLE001 — delivery never raises
         return {"delivered": False, "reason": str(exc)}
@@ -209,23 +238,26 @@ def deliver_to_running_instance(paths) -> dict:
 
 def collect_send_to_inbox() -> list[str]:
     """Read + clear the send-to inbox (the running instance's poll).
-    Returns the delivered paths (possibly empty)."""
+    Returns the delivered paths that are still fresh (possibly
+    empty); stale entries are dropped, not spoken about."""
     import json
+    import time
 
     inbox = os.path.join(str(_data_dir()), _SEND_TO_INBOX_NAME)
     if not os.path.isfile(inbox):
         return []
     try:
         with open(inbox, encoding="utf-8") as fh:
-            paths = json.loads(fh.read())
+            entries = _send_to_entries(
+                json.loads(fh.read()), time.time())
     except Exception:  # noqa: BLE001 — a corrupt inbox is dropped
-        paths = []
+        entries = []
     try:
         os.remove(inbox)
     except OSError:
         pass
-    return [str(p) for p in paths if isinstance(p, str)] if isinstance(
-        paths, list) else []
+    return [entry["path"] for entry in entries]
+
 
 # ------------------------------------------------------------------
 # Question matching (typed-chat hook).

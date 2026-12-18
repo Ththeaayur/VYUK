@@ -48,8 +48,8 @@ class TestHudToast(ToastCase):
         self.assertLessEqual(toast.width(), MAX_WIDTH)
         self.assertGreaterEqual(toast.pos().x(), 0)
         self.assertTrue(toast._label.text().endswith("…"))
-        self.assertEqual(len(toast.text), 2000)
-        self.assertEqual(toast.accessibleName(), "x" * 2000)
+        self.assertEqual(len(toast.text), 1000)
+        self.assertEqual(len(toast.accessibleName()), 1000)
 
     def test_empty_toast_never_shows(self):
         from voice_assistant.gui.design_system.toasts import HudToast
@@ -156,7 +156,8 @@ class TestShowToastQueue(ToastCase):
         win.show_toast("other")
         win.show_toast("other")
         self.assertIs(win._active_toast, active)
-        self.assertEqual(win._toast_queue, [("other", False)])
+        self.assertEqual([e[:2] for e in win._toast_queue],
+                         [("other", False)])
 
     def test_flood_bound_drops_oldest_calm_and_counts(self):
         win = self._window()
@@ -165,7 +166,7 @@ class TestShowToastQueue(ToastCase):
             win.show_toast(f"calm {i}")
         self.assertEqual(len(win._toast_queue), 5)
         self.assertEqual(getattr(win, "_toast_dropped", 0), 3)
-        self.assertEqual(win._toast_queue[0], ("calm 3", False))
+        self.assertEqual(win._toast_queue[0][:2], ("calm 3", False))
 
     def test_empty_toast_refused(self):
         win = self._window()

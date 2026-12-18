@@ -509,9 +509,13 @@ def grant_screen_scope(app: str | None = None, minutes: float = 15,
         span = float(minutes)
     except (TypeError, ValueError):
         span = 15.0
+    if isinstance(minutes, bool) or not span == span \
+            or span in (float("inf"), float("-inf")):
+        span = 15.0
+    span = min(max(0.0, span), 120.0)
     _screen_scope = {
         "app": app,
-        "expires": _scope_clock() + max(0.0, span) * 60.0,
+        "expires": _scope_clock() + span * 60.0,
         "plan": plan,
         "segment": injection.taint_segment(),
     }

@@ -120,9 +120,11 @@ class Outbox:
         directory = os.path.dirname(os.path.abspath(self.db_path))
         if directory:
             os.makedirs(directory, exist_ok=True)
-        con = sqlite3.connect(self.db_path)
+        con = store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
         try:
-            _apply_pragmas(con)
             con.execute("BEGIN IMMEDIATE")
             con.execute(
                 "CREATE TABLE IF NOT EXISTS outbox ("
@@ -186,9 +188,10 @@ class Outbox:
             con.close()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path)
-        _apply_pragmas(con)
-        return con
+        return store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
 
     def enqueue(self, payload: dict, max_attempts: int = 5,
                 delay_s: float = 0.0,

@@ -161,14 +161,18 @@ class ReceiptsChaosTests(Base):
         for line in lines:
             self.assertEqual(json.loads(line)["type"], "attempt")
 
-    def test_destroyed_store_single_partial_line_stays_loud(self):
+    def test_destroyed_store_single_partial_line_recovers(self):
         path = self.dir / "receipts.jsonl"
         path.write_bytes(b'{"type":"attempt","receipt_id":"x","to')
-        with self.assertRaises(ValueError):
-            self._store().record_attempt(tool="open_app", args={})
+        self._store().record_attempt(tool="open_app", args={})
+        sidecars = sorted(self.dir.glob("receipts.jsonl.torn-*"))
+        self.assertEqual(len(sidecars), 1)
         self.assertEqual(
-            path.read_bytes(),
+            sidecars[0].read_bytes(),
             b'{"type":"attempt","receipt_id":"x","to')
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["type"], "attempt")
 
     def test_middle_corruption_stays_loud(self):
         path = self.dir / "receipts.jsonl"

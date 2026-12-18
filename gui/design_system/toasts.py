@@ -8,6 +8,7 @@ from .motion import TOAST_MS
 
 MAX_WIDTH = 360
 MAX_DISPLAY_CHARS = 300
+MAX_TEXT_CHARS = 1000
 MAX_TIMER_MS = 15000
 
 
@@ -30,8 +31,12 @@ class HudToast(QWidget):
             parent,
             Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint,
         )
+        self._dismissed = False
         self._attention = bool(attention)
         self._full_text = " ".join(str(text or "").split())
+        if len(self._full_text) > MAX_TEXT_CHARS:
+            self._full_text = (
+                self._full_text[:MAX_TEXT_CHARS - 1].rstrip() + "…")
         self.setAccessibleName(self._full_text)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMaximumWidth(MAX_WIDTH)
@@ -52,7 +57,6 @@ class HudToast(QWidget):
         self._timer.timeout.connect(self.dismiss)
         self._animate = animate
         self._animation = None
-        self._dismissed = False
         self.on_dismiss = None
         if parent is not None:
             parent.installEventFilter(self)
@@ -80,7 +84,8 @@ class HudToast(QWidget):
             self._timer.start()
 
     def eventFilter(self, watched, event):
-        if watched is self.parentWidget() and not self._dismissed:
+        if watched is self.parentWidget() and not getattr(
+                self, "_dismissed", True):
             kind = event.type()
             if kind in (QEvent.Type.Hide, QEvent.Type.WindowStateChange):
                 if not watched.isVisible() or watched.isMinimized():

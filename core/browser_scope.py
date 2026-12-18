@@ -41,7 +41,9 @@ ALLOWED_SITES = {
 # name/text. Like / Follow / Save / Star are state changes too (§4
 # classification by effect) but are NOT in the D-18 word list the
 # gate backstop matches on; the picker labels them consequential.
-D18_WORDS = ("pay", "send", "delete", "submit", "download", "logout")
+D18_WORDS = ("pay", "send", "delete", "submit", "download", "logout",
+             "close", "buy", "purchase", "remove", "discard",
+             "sign out", "log out")
 
 # Action classes that tier a browser click/type/press as Tier 1.
 TIER1_ACTION_CLASSES = frozenset({"navigation", "read-only"})
@@ -103,6 +105,28 @@ def site_allowed_for_navigation(host: str) -> bool:
     return site_scope(host) == "full"
 
 
+
+_CONFUSABLE_FOLD = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0456": "i",
+    "\u0458": "j", "\u04bb": "h", "\u043a": "k", "\u043c": "m",
+    "\u043d": "h", "\u0442": "t", "\u0432": "b",
+    "\u03b1": "a", "\u03b5": "e", "\u03bf": "o", "\u03c1": "p",
+    "\u03c4": "t", "\u03bd": "v", "\u03ba": "k", "\u03c7": "x",
+    "\u200b": "", "\u200c": "", "\u200d": "", "\u200e": "",
+    "\u200f": "", "\ufeff": "", "\u00ad": "",
+})
+
+
+def _fold_for_d18(text: str) -> str:
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKC", text)
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", folded)
+        if not unicodedata.combining(ch))
+    return folded.translate(_CONFUSABLE_FOLD)
+
 _D18_RE = re.compile(
     r"\b(" + "|".join(re.escape(w) for w in D18_WORDS) + r")\b",
     re.IGNORECASE)
@@ -115,7 +139,7 @@ def matches_d18_words(text) -> bool:
     picker's problem, not the backstop's (§2.5 residual)."""
     if not isinstance(text, str) or not text.strip():
         return False
-    return _D18_RE.search(text) is not None
+    return _D18_RE.search(_fold_for_d18(text)) is not None
 
 
 # -- Click-anywhere Batch 1 (Plan 9 §4): D-17 messaging guard, ----------
@@ -155,7 +179,7 @@ def matches_backstop_words(text) -> bool:
     (whole-word, case-insensitive). Empty/absent matches nothing."""
     if not isinstance(text, str) or not text.strip():
         return False
-    return _BACKSTOP_RE.search(text) is not None
+    return _BACKSTOP_RE.search(_fold_for_d18(text)) is not None
 
 
 def is_messaging_domain(host: str, path: str = "") -> bool:

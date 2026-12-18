@@ -54,6 +54,7 @@ _PIN_PHRASE_RE = re.compile(
     re.IGNORECASE)
 
 _ATTEMPT_LOCK = threading.Lock()
+_ATTEMPT_CACHE: dict = {}
 
 
 def normalize_pin_digits(text) -> str | None:
@@ -188,7 +189,20 @@ def _load_attempts(data_dir: str, now: float) -> dict:
                                 now + LOCK_SECONDS)}
 
 
+def _merged_attempts(data_dir: str, now: float) -> dict:
+    state = _load_attempts(data_dir, now)
+    cached = _ATTEMPT_CACHE.get(os.path.abspath(data_dir))
+    if cached:
+        state = {
+            "failed": max(state["failed"], cached["failed"]),
+            "locked_until": max(state["locked_until"],
+                                cached["locked_until"]),
+        }
+    return state
+
+
 def _save_attempts(data_dir: str, state: dict) -> None:
+    _ATTEMPT_CACHE[os.path.abspath(data_dir)] = dict(state)
     path = _attempts_path(data_dir)
     try:
         os.makedirs(data_dir, exist_ok=True)
@@ -207,6 +221,7 @@ def _save_attempts(data_dir: str, state: dict) -> None:
 
 
 def _clear_attempts(data_dir: str) -> None:
+    _ATTEMPT_CACHE.pop(os.path.abspath(data_dir), None)
     try:
         os.unlink(_attempts_path(data_dir))
     except OSError:
@@ -220,7 +235,7 @@ def pin_lock_seconds_remaining(data_dir: str,
     the clock did."""
     now = time.time() if now_epoch is None else float(now_epoch)
     with _ATTEMPT_LOCK:
-        state = _load_attempts(data_dir, now)
+        state = _merged_attempts(data_dir, now)
     remaining = state["locked_until"] - now
     if remaining <= 0:
         return 0
@@ -240,7 +255,7 @@ def check_voice_pin(data_dir: str, pin: str,
     now = time.time() if now_epoch is None else float(now_epoch)
     candidate = normalize_pin_digits(pin) or ""
     with _ATTEMPT_LOCK:
-        state = _load_attempts(data_dir, now)
+        state = _merged_attempts(data_dir, now)
         if state["locked_until"] > now:
             return False
         if candidate and hmac.compare_digest(candidate, stored):

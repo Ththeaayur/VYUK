@@ -6,6 +6,9 @@ vision_manager.py), so the dependency direction stays one-way:
 vision_manager -> vision_capture -> facade.
 """
 
+from __future__ import annotations
+
+
 import io
 
 # GAPS-19: Image/ImageGrab are no longer read by this module —
@@ -13,7 +16,10 @@ import io
 # bound: core/desktop/vision.py re-exports them (vision.Image /
 # vision.ImageGrab), and suites patch vision.ImageGrab as the
 # legacy grab seam. Removing the import would break both.
-from PIL import Image, ImageGrab  # noqa: F401 — re-exported by vision.py
+from ..lazy_import import LazyModule
+
+Image = LazyModule("PIL.Image")
+ImageGrab = LazyModule("PIL.ImageGrab")
 
 # v5.45 (P-3): the pure geometry helper _fit_within MOVED to
 # core/platform/windows.py (the platform-backend seam) and is

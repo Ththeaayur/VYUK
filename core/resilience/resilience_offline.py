@@ -75,9 +75,11 @@ class KnowledgePack:
         directory = os.path.dirname(os.path.abspath(self.db_path))
         if directory:
             os.makedirs(directory, exist_ok=True)
-        con = sqlite3.connect(self.db_path)
+        con = store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
         try:
-            _apply_pragmas(con)
             con.execute(
                 "CREATE TABLE IF NOT EXISTS docs ("
                 "doc_id TEXT PRIMARY KEY, title TEXT NOT NULL, "
@@ -94,9 +96,10 @@ class KnowledgePack:
             con.close()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path)
-        _apply_pragmas(con)
-        return con
+        return store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
 
     def add_doc(self, doc_id: str, title: str, body: str,
                 cached_at: str | None = None) -> None:

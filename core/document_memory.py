@@ -72,19 +72,25 @@ LOCAL_LICENCE = "local"
 
 
 _STORE_CACHE: dict[str, KnowledgeStore] = {}
+_STORE_CACHE_MAX = 8
 
 
 def _store(db_path=None):
     from .memory.knowledge import knowledge_db_path
 
     key = os.path.abspath(str(db_path or knowledge_db_path()))
-    store = _STORE_CACHE.get(key)
+    store = _STORE_CACHE.pop(key, None)
     if store is not None and not os.path.exists(key):
         store.close()
         store = None
     if store is None:
         store = KnowledgeStore(db_path=db_path)
-        _STORE_CACHE[key] = store
+    _STORE_CACHE[key] = store
+    while len(_STORE_CACHE) > _STORE_CACHE_MAX:
+        oldest_key = next(iter(_STORE_CACHE))
+        if oldest_key == key:
+            break
+        _STORE_CACHE.pop(oldest_key).close()
     return store
 
 

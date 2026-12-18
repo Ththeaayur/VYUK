@@ -172,6 +172,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from .. import store_base
 from ..config import DATA_DIR
 
 __all__ = [
@@ -325,11 +326,10 @@ def _build_sqlite_job_store(BaseJobStore):
 
         # -- internals ------------------------------------------------
         def _connect(self):
-            conn = sqlite3.connect(self._path, timeout=30.0,
-                                    check_same_thread=False)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            return conn
+            return store_base.connect(
+                self._path, timeout=30.0, check_same_thread=False,
+                pragmas=("PRAGMA journal_mode=WAL",
+                         "PRAGMA synchronous=NORMAL"))
 
         def _ensure_tables(self):
             with self._lock:
@@ -588,8 +588,8 @@ def _record_missed(store_path, job_id, scheduled_at, reason, kind="missed"):
     try:
         path = Path(store_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), timeout=30.0,
-                                check_same_thread=False)
+        conn = store_base.connect(
+            str(path), timeout=30.0, check_same_thread=False)
         try:
             _ensure_missed_table(conn)
             scheduled_iso = (
@@ -620,8 +620,8 @@ def _record_missed(store_path, job_id, scheduled_at, reason, kind="missed"):
 def _read_missed(store_path):
     """Read the persisted missed/failed-fire records, newest first."""
     try:
-        conn = sqlite3.connect(str(store_path), timeout=30.0,
-                                check_same_thread=False)
+        conn = store_base.connect(
+            str(store_path), timeout=30.0, check_same_thread=False)
         try:
             _ensure_missed_table(conn)
             rows = conn.execute(

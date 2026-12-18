@@ -329,7 +329,8 @@ def read_fact(category, key, base=None):
     return None
 
 
-_PARSE_CACHE: dict[str, tuple[int, int, object]] = {}
+_PARSE_CACHE: dict[str, tuple] = {}
+_PARSE_CACHE_MAX = 20000
 
 
 def list_facts(base=None, kinds=None):
@@ -365,18 +366,21 @@ def list_facts(base=None, kinds=None):
             record = None
             try:
                 stat = os.stat(path)
+                stamp = (stat.st_mtime_ns, stat.st_ctime_ns,
+                         stat.st_size, stat.st_ino)
                 cached = _PARSE_CACHE.get(path)
-                if cached is not None and cached[0] == stat.st_mtime_ns \
-                        and cached[1] == stat.st_size:
-                    record = cached[2]
+                if cached is not None and cached[0] == stamp:
+                    record = cached[1]
                 else:
                     with open(path, "r",
                               encoding="utf-8") as handle:
                         record = parse_record(handle.read())
-                    if len(_PARSE_CACHE) > 20000:
-                        _PARSE_CACHE.clear()
-                    _PARSE_CACHE[path] = (
-                        stat.st_mtime_ns, stat.st_size, record)
+                    if len(_PARSE_CACHE) >= _PARSE_CACHE_MAX \
+                            and path not in _PARSE_CACHE:
+                        for old_path in list(_PARSE_CACHE)[
+                                :_PARSE_CACHE_MAX // 2]:
+                            del _PARSE_CACHE[old_path]
+                    _PARSE_CACHE[path] = (stamp, record)
             except (OSError, UnicodeDecodeError):
                 record = None
             if record is None:
@@ -385,11 +389,12 @@ def list_facts(base=None, kinds=None):
             if kinds is not None and record["kind"] not in kinds:
                 continue
             records.append(dict(record))
-    root_prefix = root.rstrip(os.sep) + os.sep
-    for cached_path in list(_PARSE_CACHE):
-        if cached_path.startswith(root_prefix) \
-                and cached_path not in seen_paths:
-            del _PARSE_CACHE[cached_path]
+    if len(seen_paths) < len(_PARSE_CACHE):
+        root_prefix = root.rstrip(os.sep) + os.sep
+        for cached_path in list(_PARSE_CACHE):
+            if cached_path.startswith(root_prefix) \
+                    and cached_path not in seen_paths:
+                del _PARSE_CACHE[cached_path]
     return records, skipped
 
 

@@ -300,10 +300,14 @@ class TestMeasurementModeOnly(unittest.TestCase):
                     # Relative import: only .anticipation_gates (the
                     # shared silence floor) and .config (DATA_DIR,
                     # the dagflow pattern) are allowed.
-                    self.assertIn(
-                        node.module,
-                        ("anticipation_gates", "config", "store_base"),
-                        f"only .anticipation_gates/.config/.store_base may be imported relatively: {node.module}")
+                    imported = [node.module] if node.module else [
+                        alias.name for alias in node.names]
+                    for name in imported:
+                        self.assertIn(
+                            name,
+                            ("anticipation_gates", "config",
+                             "store_base"),
+                            f"only .anticipation_gates/.config/.store_base may be imported relatively: {name}")
                 elif node.module and node.module.startswith("core"):
                     self.assertEqual(
                         node.module, "core.anticipation_gates",

@@ -87,6 +87,21 @@ def build_index(group_members=None, declarations=None):
     {stemmed token: weight} map holding the BEST weight per
     stem across its sources.
     """
+    live_registry = None
+    if group_members is None and declarations is None:
+        from core.funnel.tools_registry import tools
+
+        live_registry = tools
+        generation = getattr(tools, "generation", None)
+        tools_map = getattr(tools, "_tools", None)
+        if isinstance(generation, int) \
+                and isinstance(tools_map, dict):
+            fingerprint = ("live", id(tools), generation,
+                           len(tools_map))
+            cached = _BUILD_CACHE.get("entry")
+            if cached is not None and cached[0] == fingerprint \
+                    and cached[2] is tools:
+                return cached[1]
     if group_members is None:
         group_members = GROUP_MEMBERS
     group_of = {}
@@ -99,15 +114,18 @@ def build_index(group_members=None, declarations=None):
         declarations = tools.get_declarations()
     descriptions = {d.get("name", ""): d.get("description", "")
                     for d in declarations}
-    fingerprint = hash((
-        tuple(sorted(
-            (group, tuple(names))
-            for group, names in group_members.items())),
-        tuple(sorted(descriptions.items())),
-    ))
-    cached = _BUILD_CACHE.get("entry")
-    if cached is not None and cached[0] == fingerprint:
-        return cached[1]
+    if live_registry is None or not (
+            isinstance(getattr(live_registry, "generation", None),
+                       int)):
+        fingerprint = hash((
+            tuple(sorted(
+                (group, tuple(names))
+                for group, names in group_members.items())),
+            tuple(sorted(descriptions.items())),
+        ))
+        cached = _BUILD_CACHE.get("entry")
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
     entries = []
     for name in sorted(group_of):
         tokens: dict[str, int] = {}
@@ -136,7 +154,7 @@ def build_index(group_members=None, declarations=None):
             inverted.setdefault(tok, []).append((position, weight))
     index = {"entries": entries, "inverted": inverted,
              "sorted_tokens": sorted(inverted)}
-    _BUILD_CACHE["entry"] = (fingerprint, index)
+    _BUILD_CACHE["entry"] = (fingerprint, index, live_registry)
     return index
 
 

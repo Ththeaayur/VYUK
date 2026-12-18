@@ -360,21 +360,34 @@ def build_domain_routers(registry: Any, core_names: Any = None,
     production declaration has ever carried (0 of 640
     registered tools declare it), an untestable-live risk.
     """
-    try:
-        descriptions = {d["name"]: d.get("description", "")
-                        for d in registry.get_declarations()}
-    except Exception:  # noqa: BLE001 — test doubles without it
-        tools_map = getattr(registry, "_tools", None) or {}
+    generation = getattr(registry, "generation", None)
+    tools_map = getattr(registry, "_tools", None)
+    if isinstance(generation, int) and isinstance(tools_map, dict):
+        cache_key = (
+            id(registry), generation, len(tools_map),
+            tuple(core_names) if core_names is not None else None,
+        )
+        cached = _ROUTER_CACHE.get(cache_key)
+        if cached is not None and cached[0] is registry:
+            return copy.deepcopy(cached[1])
         descriptions = {name: entry.get("description", "")
                         for name, entry in tools_map.items()}
-    cache_key = (
-        id(registry),
-        tuple(core_names) if core_names is not None else None,
-        hash(tuple(sorted(descriptions.items()))),
-    )
-    cached = _ROUTER_CACHE.get(cache_key)
-    if cached is not None:
-        return copy.deepcopy(cached)
+    else:
+        try:
+            descriptions = {d["name"]: d.get("description", "")
+                            for d in registry.get_declarations()}
+        except Exception:  # noqa: BLE001 — test doubles without it
+            tools_map = getattr(registry, "_tools", None) or {}
+            descriptions = {name: entry.get("description", "")
+                            for name, entry in tools_map.items()}
+        cache_key = (
+            id(registry),
+            tuple(core_names) if core_names is not None else None,
+            hash(tuple(sorted(descriptions.items()))),
+        )
+        cached = _ROUTER_CACHE.get(cache_key)
+        if cached is not None:
+            return copy.deepcopy(cached[1])
     routers: list[dict[str, Any]] = []
     for rname, group, members in _router_groups(registry, core_names):
         lines = "; ".join(f"{name}: {_purpose(descriptions.get(name, ''))}"
@@ -403,7 +416,7 @@ def build_domain_routers(registry: Any, core_names: Any = None,
         })
     if len(_ROUTER_CACHE) >= 8:
         _ROUTER_CACHE.clear()
-    _ROUTER_CACHE[cache_key] = copy.deepcopy(routers)
+    _ROUTER_CACHE[cache_key] = (registry, copy.deepcopy(routers))
     return routers
 
 

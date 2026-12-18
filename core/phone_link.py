@@ -1765,7 +1765,9 @@ def _save_seen_ids(seen: set, data_dir=None) -> None:
                     n += 1
                 _os.replace(path, target)
         kept = sorted(seen)[-_NOTIFICATIONS_SEEN_CAP:]
-        path.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+        from . import store_base
+
+        store_base.atomic_write(path, json.dumps(kept, indent=2))
     except Exception:  # noqa: BLE001 — seen state is best-effort
         pass
 

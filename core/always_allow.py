@@ -593,6 +593,22 @@ def forget_all_kinds() -> list:
     return forgotten
 
 
+
+def _terms_stale(kind: str) -> bool:
+    event = None
+    for candidate in read_events():
+        if str(candidate.get("subject", "")) != f"kind:{kind}":
+            continue
+        if str(candidate.get("action", "")) in ("granted", "resumed"):
+            event = candidate
+    if event is None:
+        return False
+    try:
+        return int(event.get("terms_version")) < TERMS_VERSION
+    except (TypeError, ValueError):
+        return True
+
+
 def drop_stale_allowlist_entries() -> list:
     """The §4.6 terms-change migration: any stored kind that
     no longer passes the safe-shape test is dropped, and
@@ -609,7 +625,7 @@ def drop_stale_allowlist_entries() -> list:
             revoke_kind as _revoke)
 
         for kind in sorted(_load()):
-            if _ok(kind):
+            if _ok(kind) and not _terms_stale(kind):
                 continue
             if _revoke(kind):
                 dropped.append(kind)

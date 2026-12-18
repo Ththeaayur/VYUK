@@ -356,12 +356,40 @@ def _d18_defeats_shortcut(tool_name: str, args) -> bool:
         except Exception:  # noqa: BLE001 — undecidable: ask
             return True
     try:
-        for key in ("name", "text"):
+        for key in ("name", "text", "window_title",
+                    "title_substring"):
             if _scope.matches_d18_words(args.get(key)):
                 return True
+        if tool_name == "click_by_mark":
+            return _mark_label_defeats_shortcut(args, _scope)
     except Exception:  # noqa: BLE001 — undecidable: ask
         return True
     return False
+
+
+def _mark_label_defeats_shortcut(args, scope) -> bool:
+    try:
+        wanted = int(args.get("mark_id"))
+    except (TypeError, ValueError):
+        return True
+    if isinstance(args.get("mark_id"), bool):
+        return True
+    try:
+        from .desktop.uia_marks import last_marks
+    except Exception:
+        from voice_assistant.core.desktop.uia_marks import last_marks
+    for mark in last_marks():
+        try:
+            mark_id = int(mark.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if mark_id != wanted:
+            continue
+        label = mark.get("name") or mark.get("text") or ""
+        if not str(label).strip():
+            return True
+        return bool(scope.matches_d18_words(label))
+    return True
 
 
 def _in_allowlistable_base(tool_name: str) -> bool:

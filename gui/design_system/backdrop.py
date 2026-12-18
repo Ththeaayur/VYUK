@@ -46,6 +46,7 @@ _INTENSITY_LAYERS = {
 }
 
 _glass_tile_cache = {}
+_GLASS_TILE_CACHE_MAX = 32
 
 
 def glass_tile(resolved):
@@ -82,6 +83,8 @@ def glass_tile(resolved):
     painter.end()
     tile = small.scaled(size, size, Qt.IgnoreAspectRatio,
                         Qt.SmoothTransformation)
+    if len(_glass_tile_cache) >= _GLASS_TILE_CACHE_MAX:
+        _glass_tile_cache.clear()
     _glass_tile_cache[key] = tile
     return tile
 

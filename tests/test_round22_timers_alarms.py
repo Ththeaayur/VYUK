@@ -304,7 +304,8 @@ class TestAlarmDeliveryWiring(unittest.TestCase):
         session = (root / "gui" / "window_session_connection.py").read_text(
             encoding="utf-8")
         self.assertIn("held by quiet hours", session)
-        self.assertIn('startswith("Alarm:")', session)
+        self.assertIn("is_alarm is True", session)
+        self.assertNotIn('startswith("Alarm:")', session)
 
     def test_descriptions_say_persisted_not_in_memory(self):
         root = pathlib.Path(__file__).resolve().parent.parent

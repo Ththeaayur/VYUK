@@ -331,8 +331,10 @@ def _missed_write(entries, data_dir=None):
                         f"{path.name}.corrupt-{stamp}-{n}")
                     n += 1
                 _os.replace(path, target)
-        path.write_text(json.dumps(entries[-200:], indent=2),
-                        encoding="utf-8")
+        from voice_assistant.core.gui_facade import store_base
+
+        store_base.atomic_write(
+            path, json.dumps(entries[-200:], indent=2))
         return True
     except Exception:  # noqa: BLE001 — a failed write keeps the
         return False  # entry in memory for this process only.
@@ -410,8 +412,7 @@ def clear_missed_approval(task_id, data_dir=None):
             if str(e.get("task_id") or "") != task_id]
     if len(kept) == len(entries):
         return False
-    _missed_write(kept, data_dir=data_dir)
-    return True
+    return _missed_write(kept, data_dir=data_dir)
 
 
 def clear_all_missed_approvals(data_dir=None):

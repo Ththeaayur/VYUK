@@ -78,17 +78,21 @@ class EffectLedger:
         directory = os.path.dirname(os.path.abspath(self.db_path))
         if directory:
             os.makedirs(directory, exist_ok=True)
-        con = sqlite3.connect(self.db_path)
+        con = store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
         try:
-            _apply_pragmas(con)
             _ensure_ledger_schema(con)
             con.commit()
         finally:
             con.close()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path)
-        _apply_pragmas(con)
+        con = store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
         _ensure_ledger_schema(con)
         return con
 
@@ -259,9 +263,11 @@ class CompensationRegistry:
         directory = os.path.dirname(os.path.abspath(self.db_path))
         if directory:
             os.makedirs(directory, exist_ok=True)
-        con = sqlite3.connect(self.db_path)
+        con = store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
         try:
-            _apply_pragmas(con)
             con.execute(
                 "CREATE TABLE IF NOT EXISTS saga_specs ("
                 "tool_class TEXT PRIMARY KEY, "
@@ -271,9 +277,10 @@ class CompensationRegistry:
             con.close()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path)
-        _apply_pragmas(con)
-        return con
+        return store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
 
     def register(self, tool_class: str, undo_action: str,
                  requires: dict | None = None,

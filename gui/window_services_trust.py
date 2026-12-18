@@ -130,15 +130,15 @@ class ServicesTrustMixin:
             print(f"[BackgroundServices] state-bus subscribe skipped: {exc}")
         # Callbacks first: every handler points at this window
         # and must be attached before any service starts.
-        scheduler.on_trigger = lambda label, msg: self.signals.scheduler_trigger.emit(label, msg)
+        scheduler.on_trigger = lambda label, msg: self.signals.scheduler_trigger.emit(label, msg, False)
         w7_wiring_daily.register_daily_alarm_handlers(
             on_fire=lambda alarm: self.signals.scheduler_trigger.emit(
                 f"Alarm: {alarm.label}",
-                alarm.message or f"Alarm: {alarm.label}"),
+                alarm.message or f"Alarm: {alarm.label}", True),
             on_missed=lambda alarm: self.signals.scheduler_trigger.emit(
                 f"Alarm: {alarm.label}",
                 f"Missed alarm: {alarm.label} was due "
-                f"{alarm.fire_at} while VYUK was not running."))
+                f"{alarm.fire_at} while VYUK was not running.", True))
 
         hotkey_daemon.on_ptt_start = lambda: self.signals.ptt_pressed.emit()
         hotkey_daemon.on_ptt_stop = lambda: self.signals.ptt_released.emit()

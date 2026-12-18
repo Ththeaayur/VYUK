@@ -420,6 +420,8 @@ def compact_timeline(days: int = _TIMELINE_RETENTION_DAYS, *,
                 continue
             try:
                 obj = json.loads(raw)
+                if not isinstance(obj, dict):
+                    raise ValueError("timeline row is not an object")
                 stamp = _parse_timeline_ts(obj.get("ts"))
             except ValueError:
                 dropped += 1
@@ -506,6 +508,8 @@ def forget_timeline_day(day, *, data_dir=None) -> dict:
                 continue
             try:
                 obj = json.loads(raw)
+                if not isinstance(obj, dict):
+                    raise ValueError("timeline row is not an object")
                 stamp = _parse_timeline_ts(obj.get("ts"))
             except ValueError:
                 kept.append(raw)

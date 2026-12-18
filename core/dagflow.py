@@ -89,6 +89,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
+from . import store_base
+
 # ---------------------------------------------------------------------------
 # Bounds (a runaway workflow must not be constructible by accident)
 # ---------------------------------------------------------------------------
@@ -795,9 +797,9 @@ CREATE INDEX IF NOT EXISTS idx_task_runs_workflow_id ON task_runs(workflow_id);
 def _connect(db_path: Path) -> sqlite3.Connection:
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn = store_base.connect(
+        str(db_path), row_factory=sqlite3.Row,
+        pragmas=("PRAGMA journal_mode=WAL",))
     conn.executescript(_SCHEMA)
     conn.commit()
     return conn

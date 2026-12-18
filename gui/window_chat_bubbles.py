@@ -6,6 +6,7 @@ behaviour is unchanged.
 """
 
 import datetime
+import time as _time
 
 from PySide6.QtCore import (
     QParallelAnimationGroup,
@@ -1074,21 +1075,31 @@ class ChatBubblesMixin:
             queue = self._toast_queue = []
         active = getattr(self, "_active_toast", None)
         if active is not None and not getattr(active, "_dismissed", True):
-            if active.text == text and active.attention == attention:
+            if active.text == text:
+                if attention and not active.attention:
+                    active.on_dismiss = None
+                    self._active_toast = None
+                    active.dismiss()
+                    return self._show_toast_now(text, attention)
                 active.restart()
                 return True
+            for index, entry in enumerate(queue):
+                if entry[0] == text:
+                    if attention and not entry[1]:
+                        queue.pop(index)
+                        queue.insert(0, (text, True, entry[2]))
+                    return True
             if attention and not active.attention:
-                if (active.text, False) not in queue:
-                    queue.insert(0, (active.text, False))
+                queue.insert(
+                    0, (active.text, False, _time.monotonic()))
                 active.on_dismiss = None
                 self._active_toast = None
                 active.dismiss()
+                self._trim_toast_queue(queue)
                 return self._show_toast_now(text, attention)
-            if (text, attention) in queue:
-                return True
             if len(queue) >= 5:
-                drop = next((i for i, (_t, att) in enumerate(queue)
-                             if not att), None)
+                drop = next((i for i, entry in enumerate(queue)
+                             if not entry[1]), None)
                 if drop is None and not attention:
                     self._toast_dropped = getattr(
                         self, "_toast_dropped", 0) + 1
@@ -1096,12 +1107,21 @@ class ChatBubblesMixin:
                 queue.pop(drop if drop is not None else 0)
                 self._toast_dropped = getattr(
                     self, "_toast_dropped", 0) + 1
+            entry = (text, attention, _time.monotonic())
             if attention:
-                queue.insert(0, (text, attention))
+                queue.insert(0, entry)
             else:
-                queue.append((text, attention))
+                queue.append(entry)
             return True
         return self._show_toast_now(text, attention)
+
+    def _trim_toast_queue(self, queue):
+        while len(queue) > 5:
+            drop = next((i for i in range(len(queue) - 1, -1, -1)
+                         if not queue[i][1]), len(queue) - 1)
+            queue.pop(drop)
+            self._toast_dropped = getattr(
+                self, "_toast_dropped", 0) + 1
 
     def _show_toast_now(self, text, attention):
         from .design_system import HudToast
@@ -1126,7 +1146,26 @@ class ChatBubblesMixin:
             self._active_toast = None
         queue = getattr(self, "_toast_queue", None) or []
         while queue:
-            text, attention = queue.pop(0)
+            entry = queue.pop(0)
+            text, attention = entry[0], entry[1]
+            queued_at = entry[2] if len(entry) > 2 else None
+            if queued_at is not None and \
+                    _time.monotonic() - queued_at > 120:
+                self._toast_dropped = getattr(
+                    self, "_toast_dropped", 0) + 1
+                continue
             if self._show_toast_now(text, attention):
                 return
             self._toast_dropped = getattr(self, "_toast_dropped", 0) + 1
+        dropped = getattr(self, "_toast_dropped", 0)
+        reported = getattr(self, "_toast_dropped_reported", 0)
+        if dropped > reported:
+            self._toast_dropped_reported = dropped
+            add_system = getattr(self, "_add_system", None)
+            if add_system is not None:
+                count = dropped - reported
+                add_system(
+                    f"{count} notification"
+                    f"{'s were' if count != 1 else ' was'} "
+                    "not shown (too many at once, or held too "
+                    "long).")

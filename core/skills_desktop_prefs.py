@@ -896,6 +896,34 @@ def _toast_record_shown(key, now):
             _RECENT_TOASTS.pop(next(iter(_RECENT_TOASTS)))
 
 
+def _toast_reserve(key, now):
+    with _ACTIVE_TAGS_LOCK:
+        stale = [k for k, at in _RECENT_TOASTS.items()
+                 if now - at >= _TOAST_DEDUPE_SECONDS]
+        for k in stale:
+            del _RECENT_TOASTS[k]
+        while len(_RECENT_TOAST_TIMES) and \
+                now - _RECENT_TOAST_TIMES[0] >= _TOAST_FLOOD_WINDOW:
+            _RECENT_TOAST_TIMES.pop(0)
+        if key in _RECENT_TOASTS:
+            return "duplicate"
+        if len(_RECENT_TOAST_TIMES) >= _TOAST_FLOOD_LIMIT:
+            return "flood"
+        _RECENT_TOASTS[key] = now
+        _RECENT_TOAST_TIMES.append(now)
+        while len(_RECENT_TOASTS) > 100:
+            _RECENT_TOASTS.pop(next(iter(_RECENT_TOASTS)))
+        return ""
+
+
+def _toast_release(key, now):
+    with _ACTIVE_TAGS_LOCK:
+        if _RECENT_TOASTS.get(key) == now:
+            del _RECENT_TOASTS[key]
+        if now in _RECENT_TOAST_TIMES:
+            _RECENT_TOAST_TIMES.remove(now)
+
+
 def notify_user(title: str, message: str, tag: str = "") -> str:
     """Show a Windows toast notification from VYUK"""
     if not _is_windows():
@@ -908,8 +936,10 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
     if not allowed:
         return ("The notification was held, not shown: "
                 + (reason or "quiet hours are on."))
+    tag_key, _tag_cut = _clean_toast_text(tag, 64)
+    tag_key = tag_key.lower()
     now = time.monotonic()
-    flood = _toast_flood_check((heading, body), now)
+    flood = _toast_reserve((heading, body, tag_key), now)
     if flood == "duplicate":
         return (f"Notification not shown again: '{heading}' was "
                 "already shown in the last minute.")
@@ -921,14 +951,13 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
     rc, out, err = _run(
         ["powershell", "-NoProfile", "-Command", command], timeout=30)
     if rc != 0:
+        _toast_release((heading, body, tag_key), now)
         detail = _tail(err or out)
         return ("The notification could not be shown"
                 + (f": {detail}" if detail else
                    f" (PowerShell exited with code {rc})."))
-    _toast_record_shown((heading, body), now)
     cut_note = ("Long text was shortened to fit. "
                 if title_cut or body_cut else "")
-    tag_key = str(tag or "").strip().lower()
     # R1b: the toast was shown per the API; no read-back exists for
     # whether the user saw it — mark it honestly unverified.
     from . import tool_outcome as _outcome  # R1b: seam wiring

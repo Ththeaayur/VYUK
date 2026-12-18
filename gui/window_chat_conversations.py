@@ -210,9 +210,11 @@ class ConversationsDialog(QDialog):
                             f"{path.name}.corrupt-{stamp}-{n}")
                         n += 1
                     _os.replace(path, target)
-            path.write_text(
-                json.dumps(self._meta, indent=2, sort_keys=True),
-                encoding="utf-8")
+            from voice_assistant.core.gui_facade import store_base
+
+            store_base.atomic_write(
+                path,
+                json.dumps(self._meta, indent=2, sort_keys=True))
         except Exception:  # noqa: BLE001 — meta loss is not fatal
             pass
 
@@ -440,8 +442,10 @@ class ConversationsDialog(QDialog):
                     "DELETE FROM conversation_logs "
                     f"WHERE id IN ({placeholders})",
                     tuple(ids))
-            except Exception:  # noqa: BLE001 — the row still goes
-                pass
+            except Exception:  # noqa: BLE001 — keep the row, say so
+                self._delete_btn.setText(
+                    "Delete failed - try again")
+                return
         key = day.get("_key")
         if key:
             self._meta.pop(key, None)

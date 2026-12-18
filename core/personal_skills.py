@@ -370,8 +370,30 @@ class PersonalLibrary:
             raise ValueError(
                 f"Invalid skill name {name!r}: "
                 + "; ".join(f.message for f in errors))
-        if self._entry(name) is not None or (self.root / name).exists():
+        if self._entry(name) is not None:
             raise ValueError(f"A skill named {name!r} already exists")
+        leftover = self.root / name
+        if leftover.exists() or leftover.is_symlink():
+            if self._is_orphan_dir(leftover):
+                shutil.rmtree(leftover, ignore_errors=True)
+            if leftover.exists() or leftover.is_symlink():
+                raise ValueError(
+                    f"A folder named {name!r} already exists in the "
+                    f"skills folder but is not a recorded skill; "
+                    f"move or delete it, then try again")
+
+    @staticmethod
+    def _is_orphan_dir(path) -> bool:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        try:
+            names = [child.name for child in path.iterdir()]
+        except OSError:
+            return False
+        return all(
+            child_name in ("SKILL.md", ".vyuk.json", "SKILL.md.bak")
+            or child_name.startswith(".tmp-")
+            for child_name in names)
 
     def _check_alias_available(self, alias: str) -> None:
         if not alias or not str(alias).strip():
@@ -407,11 +429,22 @@ class PersonalLibrary:
             self._check_alias_available(alias)
         skill_dir = self.root / name
         skill_dir.mkdir(parents=True, exist_ok=False)
+        try:
+            return self._finish_create_draft(
+                skill_dir, name, steps, description, aliases,
+                use_external_brain, disclosure_confirmed)
+        except BaseException:
+            shutil.rmtree(skill_dir, ignore_errors=True)
+            raise
+
+    def _finish_create_draft(self, skill_dir, name, steps, description,
+                             aliases, use_external_brain,
+                             disclosure_confirmed) -> dict:
         # NOTE: state lives in index.json + the sidecar below,
         # never inside spec frontmatter (which stays spec-clean).
         text = _render_skill_md(
             name, description or f"Personal skill {name}.", steps)
-        (skill_dir / "SKILL.md").write_text(text, encoding="utf-8")
+        store_base.atomic_write(skill_dir / "SKILL.md", text)
         entry = {"name": name, "state": "draft",
                  "aliases": list(aliases),
                  "description": description or f"Personal skill {name}.",
@@ -796,7 +829,11 @@ class PersonalLibrary:
                     "error": "Imported skill has no SKILL.md"}
         dest = self.root / name
         dest.mkdir(parents=True, exist_ok=False)
-        (dest / "SKILL.md").write_text(stripped, encoding="utf-8")
+        try:
+            store_base.atomic_write(dest / "SKILL.md", stripped)
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
         entry = {"name": name, "state": "quarantined",
                  "aliases": [],
                  "description": preview["description"],

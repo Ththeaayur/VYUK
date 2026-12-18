@@ -45,13 +45,18 @@ anywhere. With the flag OFF the partial stream is never even
 read — the code path is behaviour-identical to pre-v5.45.
 """
 
+from __future__ import annotations
+
+
 import json
 import math
 import threading
 import time
 from collections.abc import Callable
 
-import numpy as np
+from ..lazy_import import LazyModule
+
+np = LazyModule("numpy")
 
 from ..config import config  # Phase 3 V1a-2: config stays flat
 

@@ -120,6 +120,8 @@ def _perform_rollback(journal: dict) -> dict:
         _remove_journal()
         _log("rollback request has no valid target version — "
              "journal discarded, nothing changed")
+        write_startup_notice(
+            "The rollback request was malformed - nothing was changed.")
         return {"state": "error",
                 "message": "the rollback request is malformed — "
                            "nothing was changed"}
@@ -129,6 +131,9 @@ def _perform_rollback(journal: dict) -> dict:
         _remove_journal()
         _log(f"rollback to {version} cannot run: its backup is "
              f"missing")
+        write_startup_notice(
+            "The rollback could not run: the previous build's backup "
+            "is missing. Reinstall VYUK by hand to be safe.")
         return {"state": "error", "version": version,
                 "message": "the previous build's backup is missing "
                            "— the install may have been cleaned; "
@@ -141,6 +146,9 @@ def _perform_rollback(journal: dict) -> dict:
     if failures:
         _remove_journal()
         _log(f"rollback to {version} was incomplete: {failures}")
+        write_startup_notice(
+            "The rollback was incomplete. Reinstall VYUK by hand "
+            "to be safe.")
         return {"state": "error", "version": version,
                 "message": "the rollback was incomplete — "
                            "reinstall VYUK by hand to be safe"}
@@ -149,6 +157,9 @@ def _perform_rollback(journal: dict) -> dict:
         _remove_journal()
         _log(f"rollback to {version} restored files but the "
              f"version file reads {live_version!r}")
+        write_startup_notice(
+            "The rollback restored files but the version still reads "
+            "differently. Reinstall VYUK by hand to be safe.")
         return {"state": "error", "version": version,
                 "message": "the rollback restored files but the "
                            "version still reads differently — "
@@ -206,6 +217,10 @@ def _recover_interrupted(journal: dict) -> dict:
     if backup_dir is None or not backup_dir.is_dir():
         _log(f"interrupted update to {version} cannot be recovered: "
              f"its backup is missing")
+        write_startup_notice(
+            "A previous update was interrupted and its backup is "
+            "missing - the install may be mixed-version. Reinstall "
+            "VYUK by hand to be safe.")
         return {"state": "error", "version": version,
                 "message": "a previous update was interrupted and "
                            "its backup is missing — the install may "
@@ -220,6 +235,9 @@ def _recover_interrupted(journal: dict) -> dict:
     if failures:
         _log(f"interrupted update to {version} rollback was "
              f"incomplete: {failures}")
+        write_startup_notice(
+            "A previous update was interrupted and its automatic "
+            "rollback was incomplete. Reinstall VYUK to be safe.")
         return {"state": "error", "version": version,
                 "message": "a previous update was interrupted and "
                            "its automatic rollback was incomplete — "
@@ -384,6 +402,9 @@ def _apply_staged() -> dict:
         if journal is None:
             _log("apply journal exists but is unreadable — "
                  "refusing to touch the tree")
+            write_startup_notice(
+                "The update journal is unreadable - the install may "
+                "be mid-update. Reinstall VYUK by hand to be safe.")
             return {"state": "error",
                     "message": "the update journal is unreadable — "
                                "the install may be mid-update; "

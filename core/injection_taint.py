@@ -166,6 +166,8 @@ _FLAG_SOURCE_LABELS = {
 # counter is non-zero is QUEUED and applied when the funnel drains.
 _in_flight = 0
 _clear_pending = False
+_note_generation = 0
+_clear_pending_generation = 0
 
 
 def _remember_source(source: str, tainting: bool) -> None:
@@ -447,7 +449,9 @@ def note_untrusted(source: str, text: str) -> None:
         _is_soft_taint_source(source) or classifier_soft or screen_error
     )
     _new_flag = None
+    global _note_generation
     with _taint_lock:
+        _note_generation += 1
         _remember_source(source, hit or soft_tainted or decoded_hard)
         if hit or decoded_hard:
             # Tier 4, P1: a base64 payload that trips the real
@@ -515,8 +519,9 @@ def note_image_frame() -> None:
     keep navigating inside a scoped approval; high-impact
     actions still ask, and a pattern hit in real text upgrades
     the session to hard as before."""
-    global _tainted, _taint_source, _taint_kind
+    global _tainted, _taint_source, _taint_kind, _note_generation
     with _taint_lock:
+        _note_generation += 1
         _remember_source("image", True)
         if not _tainted:
             _tainted = True
@@ -596,7 +601,7 @@ def end_execution() -> None:
         _in_flight = max(0, _in_flight - 1)
         drain = _in_flight == 0 and _clear_pending
     if drain:
-        _apply_clear()
+        _drain_clear()
 
 
 class ExecutionBracket:
@@ -661,10 +666,15 @@ class ExecutionBracket:
             return False
 
 
-def _apply_clear() -> None:
+def _apply_clear(expected_generation=None) -> None:
     global _tainted, _taint_source, _clear_pending
     global _taint_kind, _taint_segment_counter
     with _taint_lock:
+        if (expected_generation is not None
+                and _note_generation != expected_generation):
+            _clear_pending = False
+            _taint_segment_counter += 1
+            return
         _tainted = False
         _taint_source = None
         # v5.46 (programme item 2): a clear resets the kind and
@@ -689,6 +699,19 @@ def tainted_passages() -> list[dict]:
         return [dict(p) for p in _TAINTED_PASSAGES]
 
 
+def _drain_clear() -> None:
+    global _clear_pending, _taint_segment_counter
+    with _taint_lock:
+        if not _clear_pending:
+            return
+        _clear_pending = False
+        if _note_generation != _clear_pending_generation:
+            _taint_segment_counter += 1
+            return
+        generation = _clear_pending_generation
+    _apply_clear(expected_generation=generation)
+
+
 def clear_taint(force: bool = False) -> bool:
     """A genuine user message arrived: the user is driving again, so
     the standing taint lifts. Called by the session clients (typed
@@ -701,13 +724,14 @@ def clear_taint(force: bool = False) -> bool:
     True when the taint is clear on return, False when the clear
     was deferred. force=True (session teardown / tests) clears
     immediately regardless."""
-    global _clear_pending
+    global _clear_pending, _clear_pending_generation
     if force:
         _apply_clear()
         return True
     with _taint_lock:
         if _in_flight > 0:
             _clear_pending = True
+            _clear_pending_generation = _note_generation
             return False
     _apply_clear()
     return True

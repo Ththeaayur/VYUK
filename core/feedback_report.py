@@ -442,6 +442,24 @@ def bug_report_is_safe(report: Any) -> bool:
         return False
 
 
+def _read_jsonl_lines(target: Path) -> list:
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return []
+    lines = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            lines.append(line)
+    return lines
+
+
 def _default_path() -> Path:
     """The local crash-signature file (data/crash_signatures.jsonl).
     Resolved lazily so importing this module never touches data/."""
@@ -463,13 +481,7 @@ def record_crash_signature(exc_type: str, location: str, *,
         record = build_crash_report(exc_type, location)
         target = Path(path) if path is not None else _default_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        lines = []
-        if target.exists():
-            try:
-                lines = target.read_text(
-                    encoding="utf-8").splitlines()
-            except Exception:  # noqa: BLE001 — a broken file restarts
-                lines = []
+        lines = _read_jsonl_lines(target)
         lines.append(json.dumps(record, sort_keys=True))
         cap = limit if isinstance(limit, int) and not isinstance(
             limit, bool) and limit > 0 else CRASH_SIGNATURES_LIMIT
@@ -490,7 +502,8 @@ def crash_signatures(*, path: str | Path | None = None,
         if not target.exists():
             return []
         out = []
-        for line in target.read_text(encoding="utf-8").splitlines():
+        for line in target.read_bytes().decode(
+                "utf-8", errors="replace").splitlines():
             try:
                 record = json.loads(line)
             except Exception:  # noqa: BLE001 — a bad line is skipped
@@ -547,13 +560,7 @@ def record_pending_report(report: dict, *,
         target = Path(path) if path is not None \
             else _pending_reports_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        lines = []
-        if target.exists():
-            try:
-                lines = target.read_text(
-                    encoding="utf-8").splitlines()
-            except Exception:  # noqa: BLE001 — a broken file restarts
-                lines = []
+        lines = _read_jsonl_lines(target)
         lines.append(json.dumps(report, sort_keys=True))
         cap = limit if isinstance(limit, int) and not isinstance(
             limit, bool) and limit > 0 else PENDING_REPORTS_LIMIT
@@ -576,7 +583,8 @@ def pending_reports(*, path: str | Path | None = None,
         if not target.exists():
             return []
         out = []
-        for line in target.read_text(encoding="utf-8").splitlines():
+        for line in target.read_bytes().decode(
+                "utf-8", errors="replace").splitlines():
             try:
                 record = json.loads(line)
             except Exception:  # noqa: BLE001 — a bad line is skipped

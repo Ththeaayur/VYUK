@@ -4,14 +4,19 @@ silence guard, lifecycle spine, and the shared spectrum helper.
 Composed into AudioManager by the facade. Methods resolve bare
 names in this module's globals."""
 
+from __future__ import annotations
+
+
 import math
 import queue
 import threading
 import time
 from typing import Any
 
-import numpy as np
-import sounddevice as sd
+from ..lazy_import import LazyModule
+
+np = LazyModule("numpy")
+sd = LazyModule("sounddevice")
 
 from ..config import DATA_DIR  # INTENTIONAL (B33: _log_mic_drops only)
 

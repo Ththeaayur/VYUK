@@ -295,9 +295,11 @@ class CheckpointStore:
         directory = os.path.dirname(os.path.abspath(self.db_path))
         if directory:
             os.makedirs(directory, exist_ok=True)
-        con = sqlite3.connect(self.db_path)
+        con = store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
         try:
-            _apply_pragmas(con)
             con.execute(
                 "CREATE TABLE IF NOT EXISTS checkpoints ("
                 "key TEXT PRIMARY KEY, state TEXT NOT NULL, "
@@ -307,9 +309,10 @@ class CheckpointStore:
             con.close()
 
     def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path)
-        _apply_pragmas(con)
-        return con
+        return store_base.connect(
+            self.db_path,
+            pragmas=("PRAGMA journal_mode=WAL",
+                     "PRAGMA synchronous=FULL"))
 
     def save_checkpoint(self, key: str, state: dict) -> None:
         try:

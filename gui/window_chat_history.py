@@ -391,6 +391,11 @@ class ChatHistoryMixin:
             memory_store._execute("DELETE FROM conversation_logs")
         except Exception as exc:  # noqa: BLE001
             print(f"[History] clear failed: {exc}")
+            self._add_system(
+                "Conversation history could not be cleared - "
+                "nothing was deleted. Check the disk and try "
+                "again.")
+            return
         self._transcript_history.clear()
         self._clear_chat_view()
         # An emptied chat is the empty state again: full hero,

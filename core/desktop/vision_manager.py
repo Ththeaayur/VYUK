@@ -8,9 +8,14 @@ import cycle. Imports from .vision_capture below are the helpers the
 manager methods resolve by bare name (INTENTIONAL, skills split B16).
 """
 
+from __future__ import annotations
+
+
 import io  # INTENTIONAL (skills split B16): capture_screen/capture_webcam resolve io by bare name
 
-from PIL import Image  # INTENTIONAL (skills split B16): capture_screen/capture_webcam resolve Image by bare name
+from ..lazy_import import LazyModule
+
+Image = LazyModule("PIL.Image")
 
 from .vision_capture import (  # INTENTIONAL (skills split B16): helpers the manager methods resolve by bare name
     _backend_raw_full_frame,
@@ -26,11 +31,10 @@ from .vision_capture import (  # INTENTIONAL (skills split B16): helpers the man
     ground_marks_for_frame,
 )
 
-try:
-    import cv2
-    HAS_OPENCV = True
-except ImportError:
-    HAS_OPENCV = False
+import importlib.util as _importlib_util
+
+HAS_OPENCV = _importlib_util.find_spec("cv2") is not None
+cv2 = LazyModule("cv2") if HAS_OPENCV else None
 
 
 def _capture_foreground_hwnd():

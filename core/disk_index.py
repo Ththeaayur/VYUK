@@ -154,9 +154,8 @@ def _connect() -> sqlite3.Connection:
     except OSError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
+    return store_base.connect(
+        str(path), pragmas=("PRAGMA journal_mode=WAL",))
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:

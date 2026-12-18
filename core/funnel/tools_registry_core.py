@@ -357,10 +357,17 @@ class ToolSpec:
 
 
 class ToolRegistryCoreMixin:
+    _generation = 0
+
     def __init__(self):
         self._tools: dict[str, dict[str, Any]] = {}
         self._overrides: list[dict[str, Any]] = []
+        self._generation = 0
         self._register_default_tools()
+
+    @property
+    def generation(self) -> int:
+        return self._generation
 
     def register(self, name: str, description: str, parameters: dict[str, Any], handler: Callable, override: bool = False, kind: str | None = None):
         """Register one tool.
@@ -484,6 +491,7 @@ class ToolRegistryCoreMixin:
             "handler": handler,
             "kind": kind,
         }
+        self._generation += 1
 
     def register_lazy(self, name: str, description: str,
                       parameters: dict[str, Any], module: str, attr: str,

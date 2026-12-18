@@ -4,12 +4,17 @@ render-reference tap, and front-end status. Composed into
 AudioManager by the facade. Methods resolve bare names in
 this module's globals."""
 
+from __future__ import annotations
+
+
 import math
 import queue
 import threading
 from typing import Any
 
-import numpy as np
+from ..lazy_import import LazyModule
+
+np = LazyModule("numpy")
 
 
 _SENTENCE_FIFO_LOCK = threading.Lock()

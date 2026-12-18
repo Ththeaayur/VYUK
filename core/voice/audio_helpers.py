@@ -3,9 +3,14 @@
 watchdog constants, system-audio probe. Pure functions plus the
 hook state; AudioManager itself stays in the facade until B33."""
 
+from __future__ import annotations
+
+
 import sys
 
-import sounddevice as sd
+from ..lazy_import import LazyModule
+
+sd = LazyModule("sounddevice")
 
 
 

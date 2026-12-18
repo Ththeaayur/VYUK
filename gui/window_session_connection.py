@@ -68,8 +68,9 @@ _SPEAKER_HINT = ("No speaker could be opened, so you won't hear "
 class SessionConnectionMixin:
     """Tool/scheduler/clipboard hooks + connection lifecycle +
     mic/PTT/mute (GUI split #11 batch 2)."""
-    def _on_scheduler_trigger(self, label: str, message: str):
-        is_alarm = str(label).startswith("Alarm:")
+    def _on_scheduler_trigger(self, label: str, message: str,
+                              is_alarm: bool = False):
+        is_alarm = is_alarm is True
         quiet_held = False
         if not is_alarm:
             try:

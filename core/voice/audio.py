@@ -3,6 +3,9 @@ Audio I/O Manager for Voice AI Assistant.
 Provides low-latency recording, playback, and real-time FFT spectrum analysis.
 """
 
+from __future__ import annotations
+
+
 
 import collections
 import math
@@ -12,8 +15,10 @@ import threading
 import time
 from typing import Any
 
-import numpy as np
-import sounddevice as sd
+from ..lazy_import import LazyModule
+
+np = LazyModule("numpy")
+sd = LazyModule("sounddevice")
 
 from ..config import DATA_DIR, config  # Phase 3 V1a-1: audio chain moved to core/voice/
 
