@@ -396,6 +396,7 @@ class TestBubbleTabWiring(unittest.TestCase):
             # target_opacity kwarg (dimmed bubbles fade to 0.6).
             _fade_in=lambda b, animate=True, target_opacity=1.0: None,
             _scroll_chat_to_bottom=lambda: None,
+            _prune_chat_scrollback=lambda: None,
         )
         # GUI split #9 INTENTIONAL: _add_bubble lives in the bubbles module
         # now, under ChatBubblesMixin. Segment exec unchanged.

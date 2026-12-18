@@ -825,6 +825,68 @@ class ChatBubblesMixin:
             bubble, animate=animate,
             target_opacity=_DIMMED_OPACITY if dimmed else 1.0)
         self._scroll_chat_to_bottom()
+        self._prune_chat_scrollback()
+        return bubble
+
+    _CHAT_RENDER_CAP = 400
+
+    def _prune_chat_scrollback(self):
+        try:
+            if getattr(self, "_chat_bulk_loading", False):
+                return
+            if self.chat_layout.count() <= self._CHAT_RENDER_CAP + 20:
+                return
+            bubbles = self._chat_bubbles()
+            excess = len(bubbles) - self._CHAT_RENDER_CAP
+            if excess <= 0:
+                return
+            doomed = set(id(b) for b in bubbles[:excess])
+            removed = 0
+            i = 0
+            while removed < excess and i < self.chat_layout.count():
+                item = self.chat_layout.itemAt(i)
+                row = item.layout() if item is not None else None
+                hit = False
+                if row is not None:
+                    for j in range(row.count()):
+                        w = row.itemAt(j).widget()
+                        if w is not None and id(w) in doomed:
+                            hit = True
+                            break
+                if not hit:
+                    i += 1
+                    continue
+                taken = self.chat_layout.takeAt(i)
+                if taken is not None and taken.layout() is not None:
+                    delete_items = getattr(
+                        self, "_delete_layout_items", None)
+                    if delete_items is not None:
+                        delete_items(taken.layout())
+                    else:
+                        row_layout = taken.layout()
+                        while row_layout.count():
+                            sub = row_layout.takeAt(0)
+                            widget = sub.widget()
+                            if widget is not None:
+                                widget.setParent(None)
+                                widget.deleteLater()
+                removed += 1
+            if not removed:
+                return
+            total = getattr(self, "_chat_pruned_count", 0) + removed
+            self._chat_pruned_count = total
+            lbl = getattr(self, "_chat_pruned_lbl", None)
+            if lbl is None:
+                lbl = QLabel()
+                lbl.setObjectName("chatDivider")
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.chat_layout.insertWidget(0, lbl)
+                self._chat_pruned_lbl = lbl
+            lbl.setText(
+                f"{total} older messages hidden to keep chat "
+                f"fast - Find still searches history")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _show_owner_unlock_banner(self):
         """Run #29: one-tap unlock in chat. When an owner-only

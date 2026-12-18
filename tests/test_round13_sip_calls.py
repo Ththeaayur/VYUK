@@ -441,7 +441,7 @@ class TestGatherAndDeadline(unittest.TestCase):
         session = va.SIPSession(
             ua, {}, _renderer=lambda text: (8000, b"\x00\x00" * 480000))
         session.deadline = time.monotonic() + 1
-        self.assertTrue(session.say("long"))
+        self.assertFalse(session.say("long"))
         self.assertLessEqual(ua.rtp.sent[0], 8000)
 
     def test_say_and_transfer_refuse_past_deadline(self):
@@ -617,9 +617,12 @@ class TestInboundLifecycle(StoreCase):
             and m.header("call-id") == call_id]) >= 2))
         peer.send_dtmf("1", 1000)
         self.assertTrue(peer.wait_for(
-            lambda: self.store.counts()["calls"] >= 1))
+            lambda: self.store.counts()["calls"] >= 2))
         time.sleep(0.5)
-        self.assertEqual(self.store.counts()["calls"], 1)
+        self.assertEqual(self.store.counts()["calls"], 2)
+        outcomes = sorted(c["outcome"]
+                          for c in self.store.list_calls(10))
+        self.assertEqual(outcomes, ["answered", "busy"])
 
     def test_remote_bye_ends_inbound_call(self):
         peer = ScriptPeer()

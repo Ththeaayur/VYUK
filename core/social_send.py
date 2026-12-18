@@ -465,6 +465,16 @@ def extract_pane_text(words, rect):
     return joined.strip() or None
 
 
+def extract_box_text(words, rect):
+    pane, win_top, height = _pane_boxes(words, rect)
+    if not pane:
+        return None
+    band_top = win_top + 0.82 * height
+    lines = [line["text"] for line in _word_lines(pane)
+             if line["top"] >= band_top]
+    return " ".join(lines).strip()
+
+
 def _normalise_probe(probe):
     if probe is None:
         return None
@@ -474,16 +484,17 @@ def _normalise_probe(probe):
             return None
         return {"text": str(text),
                 "header_text": probe.get("header_text"),
-                "pane_text": probe.get("pane_text")}
+                "pane_text": probe.get("pane_text"),
+                "box_text": probe.get("box_text")}
     if not str(probe).strip():
         return None
     return {"text": str(probe), "header_text": None,
-            "pane_text": None}
+            "pane_text": None, "box_text": None}
 
 
 
 _GROUP_MEMBER_COUNT = re.compile(
-    r"\b\d+\s+(members|participants|subscribers)\b")
+    r"\b\d[\d.,]*\s*[km]?\s+(members|participants|subscribers)\b")
 _DM_STATUS_MARKERS = ("online", "last seen", "typing", "click here",
                       "tap here", "view contact", "encryption")
 
@@ -505,10 +516,7 @@ def _header_is_group(header_text) -> bool:
         if any(marker in lowered for marker in _DM_STATUS_MARKERS):
             continue
         tokens = [t.strip() for t in line.split(",") if t.strip()]
-        if len(tokens) >= 3:
-            return True
-        if len(tokens) == 2 and "you" in (
-                _norm(tokens[0]), _norm(tokens[1])):
+        if len(tokens) >= 2:
             return True
     return False
 
@@ -555,7 +563,9 @@ def guard_check(probe, recipient_name, number_digits, text):
     if not _header_matches(header_text, recipient_name,
                            number_digits, exclude_text=text):
         return False, "header_mismatch"
-    box_corpus = normalised.get("pane_text") or normalised["text"]
+    box_corpus = normalised.get("box_text")
+    if box_corpus is None:
+        box_corpus = normalised.get("pane_text") or normalised["text"]
     if _norm(text) not in _norm(box_corpus):
         return False, "box_mismatch"
     return True, "match"
@@ -772,7 +782,8 @@ def _default_screen_probe():
         return None
     return {"text": joined,
             "header_text": extract_header_text(words, rect),
-            "pane_text": extract_pane_text(words, rect)}
+            "pane_text": extract_pane_text(words, rect),
+            "box_text": extract_box_text(words, rect)}
 
 
 def read_screen_probe(reader=None):
@@ -1020,6 +1031,13 @@ def social_send(action, recipient="", text="", platform="whatsapp",
 def _social_send_impl(action, recipient, text, platform, draft_id,
                       _reader=None, _opener=None, _va_reader=None,
                       _contacts_loader=None, _presser=None):
+    for _value, _label in ((action, "action"),
+                           (recipient, "recipient"),
+                           (text, "text"),
+                           (platform, "platform"),
+                           (draft_id, "draft_id")):
+        if _value is not None and not isinstance(_value, str):
+            return _fail("the %s must be text" % _label)
     action = str(action or "").strip().lower()
     if action not in _ACTIONS:
         return _fail("unknown action — actions are: "
@@ -1163,10 +1181,21 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
              "press_enter_heard": False,
              "send_mode": None,
              "created_ts": time.time()}
+    replaced = None
+    if (existing.get("state") in ("opened", "sent")
+            and not _draft_expired(existing)):
+        replaced = {"recipient": existing.get("recipient"),
+                    "state": existing.get("state")}
+        _record_receipt(existing.get("recipient"),
+                        existing.get("number"), "unverified",
+                        "abandoned_by_new_draft",
+                        existing.get("draft_id"),
+                        platform=existing.get("platform"))
     ok, err = _save_state(state)
     if not ok:
         return _fail("could not save the draft: %s" % err)
     return _ok({"action": "prepare",
+                "replaced_pending": replaced,
                 "platform": platform,
                 "draft_id": draft_id,
                 "recipient": name,
@@ -1541,6 +1570,8 @@ def _action_verify(draft_id, text, _reader=None):
                         "send_confirmed_but_disclosure_missing",
                         "disclosure": "included" if disclosure_ok
                         else "missing",
+                        "delivery_note": "seen in the thread; "
+                        "delivered and read are not proven",
                         "recipient": name})
         _record_receipt(name, number, "unverified",
                         "message_not_in_thread", state.get("draft_id"),
@@ -1576,6 +1607,8 @@ def _action_verify(draft_id, text, _reader=None):
                     "send_confirmed_but_disclosure_missing",
                     "disclosure": "included" if disclosure_ok
                     else "missing",
+                    "delivery_note": "seen in the thread; "
+                    "delivered and read are not proven",
                     "recipient": name})
     if confirmed and not in_thread:
         _record_receipt(name, number, "unverified",
@@ -1680,6 +1713,12 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
                      "%s - the thread was not proven to be theirs, "
                      "so nothing is read aloud" % name)
     text = str(screen.get("pane_text") or screen["text"]).strip()
+    header_first = next(
+        (line.strip() for line in
+         str(screen.get("header_text") or "").splitlines()
+         if line.strip()), "")
+    if header_first and _norm(text).startswith(_norm(header_first)):
+        text = text[len(header_first):].lstrip(" \n")
     truncated = len(text) > _READ_MAX_CHARS
     if truncated:
         text = text[-_READ_MAX_CHARS:]
@@ -1690,7 +1729,10 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
                 "thread_text": text,
                 "truncated": truncated,
                 "note": ("the thread read back from the screen, "
-                         "newest messages at the end — speak the "
+                         "newest messages at the end; it can "
+                         "include the owner's own messages and "
+                         "screen words, and read or delivery "
+                         "state is not proven - speak the "
                          "recent messages from it, and say so "
                          "plainly if no messages are readable in "
                          "it rather than inventing any")})

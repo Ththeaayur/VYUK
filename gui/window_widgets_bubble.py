@@ -94,21 +94,44 @@ def _split_segments_full(text: str):
     (kind, lang, seg) triples — ("prose", "", text) or
     ("code", "python", code). The language tag is a single word on
     the fence line, exactly the rule the helper uses to strip it."""
-    parts = str(text or "").split("```")
+    lines = str(text or "").split("\n")
     out = []
-    for i, part in enumerate(parts):
-        if i % 2 == 1:
+    prose = []
+    code = None
+    fence = ""
+    lang = ""
+
+    def _flush_prose():
+        joined = "\n".join(prose).strip("\n")
+        if joined.strip():
+            out.append(("prose", "", joined))
+        prose.clear()
+
+    for ln in lines:
+        stripped = ln.lstrip()
+        ticks = len(stripped) - len(stripped.lstrip("`"))
+        rest = stripped[ticks:].strip() if ticks >= 3 else ""
+        if code is None:
+            if ticks >= 3 and "`" not in rest \
+                    and len(rest) <= 40:
+                _flush_prose()
+                code = []
+                fence = "`" * ticks
+                lang = rest.split()[0] if rest else ""
+                if len(lang) > 12:
+                    lang = ""
+            else:
+                prose.append(ln)
+        elif ticks >= len(fence) and not rest:
+            out.append(("code", lang, "\n".join(code).strip("\n")))
+            code = None
+            fence = ""
             lang = ""
-            code = part
-            if "\n" in code:
-                first, rest = code.split("\n", 1)
-                if first.strip() and " " not in first.strip() \
-                        and len(first.strip()) <= 12:
-                    lang = first.strip()
-                    code = rest
-            out.append(("code", lang, code.strip("\n")))
-        elif part.strip():
-            out.append(("prose", "", part.strip("\n")))
+        else:
+            code.append(ln)
+    if code is not None:
+        out.append(("code", lang, "\n".join(code).strip("\n")))
+    _flush_prose()
     return out or [("prose", "", str(text or ""))]
 
 
@@ -127,9 +150,9 @@ def _md_inline(text: str) -> str:
             + m.group(1) + '</span>')
         return key
 
-    text = _re.sub(r"`([^`\n]+)`", _stash, text)
+    text = _re.sub(r"`([^`\n]{1,500})`", _stash, text)
     text = _re.sub(
-        r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+        r"\[([^\]]{1,300})\]\((https?://[^)\s]{1,2000})\)",
         r'<a href="\2">\1</a>', text)
 
     def _link(m):
@@ -148,10 +171,12 @@ def _md_inline(text: str) -> str:
     text = _re.sub(r'(?<!href=")https?://[^\s<]+', _link, text)
     # Emphasis content must hug its markers (start/end non-space),
     # so arithmetic like "2 * 3 * 4" never turns into italics.
-    text = _re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"<b>\1</b>", text)
-    text = _re.sub(r"(?<!\*)\*(\S(?:[^*\n]*?\S)?)\*(?!\*)",
+    text = _re.sub(r"\*\*(\S(?:[^*\n]{0,500}?\S)?)\*\*",
+                    r"<b>\1</b>", text)
+    text = _re.sub(r"(?<!\*)\*(\S(?:[^*\n]{0,500}?\S)?)\*(?!\*)",
                     r"<i>\1</i>", text)
-    text = _re.sub(r"~~(\S(?:.*?\S)?)~~", r"<s>\1</s>", text)
+    text = _re.sub(r"~~(\S(?:[^~\n]{0,500}?\S)?)~~",
+                    r"<s>\1</s>", text)
     for key, span in codes.items():
         text = text.replace(key, span)
     return text
@@ -366,6 +391,9 @@ class ChatBubble(QFrame):
         self._version_lbl = None
         self._version_note = None
         self._pinned = False
+        self._status_kind = ""
+        self._status_text = ""
+        self._has_image = False
         # Chat UI (2026-11-16): the window sets these after
         # construction — the transcript-tree id this bubble
         # renders, and the callback every action reports to.
@@ -466,8 +494,10 @@ class ChatBubble(QFrame):
             elif isinstance(image, QImage):
                 pixmap = QPixmap.fromImage(image)
             if pixmap is not None and not pixmap.isNull():
-                scaled = pixmap.scaledToWidth(
-                    320, Qt.TransformationMode.SmoothTransformation)
+                scaled = pixmap.scaled(
+                    320, 480,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation)
                 self.image_lbl = QLabel()
                 self.image_lbl.setObjectName("bubbleImage")
                 self.image_lbl.setPixmap(scaled)
@@ -475,14 +505,21 @@ class ChatBubble(QFrame):
                     Qt.AlignmentFlag.AlignCenter)
                 self._content_layout.addWidget(self.image_lbl)
                 self._image_w = scaled.width()
+                self._has_image = True
             if caption:
-                self.caption_lbl = QLabel(caption)
+                shown_caption = str(caption)
+                if len(shown_caption) > 500:
+                    shown_caption = shown_caption[:497] + "..."
+                self.caption_lbl = QLabel(shown_caption)
                 self.caption_lbl.setObjectName("bubbleCaption")
                 self.caption_lbl.setWordWrap(True)
                 self._content_layout.addWidget(self.caption_lbl)
                 self._plain_text = self._plain_text + "\n" + caption
             if source:
-                self.source_lbl = QLabel(f"Source: {source}")
+                shown_source = str(source)
+                if len(shown_source) > 300:
+                    shown_source = shown_source[:297] + "..."
+                self.source_lbl = QLabel(f"Source: {shown_source}")
                 self.source_lbl.setObjectName("bubbleSource")
                 self.source_lbl.setWordWrap(True)
                 self._content_layout.addWidget(self.source_lbl)
@@ -533,19 +570,7 @@ class ChatBubble(QFrame):
             if kind == "code":
                 w = _CodeBlock(seg, language=lang)
             else:
-                body_html = _md_full(seg)
-                if highlight:
-                    body_html = _apply_highlight(body_html, highlight)
-                w = QLabel(
-                    '<div style="line-height:150%">' + body_html
-                    + '</div>')
-                w.setWordWrap(True)
-                w.setTextInteractionFlags(
-                    Qt.TextInteractionFlag.TextSelectableByMouse
-                    | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-                w.setOpenExternalLinks(True)
-                w.setObjectName("bubbleText")
-                w.setTextFormat(Qt.TextFormat.RichText)
+                w = self._prose_widget(seg, highlight)
                 if self._msg_label is None:
                     self._msg_label = w
             self._content_layout.insertWidget(idx, w)
@@ -555,6 +580,66 @@ class ChatBubble(QFrame):
                 self._lbl0 = w
         if self._lbl0 is None and self._body_widgets:
             self._lbl0 = self._body_widgets[0]
+
+    _PROSE_COLLAPSE_LINES = 60
+    _PROSE_COLLAPSE_CHARS = 12000
+    _PROSE_PREVIEW_LINES = 40
+
+    def _prose_label(self, seg, highlight=None):
+        body_html = _md_full(seg)
+        if highlight:
+            body_html = _apply_highlight(body_html, highlight)
+        w = QLabel(
+            '<div style="line-height:150%">' + body_html + '</div>')
+        w.setWordWrap(True)
+        w.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        w.setOpenExternalLinks(True)
+        w.setObjectName("bubbleText")
+        w.setTextFormat(Qt.TextFormat.RichText)
+        return w
+
+    def _prose_widget(self, seg, highlight=None):
+        lines = seg.split("\n")
+        if highlight or (len(lines) <= self._PROSE_COLLAPSE_LINES
+                         and len(seg) <= self._PROSE_COLLAPSE_CHARS):
+            return self._prose_label(seg, highlight)
+        preview = "\n".join(lines[:self._PROSE_PREVIEW_LINES])
+        if len(preview) > self._PROSE_COLLAPSE_CHARS:
+            preview = preview[:self._PROSE_COLLAPSE_CHARS]
+        holder = QWidget()
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        label = self._prose_label(preview)
+        lay.addWidget(label)
+        hidden = max(0, len(lines) - self._PROSE_PREVIEW_LINES)
+        btn = QPushButton(
+            f"Show more ({hidden} more lines)" if hidden
+            else "Show more")
+        btn.setObjectName("bubbleAction")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setAccessibleDescription("Show the whole message")
+        state = {"open": False}
+
+        def _toggle(_checked=False):
+            state["open"] = not state["open"]
+            label.setText(
+                '<div style="line-height:150%">'
+                + _md_full(seg if state["open"] else preview)
+                + '</div>')
+            btn.setText(
+                "Show less" if state["open"]
+                else (f"Show more ({hidden} more lines)"
+                      if hidden else "Show more"))
+            self._refit_width()
+
+        btn.clicked.connect(_toggle)
+        lay.addWidget(btn)
+        holder._prose_label = label
+        holder._prose_more_btn = btn
+        return holder
 
     def _refit_width(self, measure_text=None):
         """Width for the widest body segment (plain text), the
@@ -572,13 +657,15 @@ class ChatBubble(QFrame):
         fm = QFontMetrics(font)
         text_w = 0
         if measure_text is not None:
-            for ln in _rendered_plain(measure_text).split("\n"):
-                text_w = max(text_w, fm.horizontalAdvance(ln))
+            for ln in _rendered_plain(measure_text).split("\n")[:200]:
+                text_w = max(text_w,
+                             fm.horizontalAdvance(ln[:200]))
         else:
             for kind, _lang, seg in self._segments:
                 plain = _rendered_plain(seg)
-                for ln in plain.split("\n"):
-                    text_w = max(text_w, fm.horizontalAdvance(ln))
+                for ln in plain.split("\n")[:200]:
+                    text_w = max(text_w,
+                                 fm.horizontalAdvance(ln[:200]))
         who_w = 0
         if self._group_head:
             who_w = QFontMetrics(self.who_lbl.font()).horizontalAdvance(
@@ -850,9 +937,13 @@ class ChatBubble(QFrame):
         it; other kinds keep the plain muted line."""
         try:
             if not text:
+                self._status_kind = ""
+                self._status_text = ""
                 if self._status_row is not None:
                     self._status_row.setVisible(False)
                 return
+            self._status_kind = kind or ""
+            self._status_text = text
             if self._status_row is None:
                 self._status_row = self._foot_row()
                 self._status_lbl = QLabel()
@@ -942,13 +1033,27 @@ class ChatBubble(QFrame):
         return row
 
     def _copy_text(self):
+        if self._stream_lbl is not None:
+            self._emit_action("copy_partial")
+            return
         if self._plain_text:
             QGuiApplication.clipboard().setText(self._plain_text)
+        elif self._has_image:
+            QGuiApplication.clipboard().setText("[image]")
+        else:
+            self._emit_action("copy_empty")
 
     def _copy_plain_text(self):
+        if self._stream_lbl is not None:
+            self._emit_action("copy_partial")
+            return
         if self._plain_text:
             QGuiApplication.clipboard().setText(
                 strip_markdown_plain(self._plain_text))
+        elif self._has_image:
+            QGuiApplication.clipboard().setText("[image]")
+        else:
+            self._emit_action("copy_empty")
 
     def _read_aloud(self):
         if self._msg_label is not None:

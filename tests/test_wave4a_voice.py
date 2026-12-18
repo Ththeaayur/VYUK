@@ -321,7 +321,8 @@ class _SocialBase(unittest.TestCase):
         self._orig_opener = ss.url_opener
         self._orig_presser = ss.key_presser
         ss.screen_reader = lambda: (
-            {"text": self.screen, "header_text": self.screen,
+            {"text": self.screen,
+             "header_text": "\n".join(self.screen.splitlines()[:2]),
              "pane_text": self.screen} if self.screen else None)
         ss.url_opener = lambda url: self.opened.append(url) or True
         ss.key_presser = lambda: "Pressed hotkey: enter"
@@ -445,7 +446,7 @@ class TelegramSendTests(_SocialBase):
         # name the destination in the confirm ask (D-RISK-2: a T3
         # ask with no destination is refused, not asked vaguely);
         # the handler itself reads the recipient from the draft.
-        self.screen = ("Wave4aPriya 91 98765 43210 " + approved)
+        self.screen = ("Wave4aPriya\n91 98765 43210\n" + approved)
         opened = _result(_call("social_send", {
             "action": "open", "recipient": "Wave4aPriya",
             "text": approved,
@@ -467,7 +468,7 @@ class TelegramSendTests(_SocialBase):
         self.assertTrue(sent.get("ok"), str(sent))
         # verify: the message is seen in the thread. The exact
         # text rides along, as for send.
-        self.screen = "Wave4aPriya 91 98765 43210 " + approved
+        self.screen = "Wave4aPriya\n91 98765 43210\n" + approved
         verified = _result(_call("social_send", {
             "action": "verify", "recipient": "Wave4aPriya",
             "text": approved, "draft_id": draft["draft_id"]},

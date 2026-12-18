@@ -1418,6 +1418,9 @@ class ShellAssistantMixin:
         self.input_cmd.setPlaceholderText("Talk to VYUK…")
         self.input_cmd.on_send = self._send_typed_message
         self.input_cmd.on_recall = self._composer_recall
+        self.input_cmd.on_attach_refused = \
+            self._chat_attach_refused
+        self.input_cmd.on_text_capped = self._chat_text_capped
         dock.addWidget(self.input_cmd, stretch=1)
 
         # Phase 2 (chatbox #2): a real Send button — mouse users
@@ -1677,13 +1680,43 @@ class ShellAssistantMixin:
         for path in paths or []:
             self._chat_stage_file(path)
 
+    def _chat_attach_refused(self):
+        self._notify(
+            "Pasted files and images do not attach here - use "
+            "the + button to attach a file.")
+
+    def _chat_text_capped(self):
+        self._notify(
+            "That was longer than the composer holds - the "
+            "extra was left out.")
+
+    def _chat_clear_staged_files(self):
+        if getattr(self, "_attached_files", None):
+            self._attached_files = []
+            self._refresh_attach_row()
+
     def _chat_stage_file(self, path):
         """Stage one file: remember it, append its token to the
         draft, show its chip."""
+        import os as _os
+        if not isinstance(path, str) or not path.strip() \
+                or "]" in path or "\n" in path or "\r" in path:
+            self._notify("That file could not be attached.")
+            return
+        if not _os.path.isfile(path):
+            self._notify(
+                "That file could not be attached - it is not "
+                "a file on this computer.")
+            return
         staged = getattr(self, "_attached_files", None)
         if staged is None:
             staged = self._attached_files = []
         if path in staged:
+            return
+        if len(staged) >= 10:
+            self._notify(
+                "Ten files are already attached - send or "
+                "remove one first.")
             return
         staged.append(path)
         token = f"[file: {path}]"
@@ -1706,7 +1739,9 @@ class ShellAssistantMixin:
         token = f"[file: {path}]"
         cur = self.input_cmd.toPlainText()
         if token in cur:
-            cleaned = " ".join(cur.replace(token, "").split())
+            cleaned = cur.replace(" " + token, "", 1)
+            if cleaned == cur:
+                cleaned = cur.replace(token, "", 1)
             self.input_cmd.setPlainText(cleaned)
         self._refresh_attach_row()
 

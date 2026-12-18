@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import datetime
 import html as _html
+import math
 import re
 import tempfile
 import threading
@@ -143,6 +144,38 @@ FIRST_TASK_BODY_READY = (
     "Say \u201cOpen Notepad and type my name\u201d out loud, or tap "
     "the chip below \u2014 VYUK opens Notepad and types your name, "
     "right where you can see it.")
+
+
+def _home_clean(value, cap=300):
+    text = " ".join(str(value or "").split())
+    return text[:cap]
+
+
+def _home_plain(label, text):
+    try:
+        label.setTextFormat(Qt.TextFormat.PlainText)
+    except Exception:
+        pass
+    label.setText(text)
+
+
+def _home_muted_label(text, th):
+    label = QLabel(text)
+    label.setStyleSheet("color: %s; font-size: 12px;"
+                        % th["text_muted"])
+    return label
+
+
+def _home_finite(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def latest_first_run_answer(entries, task=FIRST_TASK_COMMAND):
@@ -845,7 +878,8 @@ class HomeHudMixin:
                 "brain": "her brain",
             }
             by_stage = {s.get("stage"): s
-                        for s in progress.get("stages", [])}
+                        for s in progress.get("stages", [])
+                        if isinstance(s, dict)}
             current = progress.get("current_stage") or "brain"
             info = by_stage.get(current) or {}
             what = stage_names.get(current, "her brain")
@@ -853,9 +887,13 @@ class HomeHudMixin:
                       or bool(info.get("error")))
             paused = (progress.get("state") == "paused"
                       or info.get("state") == "paused")
-            total = info.get("total_bytes")
-            done = int(info.get("done_bytes") or 0)
-            pct = info.get("pct")
+            total = _home_finite(info.get("total_bytes"))
+            if total is not None and total <= 0:
+                total = None
+            done = int(_home_finite(info.get("done_bytes")) or 0)
+            pct = _home_finite(info.get("pct"))
+            if pct is not None:
+                pct = max(0.0, min(100.0, pct))
             # The real failure, not a generic line (Phase 3): the
             # stage error is already trimmed to 200 chars by the
             # tracker, and it carries the preflight need-vs-free
@@ -905,10 +943,16 @@ class HomeHudMixin:
                         stage_text += (
                             " · total size not reported by "
                             "faster-whisper")
-            overall_total = progress.get("overall_total_bytes")
-            overall_done = int(
-                progress.get("overall_done_bytes") or 0)
-            overall_pct = progress.get("overall_pct")
+            overall_total = _home_finite(
+                progress.get("overall_total_bytes"))
+            if overall_total is not None and overall_total <= 0:
+                overall_total = None
+            overall_done = int(_home_finite(
+                progress.get("overall_done_bytes")) or 0)
+            overall_pct = _home_finite(
+                progress.get("overall_pct"))
+            if overall_pct is not None:
+                overall_pct = max(0.0, min(100.0, overall_pct))
             detail_parts = []
             if overall_total:
                 overall_text = (
@@ -1021,40 +1065,54 @@ class HomeHudMixin:
         cancel pauses at the next chunk boundary; the partial
         files stay on disk as resume state, so Retry picks up
         where it left off. Never raises."""
+        cancelled = False
         try:
             from voice_assistant.core.gui_facade import (
                 downloads as _dl)
             _dl.cancel()
-        except Exception:  # noqa: BLE001 — the label still says so
-            pass
+            cancelled = True
+        except Exception:  # noqa: BLE001
+            cancelled = False
         try:
             label = getattr(self, "_home_dl_stage_label", None)
             if label is not None:
-                label.setText(
+                _home_plain(
+                    label,
                     "Cancelling — what is already downloaded "
-                    "stays on this PC.")
+                    "stays on this PC." if cancelled else
+                    "Couldn't cancel the download just now.")
         except Exception:  # noqa: BLE001
             pass
-        try:
-            self._refresh_home_download_card()
-        except Exception:  # noqa: BLE001
-            pass
+        if cancelled:
+            try:
+                self._refresh_home_download_card()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _on_home_download_retry(self):
         """Retry the pack download through the same seam the
         Brain card and the setup banner use (_setup_local_brain):
         the DownloadManager resumes from the partial files
         instead of starting over. Never raises."""
+        restarted = False
         try:
             fn = getattr(self, "_setup_local_brain", None)
             if callable(fn):
                 fn()
-        except Exception:  # noqa: BLE001 — the refresh still runs
-            pass
-        try:
-            self._refresh_home_download_card()
+                restarted = True
         except Exception:  # noqa: BLE001
-            pass
+            restarted = False
+        if restarted:
+            try:
+                self._refresh_home_download_card()
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            label = getattr(self, "_home_dl_stage_label", None)
+            if label is not None:
+                _home_plain(
+                    label,
+                    "Couldn't restart the download just now.")
 
     # -- header ----------------------------------------------------------
     def _build_home_header(self, stage, stage_layout, keep, th):
@@ -1596,11 +1654,9 @@ class HomeHudMixin:
             lambda _c, k=key: self._toggle_rail_section(k))
         head.addWidget(chev)
         play.addLayout(head)
-        preview = QLabel("")
+        preview = _home_muted_label("", th)
         preview.setObjectName("railPreview")
         preview.setWordWrap(True)
-        preview.setStyleSheet("color: %s; font-size: 12px;"
-                              % th["text_muted"])
         play.addWidget(preview)
         self._home_rail_previews = getattr(
             self, "_home_rail_previews", {})
@@ -2427,30 +2483,46 @@ class HomeHudMixin:
         except Exception:
             pass
         def _fetch_greeting():
-            meetings = unread = approvals = 0
+            meetings = unread = approvals = None
             try:
                 from voice_assistant.core.gui_facade import (
                     google_services_calendar as _cal)
-                events = _cal.next_events(within_hours=24, limit=20)
-                meetings = len(events or [])
+                events = _cal.next_events(within_hours=24, limit=21)
+                today = datetime.date.today()
+                count = 0
+                for ev in events or []:
+                    start = ev.get("start") if isinstance(
+                        ev, dict) else None
+                    if isinstance(start, datetime.datetime) and \
+                            start.date() == today:
+                        count += 1
+                    elif start is None:
+                        count += 1
+                meetings = count
             except Exception:
-                meetings = 0
+                meetings = None
             try:
                 from voice_assistant.core.gui_facade import (
                     unread_count as _unread_count)
-                unread = int(_unread_count())
+                value = _unread_count()
+                if isinstance(value, bool) or int(value) < 0:
+                    raise ValueError("unread count shape")
+                unread = int(value)
             except Exception:
-                unread = 0
+                unread = None
             try:
                 from voice_assistant.gui.pending_approval import (
                     pending_approvals_count)
-                approvals = int(pending_approvals_count())
+                value = pending_approvals_count()
+                if isinstance(value, bool) or int(value) < 0:
+                    raise ValueError("approvals count shape")
+                approvals = int(value)
             except Exception:
-                approvals = 0
+                approvals = None
             return (meetings, unread, approvals)
 
         _worker = self._track_home_fetch_worker(
-            _HomeFetchWorker(_fetch_greeting, (0, 0, 0)))
+            _HomeFetchWorker(_fetch_greeting, (None, None, None)))
         _worker.finished.connect(
             lambda: self._on_home_greeting_done(_worker),
             Qt.QueuedConnection)
@@ -2475,20 +2547,37 @@ class HomeHudMixin:
         if greeting is None:
             return
         try:
-            meetings, unread, approvals = (
-                getattr(worker, "result", (0, 0, 0)) or (0, 0, 0))
+            meetings, unread, approvals = getattr(
+                worker, "result", (None, None, None))
         except Exception:  # noqa: BLE001
-            meetings = unread = approvals = 0
+            meetings = unread = approvals = None
+        unchecked = [name for name, value in (
+            ("calendar", meetings), ("mail", unread),
+            ("approvals", approvals)) if value is None]
         clauses = []
         if meetings:
-            clauses.append("%d meeting%s today" % (
-                meetings, "s" if meetings != 1 else ""))
+            clauses.append("%s meeting%s today" % (
+                "20+" if meetings > 20 else meetings,
+                "s" if meetings != 1 else ""))
         if unread:
             clauses.append("%s unread" % (
                 "50+" if unread >= 50 else unread))
         if approvals:
             clauses.append("%d approval%s waiting" % (
                 approvals, "s" if approvals != 1 else ""))
+        if not clauses and unchecked:
+            text = "Couldn't check your day just now."
+            tip = ("Your %s couldn't be checked just now, so "
+                   "this headline may be missing things."
+                   % " and ".join(unchecked))
+            self._greeting_full = text
+            greeting.setToolTip(tip)
+            try:
+                text = self._elide_greeting(greeting, text)
+            except Exception:  # noqa: BLE001 — cosmetic
+                pass
+            greeting.setText(text)
+            return
         if not clauses:
             # P2: the headline is a designed short form — the
             # "— ask me to add something" tail was what pushed
@@ -2501,6 +2590,9 @@ class HomeHudMixin:
         else:
             text = " · ".join(clauses[:3])
             tip = text
+            if unchecked:
+                tip += (" Your %s couldn't be checked just now."
+                        % " and ".join(unchecked))
         # The headline needs ~574 px at 20 px Orbitron but the
         # header cluster takes ~400 px of the 868 px HUD at 1280,
         # so the label only has ~445 px — elide with an ellipsis
@@ -2715,9 +2807,21 @@ class HomeHudMixin:
         mirror = getattr(self, "_home_weather_row_text", None)
         if mirror is not None:
             mirror.setText(row.text().lower())
-        # Fetch the weather in the background (never block Home).
-        if city and getattr(self, "_home_weather_city", None) != city:
+        if not city:
+            self._home_weather_city = None
+            self._home_weather_fetched = False
+            block.setVisible(False)
+            return
+        now = time.monotonic()
+        last_try = getattr(self, "_home_weather_last_try", 0.0)
+        fetched_at = getattr(self, "_home_weather_fetched_at", 0.0)
+        stale = bool(fetched_at) and now - fetched_at > 1800
+        retry_due = now - last_try > 300
+        if getattr(self, "_home_weather_city", None) != city:
             self._home_weather_city = city
+            self._fetch_home_weather(city)
+        elif retry_due and (stale or not getattr(
+                self, "_home_weather_fetched", False)):
             self._fetch_home_weather(city)
 
     def _on_weather_row_clicked(self):
@@ -2768,6 +2872,7 @@ class HomeHudMixin:
     def _fetch_home_weather(self, city: str):
         """One-shot weather fetch on a worker thread; the block
         shows the honest 'unavailable' line on any failure."""
+        self._home_weather_last_try = time.monotonic()
         def _fetch_weather():
             try:
                 from voice_assistant.core.gui_facade import (
@@ -2803,13 +2908,26 @@ class HomeHudMixin:
         block = getattr(self, "_home_weather_block", None)
         if block is not None:
             block.setVisible(True)
-        if not result.get("ok"):
-            self._home_weather_city = None
+        temp_c = _home_finite(result.get("temp_c"))
+        if not result.get("ok") or temp_c is None or \
+                not -90 <= temp_c <= 60:
+            if getattr(self, "_home_weather_fetched_at", 0.0) and \
+                    getattr(self, "_home_weather_reading_city",
+                            None) == getattr(
+                                self, "_home_weather_city", None):
+                cond.setText(
+                    "%s (couldn't refresh)"
+                    % _home_clean(cond.text(), 80).replace(
+                        " (couldn't refresh)", ""))
+                return
             temp.setText("—")
-            cond.setText("Weather unavailable")
+            _home_plain(cond, "Weather unavailable")
             glyph.setText("○")
             return
-        temp.setText("%d°" % round(float(result.get("temp_c", 0))))
+        self._home_weather_fetched_at = time.monotonic()
+        self._home_weather_reading_city = getattr(
+            self, "_home_weather_city", None)
+        temp.setText("%d°" % round(temp_c))
         try:
             from voice_assistant.core.gui_facade import (
                 home_feeds as _home_feeds)
@@ -2818,7 +2936,7 @@ class HomeHudMixin:
                 result.get("condition", ""))
         except Exception:  # noqa: BLE001
             word = str(result.get("condition", "Unknown"))
-        cond.setText(word)
+        _home_plain(cond, _home_clean(word, 80))
         glyph.setText(self._weather_glyph_for(word))
         place = str(result.get("place") or "").strip()
         city = str(result.get("city") or "").strip()
@@ -2924,16 +3042,33 @@ class HomeHudMixin:
             _blay.setSpacing(0)
             body.layout().addWidget(block)
             self._home_news_block = block
-        if getattr(self, "_home_news_done", False):
+        _fetched_at = getattr(self, "_home_news_fetched_at", 0.0)
+        if getattr(self, "_home_news_done", False) and \
+                _fetched_at and \
+                time.monotonic() - _fetched_at < 1800:
             return
         _last_try = getattr(self, "_home_news_last_try", 0.0)
         if _last_try and time.monotonic() - _last_try < 300:
             return
         self._home_news_last_try = time.monotonic()
         self._home_news_done = True
-        # Clear any rows from a previous refresh (the alerts
-        # section's pattern: take + deleteLater).
         _lay = block.layout()
+        if getattr(self, "_home_news_heads", None):
+            def _fetch_news_again():
+                from voice_assistant.core.gui_facade import (
+                    home_feeds as _home_feeds)
+                return _home_feeds.fetch_news_headlines(
+                    limit=3) or []
+
+            _worker = self._track_home_fetch_worker(
+                _HomeFetchWorker(_fetch_news_again))
+            _worker.finished.connect(
+                lambda: self._on_home_news_done(_worker),
+                Qt.QueuedConnection)
+            _worker.finished.connect(_worker.deleteLater)
+            _worker.start()
+            self._home_news_worker = _worker
+            return
         while _lay.count():
             _item = _lay.takeAt(0)
             if _item.widget() is not None:
@@ -2985,12 +3120,24 @@ class HomeHudMixin:
         _lay = block.layout()
         if _lay is None:
             return
+        items = getattr(worker, "result", None)
+        if isinstance(items, list):
+            items = [i for i in items if isinstance(i, dict)
+                     and _home_clean(i.get("title"))]
+        if not items and getattr(self, "_home_news_heads", None):
+            self._home_news_done = True
+            tip = block.toolTip()
+            if "couldn't refresh" not in tip:
+                block.setToolTip(
+                    (tip + " " if tip else "")
+                    + "Couldn't refresh just now.")
+            return
         while _lay.count():
             _item = _lay.takeAt(0)
             if _item.widget() is not None:
                 _item.widget().deleteLater()
         self._home_news_loading = None
-        items = getattr(worker, "result", None)
+        self._home_news_heads = []
         if not items:
             self._home_news_done = False
         if items is None:
@@ -3007,10 +3154,14 @@ class HomeHudMixin:
             return
         _shown = 0
         self._home_news_heads = []
+        self._home_news_fetched_at = time.monotonic()
+        block.setToolTip(
+            "Headlines fetched %s."
+            % datetime.datetime.now().strftime("%H:%M"))
         for item in items:
             if _shown >= 2:
                 break
-            _title = (item.get("title") or "").strip()
+            _title = _home_clean(item.get("title"), 300)
             if not _title:
                 continue
             _shown += 1
@@ -3036,6 +3187,7 @@ class HomeHudMixin:
             _rlay.setContentsMargins(0, 0, 0, 0)
             _rlay.setSpacing(1)
             _head = _QLabel(_title)
+            _head.setTextFormat(Qt.TextFormat.PlainText)
             _head.setWordWrap(True)
             # Phase 6 (D-12): the headline is elided to three
             # lines at the row's width (see _reelide_home_news).
@@ -3044,7 +3196,9 @@ class HomeHudMixin:
             _head.setProperty("full_title", _title)
             self._home_news_heads.append(_head)
             _rlay.addWidget(_head)
-            _tag = _QLabel((item.get("source") or "News").strip())
+            _tag = _QLabel(_home_clean(
+                item.get("source") or "News", 80))
+            _tag.setTextFormat(Qt.TextFormat.PlainText)
             _tag.setObjectName("smallMuted")
             _rlay.addWidget(_tag)
             _lay.addWidget(_row)
@@ -3204,13 +3358,15 @@ class HomeHudMixin:
             else:
                 lines.append("Browser: not connected")
         except Exception:
-            pass
+            lines.append("Browser: status unavailable")
         try:
             from voice_assistant.core.gui_facade import (
                 google_services as _gs)
             google_connected = bool(_gs.is_connected())
         except Exception:
             google_connected = None
+            lines.append("Calendar: status unavailable")
+            lines.append("Gmail: status unavailable")
         if google_connected is not None:
             if google_connected:
                 lines.append("Calendar: connected")
@@ -3224,8 +3380,8 @@ class HomeHudMixin:
                     lines.append("Gmail: off (your choice)")
                 else:
                     lines.append("Gmail: not connected")
-        body.setText("\n".join(lines) if lines
-                     else "Services status unavailable.")
+        _home_plain(body, "\n".join(lines) if lines
+                    else "Services status unavailable.")
 
     def _refresh_home_alerts(self):
         body = getattr(self, "_home_alerts_body", None)
@@ -3237,6 +3393,7 @@ class HomeHudMixin:
             if item.widget() is not None:
                 item.widget().deleteLater()
         rows = []
+        unchecked = []
         # Over-budget envelopes (the money store is the source).
         try:
             # The facade's money_alerts resolves to the BARE
@@ -3251,10 +3408,17 @@ class HomeHudMixin:
             # _load_envelopes returns (entries, broken_count) —
             # iterate the entries, not the tuple.
             entries, _broken = _money_alerts._load_envelopes()
+            if _broken:
+                rows.append(("broken-envelopes", "amber", "MONEY",
+                             "%d money envelope%s couldn't be read"
+                             % (_broken,
+                                "s" if _broken != 1 else "")))
             for entry in entries or []:
-                key = str(entry.get("key", ""))
-                budget = float(entry.get("budget") or 0)
-                spent = float(entry.get("spent") or 0)
+                if not isinstance(entry, dict):
+                    continue
+                key = _home_clean(entry.get("key", ""), 80)
+                budget = _home_finite(entry.get("budget")) or 0
+                spent = _home_finite(entry.get("spent")) or 0
                 if budget > 0 and spent > budget:
                     rows.append((key, "danger", "MONEY",
                                  "%s is over budget (spent %g of %g)"
@@ -3264,7 +3428,7 @@ class HomeHudMixin:
                                  "%s is near its budget (spent %g of %g)"
                                  % (key, spent, budget)))
         except Exception:  # noqa: BLE001
-            pass
+            unchecked.append("money alerts")
         # Subscriptions renewing within 7 days. subscription_audit
         # returns a human-readable string, not a dict — the list
         # form carries ", renews YYYY-MM-DD" per subscription, so
@@ -3286,12 +3450,17 @@ class HomeHudMixin:
                 except ValueError:  # noqa: BLE001 — bad date, skip
                     continue
                 if 0 <= (_due - _today).days <= 7:
-                    _name = _line.split(", renews")[0].strip()
+                    _name = _home_clean(
+                        _line.split(", renews")[0], 80)
                     if _name:
                         rows.append((_name, "amber", "SUBSCRIPTION",
                                      "%s renews soon" % _name))
         except Exception:  # noqa: BLE001
-            pass
+            unchecked.append("subscriptions")
+        if unchecked:
+            rows.append(("unchecked", "amber", "HOME",
+                         "Couldn't check %s just now."
+                         % " and ".join(unchecked)))
         if not rows:
             empty = QLabel("No alerts.")
             empty.setStyleSheet("color: %s; font-size: 12px;"
@@ -3310,7 +3479,8 @@ class HomeHudMixin:
                               % (DANGER if severity == "danger"
                                  else AMBER))
             rlay.addWidget(dot)
-            lab = QLabel(text)
+            lab = QLabel(_home_clean(text))
+            lab.setTextFormat(Qt.TextFormat.PlainText)
             lab.setWordWrap(True)
             lab.setStyleSheet("color: %s; font-size: 12px;" % th["text"])
             rlay.addWidget(lab, 1)
@@ -3321,6 +3491,12 @@ class HomeHudMixin:
                 " font-size: 10px;" % th["text_faint"])
             rlay.addWidget(src)
             body.addWidget(row)
+        if len(rows) > 5:
+            more = _home_muted_label(
+                "+%d more alert%s" % (len(rows) - 5,
+                                      "s" if len(rows) - 5 != 1 else ""),
+                th)
+            body.addWidget(more)
 
     def _refresh_home_attention(self):
         body = getattr(self, "_home_attention_body", None)
@@ -3332,36 +3508,50 @@ class HomeHudMixin:
             if item.widget() is not None:
                 item.widget().deleteLater()
         rows = []
+        unchecked = []
         try:
             from voice_assistant.core.gui_facade import TaskLedger
 
             for rec in TaskLedger().all_records():
+                if not isinstance(rec, dict):
+                    continue
+                title = _home_clean(
+                    rec.get("title") or rec.get("task_id", ""), 120)
                 pa = rec.get("pending_approval")
                 if pa:
+                    label = ""
+                    if isinstance(pa, dict):
+                        label = _home_clean(
+                            pa.get("label") or pa.get("tool", ""),
+                            120)
                     rows.append(("approval",
                                  "%s — approval waiting: %s"
-                                 % (rec.get("title") or rec.get("task_id", ""),
-                                    pa.get("label") or pa.get("tool", ""))))
+                                 % (title, label)))
                 if rec.get("pending_question"):
                     rows.append(("question",
-                                 "%s — question waiting"
-                                 % (rec.get("title")
-                                    or rec.get("task_id", ""))))
+                                 "%s — question waiting" % title))
         except Exception:  # noqa: BLE001
-            rows = []
+            unchecked.append("waiting approvals")
         try:
             from voice_assistant.core.gui_facade import scheduler as _sch
 
             now = datetime.datetime.now(datetime.timezone.utc)
             for r in _sch.get_all_reminders_with_epoch() or []:
-                if not r.get("fired"):
-                    epoch = r.get("fire_at_epoch")
-                    if epoch and epoch <= now.timestamp() + 3600:
-                        rows.append(("reminder",
-                                     "Reminder due: %s"
-                                     % r.get("label", "")))
+                if not isinstance(r, dict) or r.get("fired"):
+                    continue
+                epoch = _home_finite(r.get("fire_at_epoch"))
+                if epoch and epoch <= now.timestamp() + 3600:
+                    rows.append(("reminder",
+                                 "Reminder due: %s"
+                                 % _home_clean(r.get("label", ""),
+                                               160)))
         except Exception:  # noqa: BLE001
-            pass
+            unchecked.append("reminders")
+        if unchecked:
+            rows.append(("unchecked",
+                         "Couldn't check %s just now."
+                         % " and ".join(unchecked)))
+        self._home_attention_total = len(rows)
         if not rows:
             empty = QLabel("Nothing needs your attention.")
             empty.setWordWrap(True)
@@ -3371,10 +3561,14 @@ class HomeHudMixin:
             self._home_attention_empty = empty
             return
         for kind, text in rows[:5]:
-            lab = QLabel(text)
+            lab = QLabel(_home_clean(text))
+            lab.setTextFormat(Qt.TextFormat.PlainText)
             lab.setWordWrap(True)
             lab.setStyleSheet("color: %s; font-size: 12px;" % th["text"])
             body.addWidget(lab)
+        if len(rows) > 5:
+            more = _home_muted_label("+%d more" % (len(rows) - 5), th)
+            body.addWidget(more)
 
     def _refresh_home_docs(self):
         body = getattr(self, "_home_docs_body", None)
@@ -3387,16 +3581,24 @@ class HomeHudMixin:
             # files live under "files" (Step 2 F1: slicing the
             # dict raised TypeError here, the except swallowed it,
             # and the card always read "Documents unavailable.").
-            data = _dm.list_documents(limit=5) or {}
-            files = data.get("files") or []
-            if files:
-                body.setText("\n".join(
-                    str(d.get("title") or d.get("name") or d.get("id", ""))
-                    for d in files[:5]))
+            data = _dm.list_documents(limit=6) or {}
+            files = [d for d in (data.get("files") or [])
+                     if isinstance(d, dict)]
+            names = [_home_clean(
+                d.get("title") or d.get("name") or d.get("id", ""),
+                120) for d in files]
+            names = [n for n in names if n]
+            if names:
+                lines = names[:5]
+                if len(names) > 5:
+                    lines.append("More in Memory.")
+                _home_plain(body, "\n".join(lines))
+            elif files:
+                _home_plain(body, "Documents in memory.")
             else:
-                body.setText("No documents in memory yet.")
+                _home_plain(body, "No documents in memory yet.")
         except Exception:  # noqa: BLE001
-            body.setText("Documents unavailable.")
+            _home_plain(body, "Documents unavailable.")
 
     def _refresh_home_comms(self):
         body = getattr(self, "_home_comms_body", None)
@@ -3414,20 +3616,22 @@ class HomeHudMixin:
                 google_services as _gs)
 
             connected = bool(_gs.is_connected())
-        except Exception:  # noqa: BLE001 — unknown = not connected
-            connected = False
+        except Exception:  # noqa: BLE001
+            _home_plain(body, "Mail status unavailable.")
+            return
         if not connected:
             declined = self._declined_setup_pieces()
             if "gmail" in declined or "google" in declined:
-                body.setText("Mail: off (your choice).")
+                _home_plain(body, "Mail: off (your choice).")
                 return
             try:
                 from voice_assistant.core.gui_facade import (
                     privacy_copy as _pc)
 
-                body.setText(_pc.MAIL_NOT_INCLUDED)
+                _home_plain(body, _pc.MAIL_NOT_INCLUDED)
             except Exception:
-                body.setText(
+                _home_plain(
+                    body,
                     "Mail reading isn't switched on yet - connect Google.")
             return
         parts = []
@@ -3435,19 +3639,24 @@ class HomeHudMixin:
             from voice_assistant.core.gui_facade import (
                 unread_count as _unread_count)
 
-            unread = int(_unread_count())
+            value = _unread_count()
+            if isinstance(value, bool) or int(value) < 0:
+                raise ValueError("unread count shape")
+            unread = int(value)
             if unread:
                 parts.append("%s unread email%s" % (
                     "50+" if unread >= 50 else unread,
                     "s" if unread != 1 else ""))
         except Exception:  # noqa: BLE001
-            pass
+            _home_plain(body, "Unread mail couldn't be checked.")
+            return
         # No missed-call line: there is no missed-call source in
         # the tree (no calls backend exposes a missed count), so
         # the glance shows unread email only. A "0 missed calls"
         # line would be a fake status (D14) — the line is omitted
         # until a real source exists. (UI Phase 1, 2026-11-24.)
-        body.setText(" · ".join(parts) if parts else "Nothing unread.")
+        _home_plain(body, " · ".join(parts) if parts
+                    else "Nothing unread.")
 
     def _refresh_home_suggestions(self):
         body = getattr(self, "_home_sugg_body", None)
@@ -3459,14 +3668,21 @@ class HomeHudMixin:
             if item.widget() is not None:
                 item.widget().deleteLater()
         items = []
+        failed = False
         try:
             from voice_assistant.core.gui_facade import (
                 suggestions as _suggestions)
             items = _suggestions.default_registry().pending() or []
+            items = [r for r in items if isinstance(r, dict)
+                     and _home_clean(r.get("text"))]
         except Exception:  # noqa: BLE001
             items = []
+            failed = True
+        self._home_sugg_total = None if failed else len(items)
         if not items:
-            empty = QLabel("No suggestions right now.")
+            empty = QLabel(
+                "Suggestions couldn't be checked."
+                if failed else "No suggestions right now.")
             empty.setWordWrap(True)
             empty.setStyleSheet("color: %s; font-size: 12px;"
                                 % th["text_muted"])
@@ -3474,10 +3690,14 @@ class HomeHudMixin:
             self._home_sugg_empty = empty
             return
         for rec in items[:3]:
-            lab = QLabel(str(rec.get("text", "")))
+            lab = QLabel(_home_clean(rec.get("text")))
+            lab.setTextFormat(Qt.TextFormat.PlainText)
             lab.setWordWrap(True)
             lab.setStyleSheet("color: %s; font-size: 12px;" % th["text"])
             body.addWidget(lab)
+        if len(items) > 3:
+            more = _home_muted_label("+%d more" % (len(items) - 3), th)
+            body.addWidget(more)
 
     def _refresh_home_now(self):
         """Now Doing: the ledger's newest live record + elapsed."""
@@ -3486,18 +3706,28 @@ class HomeHudMixin:
         if doing is None:
             return
         record = None
+        failed = False
         try:
-            # The facade exports TaskLedger (not a "ledger"
-            # singleton) — read the ledger file fresh each time so
-            # a record seeded into the file is seen immediately.
             from voice_assistant.core.gui_facade import TaskLedger
 
-            for rec in TaskLedger().all_records():
-                if rec.get("state") in ("running", "paused", "verifying"):
-                    record = rec
-                    break
+            live = [rec for rec in TaskLedger().all_records()
+                    if isinstance(rec, dict) and rec.get("state")
+                    in ("running", "paused", "verifying")]
+            if live:
+                record = max(
+                    live,
+                    key=lambda rec: str(rec.get("created_at", "")))
         except Exception:  # noqa: BLE001
             record = None
+            failed = True
+        if failed:
+            _home_plain(doing,
+                        "Current task couldn't be checked.")
+            doing.setVisible(True)
+            if elapsed is not None:
+                elapsed.setText("")
+                elapsed.setVisible(False)
+            return
         if record is None:
             doing.setText("")
             doing.setVisible(False)
@@ -3505,16 +3735,23 @@ class HomeHudMixin:
                 elapsed.setText("")
                 elapsed.setVisible(False)
             return
-        title = str(record.get("title") or record.get("task_id", ""))
-        doing.setText("Now doing: %s" % title)
+        title = _home_clean(
+            record.get("title") or record.get("task_id", ""), 160)
+        _home_plain(doing, "Now doing: %s" % title)
         doing.setVisible(True)
         if elapsed is not None:
             try:
                 created = datetime.datetime.fromisoformat(
-                    str(record.get("created_at", "")).replace("Z", "+00:00"))
-                secs = max(
-                    0, int((datetime.datetime.now(datetime.timezone.utc)
-                            - created).total_seconds()))
+                    str(record.get("created_at", "")).replace(
+                        "Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(
+                        tzinfo=datetime.timezone.utc)
+                secs = int((datetime.datetime.now(
+                    datetime.timezone.utc)
+                    - created).total_seconds())
+                if secs < 0:
+                    raise ValueError("created in the future")
                 elapsed.setText("%d:%02d" % (secs // 60, secs % 60))
                 elapsed.setVisible(True)
             except Exception:  # noqa: BLE001
@@ -3555,12 +3792,12 @@ class HomeHudMixin:
         try:
             import psutil as _ps
 
-            cpu = float(_ps.cpu_percent(interval=None))
-            mem = float(_ps.virtual_memory().percent)
+            cpu = _home_finite(_ps.cpu_percent(interval=None))
+            mem = _home_finite(_ps.virtual_memory().percent)
             temps = _ps.sensors_temperatures() or {}
             for entries in temps.values():
                 if entries:
-                    temp = float(entries[0].current)
+                    temp = _home_finite(entries[0].current)
                     break
         except Exception:  # noqa: BLE001
             pass
@@ -3570,7 +3807,9 @@ class HomeHudMixin:
                 resilience_power as _resilience_power)
             state = _resilience_power.battery_state() or {}
             if state.get("available"):
-                batt = float(state.get("percent") or 0)
+                batt = _home_finite(state.get("percent"))
+                if batt is not None:
+                    batt = max(0.0, min(100.0, batt))
         except Exception:  # noqa: BLE001
             batt = None
         for key, value, unit, scale in (
@@ -3585,6 +3824,8 @@ class HomeHudMixin:
             if value is None:
                 val.setText("—")
                 continue
+            if key in ("cpu", "mem", "batt"):
+                value = max(0.0, min(100.0, value))
             val.setText("%g%s" % (round(value), unit))
             frac = max(0.0, min(1.0, value / scale))
             th = getattr(self, "_home_theme", _resolved())
@@ -3979,38 +4220,48 @@ class HomeHudMixin:
         if "briefing" in previews and summary is not None:
             previews["briefing"].setText(summary.text() or "")
         if "attention" in previews:
-            body = getattr(self, "_home_attention_body", None)
-            count = 0
-            if body is not None:
-                count = sum(
-                    1 for i in range(body.count())
-                    if body.itemAt(i).widget() is not None
-                    and body.itemAt(i).widget() is not getattr(
-                        self, "_home_attention_empty", None))
-            previews["attention"].setText(
-                "%d item%s need attention" % (count, "s" if count != 1 else "")
+            count = getattr(self, "_home_attention_total", None)
+            if count is None:
+                body = getattr(self, "_home_attention_body", None)
+                count = 0
+                if body is not None:
+                    count = sum(
+                        1 for i in range(body.count())
+                        if body.itemAt(i).widget() is not None
+                        and body.itemAt(i).widget() is not getattr(
+                            self, "_home_attention_empty", None))
+            _home_plain(
+                previews["attention"],
+                "%d item%s need attention"
+                % (count, "s" if count != 1 else "")
                 if count else "Nothing needs your attention.")
         if "tiles" in previews:
             # UI Phase 2: the preview names what the dock shows —
             # the six defaults when nothing is pinned, the pinned
             # skills (and the overflow) when pins exist.
+            _pins_failed = False
             try:
                 from .skill_pins import pinned_tools
                 from voice_assistant.core.gui_facade import tool_labels
 
                 _pins = pinned_tools(settings=self.settings)
-            except Exception:  # noqa: BLE001 — the preview
-                _pins = []  # falls back to the defaults.
-            if _pins:
+            except Exception:  # noqa: BLE001
+                _pins = []
+                _pins_failed = True
+            if _pins_failed:
+                _home_plain(previews["tiles"],
+                            "Pinned skills couldn't be checked.")
+            elif _pins:
                 _names = [tool_labels.tool_friendly_name(n)
                           for n in _pins[:6]]
                 _text = " · ".join(_names)
                 if len(_pins) > 6:
                     _text += " · +%d more" % (len(_pins) - 6)
-                previews["tiles"].setText(_text)
+                _home_plain(previews["tiles"], _text)
             else:
-                previews["tiles"].setText(
-                    "Reminders · Email · Calendar · Notes · Home · Money")
+                _home_plain(
+                    previews["tiles"],
+                    "Reminders · Email · Calendar · Notes · Money")
         if "docs" in previews:
             body = getattr(self, "_home_docs_body", None)
             previews["docs"].setText(
@@ -4026,8 +4277,17 @@ class HomeHudMixin:
             rail["comms"].setText(
                 body.text() if body is not None else "Nothing unread.")
         if "suggestions" in rail:
-            rail["suggestions"].setText(
-                "Suggestions from VYUK, when there are any.")
+            total = getattr(self, "_home_sugg_total", "unset")
+            if total == "unset":
+                text = "Suggestions from VYUK, when there are any."
+            elif total is None:
+                text = "Suggestions couldn't be checked."
+            elif total:
+                text = "%d suggestion%s waiting" % (
+                    total, "s" if total != 1 else "")
+            else:
+                text = "No suggestions right now."
+            _home_plain(rail["suggestions"], text)
 
     def _refresh_home_pills(self):
         """Quiet / private / mute pills. The quiet pill names its
@@ -4049,33 +4309,42 @@ class HomeHudMixin:
             if end:
                 try:
                     h, m = end.split(":")
-                    quiet.setText("Quiet until %d:%s" % (int(h), m))
+                    if not (0 <= int(h) <= 23
+                            and 0 <= int(m) <= 59):
+                        raise ValueError("quiet end shape")
+                    quiet.setText("Quiet until %d:%02d"
+                                  % (int(h), int(m)))
+                    quiet.setVisible(True)
                 except Exception:  # noqa: BLE001
-                    quiet.setText("Quiet until %s" % end)
-                quiet.setVisible(True)
+                    quiet.setVisible(False)
             else:
                 quiet.setVisible(False)
-        # Private pill + lock.
+        priv = getattr(self, "home_private_pill", None)
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
 
             private = bool(_private_mode.private_mode_on())
+            if priv is not None:
+                priv.setChecked(private)
+                priv.setToolTip("")
         except Exception:  # noqa: BLE001
-            private = False
-        priv = getattr(self, "home_private_pill", None)
-        if priv is not None:
-            priv.setChecked(private)
-        # Mute pill (synced with the real mute state).
+            private = bool(priv.isChecked()) if priv is not None \
+                else False
+            if priv is not None:
+                priv.setToolTip(
+                    "Private mode couldn't be checked just now.")
         mute = getattr(self, "home_mute_pill", None)
         if mute is not None:
             try:
                 from voice_assistant.core.gui_facade import (
                     audio_manager as _am)
                 muted = bool(getattr(_am, "is_muted", False))
+                mute.setText("Muted" if muted else "Mute")
+                mute.setToolTip("")
             except Exception:  # noqa: BLE001
-                muted = False
-            mute.setText("Muted" if muted else "Mute")
+                mute.setToolTip(
+                    "Mute state couldn't be checked just now.")
         # A-10: the connection dots follow the live connection
         # state (they were a static "●" nothing ever updated).
         # Accent colour + "Connected" while a session is live,

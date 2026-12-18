@@ -33,6 +33,10 @@ class ChatHistoryMixin:
         again (see _chat_load_older). Old messages are NEVER
         dimmed — the 60% rule is deleted, and day dividers are
         what separate old from new."""
+        if not isinstance(limit, int) or isinstance(limit, bool) \
+                or limit <= 0:
+            limit = 30
+        limit = min(limit, 420)
         try:
             fetched = memory_store.get_recent_history(limit + 1)
         except Exception:  # noqa: BLE001
@@ -198,7 +202,13 @@ class ChatHistoryMixin:
         and the rebuild re-renders from the store. That is the
         price of an order-correct restore: the thread has no
         insert-at-front."""
-        limit = getattr(self, "_chat_history_limit", 30) + 30
+        current = getattr(self, "_chat_history_limit", 30)
+        if isinstance(current, int) and current >= 420:
+            self._notify(
+                "Older messages are not loaded on screen - "
+                "Find still searches the full history.")
+            return
+        limit = min(420, current + 30)
         pinned_ids = set()
         try:
             thread = self._chat_thread()

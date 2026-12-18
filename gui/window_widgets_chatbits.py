@@ -392,6 +392,8 @@ def _highlight_code_html(code: str, language: str) -> str | None:
     strings), which is unreadable on the dark code panel. None
     when Pygments is absent — the caller falls back to plain text.
     """
+    if len(code or "") > 200000:
+        return None
     try:
         from pygments import highlight as _hl
         from pygments.formatters import HtmlFormatter as _HF
@@ -511,7 +513,7 @@ class _CodeBlock(QFrame):
     def _apply_height(self):
         try:
             lh = self._edit.fontMetrics().lineSpacing()
-            lines = (self._line_count if self._expanded
+            lines = (min(self._line_count, 40) if self._expanded
                      else min(self._MAX_LINES, self._line_count))
             height = lines * lh + 14
             self._edit.setFixedHeight(height)
@@ -521,7 +523,8 @@ class _CodeBlock(QFrame):
 
     def _copy(self):
         try:
-            QGuiApplication.clipboard().setText(self._code)
+            if self._code:
+                QGuiApplication.clipboard().setText(self._code)
         except Exception:  # noqa: BLE001
             pass
 
@@ -532,10 +535,14 @@ class _ComposerEdit(QTextEdit):
     the small QLineEdit-shaped surface the rest of the window
     already uses: text(), setText(), clear()."""
 
+    _MAX_CHARS = 100000
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.on_send = None
         self.on_recall = None
+        self.on_attach_refused = None
+        self.on_text_capped = None
         self.setAcceptRichText(False)
         self.setTabChangesFocus(True)
         self.textChanged.connect(self._adjust_height)
@@ -555,7 +562,39 @@ class _ComposerEdit(QTextEdit):
         return self.toPlainText()
 
     def setText(self, value: str):  # noqa: N802 (Qt naming)
-        self.setPlainText(value or "")
+        text = value if isinstance(value, str) else ""
+        if len(text) > self._MAX_CHARS:
+            text = text[:self._MAX_CHARS]
+            if self.on_text_capped is not None:
+                self.on_text_capped()
+        self.setPlainText(text)
+
+    def canInsertFromMimeData(self, source):  # noqa: N802 (Qt naming)
+        if source is not None and (source.hasImage()
+                                   or source.hasUrls()):
+            return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):  # noqa: N802 (Qt naming)
+        if source is not None and (source.hasImage()
+                                   or source.hasUrls()):
+            if self.on_attach_refused is not None:
+                self.on_attach_refused()
+            return
+        if source is not None and source.hasText():
+            room = self._MAX_CHARS - len(self.toPlainText())
+            text = source.text()
+            if room <= 0:
+                if self.on_text_capped is not None:
+                    self.on_text_capped()
+                return
+            if len(text) > room:
+                text = text[:room]
+                if self.on_text_capped is not None:
+                    self.on_text_capped()
+            self.insertPlainText(text)
+            return
+        super().insertFromMimeData(source)
 
     def keyPressEvent(self, event):  # noqa: N802 (Qt naming)
         # S12 (C2): Up/Down walk the sent-message history when the

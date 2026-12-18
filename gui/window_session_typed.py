@@ -283,6 +283,13 @@ class SessionTypedMixin:
             pass
         self._recall_idx = None
         self.input_cmd.clear()
+        _clear_staged = getattr(
+            self, "_chat_clear_staged_files", None)
+        if _clear_staged is not None:
+            try:
+                _clear_staged()
+            except Exception:  # noqa: BLE001
+                pass
         # v5.51 (E-1/X-3): the typed path acks at SUBMIT — inline,
         # before the send is scheduled and whether or not a session
         # is connected (see _ack_receipt). The connected send's

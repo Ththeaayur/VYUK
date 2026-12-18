@@ -793,7 +793,8 @@ class ToolRegistryExecGatesMixin:
                                     "active, so nothing was run.")})
                 verbatim = ({"command"} if ctx.name == "run_command"
                             else {"text"} if ctx.name in ("type_text",
-                                                       "paste_text")
+                                                       "paste_text",
+                                                       "social_send")
                             else {"routine", "schedule", "steps",
                                   "replaces"}
                             if ctx.name == "scheduled_agents"

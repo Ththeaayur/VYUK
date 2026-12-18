@@ -117,7 +117,13 @@ class ChatThreadMixin:
         Copy; the rest quietly do nothing."""
         try:
             msg_id = getattr(bubble, "_chat_msg_id", None)
-            if kind == "regenerate":
+            if kind == "copy_partial":
+                self._notify(
+                    "That reply is still streaming - copy again "
+                    "when it finishes.")
+            elif kind == "copy_empty":
+                self._notify("Nothing to copy in that message.")
+            elif kind == "regenerate":
                 if msg_id is not None:
                     self._regenerate_message(msg_id)
             elif kind == "retry":
@@ -514,6 +520,8 @@ class ChatThreadMixin:
             elif item.layout() is not None:
                 self._delete_layout_items(item.layout())
         self._chat_has_messages = False
+        self._chat_pruned_count = 0
+        self._chat_pruned_lbl = None
         self._last_nova_bubble = None
         self._last_bubble = None
         self._last_bubble_user = None

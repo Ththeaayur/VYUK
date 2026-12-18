@@ -249,6 +249,11 @@ class ChatStreamMixin:
             self._chat_turn_in_flight = False
             live = getattr(self, "_live_reply", None)
             if live is None or live.get("finalized"):
+                if getattr(self, "_pending_version_target",
+                           None) is not None:
+                    self._pending_version_target = None
+                    self._chat_set_streaming(False)
+                    self._sync_send_button()
                 return
             live["finalized"] = True
             self._chat_set_streaming(False)
@@ -280,6 +285,15 @@ class ChatStreamMixin:
                         if msg_id is not None else None
                     self._chat_apply_status_row(bubble, node)
                     self._chain_bubble_tab(bubble)
+            if getattr(live.get("reveal"), "truncated", False) \
+                    and bubble is not None \
+                    and len(final_text or "") <= len(
+                        live["reveal"].full):
+                bubble.set_status(
+                    "stopped",
+                    "Reply cut off at the display limit - "
+                    "the rest was not shown.",
+                    show_retry=True)
             self._live_reply = None
             self._sync_send_button()
             self._scroll_chat_to_bottom()

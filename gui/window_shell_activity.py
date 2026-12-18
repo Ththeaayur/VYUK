@@ -96,23 +96,54 @@ class ShellActivityMixin:
             initial="visor-conversation.md")
         if not path:
             return
+        import os as _os
+        import re as _re
+        replaced = Path(path).exists()
         parts = ["# Conversation with VYUK", ""]
+        exported = 0
         for b in bubbles:
             who = b.who_lbl.text()
             when = b.time_lbl.text()
             head = f"**{who}**" + (f" · {when}" if when else "")
+            status_kind = getattr(b, "_status_kind", "")
+            if getattr(b, "_stream_lbl", None) is not None:
+                head += " (still streaming - partial)"
+            elif status_kind == "queued":
+                head += " (queued - not sent yet)"
+            elif status_kind == "failed":
+                head += " (failed)"
+            elif status_kind == "stopped":
+                head += " (stopped)"
+            body = b._plain_text or ""
+            if getattr(b, "_has_image", False):
+                body = (body + "\n[image]").strip()
+            if status_kind == "failed" and not body:
+                body = getattr(b, "_status_text", "") or body
+            body = _re.sub(
+                r"(?m)^(\*\*[^*\n]+\*\*(?: · [^\n]*)?)$",
+                r"\\\1", body)
             parts.append(head)
             parts.append("")
-            parts.append(b._plain_text)
+            parts.append(body)
             parts.append("")
+            exported += 1
+        tmp_path = str(path) + ".tmp"
         try:
-            Path(path).write_text(
+            Path(tmp_path).write_text(
                 "\n".join(parts), encoding="utf-8")
+            _os.replace(tmp_path, path)
         except Exception as e:  # noqa: BLE001
+            try:
+                Path(tmp_path).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
             self._notify(f"Couldn't write the file. {plain_error_text(e)}")
             return
+        note = " Replaced the existing file." if replaced else ""
         self._notify(
-            f"Conversation saved to {Path(path).name}.")
+            f"Conversation saved to {Path(path).name} - "
+            f"{exported} messages from the visible "
+            f"conversation.{note}")
 
 
     def _composer_recall(self, step):

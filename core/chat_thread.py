@@ -32,6 +32,7 @@ arrival, never a timer.
 from __future__ import annotations
 
 import html as _html
+import re as _re
 
 __all__ = [
     "ChatMessage",
@@ -49,18 +50,22 @@ def lit_word_html(text: str, accent_css: str) -> str:
     nothing pulses: the lit word is the only decoration. The text
     is HTML-escaped first, so a chunk can never inject markup.
     """
-    plain = str(text or "")
+    plain = str(text or "").rstrip()
     if not plain.strip():
         return ""
-    esc = _html.escape(plain)
-    words = esc.split(" ")
-    if len(words) == 1:
-        return (f'<span style="color:{accent_css}">'
-                f"{words[0]}</span>")
-    head = " ".join(words[:-1])
-    tail = words[-1]
-    return (f"{head} "
-            f'<span style="color:{accent_css}">{tail}</span>')
+    accent = accent_css if isinstance(accent_css, str) and _re.fullmatch(
+        r"#[0-9a-fA-F]{3,8}", accent_css.strip()) else "inherit"
+    cut = max(plain.rfind(" "), plain.rfind("\n"),
+              plain.rfind("\t"), plain.rfind("\r"))
+    if cut < 0:
+        return (f'<span style="color:{accent}">'
+                f"{_html.escape(plain)}</span>")
+    head = _html.escape(plain[:cut + 1])
+    tail = _html.escape(plain[cut + 1:])
+    if not tail:
+        return head.rstrip()
+    return (f"{head}"
+            f'<span style="color:{accent}">{tail}</span>')
 
 
 class StreamingReveal:
@@ -73,23 +78,36 @@ class StreamingReveal:
     the whole buffer. Feeding an empty chunk changes nothing.
     """
 
+    _MAX_BUFFER = 1000000
+
     def __init__(self) -> None:
         self._buffer = ""
         self._revealed = ""
+        self.truncated = False
 
     def feed(self, chunk: str) -> str:
         """Append a chunk; return the newly revealed text ("" when
         the chunk only extended the pending partial word)."""
-        if not chunk:
+        if not isinstance(chunk, str) or not chunk:
             return ""
+        room = self._MAX_BUFFER - len(self._buffer)
+        if room <= 0:
+            self.truncated = True
+            return ""
+        if len(chunk) > room:
+            chunk = chunk[:room]
+            self.truncated = True
+        start = len(self._revealed)
         self._buffer += chunk
-        boundary = max(
-            self._buffer.rfind(" "),
-            self._buffer.rfind("\n"),
-            self._buffer.rfind("\t"),
-        )
-        new_revealed = self._buffer[: boundary + 1] if boundary >= 0 \
-            else ""
+        tail = self._buffer[start:]
+        boundary = -1
+        for i in range(len(tail) - 1, -1, -1):
+            if tail[i].isspace():
+                boundary = i
+                break
+        if boundary < 0:
+            return ""
+        new_revealed = self._buffer[:start + boundary + 1]
         delta = new_revealed[len(self._revealed):]
         self._revealed = new_revealed
         return delta
@@ -175,6 +193,7 @@ class ChatThread:
     def __init__(self) -> None:
         self._messages: dict[int, ChatMessage] = {}
         self._next_id = 1
+        self._leaf_id: int | None = 0
         root = ChatMessage(0, "root", "", "", None)
         self._messages[0] = root
 
@@ -196,6 +215,10 @@ class ChatThread:
         self._messages[msg_id] = msg
         parent.children.append(msg_id)
         parent.active_child_by_version[parent.active] = msg_id
+        if parent_id == self._leaf_id:
+            self._leaf_id = msg_id
+        else:
+            self._leaf_id = None
         return msg
 
     def add_user(self, text: str, *, spoken: bool = False,
@@ -231,13 +254,21 @@ class ChatThread:
 
     # ------------------------------------------------------------ read
     def get(self, msg_id: int) -> ChatMessage | None:
+        if not isinstance(msg_id, int) or isinstance(msg_id, bool):
+            return None
         return self._messages.get(msg_id)
 
     def leaf(self) -> ChatMessage:
         """The last message on the visible thread (the root when
         the thread is empty). Always derived, never cached."""
+        if self._leaf_id is not None:
+            cached = self._messages.get(self._leaf_id)
+            if cached is not None and not cached.deleted:
+                return cached
         thread = self.visible_thread()
-        return thread[-1] if thread else self._messages[0]
+        leaf = thread[-1] if thread else self._messages[0]
+        self._leaf_id = leaf.id
+        return leaf
 
     def visible_thread(self) -> list[ChatMessage]:
         """The path from the root to the current leaf, skipping
@@ -259,7 +290,7 @@ class ChatThread:
     def path_to(self, msg_id: int) -> list[ChatMessage]:
         """Ancestors of a message, root-first (for jump-back)."""
         chain: list[ChatMessage] = []
-        node = self._messages.get(msg_id)
+        node = self.get(msg_id)
         while node is not None and node.id != 0:
             chain.append(node)
             node = self._messages.get(node.parent_id) \
@@ -281,6 +312,7 @@ class ChatThread:
             parent.active = child.parent_version
             parent.active_child_by_version[child.parent_version] \
                 = child.id
+        self._leaf_id = None
         return True
 
     def pinned_messages(self) -> list[ChatMessage]:
@@ -291,19 +323,23 @@ class ChatThread:
     def add_version(self, msg_id: int, text: str) -> bool:
         """Regenerate: a new version of the same message, made
         active at once. The old version stays, flippable."""
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None or msg.kind != "text":
             return False
         msg.versions.append(text)
         msg.active = len(msg.versions) - 1
         msg.active_child_by_version.setdefault(msg.active, None)
+        self._leaf_id = None
         return True
 
     def set_active_version(self, msg_id: int, index: int) -> bool:
-        msg = self._messages.get(msg_id)
-        if msg is None or not 0 <= index < len(msg.versions):
+        msg = self.get(msg_id)
+        if msg is None or not isinstance(index, int) \
+                or isinstance(index, bool) \
+                or not 0 <= index < len(msg.versions):
             return False
         msg.active = index
+        self._leaf_id = None
         return True
 
     def edit_user(self, msg_id: int, new_text: str) -> bool:
@@ -312,12 +348,13 @@ class ChatThread:
         The old version and its whole branch stay reachable by
         flipping back. Returns False when the message is not a
         user text message."""
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None or msg.kind != "text" or msg.role != "user":
             return False
         msg.versions.append(new_text)
         msg.active = len(msg.versions) - 1
         msg.active_child_by_version.setdefault(msg.active, None)
+        self._leaf_id = None
         return True
 
     def set_text(self, msg_id: int, text: str) -> bool:
@@ -326,7 +363,7 @@ class ChatThread:
         first chunk arrived, and the streamed text lands here).
         Versions are not added — a finalise is not a new
         version, it is the same reply arriving in full."""
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None:
             return False
         msg.versions[msg.active] = text
@@ -334,7 +371,7 @@ class ChatThread:
 
     def set_status(self, msg_id: int, status: str,
                    error: str | None = None) -> bool:
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None:
             return False
         msg.status = status
@@ -343,7 +380,7 @@ class ChatThread:
         return True
 
     def set_spoken(self, msg_id: int, spoken: bool = True) -> bool:
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None:
             return False
         msg.spoken = bool(spoken)
@@ -351,7 +388,7 @@ class ChatThread:
 
     def set_quote(self, msg_id: int, quote_id: int,
                   quote_text: str) -> bool:
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None:
             return False
         msg.quote_id = quote_id
@@ -359,7 +396,7 @@ class ChatThread:
         return True
 
     def set_pinned(self, msg_id: int, pinned: bool = True) -> bool:
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None or msg.id == 0:
             return False
         msg.pinned = bool(pinned)
@@ -369,17 +406,18 @@ class ChatThread:
         """Delete one message: it (and the subtree under it)
         leaves the visible thread. The node stays in the tree,
         so undo is a flag clear, not a reconstruction."""
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None or msg.id == 0:
             return False
         msg.deleted = True
+        self._leaf_id = None
         return True
 
     def restore_message(self, msg_id: int) -> bool:
         """Undo a delete: the message returns to the visible
         thread (its parent's current child for that version is
         pointed back at it, so the path shows it again)."""
-        msg = self._messages.get(msg_id)
+        msg = self.get(msg_id)
         if msg is None:
             return False
         msg.deleted = False
@@ -388,6 +426,7 @@ class ChatThread:
         if parent is not None:
             parent.active_child_by_version[msg.parent_version] \
                 = msg.id
+        self._leaf_id = None
         return True
 
     def clear(self) -> None:

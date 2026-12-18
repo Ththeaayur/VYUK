@@ -1060,6 +1060,20 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
         if args.get("temperature") is not None:
             view["temperature"] = args.get("temperature")
         return view
+    if name == "social_send":
+        from ..privacy_copy import message_with_disclosure
+        view = {"action": str(args.get("action") or ""),
+                "platform": str(args.get("platform") or "whatsapp")}
+        if str(args.get("recipient") or "").strip():
+            view["recipient"] = str(args.get("recipient"))
+        if str(args.get("text") or "").strip():
+            shown = str(args.get("text"))
+            if view["action"] == "prepare":
+                shown = message_with_disclosure(shown)
+            view["text"] = shown
+        if str(args.get("draft_id") or "").strip():
+            view["draft_id"] = str(args.get("draft_id"))
+        return view
     if name == "restore_deleted_file":
         # Phase 16 (16f): a restore confirms the FILE — the human
         # approves the name being moved back to its original path,

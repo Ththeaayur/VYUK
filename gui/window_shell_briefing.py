@@ -233,6 +233,11 @@ class ShellBriefingMixin:
 
         Every render path funnels through here, so the one-line
         summary can never drift from the full schedule."""
+        try:
+            self.briefing_schedule.setTextFormat(
+                Qt.TextFormat.PlainText)
+        except Exception:
+            pass
         self.briefing_schedule.setText(text)
         self._set_briefing_summary(text)
 
@@ -245,6 +250,10 @@ class ShellBriefingMixin:
         summary = getattr(self, "briefing_summary", None)
         if summary is None:
             return
+        try:
+            summary.setTextFormat(Qt.TextFormat.PlainText)
+        except Exception:
+            pass
         try:
             from voice_assistant.gui.room_home import (
                 briefing_summary_for)
@@ -532,6 +541,12 @@ class ShellBriefingMixin:
             state = self._senses_state()
             pct = state.get("battery_pct")
             plugged = state.get("battery_plugged")
+            if isinstance(pct, bool) or not isinstance(
+                    pct, (int, float)) or pct != pct or \
+                    pct in (float("inf"), float("-inf")):
+                pct = None
+            if pct is not None:
+                pct = max(0.0, min(100.0, float(pct)))
             if pct is None:
                 self.briefing_battery.setVisible(False)
             else:
@@ -652,14 +667,18 @@ class ShellBriefingMixin:
         # in the not-connected branch below; every other branch
         # hides it (a failed fetch is not fixed by connecting).
         self._set_connect_calendar_visible(False)
+        reminders_failed = False
         try:
             reminders = [r for r in scheduler.get_all_reminders()
-                         if not r["fired"]]
+                         if isinstance(r, dict)
+                         and not r.get("fired")]
         except Exception:  # noqa: BLE001
             reminders = []
+            reminders_failed = True
 
         def _names(items):
-            shown = list(items[:3])
+            shown = [" ".join(str(i or "").split())[:120]
+                     for i in items[:3]]
             extra = len(items) - 3
             if extra > 0:
                 shown.append(f"+{extra} more")
@@ -690,6 +709,8 @@ class ShellBriefingMixin:
                 if reminders:
                     parts.append(
                         f"Reminders: {_names([r.get('message', '') for r in reminders])}")
+                if reminders_failed:
+                    parts.append("Reminders couldn't be checked")
                 self._set_briefing_schedule_text(" · ".join(parts))
                 self._set_connect_calendar_visible(False)
                 return
@@ -697,6 +718,8 @@ class ShellBriefingMixin:
             if reminders:
                 parts.append(
                     f"Reminders: {_names([r.get('message', '') for r in reminders])}")
+            if reminders_failed:
+                parts.append("Reminders couldn't be checked")
             self._set_briefing_schedule_text(" · ".join(parts))
             self._set_connect_calendar_visible(True)
             return
@@ -705,14 +728,22 @@ class ShellBriefingMixin:
                 self._set_briefing_schedule_text(
                     _BRIEFING_LOADING + " · Reminders: "
                     f"{_names([r.get('message', '') for r in reminders])}")
+            elif reminders_failed:
+                self._set_briefing_schedule_text(
+                    _BRIEFING_LOADING
+                    + " · Reminders couldn't be checked")
             else:
                 self._set_briefing_schedule_text(_BRIEFING_LOADING)
             return
         parts = []
+        events = [ev for ev in (events or [])
+                  if isinstance(ev, dict)] if events else events
         if events:
             titles = []
             for ev in events[:3]:
-                title = ev.get("title") or "(untitled event)"
+                title = " ".join(str(
+                    ev.get("title") or "(untitled event)"
+                ).split())[:120]
                 start = ev.get("start")
                 if start is not None:
                     try:
@@ -727,13 +758,20 @@ class ShellBriefingMixin:
         if reminders:
             parts.append(
                 f"Reminders: {_names([r.get('message', '') for r in reminders])}")
+        if reminders_failed:
+            parts.append("Reminders couldn't be checked")
         if not parts:
             self._set_briefing_schedule_text(
                 "Nothing scheduled today — ask me to add something.")
         else:
-            total = len(events) + len(reminders)
-            self._set_briefing_schedule_text(
-                f"{total} things coming up · " + " · ".join(parts))
+            total = len(events or []) + len(reminders)
+            if total:
+                self._set_briefing_schedule_text(
+                    f"{total} thing{'s' if total != 1 else ''} "
+                    "coming up · " + " · ".join(parts))
+            else:
+                self._set_briefing_schedule_text(
+                    " · ".join(parts))
         # The countdown text for the next event (set above only
         # when a next event exists; otherwise the label stays
         # empty — it is a row, not a promise).

@@ -343,7 +343,7 @@ class OpenTests(_Base):
         out = self._open(draft, screen="Alice +91 11111 11111 "
                                        + DISCLOSED)
         self.assertFalse(out.get("ok"))
-        self.assertEqual(out.get("guard"), "header_mismatch")
+        self.assertEqual(out.get("guard"), "group_conversation")
         self.assertEqual(ss._load_state(), {})
         self.assertEqual(self.captured[-1][1]["outcome"], "failed")
 
@@ -505,7 +505,7 @@ class SendTests(_Base):
             draft,
             screen="Alice +91 11111 11111 " + DISCLOSED)
         self.assertFalse(out.get("ok"))
-        self.assertEqual(out.get("guard"), "header_mismatch")
+        self.assertEqual(out.get("guard"), "group_conversation")
         self.assertEqual(calls, [])
         self.assertEqual(ss._load_state(), {})
         self.assertEqual(self.captured[-1][1]["outcome"], "failed")
