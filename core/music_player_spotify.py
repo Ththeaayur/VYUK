@@ -235,6 +235,10 @@ def _spotify_web_play(query: str) -> str | None:
 
 
 # ------------------------------------------------------------ rung 4
+_LOCAL_TRACK_CAP = 5000
+_LOCAL_SCAN_CAP = 30000
+
+
 def _local_tracks() -> list[Path]:
     home = Path.home()
     roots = [
@@ -243,18 +247,47 @@ def _local_tracks() -> list[Path]:
         home / "Downloads",
     ]
     found: list[Path] = []
-    seen = set()
+    seen_paths = set()
+    seen_copies = set()
+    scanned = 0
     for root in roots:
-        if not root.is_dir():
+        if not root.is_dir() or root.is_symlink():
             continue
-        for p in sorted(
-                q for q in root.rglob("*")
-                if q.is_file() and q.suffix.lower() in _AUDIO_EXTS):
-            key = str(p).lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            found.append(p)
+        root_found: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".")
+                and not (Path(dirpath) / d).is_symlink())
+            for name in sorted(filenames):
+                scanned += 1
+                if scanned > _LOCAL_SCAN_CAP:
+                    break
+                if name.startswith("."):
+                    continue
+                p = Path(dirpath) / name
+                if p.suffix.lower() not in _AUDIO_EXTS:
+                    continue
+                if p.is_symlink():
+                    continue
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    continue
+                if size <= 0:
+                    continue
+                path_key = str(p).lower()
+                copy_key = (p.stem.lower(), p.suffix.lower(), size)
+                if path_key in seen_paths or copy_key in seen_copies:
+                    continue
+                seen_paths.add(path_key)
+                seen_copies.add(copy_key)
+                root_found.append(p)
+            if scanned > _LOCAL_SCAN_CAP:
+                break
+        found.extend(sorted(root_found))
+        if len(found) >= _LOCAL_TRACK_CAP:
+            return found[:_LOCAL_TRACK_CAP]
     return found
 
 

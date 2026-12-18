@@ -85,13 +85,14 @@ SPOKEN_FORMS = {
                  "cloud. Cloud needs a Google sign-in in your browser."),
     },
     "permissions": {
-        "question": ("I need permission to hear your microphone, see "
-                     "your screen when you ask, and read files you "
-                     "point me at. Is that OK? Say yes, or say 'skip' "
-                     "to decide later."),
+        "question": ("I need permission to hear your microphone. "
+                     "Is that OK? Say yes, or say 'skip' "
+                     "to decide later. Anything else, like your "
+                     "screen or files, I will ask about separately "
+                     "when you first ask me to use it."),
         "options": ("yes", "no", "skip"),
-        "help": ("Say yes to allow the microphone, screen and files, "
-                 "or skip to decide later. I won't read anything "
+        "help": ("Say yes to allow the microphone, "
+                 "or skip to decide later. I won't listen "
                  "until you ask me to."),
     },
     "first_mission": {
@@ -210,12 +211,33 @@ def next_stage(current: str, action: str) -> str | None:
     return current
 
 
+def normalize_states(states) -> dict:
+    """Stage states in the driver's legacy keys, from either the
+    legacy keys or the dialog's step ids (hello/signin/voice/
+    first_task — what FirstRunProgress.summary() actually returns
+    for a first-run dialog). Unknown keys are dropped and any
+    value that is not done/skipped reads as open, so a corrupt
+    record re-asks instead of silently completing a stage."""
+    out = {name: "open" for name in STAGES}
+    if not isinstance(states, dict):
+        return out
+    step_to_stage = {step: stage
+                     for stage, step in STAGE_DIALOG_STEPS.items()}
+    for name, value in states.items():
+        stage = name if name in out else step_to_stage.get(name)
+        if stage is not None and value in ("done", "skipped"):
+            out[stage] = value
+    return out
+
+
 def resume_stage(states: dict) -> str | None:
     """Where setup resumes: the first stage that is not done/skipped.
     ``states`` maps stage -> "open"/"done"/"skipped" (FirstRunProgress
-    shape). None when every stage is done or skipped."""
+    shape, either key set — see normalize_states). None when every
+    stage is done or skipped."""
+    normalized = normalize_states(states)
     for stage in STAGES:
-        if states.get(stage, "open") == "open":
+        if normalized[stage] == "open":
             return stage
     return None
 
@@ -273,9 +295,8 @@ def first_launch_voice_setup(stage_states, *,
     """
     if voice_requested:
         return True
-    states = stage_states or {}
-    return all((states.get(name) or "open") == "open"
-               for name in STAGES)
+    states = normalize_states(stage_states)
+    return all(states[name] == "open" for name in STAGES)
 
 
 # The helper fallback, spoken when "no" answers the interaction
@@ -318,6 +339,8 @@ class VoiceSetupDriver:
         self.stage: str | None = None
         self.states: dict[str, str] = {name: "open" for name in STAGES}
         self.waiting: str | None = None  # unvoiceable step, if any
+        self.brain_choice: str | None = None
+        self.mic_allowed = False
 
     @property
     def active(self) -> bool:
@@ -329,9 +352,7 @@ class VoiceSetupDriver:
         not done/skipped, its page shown and its question spoken.
         A run with nothing open finishes at once."""
         if states:
-            for name, value in states.items():
-                if name in self.states:
-                    self.states[name] = value
+            self.states = normalize_states(states)
         self.stage = resume_stage(self.states)
         if self.stage is None:
             self._finish()
@@ -369,8 +390,13 @@ class VoiceSetupDriver:
             self._ask_current()
             return
         if action == "cloud" and self.stage == "brain":
+            self.brain_choice = "cloud"
             self._start_cloud_wait()
             return
+        if action in ("local", "both") and self.stage == "brain":
+            self.brain_choice = action
+        if action == "yes" and self.stage == "permissions":
+            self.mic_allowed = True
         if action.startswith("task:"):
             # A task is only an answer on the first-mission stage
             # ("say a task" is its question). On interaction /
@@ -414,6 +440,8 @@ class VoiceSetupDriver:
         if action == "skip":
             self.states[self.stage] = "skipped"
             self.waiting = None
+            if self.stage == "brain":
+                self.brain_choice = "both"
             self._move_to(next_stage(self.stage, "skip"))
             return
         self._speak(unvoiceable_say(self.waiting))

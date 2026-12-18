@@ -1317,11 +1317,12 @@ def resolve_home_entities(client, words: str,
     except HomeAssistantError as err:
         return {"entities": [], "room": room, "domain": wanted_domain,
                 "seen": [], "stale": [], "all": False,
-                "error": _ha_error_line(err)}
+                "error": _ha_error_line(err), "broad": False}
     except Exception as exc:  # noqa: BLE001 — hub failure: empty
         return {"entities": [], "room": room, "domain": wanted_domain,
                 "seen": [], "stale": [], "all": False,
-                "error": "could not read the hub (%s)" % plain_error_text(exc)}
+                "error": "could not read the hub (%s)" % plain_error_text(exc),
+                "broad": False}
     # Deny-by-default: only allowlisted entities ever resolve. A
     # device the hub sees but the user never ticked is invisible
     # to voice — the miss message says so (plan §1c D3), and the
@@ -1335,8 +1336,9 @@ def resolve_home_entities(client, words: str,
         seen_entity_ids.add(entity_id)
         allowed.append(state)
     in_room = [s for s in allowed
-               if room is None or allowlist.get(
-                   str(s.get("entity_id") or "")) == room]
+               if room is None or _normalise_words(
+                   allowlist.get(str(s.get("entity_id") or "")))
+               == _normalise_words(room)]
     seen = in_room
     # Token-based word removal: substring removal corrupts
     # ("lights" minus "light" is "s"). Room and domain words are
@@ -1378,13 +1380,36 @@ def resolve_home_entities(client, words: str,
         wanted = set(device_words.split())
         if wanted <= name_tokens or wanted <= suffix_tokens:
             matches.append(state)
+    if not matches and wanted_domain is not None and device_words:
+        full = set(device_words.split())
+        if room is not None:
+            full.update(_normalise_words(room).split())
+        for word_list, dom in _DOMAIN_WORDS:
+            if dom == wanted_domain:
+                for phrase in word_list:
+                    if _phrase_in_tokens(phrase, spoken_tokens):
+                        full.update(phrase.split())
+        for state in in_room:
+            entity_id = str(state.get("entity_id") or "")
+            attrs = state.get("attributes") or {}
+            if not isinstance(attrs, dict):
+                attrs = {}
+            name = _clean_text(attrs.get("friendly_name"), 1000).lower()
+            name_tokens = set(
+                "".join(ch if ch.isalnum() else " "
+                        for ch in name).split())
+            suffix_tokens = set(entity_id.split(".", 1)[-1].split("_"))
+            if full == name_tokens or full == suffix_tokens:
+                matches.append(state)
     stale = sorted(
         entity_id for entity_id, room_name in allowlist.items()
         if entity_id not in seen_entity_ids
-        and (room is None or str(room_name) == room))
+        and (room is None or _normalise_words(room_name)
+             == _normalise_words(room)))
     return {"entities": matches, "room": room,
             "domain": wanted_domain, "seen": seen,
-            "stale": stale, "all": wants_all}
+            "stale": stale, "all": wants_all,
+            "broad": wants_all or not device_words}
 
 
 def _ha_error_line(err: HomeAssistantError) -> str:
@@ -1514,6 +1539,63 @@ def _home_miss_line(resolved, device) -> str:
             "you've allowed." % device)
 
 
+_BINARY_DOMAINS = frozenset({
+    "light", "switch", "fan", "input_boolean", "automation",
+    "humidifier",
+})
+_MAX_CONTROL_ENTITIES = 50
+_EXCLUSION_WORDS = ("except", "excluding", "without")
+
+
+def _exclusion_refusal(device) -> str | None:
+    tokens = _normalise_words(device).split()
+    if (any(t in _EXCLUSION_WORDS for t in tokens)
+            or "but not" in " ".join(tokens)):
+        return ("I can't do exclusions like 'all lights except "
+                "the kitchen' in one command - name the room or "
+                "devices you do mean; I haven't changed anything.")
+    return None
+
+
+def _labels_for(entities, allowlist) -> dict:
+    names = [_entity_name(s) for s in entities]
+    labels = {}
+    for state, name in zip(entities, names):
+        entity_id = str(state.get("entity_id") or "")
+        if names.count(name) > 1:
+            room = str(allowlist.get(entity_id) or "")
+            same_room = sum(
+                1 for other, other_name in zip(entities, names)
+                if other_name == name
+                and str(allowlist.get(
+                    str(other.get("entity_id") or "")) or "")
+                == room)
+            if room and same_room == 1:
+                labels[entity_id] = "%s (%s)" % (name, room)
+            else:
+                labels[entity_id] = "%s (%s)" % (
+                    name, entity_id.split(".", 1)[-1])
+        else:
+            labels[entity_id] = name
+    return labels
+
+
+def _stale_note(resolved) -> str:
+    if not resolved.get("broad"):
+        return ""
+    stale = resolved.get("stale") or []
+    if not stale:
+        return ""
+    return (" Note: %d allowlisted device%s (%s) %s not reported "
+            "by the hub - %s may have been renamed or removed in "
+            "Home Assistant, so %s not included."
+            % (len(stale), "s" if len(stale) > 1 else "",
+               ", ".join(stale[:5]),
+               "are" if len(stale) > 1 else "is",
+               "they" if len(stale) > 1 else "it",
+               "they were" if len(stale) > 1 else "it was"))
+
+
 def home_state(client, device: str) -> str:
     """Report the state of the named device(s) (read-only).
     Never raises."""
@@ -1523,6 +1605,9 @@ def home_state(client, device: str) -> str:
             return ("I can't check that — %s. Set the hub host "
                     "and token in Settings first."
                     % (reason or "no Home Assistant configured"))
+    refusal = _exclusion_refusal(device)
+    if refusal:
+        return refusal
     resolved = resolve_home_entities(client, device)
     if resolved.get("error"):
         return "I can't check that — %s." % resolved["error"]
@@ -1532,14 +1617,11 @@ def home_state(client, device: str) -> str:
     raw_allowlist = getattr(client.scope, "allowlist", {})
     allowlist = dict(raw_allowlist) if isinstance(
         raw_allowlist, dict) else {}
-    rooms = {str(allowlist.get(str(s.get("entity_id") or "")) or "")
-             for s in entities}
+    labels = _labels_for(entities, allowlist)
     lines = []
     for state in entities:
         entity_id = str(state.get("entity_id") or "")
-        label = _entity_name(state)
-        if len(rooms) > 1 and allowlist.get(entity_id):
-            label = "%s (%s)" % (label, allowlist[entity_id])
+        label = labels[entity_id]
         try:
             fresh = client.get_state(entity_id)
         except HomeAssistantError as err:
@@ -1557,9 +1639,8 @@ def home_state(client, device: str) -> str:
                          % label)
             continue
         fresh_label = _entity_name(fresh)
-        if len(rooms) > 1 and allowlist.get(entity_id):
-            fresh_label = "%s (%s)" % (
-                fresh_label, allowlist[entity_id])
+        if label != _entity_name(state):
+            fresh_label = label
         value = _state_text(fresh.get("state"))
         if value.lower() == "unavailable":
             lines.append(
@@ -1571,7 +1652,7 @@ def home_state(client, device: str) -> str:
                 "state for it" % fresh_label)
         else:
             lines.append("%s is %s" % (fresh_label, value))
-    return "; ".join(lines) + "."
+    return "; ".join(lines) + "." + _stale_note(resolved)
 
 
 def home_control(client, device: str, action: str,
@@ -1597,21 +1678,29 @@ def home_control(client, device: str, action: str,
     service = {"on": "turn_on", "turn on": "turn_on",
                "off": "turn_off", "turn off": "turn_off",
                "toggle": "toggle"}.get(act)
+    if temperature is not None:
+        return ("I can't set a temperature - the home gate "
+                "allows turn_on, turn_off and toggle only, so "
+                "'set the AC to 24' isn't available, and I "
+                "haven't changed anything. Ask for on, off or "
+                "toggle without a temperature if that is what "
+                "you mean.")
     if service is None:
-        if act in ("set", "set_temperature", "set temperature") \
-                or temperature is not None:
-            # R-16-1 (plan default): climate refuses honestly —
-            # the gate has no set_temperature action.
-            return ("I can't set a temperature — the home gate "
+        if act in ("set", "set_temperature", "set temperature"):
+            return ("I can't set a temperature - the home gate "
                     "allows turn_on, turn_off and toggle only, so "
                     "'set the AC to 24' isn't available. Lights "
                     "and switches work; climate control needs the "
                     "owner's decision first.")
-        return ("I don't know the action '%s' — I can turn things "
-                "on, off, or toggle them." % action)
+        return ("I don't know the action '%s' - I can turn things "
+                "on, off, or toggle them."
+                % _clean_text(str(action), 60))
+    refusal = _exclusion_refusal(device)
+    if refusal:
+        return refusal
     resolved = resolve_home_entities(client, device)
     if resolved.get("error"):
-        return "I can't control that — %s." % resolved["error"]
+        return "I can't control that - %s." % resolved["error"]
     entities = resolved["entities"]
     if not entities:
         return _home_miss_line(resolved, device)
@@ -1621,79 +1710,131 @@ def home_control(client, device: str, action: str,
     if blocked:
         names = ", ".join(sorted(
             {_entity_name(s) for s in blocked}))
-        return ("I can't control %s — locks, doors, cameras and "
+        return ("I can't control %s - locks, doors, cameras and "
                 "other physical-security devices are out of scope "
                 "for voice control; they need a physical stop "
-                "independent of software." % names)
+                "independent of software. I haven't changed "
+                "anything." % names)
+    if len(entities) > _MAX_CONTROL_ENTITIES:
+        return ("That matches %d devices - too many to switch "
+                "safely in one command. Name a room to narrow "
+                "it; I haven't changed anything." % len(entities))
     raw_allowlist = getattr(client.scope, "allowlist", {})
     allowlist = dict(raw_allowlist) if isinstance(
         raw_allowlist, dict) else {}
-    match_rooms = sorted({
-        str(allowlist.get(str(s.get("entity_id") or "")) or "")
-        for s in entities} - {""})
+    room_by_norm = {}
+    for state in entities:
+        room = str(allowlist.get(
+            str(state.get("entity_id") or "")) or "")
+        if room:
+            room_by_norm.setdefault(_normalise_words(room), room)
+    match_rooms = sorted(room_by_norm.values())
     if (resolved["room"] is None and not resolved.get("all")
             and len(match_rooms) > 1):
         return ("That matches devices in more than one room "
-                "(%s) — name the room, or say 'all' if you mean "
+                "(%s) - name the room, or say 'all' if you mean "
                 "every one of them; I haven't changed anything."
                 % ", ".join(match_rooms))
+    labels = _labels_for(entities, allowlist)
     results = []
+    confirmed = 0
     for state in entities:
         entity_id = str(state.get("entity_id") or "")
         domain = _domain_of(entity_id)
+        label = labels[entity_id]
+        before = _state_text(state.get("state")).lower()
+        if domain in ("scene", "script") and service == "turn_off":
+            results.append(
+                "%s - a %s can't be turned off; it runs once "
+                "when activated" % (label, domain))
+            continue
         try:
             client.call_service(domain, service, entity_id)
         except HomeAssistantError as err:
-            results.append("%s — %s"
-                           % (_entity_name(state),
-                              _ha_error_line(err)))
+            results.append("%s - %s"
+                           % (label, _ha_error_line(err)))
             continue
-        except Exception as exc:  # noqa: BLE001 — hub failure
-            results.append("%s — I couldn't reach the hub (%s)"
-                           % (_entity_name(state),
-                              plain_error_text(exc)))
+        except Exception as exc:
+            results.append("%s - I couldn't reach the hub (%s)"
+                           % (label, plain_error_text(exc)))
             continue
-        # D4 — read-back: the service call is never proof.
         try:
             fresh = client.get_state(entity_id)
         except HomeAssistantError as err:
-            results.append("%s — I asked, but I couldn't read "
+            results.append("%s - I asked, but I couldn't read "
                            "the state back (%s)"
-                           % (_entity_name(state), _ha_error_line(err)))
+                           % (label, _ha_error_line(err)))
             continue
-        except Exception as exc:  # noqa: BLE001 — hub failure
-            results.append("%s — I asked, but I couldn't read "
+        except Exception as exc:
+            results.append("%s - I asked, but I couldn't read "
                            "the state back (%s)"
-                           % (_entity_name(state),
-                              plain_error_text(exc)))
+                           % (label, plain_error_text(exc)))
             continue
         if not isinstance(fresh, dict) or str(
                 fresh.get("entity_id") or "") != entity_id:
-            results.append("%s — I asked, but the hub answered "
+            results.append("%s - I asked, but the hub answered "
                            "about a different device, so I can't "
-                           "confirm the change"
-                           % _entity_name(state))
+                           "confirm the change" % label)
             continue
         new_state = _state_text(fresh.get("state"))
+        lowered = new_state.lower()
         fresh_name = _entity_name(fresh)
-        expected = {"turn_on": "on", "turn_off": "off"}.get(service)
-        if expected is not None and new_state.lower() != expected:
-            results.append("%s — I asked, but it still shows %s; "
-                           "check the bulb or the hub"
-                           % (fresh_name, new_state))
-        elif service == "toggle" and new_state.lower() in (
-                "unavailable", "unknown"):
+        if label != _entity_name(state):
+            fresh_name = label
+        check = ("check the bulb or the hub" if domain == "light"
+                 else "check the device or the hub")
+        if lowered in ("unavailable", "unknown"):
             results.append(
-                "%s — I asked, but it shows %s, so I can't "
-                "confirm it toggled" % (fresh_name, new_state))
+                "%s - I asked, but it shows %s, so I can't "
+                "confirm %s" % (fresh_name, new_state,
+                                "it toggled" if service == "toggle"
+                                else "the change"))
+        elif domain in ("scene", "script") and service != "turn_off":
+            confirmed += 1
+            results.append("%s %s" % (
+                fresh_name,
+                "activated" if domain == "scene" else "ran"))
         elif service == "toggle":
-            results.append("%s is now %s"
-                           % (fresh_name, new_state))
+            if lowered == before:
+                results.append(
+                    "%s - I asked, but it still shows %s, so I "
+                    "can't confirm it toggled; %s"
+                    % (fresh_name, new_state, check))
+            else:
+                confirmed += 1
+                results.append("%s is now %s"
+                               % (fresh_name, new_state))
+        elif domain in _BINARY_DOMAINS:
+            expected = "on" if service == "turn_on" else "off"
+            if lowered != expected:
+                results.append(
+                    "%s - I asked, but it still shows %s; %s"
+                    % (fresh_name, new_state, check))
+            else:
+                confirmed += 1
+                results.append("%s is %s"
+                               % (fresh_name, new_state))
+        elif service == "turn_on":
+            if lowered == "off":
+                results.append(
+                    "%s - I asked, but it still shows off; %s"
+                    % (fresh_name, check))
+            else:
+                confirmed += 1
+                results.append("%s is %s"
+                               % (fresh_name, new_state))
+        elif lowered == "off" or lowered != before:
+            confirmed += 1
+            results.append("%s is %s" % (fresh_name, new_state))
         else:
-            results.append("%s is %s"
-                           % (fresh_name, new_state))
-    return "; ".join(results) + "."
-
+            results.append(
+                "%s - I asked, but it still shows %s; %s"
+                % (fresh_name, new_state, check))
+    summary = ""
+    if len(entities) > 1:
+        summary = "%d of %d confirmed: " % (
+            confirmed, len(entities))
+    return summary + "; ".join(results) + "." + _stale_note(resolved)
 
 # --- Funnel handlers (16a) -------------------------------------------
 
@@ -1706,7 +1847,7 @@ def _tool_home_list() -> str:
 def _tool_home_state(device: str = "") -> str:
     """Funnel handler for home_state (Phase 16, 16a): "Is the
     bedroom light on?" — read-only."""
-    if not (device or "").strip():
+    if not isinstance(device, str) or not device.strip():
         return ("Tell me which device — 'is the bedroom light on?' "
                 "names a room and a device.")
     return home_state(None, device)
@@ -1716,10 +1857,10 @@ def _tool_home_control(device: str = "", action: str = "",
                        temperature=None) -> str:
     """Funnel handler for home_control (Phase 16, 16a): "Turn off
     the bedroom lights" — gated, verified by read-back."""
-    if not (device or "").strip():
+    if not isinstance(device, str) or not device.strip():
         return ("Tell me which device to control — 'turn off the "
                 "bedroom lights' names a room and a device.")
-    if not (action or "").strip():
+    if not isinstance(action, str) or not action.strip():
         return ("Tell me what to do with it — on, off, or toggle.")
     return home_control(None, device, action, temperature)
 

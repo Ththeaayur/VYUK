@@ -4,6 +4,7 @@ render-reference tap, and front-end status. Composed into
 AudioManager by the facade. Methods resolve bare names in
 this module's globals."""
 
+import math
 import queue
 import threading
 from typing import Any
@@ -64,6 +65,7 @@ class AudioStreamsPlaybackMixin:
             # interrupt_playback() already cleared the stale
             # records, so any record present now belongs to a
             # post-interrupt turn and must survive with its blocks.
+            self._playback_remainder = None
             stale = getattr(self, "_interrupt_drain_blocks", 0)
             dropped_since = (getattr(self, "playback_dropped_blocks", 0)
                              - getattr(self, "_interrupt_dropped_at", 0))
@@ -98,8 +100,15 @@ class AudioStreamsPlaybackMixin:
             return
 
         try:
-            chunk = self.playback_queue.get_nowait()
-            self._note_block_consumed()
+            chunk = getattr(self, "_playback_remainder", None)
+            if chunk is None or len(chunk) == 0:
+                chunk = self.playback_queue.get_nowait()
+                self._note_block_consumed()
+            if len(chunk) > frames:
+                self._playback_remainder = chunk[frames:]
+                chunk = chunk[:frames]
+            else:
+                self._playback_remainder = None
             if len(chunk) < frames:
                 # Pad with silence if short
                 outdata[:len(chunk)] = chunk.reshape(-1, 1)
@@ -158,7 +167,8 @@ class AudioStreamsPlaybackMixin:
             if callable(has_ref) and not has_ref():
                 return pcm_bytes
             clean, _report = aec.process_mic(pcm_bytes)
-            if clean.size == 0:
+            clean = np.asarray(clean, dtype=np.float64).reshape(-1)
+            if clean.size == 0 or not np.all(np.isfinite(clean)):
                 return pcm_bytes
             return np.clip(clean * 32768.0, -32768.0, 32767.0).astype(
                 np.int16).tobytes()
@@ -272,9 +282,10 @@ class AudioStreamsPlaybackMixin:
         # v5.58 (EA-1): tap the render pre-device for the AEC
         # sidecar. Guarded + non-raising by construction; the
         # queued audio below is byte-identical either way.
-        self.tap_render_reference(pcm_bytes)
-        if not pcm_bytes:
+        if not isinstance(pcm_bytes, (bytes, bytearray)) or not pcm_bytes:
             return 0
+        pcm_bytes = bytes(pcm_bytes)
+        self.tap_render_reference(pcm_bytes)
         if len(pcm_bytes) % 2:
             # Voice-control batch (2026-11-16, O3): a malformed
             # odd-length chunk from the Live receive loop used to
@@ -343,14 +354,25 @@ class AudioStreamsPlaybackMixin:
         Call right after enqueue_playback with its return value.
         A sentence with no blocks is never tracked: nothing would
         consume it, so the FIFO head would stick forever."""
-        if block_count <= 0:
+        if isinstance(block_count, bool) or not isinstance(
+                block_count, (int, float)):
+            return
+        if not math.isfinite(float(block_count)) or block_count <= 0:
+            return
+        if isinstance(index, bool) or not isinstance(index, (int, float)) \
+                or not math.isfinite(float(index)):
+            return
+        if isinstance(total, bool) or not isinstance(total, (int, float)) \
+                or not math.isfinite(float(total)):
+            return
+        if not isinstance(text, str):
             return
         with _SENTENCE_FIFO_LOCK:
             self._sentence_fifo.append({
                 "remaining": int(block_count),
                 "index": int(index),
                 "total": int(total),
-                "text": str(text),
+                "text": text[:2000],
             })
 
     def _note_block_consumed(self):
@@ -384,6 +406,7 @@ class AudioStreamsPlaybackMixin:
         with _SENTENCE_FIFO_LOCK:
             if not self._sentence_fifo:
                 return False
+            self._playback_remainder = None
             remaining = self._sentence_fifo[0]["remaining"]
             for _ in range(max(0, remaining)):
                 try:
@@ -409,6 +432,8 @@ class AudioStreamsPlaybackMixin:
         belongs to a post-interrupt turn."""
         with _SENTENCE_FIFO_LOCK:
             self._sentence_fifo.clear()
+        self.playback_paused = False
+        self._playback_remainder = None
         self._interrupt_drain_blocks = self.playback_queue.qsize()
         self._interrupt_dropped_at = getattr(
             self, "playback_dropped_blocks", 0)

@@ -184,6 +184,38 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "About": (
         "about", "version",
     ),
+    "Backup passphrase": (
+        "backup passphrase", "backup password",
+        "encrypt backups", "passphrase",
+    ),
+    "Devices": (
+        "devices", "my devices", "phone companion",
+        "paired phone", "network devices",
+    ),
+    "Feedback & crash reports": (
+        "feedback", "crash reports", "crash reporting",
+        "send feedback", "report a crash",
+    ),
+    "Help": (
+        "help", "support", "get help", "contact support",
+    ),
+    "Home hub": (
+        "home hub", "home assistant", "smart home",
+        "home automation", "lights", "thermostat",
+    ),
+    "Permissions": (
+        "permissions", "permission", "grants", "allow access",
+        "what can she access", "access control",
+    ),
+    "Usage & cost": (
+        "usage", "cost", "spending", "how much does it cost",
+        "bill", "quota", "spend cap",
+    ),
+    "Your own model keys": (
+        "your own model keys", "byok", "bring your own key",
+        "openai key", "claude key", "anthropic key",
+        "own api key",
+    ),
 }
 
 # card title -> (class, voice line). Cards not listed here fall
@@ -272,6 +304,26 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
         CLASS_D, "Settings only — voice can't touch this."),
     "About": (
         CLASS_D, "Settings only — voice can't touch this."),
+    "Backup passphrase": (
+        CLASS_C, "Voice opens this screen — the passphrase goes "
+        "in by typing, never spoken."),
+    "Devices": (
+        CLASS_A, "Change this here — voice can't flip it, for safety."),
+    "Feedback & crash reports": (
+        CLASS_A, "Change this here — voice can't flip it, for safety."),
+    "Help": (
+        CLASS_D, "Settings only — voice can't touch this."),
+    "Home hub": (
+        CLASS_C, "Voice opens this screen — the hub token goes "
+        "in by typing, never spoken."),
+    "Permissions": (
+        CLASS_A, "Change this here — voice can't flip it, for "
+        "safety. Grants are made on screen only."),
+    "Usage & cost": (
+        CLASS_D, "Settings only — voice can't touch this."),
+    "Your own model keys": (
+        CLASS_C, "Voice opens this screen — the key goes in by "
+        "typing, never spoken."),
 }
 
 _CLASS_DEFAULT_LINE = {
@@ -368,6 +420,24 @@ def card_synonyms(title: str) -> tuple[str, ...]:
     return CARD_SYNONYMS.get(str(title or ""), ())
 
 
+_FOLD = {
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u2013": "-", "\u2014": "-", "\u00a0": " ",
+}
+
+
+def fold_search_text(text) -> str:
+    import re
+    import unicodedata
+
+    folded = "".join(_FOLD.get(ch, ch) for ch in str(text or ""))
+    folded = unicodedata.normalize("NFKD", folded)
+    folded = "".join(
+        ch for ch in folded if not unicodedata.combining(ch))
+    folded = folded.lower().replace("'", "")
+    return re.sub(r"\s+", " ", folded).strip()
+
+
 def match_cards(query: str, titles) -> list[str]:
     """Card titles matching a plain-words query, in given order.
 
@@ -377,18 +447,19 @@ def match_cards(query: str, titles) -> list[str]:
     contains "quieter"). An empty query matches everything.
     Pure — no Qt, no store.
     """
-    q = (query or "").strip().lower()
+    q = fold_search_text(query)
     titles = [str(t) for t in (titles or [])]
     if not q:
         return list(titles)
     out = []
     for title in titles:
-        low = title.lower()
+        low = fold_search_text(title)
         if q in low:
             out.append(title)
             continue
         for phrase in CARD_SYNONYMS.get(title, ()):
-            if q in phrase or phrase in q:
+            folded = fold_search_text(phrase)
+            if q in folded or folded in q:
                 out.append(title)
                 break
     return out
@@ -416,14 +487,15 @@ def match_tier(query: str, title: str, hay: str = "") -> int | None:
     synonyms (either direction), or in its text — so the
     visible SET never changes, only the order. Pure — no Qt,
     no store."""
-    q = (query or "").strip().lower()
+    q = fold_search_text(query)
     title = str(title or "")
     if not q:
         return None
-    low = title.lower()
+    low = fold_search_text(title)
     if q == low:
         return TIER_TITLE_EXACT
-    syns = [s.lower() for s in CARD_SYNONYMS.get(title, ())]
+    syns = [fold_search_text(s)
+            for s in CARD_SYNONYMS.get(title, ())]
     if q in syns:
         return TIER_SYNONYM_EXACT
     if q in low:
@@ -431,7 +503,7 @@ def match_tier(query: str, title: str, hay: str = "") -> int | None:
     for s in syns:
         if q in s or s in q:
             return TIER_PHRASE
-    if q in (hay or "").lower():
+    if q in fold_search_text(hay):
         return TIER_BODY
     return None
 
@@ -441,7 +513,7 @@ def rank_cards(query, titles, hay_by_title=None) -> list[str]:
     page order within a tier. Titles that do not match are
     dropped. An empty query returns every title in given
     order. Pure — no Qt, no store."""
-    q = (query or "").strip().lower()
+    q = fold_search_text(query)
     titles = [str(t) for t in (titles or [])]
     if not q:
         return list(titles)

@@ -164,7 +164,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="password_strength",
-        description="Analyse a password's strength and report a verdict: an entropy estimate from its length and character pool, minus pattern penalties (common-password list, sequences like 'abc'/'321', repeated characters or chunks, keyboard walks, digits-only), and the average crack time at offline (10 billion guesses/second) and online (10 thousand/second) rates. ANALYSIS ONLY: the password is never stored, logged, sent anywhere, or echoed back in the result. Use when the user asks 'is this password strong?' — never call it unprompted on a password the user hasn't offered for checking.",
+        description="Analyse a password's strength and report a verdict: an entropy estimate from its length and character pool, minus pattern penalties (common passwords and leet/digit variants, sequences, repeats, keyboard walks, years, digits-only), and average crack time offline (10 billion guesses/second) and online (10 thousand/second). ANALYSIS ONLY: never stored, logged or echoed back; it does pass through this chat to reach the tool, so a checked password counts as exposed. Use when the user asks 'is this password strong?' — never unprompted on a password not offered for checking.",
         parameters={
             "type": "object",
             "properties": {

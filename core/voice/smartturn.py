@@ -60,6 +60,7 @@ recorded.
 
 from __future__ import annotations
 
+import math
 import os
 from .. import config_spec
 import re
@@ -137,7 +138,7 @@ def prepare_turn_audio(pcm_bytes: bytes,
     ValueError rather than being silently resampled into a
     wrong timescale.
     """
-    if int(sample_rate) != SMARTTURN_SAMPLE_RATE:
+    if isinstance(sample_rate, bool) or sample_rate != SMARTTURN_SAMPLE_RATE:
         raise ValueError(
             f"SmartTurn takes 16 kHz PCM, got {sample_rate}")
     if not isinstance(pcm_bytes, (bytes, bytearray)):
@@ -155,10 +156,22 @@ def prepare_turn_audio(pcm_bytes: bytes,
     return audio
 
 
+def _sane_silence(value) -> float:
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(number) or number < 0:
+        return 0.0
+    return number
+
+
 def heuristic_features(transcript: str | None,
                        trailing_silence_s: float) -> dict[str, Any]:
     """The features the heuristic fallback decides on. Pure."""
-    text = " ".join(str(transcript or "").split())
+    text = " ".join(transcript.split()) if isinstance(transcript, str) else ""
     words = re.findall(r"[A-Za-z']+", text.lower())
     last = words[-1] if words else ""
     ends_sentence = bool(text) and text[-1] in ".?!"
@@ -168,7 +181,7 @@ def heuristic_features(transcript: str | None,
         "ends_with_filler": last in _FILLERS,
         "ends_with_hold_word": last in _TRAILING_HOLD_WORDS,
         "ends_sentence": ends_sentence,
-        "trailing_silence_s": float(trailing_silence_s),
+        "trailing_silence_s": _sane_silence(trailing_silence_s),
     }
 
 
@@ -298,6 +311,8 @@ class SmartTurnDetector:
             out = self._session.run(
                 None, {self._audio_input: audio.reshape(1, -1)})
             prob = float(np.asarray(out[0], dtype=np.float32).reshape(-1)[0])
+            if not math.isfinite(prob):
+                raise ValueError("non-finite endpoint probability")
             prob = min(1.0, max(0.0, prob))
             return {
                 "decision": "endpoint" if prob >= 0.5 else "hold",
@@ -355,7 +370,7 @@ class EndOfTurnDetector:
         if self._smart.available:
             result = self._smart.predict(pcm_bytes)
             if (result["decision"] == "endpoint"
-                    and float(trailing_silence_s) < HEURISTIC_MIN_SILENCE_S):
+                    and _sane_silence(trailing_silence_s) < HEURISTIC_MIN_SILENCE_S):
                 result = dict(result, decision="hold",
                               reason=("SmartTurn endpoint suppressed: "
                                       "trailing silence below 0.8 s"))
@@ -474,7 +489,7 @@ def consult_turn_detector(session, pcm, transcript, trailing_silence_s):
     """
     try:
         verdict = session_turn_detector(session).decide(
-            pcm, trailing_silence_s=float(trailing_silence_s),
+            pcm, trailing_silence_s=_sane_silence(trailing_silence_s),
             transcript=transcript)
     except Exception as exc:  # noqa: BLE001 — never break a turn
         verdict = {

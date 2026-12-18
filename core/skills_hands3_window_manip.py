@@ -183,6 +183,10 @@ def _pick_window(title_substring: str):
     matches — or (None, refusal) listing the candidates."""
     from .desktop.control import _enum_windows  # Phase 3 D4a: control hub moved to core/desktop/
 
+    if title_substring is not None and not isinstance(
+            title_substring, str):
+        return None, ("Give part of the window's title as text so "
+                      "I know which window to use.")
     needle = (title_substring or "").strip().lower()
     if not needle:
         return None, "Give part of the window's title so I know which window to use."
@@ -193,7 +197,13 @@ def _pick_window(title_substring: str):
     if not candidates:
         return None, f"No window found with title containing '{title_substring}'."
     if len(candidates) > 1:
-        listing = "; ".join(f"'{t}'" for _h, t in candidates[:8])
+        def _clean(t):
+            text = "".join(
+                ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+                for ch in str(t or ""))
+            return " ".join(text.split())[:200]
+
+        listing = "; ".join(f"'{_clean(t)}'" for _h, t in candidates[:8])
         extra = f" (and {len(candidates) - 8} more)" if len(candidates) > 8 else ""
         return None, (f"'{title_substring}' matches {len(candidates)} windows: "
                       f"{listing}{extra}. Say the exact title so the wrong "
@@ -475,10 +485,21 @@ def window_pin_toggle_all() -> str:
         if not pinned:
             return ("No always-on-top windows right now — nothing is "
                     "pinned above the other windows.")
+        def _clean(t):
+            text = "".join(
+                ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+                for ch in str(t or ""))
+            return " ".join(text.split())[:200]
+
         unpinned, refused, unconfirmed = [], [], []
         for hwnd, title in pinned:
-            ok = user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0,
-                                     SWP_FLAGS)
+            title = _clean(title)
+            try:
+                ok = user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0,
+                                         0, 0, SWP_FLAGS)
+            except Exception:
+                refused.append(title)
+                continue
             still = None
             try:
                 still = bool(user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
@@ -505,12 +526,19 @@ def window_pin_toggle_all() -> str:
                          "layer like normal windows.")
         if unconfirmed:
             shown = ", ".join(f"'{t}'" for t in unconfirmed[:10])
-            lines.append(f"Couldn't confirm whether these unpinned: "
-                         f"{shown} — their state couldn't be read "
-                         "back, so check them before relying on it.")
+            extra = (f" and {len(unconfirmed) - 10} more"
+                     if len(unconfirmed) > 10 else "")
+            lines.append(f"Couldn't confirm whether these "
+                         f"{len(unconfirmed)} unpinned: "
+                         f"{shown}{extra} — their state couldn't be "
+                         "read back, so check them before relying "
+                         "on it.")
         if refused:
             shown = ", ".join(f"'{t}'" for t in refused[:10])
-            lines.append(f"Windows refused to unpin: {shown}.")
+            extra = (f" and {len(refused) - 10} more"
+                     if len(refused) > 10 else "")
+            lines.append(f"Windows refused to unpin "
+                         f"{len(refused)}: {shown}{extra}.")
         if not lines:
             return "No always-on-top windows could be unpinned."
         return " ".join(lines)

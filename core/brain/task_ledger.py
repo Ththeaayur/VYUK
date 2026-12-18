@@ -115,6 +115,7 @@ WHAT THIS MODULE DOES NOT DO
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import threading
@@ -1197,8 +1198,49 @@ class TaskLedger:
         if not goal_text:
             raise ValueError(
                 f"goal {record.get('task_id', '?')} has no goal text")
-        history = [dict(e) for e in record.get("history") or []
-                   if isinstance(e, dict)]
+        def _count(field, default=0):
+            raw = record.get(field, default)
+            if raw is None:
+                raw = default
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+                    or not math.isfinite(float(raw)) \
+                    or float(raw) != int(raw) or int(raw) < 0:
+                raise ValueError(
+                    f"goal {record.get('task_id', '?')} record is damaged: "
+                    f"{field} is not a non-negative whole number")
+            return int(raw)
+
+        def _seconds(field, default=0.0):
+            raw = record.get(field, default)
+            if raw is None:
+                raw = default
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+                    or not math.isfinite(float(raw)) or float(raw) < 0:
+                raise ValueError(
+                    f"goal {record.get('task_id', '?')} record is damaged: "
+                    f"{field} is not a finite non-negative number")
+            return float(raw)
+
+        def _dict_list(field):
+            raw = record.get(field)
+            if raw is None:
+                return []
+            if not isinstance(raw, list) or not all(
+                    isinstance(e, dict) for e in raw):
+                raise ValueError(
+                    f"goal {record.get('task_id', '?')} record is damaged: "
+                    f"{field} is not a list of records")
+            return [dict(e) for e in raw]
+
+        history = _dict_list("history")
+        completed_tools = record.get("completed_tools")
+        if completed_tools is None:
+            completed_tools = []
+        if not isinstance(completed_tools, list) or not all(
+                isinstance(t, str) for t in completed_tools):
+            raise ValueError(
+                f"goal {record.get('task_id', '?')} record is damaged: "
+                "completed_tools is not a list of tool names")
         _goal = record.get("goal_verdict")
         goal_verdict = None
         if isinstance(_goal, dict) and _goal.get("verdict"):
@@ -1210,32 +1252,28 @@ class TaskLedger:
             "goal_id": str(record.get("task_id")),
             "goal_text": goal_text,
             "history": history,
-            "completed_tools": [str(t) for t in
-                                record.get("completed_tools") or []],
+            "completed_tools": list(completed_tools),
             # B17: the executed steps ride the resume, so the
             # lesson covers pre-stop steps as well as post-stop
             # ones (old records carry none — they resume with
             # an empty list, and only post-resume steps are
             # recorded).
-            "executed_steps": [dict(s) for s in
-                               record.get("executed_steps") or []
-                               if isinstance(s, dict)],
-            "steps_used": int(record.get("steps_used", 0) or 0),
+            "executed_steps": _dict_list("executed_steps"),
+            "steps_used": _count("steps_used"),
             # Fresh budget window on resume (see the module
             # note above): the window step count restarts at
             # 0 and the window number advances by one, so the
             # resumed goal is measured from the resume, never
             # charged twice for the stopped window.
             "window_steps": 0,
-            "budget_windows_used": int(
-                record.get("budget_windows_used", 1) or 1) + 1,
-            "resume_count": int(record.get("resume_count", 0) or 0) + 1,
-            "next_step": max(1, int(record.get("next_step", 1) or 1)),
-            "strikes": int(record.get("strikes", 0) or 0),
-            "elapsed_s": float(record.get("elapsed_s", 0.0) or 0.0),
-            "max_steps": int(record.get("max_steps", 25) or 25),
-            "max_seconds": float(record.get("max_seconds", 600.0) or 600.0),
-            "strike_limit": int(record.get("strike_limit", 3) or 3),
+            "budget_windows_used": _count("budget_windows_used", 1) + 1,
+            "resume_count": _count("resume_count") + 1,
+            "next_step": max(1, _count("next_step", 1)),
+            "strikes": _count("strikes"),
+            "elapsed_s": _seconds("elapsed_s"),
+            "max_steps": _count("max_steps", 25),
+            "max_seconds": _seconds("max_seconds", 600.0),
+            "strike_limit": _count("strike_limit", 3),
             "state": state,
             "reason": str(record.get("reason", "") or ""),
             "goal_verdict": goal_verdict,

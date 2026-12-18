@@ -678,10 +678,13 @@ def _translate_segments(segments, source_lang, target_lang, _opener=None,
     alignment is never guessed)."""
     if not segments:
         return [], None
-    translations = []
-    for start in range(0, len(segments), _MAX_TRANSLATE_BATCH):
-        batch = segments[start:start + _MAX_TRANSLATE_BATCH]
-        lines = "\n".join(str(s["text"]) for s in batch)
+    cleaned = [" ".join(str(s["text"]).split()) for s in segments]
+    pending = [i for i, text in enumerate(cleaned) if text]
+    translations = [""] * len(segments)
+    for start in range(0, len(pending), _MAX_TRANSLATE_BATCH):
+        batch_idx = pending[start:start + _MAX_TRANSLATE_BATCH]
+        batch = [cleaned[i] for i in batch_idx]
+        lines = "\n".join(batch)
         prompt = _TRANSLATE_PROMPT.format(src=source_lang, dst=target_lang,
                                           lines=lines)
         text, err = _gemini_call(prompt, None, _opener=_opener,
@@ -696,7 +699,8 @@ def _translate_segments(segments, source_lang, target_lang, _opener=None,
             return None, ("refused: the translation returned %d lines for "
                           "%d segments — the alignment cannot be trusted, "
                           "so nothing was stored." % (len(out), len(batch)))
-        translations.extend(ln.strip() for ln in out)
+        for idx, line in zip(batch_idx, out):
+            translations[idx] = line.strip()
     return translations, None
 
 

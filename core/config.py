@@ -490,6 +490,16 @@ class AppConfig(ConfigSpec):
         self.session_provenance_lock = bool(value)
 
     def save_api_key(self, key: str):
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("key is blank")
+        key = key.strip()
+        if any(c.isspace() for c in key):
+            raise ValueError(
+                "key contains a space — that looks like a paste "
+                "with extra text; paste only the key itself")
+        if len(key) > 4096:
+            raise ValueError(
+                "key is far too long to be an API key")
         # v5.47 (programme item 16): the write goes FIRST — a value
         # _write_env rejects (a newline) must never land in
         # os.environ or on this object on its way to failing.
@@ -913,6 +923,17 @@ def save_provider_key(provider, key) -> dict:
                 "reason": "key must be a single line",
                 "provider": provider}
     key = key.strip()
+    if any(c.isspace() for c in key):
+        return {"ok": False,
+                "reason": "key contains a space — that looks "
+                          "like a paste with extra text; paste "
+                          "only the key itself",
+                "provider": provider}
+    if len(key) > 4096:
+        return {"ok": False,
+                "reason": "key is far too long to be an API "
+                          "key — nothing was stored",
+                "provider": provider}
     try:
         from core.desktop.keyring_store import set_secret as _kr_set
 

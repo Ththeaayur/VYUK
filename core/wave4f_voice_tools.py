@@ -1042,7 +1042,7 @@ def calibrate_microphone(device: str = "") -> str:
         flow = first_run_calibration_flow()
     except Exception as exc:  # noqa: BLE001
         return "I couldn't start the microphone calibration just now (%s)." % exc
-    device_id = str(device or "").strip() or "default"
+    device_id = " ".join(str(device or "").split())[:120] or "default"
     capture = _WAVE4F_INJECT.get("capture_rms") or _default_capture_rms
     try:
         sweep_rms = capture(ROOM_SWEEP_CAPTURE_S)
@@ -1051,18 +1051,32 @@ def calibrate_microphone(device: str = "") -> str:
         return ("I couldn't hear anything to calibrate with — the "
                 "microphone didn't give me a recording (%s). "
                 "Check the mic is connected and try again." % exc)
-    try:
-        profile = calibrate_room(device_id=device_id,
-                                 sweep_rms=list(sweep_rms or []),
-                                 silence_rms=list(silence_rms or []))
-    except Exception as exc:  # noqa: BLE001
-        return ("I recorded the room but couldn't build the "
-                "calibration from it (%s)." % exc)
+    def _clean_rms(values):
+        out = []
+        for value in list(values or []):
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)):
+                continue
+            number = float(value)
+            if number == number and number not in (
+                    float("inf"), float("-inf")) and number >= 0:
+                out.append(number)
+        return out
+
+    sweep_rms = _clean_rms(sweep_rms)
+    silence_rms = _clean_rms(silence_rms)
     if not sweep_rms or max(sweep_rms) < 0.01:
         return ("I listened for 20 seconds but heard almost nothing "
                 "— the gain I measured would be wrong. Talk at a "
                 "normal level during the sweep and try again; "
                 "nothing was saved.")
+    try:
+        profile = calibrate_room(device_id=device_id,
+                                 sweep_rms=sweep_rms,
+                                 silence_rms=silence_rms)
+    except Exception as exc:  # noqa: BLE001
+        return ("I recorded the room but couldn't build the "
+                "calibration from it (%s)." % exc)
     try:
         from .config import DATA_DIR
 
@@ -1077,8 +1091,9 @@ def calibrate_microphone(device: str = "") -> str:
     return ("Calibrated (%s of the flow's %d prompts apply — the "
             "funnel can't speak them first, so I listened straight "
             "away). Gain %+0.1f dB, wake threshold %0.3f, noise floor "
-            "%0.4f. I'll use these settings whenever this microphone "
-            "is selected."
+            "%0.4f. The profile is saved for this microphone; it is "
+            "not applied automatically yet, so your current gain "
+            "and wake settings are unchanged."
             % (device_id, len(prompts), profile.gain_db,
                profile.wake_threshold_rms, profile.noise_floor_rms))
 

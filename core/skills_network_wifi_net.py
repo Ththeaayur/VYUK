@@ -427,22 +427,40 @@ def public_ip() -> str:
         with urllib.request.urlopen(req, timeout=5) as resp:
             ip = resp.read(64).decode("ascii", "replace").strip()
     except Exception as e:  # noqa: BLE001
-        return (f"Could not look up the public IP address: {e}. "
-                "The PC may be offline, or the lookup service is unreachable.")
-    if not re.fullmatch(r"[0-9a-fA-F.:]{3,45}", ip):
+        from .plain_errors import plain_error_text
+
+        return ("Could not look up the public IP address. "
+                + plain_error_text(e)
+                + " The PC may be offline, or the lookup "
+                "service is unreachable.")
+    import ipaddress
+
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
         return "The IP lookup service replied with something unexpected, so no address to report."
+    if not address.is_global:
+        return ("The IP lookup service replied with a private "
+                "or reserved address, which cannot be this "
+                "connection's public address, so no address "
+                "to report.")
     result = f"Your public IP address is {ip}."
     # #37: an address alone is half an answer — compose the
     # geolocation summary (city / provider) when it works;
-    # its failure never sinks the address itself.
+    # its failure never sinks the address itself, but it is
+    # named rather than silently dropped.
     try:
         from .skills_web_research import ip_geolocate
 
         geo = ip_geolocate(ip)
         if " is in " in geo:
             result += "\n" + geo
+        else:
+            result += ("\n(The location summary for it was "
+                       "unavailable.)")
     except Exception:  # noqa: BLE001
-        pass
+        result += ("\n(The location summary for it was "
+                   "unavailable.)")
     return result
 
 

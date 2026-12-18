@@ -12,6 +12,7 @@ from .travel_checks import (
     _check_legs,
     _check_text,
     _dedup,
+    _leg_gaps,
     _refuse,
     _words,
 )
@@ -46,19 +47,25 @@ def build_trip(legs, accessibility_note=None, pack_items=None,
                      "computed. Supply legs to describe a trip; "
                      "nothing is booked, routed, or paid here."),
         }
+    gaps = _leg_gaps(legs)
+    note = ("A trip as you supplied it. Nothing was "
+            "booked, routed commercially, or paid; the "
+            "accessibility note is yours as supplied, "
+            "never inferred.")
+    if gaps:
+        note += (" The legs do not join up cleanly - see "
+                 "gaps; no connecting leg was invented.")
     return {
         "ok": True, "kind": "TRIP_DESCRIPTOR",
         "legs": [dict(leg) for leg in legs],
+        "gaps": gaps,
         "accessibility_note": accessibility_note,
         "accessibility_inferred": False,
         "pack_items": list(pack_items) if pack_items else [],
         "parking_note": parking_note,
         "computed": False, "booked": False, "routed": False,
         "paid": False,
-        "note": ("A trip as you supplied it. Nothing was "
-                 "booked, routed commercially, or paid; the "
-                 "accessibility note is yours as supplied, "
-                 "never inferred."),
+        "note": note,
     }
 
 
@@ -85,16 +92,22 @@ def build_door_to_door(legs, deadline=None, assumptions=None,
             "note": ("No legs were supplied, so no "
                      "door-to-door plan was computed."),
         }
+    gaps = _leg_gaps(legs)
+    note = ("A door-to-door plan listing the legs you "
+            "supplied, in order. No commercial routing "
+            "was used here and no route was computed "
+            "by a routing service.")
+    if gaps:
+        note += (" The legs do not join up cleanly - see "
+                 "gaps; no connecting leg was invented.")
     return {
         "ok": True, "kind": "DOOR_TO_DOOR_PLAN",
         "legs": [dict(leg) for leg in legs],
+        "gaps": gaps,
         "deadline": deadline, "assumptions": assumptions,
         "computed": False, "routed": False,
         "commercial_routing_used": False,
-        "note": ("A door-to-door plan listing the legs you "
-                 "supplied, in order. No commercial routing "
-                 "was used here and no route was computed "
-                 "by a routing service."),
+        "note": note,
     }
 
 

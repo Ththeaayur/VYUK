@@ -347,7 +347,10 @@ class BrainCloudMixin:
         except Exception:  # noqa: BLE001
             engine = "local"
         if provider == "gemini":
-            self._api_key_save_attempt = key
+            import hashlib as _hashlib
+            self._api_key_save_attempt = (
+                "sha256:" + _hashlib.sha256(
+                    key.encode("utf-8")).hexdigest())
             try:
                 config.save_api_key(key)
             except Exception as exc:  # noqa: BLE001

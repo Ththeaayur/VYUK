@@ -169,15 +169,19 @@ def _resample_to_16k(pcm_bytes: bytes, src_rate: int) -> bytes:
     it reaches the engine. src_rate == 16000 returns the input
     unchanged.
     """
-    if int(src_rate) == _SAMPLE_RATE:
-        return bytes(pcm_bytes)
-    if int(src_rate) <= 0:
+    if isinstance(src_rate, bool) or not isinstance(src_rate, int):
+        raise ValueError("src_rate must be a whole number of Hz")
+    if src_rate <= 0:
         raise ValueError("src_rate must be positive")
+    if len(pcm_bytes) % 2:
+        raise ValueError("pcm_bytes must hold whole int16 samples")
+    if src_rate == _SAMPLE_RATE:
+        return bytes(pcm_bytes)
     n_in = len(pcm_bytes) // 2
     if n_in == 0:
         return b""
     samples = struct.unpack(f"<{n_in}h", pcm_bytes[: n_in * 2])
-    n_out = max(1, round(n_in * _SAMPLE_RATE / int(src_rate)))
+    n_out = max(1, round(n_in * _SAMPLE_RATE / src_rate))
     step = n_in / n_out
     out = []
     for i in range(n_out):
@@ -361,6 +365,91 @@ def _language_names() -> str:
     return ", ".join(seen)
 
 
+
+def _format_range(start: float, end: float) -> str:
+    def _stamp(seconds: float) -> str:
+        total = int(round(seconds))
+        return f"{total // 60}:{total % 60:02d}"
+    return f"{_stamp(start)}-{_stamp(end)}"
+
+
+def _partial_note(failed: list[dict[str, Any]], total_chunks: int) -> str:
+    ranges = ", ".join(
+        _format_range(f["start"], f["end"]) for f in failed[:5])
+    more = f" and {len(failed) - 5} more" if len(failed) > 5 else ""
+    return (f"Partial transcript: {len(failed)} of {total_chunks} "
+            f"chunks could not be transcribed ({ranges}{more}); "
+            "those parts of the recording are missing below.")
+
+
+def _transcribe_wav_chunks(path: Path) -> dict[str, Any]:
+    with wave.open(str(path), "rb") as wav:
+        channels = wav.getnchannels()
+        sampwidth = wav.getsampwidth()
+        rate = wav.getframerate()
+        n_frames = wav.getnframes()
+        if channels != 1 or sampwidth != 2:
+            return {
+                "chunks": [], "failed": [], "total_chunks": 0,
+                "engine": "unavailable",
+                "error": (f"unsupported WAV format: {channels} channel(s), "
+                          f"{sampwidth * 8}-bit — this path takes mono 16-bit only"),
+            }
+        if rate <= 0 or rate > 384000:
+            return {
+                "chunks": [], "failed": [], "total_chunks": 0,
+                "engine": "unavailable",
+                "error": (f"unsupported WAV sample rate: {rate} Hz — "
+                          "the file header looks corrupt"),
+            }
+        if n_frames == 0:
+            return {"chunks": [], "failed": [], "total_chunks": 0,
+                    "engine": "no-audio",
+                    "error": "the recording holds no audio"}
+        frames_per_segment = _SEGMENT_SECONDS * rate
+        chunks: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        frames_read = 0
+        chunk_index = 0
+        while True:
+            raw = wav.readframes(frames_per_segment)
+            if not raw:
+                break
+            chunk_frames = len(raw) // 2
+            frames_read += chunk_frames
+            start = chunk_index * _SEGMENT_SECONDS
+            end = start + chunk_frames / rate
+            chunk_index += 1
+            result = _transcribe_pcm(_resample_to_16k(raw, rate))
+            if result.get("engine") == "unavailable":
+                failed.append({
+                    "start": float(start), "end": float(end),
+                    "error": str(result.get("error")
+                                 or "engine unavailable")})
+                continue
+            text = str(result.get("text") or "").strip()
+            if result.get("partial"):
+                failed.append({
+                    "start": float(start), "end": float(end),
+                    "error": str(result.get("partial_error")
+                                 or "transcription stopped part-way")})
+            if text:
+                chunks.append({"start": float(start),
+                               "end": float(end), "text": text})
+    total = chunk_index
+    if total == 0:
+        return {"chunks": [], "failed": [], "total_chunks": 0,
+                "engine": "unavailable",
+                "error": ("the recording header promises audio but no "
+                          "frames could be read — the file looks "
+                          "truncated or corrupt")}
+    if not chunks and len(failed) == total:
+        return {"chunks": [], "failed": failed, "total_chunks": total,
+                "engine": "unavailable", "error": failed[0]["error"]}
+    return {"chunks": chunks, "failed": failed, "total_chunks": total,
+            "engine": "faster-whisper",
+            "error": _partial_note(failed, total) if failed else None}
+
 def _transcribe_wav_segments(path: Path) -> dict[str, Any]:
     """Transcribe a WAV file as timestamped segments (Phase 15, 15.3).
 
@@ -370,50 +459,18 @@ def _transcribe_wav_segments(path: Path) -> dict[str, Any]:
     no text is a gap, not a fabrication — it is reported as one.
     Returns {"segments": [{start, end, text}], "engine", "error",
     "text"}. Engine "unavailable" when faster-whisper cannot run.
+    A chunk the engine failed on is named in "failed_chunks" and
+    the result is marked partial; it is never silently dropped
+    from an otherwise complete-looking transcript.
     """
-    import wave as _wave
-
-    with _wave.open(str(path), "rb") as wav:
-        channels = wav.getnchannels()
-        sampwidth = wav.getsampwidth()
-        rate = wav.getframerate()
-        n_frames = wav.getnframes()
-        if channels != 1 or sampwidth != 2:
-            return {
-                "segments": [], "text": "", "engine": "unavailable",
-                "error": (f"unsupported WAV format: {channels} channel(s), "
-                          f"{sampwidth * 8}-bit — this path takes mono 16-bit only"),
-            }
-        if n_frames == 0:
-            return {"segments": [], "text": "", "engine": "no-audio",
-                    "error": "the recording holds no audio"}
-        frames_per_segment = _SEGMENT_SECONDS * rate
-        segments: list[dict[str, Any]] = []
-        first_error: str | None = None
-        chunk_index = 0
-        while True:
-            raw = wav.readframes(frames_per_segment)
-            if not raw:
-                break
-            start = chunk_index * _SEGMENT_SECONDS
-            chunk_index += 1
-            pcm = _resample_to_16k(raw, rate)
-            result = _transcribe_pcm(pcm)
-            if result.get("engine") == "unavailable":
-                if first_error is None:
-                    first_error = str(result.get("error") or "engine unavailable")
-                continue
-            text = str(result.get("text") or "").strip()
-            if text:
-                segments.append({"start": float(start),
-                                 "end": float(start + _SEGMENT_SECONDS),
-                                 "text": text})
-    if not segments and first_error is not None:
-        return {"segments": [], "text": "", "engine": "unavailable",
-                "error": first_error}
-    return {"segments": segments,
-            "text": "\n".join(seg["text"] for seg in segments),
-            "engine": "faster-whisper", "error": None}
+    result = _transcribe_wav_chunks(path)
+    return {"segments": result["chunks"],
+            "text": "\n".join(seg["text"] for seg in result["chunks"]),
+            "engine": result["engine"], "error": result["error"],
+            "partial": bool(result["failed"])
+                       and result["engine"] == "faster-whisper",
+            "failed_chunks": result["failed"],
+            "total_chunks": result["total_chunks"]}
 
 
 # The video-transcribe seam (W-80): the engine override for
@@ -472,27 +529,43 @@ def transcribe_video_segments(path, *, transcribe_fn=None) -> dict:
                 "engine": "unavailable",
                 "error": transcribed.get("error") or "engine unavailable",
                 "source_path": str(src)}
+    import math as _math
+
     segments = []
+    dropped = 0
     for seg in transcribed.get("segments") or []:
         if not isinstance(seg, dict):
+            dropped += 1
             continue
+        text = str(seg.get("text") or "").strip()
         try:
-            segments.append({
-                "start": float(seg.get("start") or 0.0),
-                "end": float(seg.get("end") or 0.0),
-                "text": str(seg.get("text") or "").strip(),
-            })
+            start = float(seg.get("start"))
+            end = float(seg.get("end"))
         except (TypeError, ValueError):
+            dropped += 1
             continue
+        if (not text or not _math.isfinite(start)
+                or not _math.isfinite(end)
+                or start < 0 or end < start):
+            dropped += 1
+            continue
+        segments.append({"start": start, "end": end,
+                         "text": text[:10000]})
+        if len(segments) >= 10000:
+            break
+    segments.sort(key=lambda s: (s["start"], s["end"]))
     if not segments:
         return {"ok": False, "segments": [], "text": "",
                 "engine": str(transcribed.get("engine") or ""),
                 "error": f"No speech was detected in {src.name}",
-                "source_path": str(src)}
+                "source_path": str(src),
+                "dropped_segments": dropped}
     return {"ok": True, "segments": segments,
             "text": " ".join(s["text"] for s in segments).strip(),
             "engine": str(transcribed.get("engine") or ""),
-            "error": None, "source_path": str(src)}
+            "error": None, "source_path": str(src),
+            "dropped_segments": dropped,
+            "partial": bool(transcribed.get("partial"))}
 
 
 def summarise_meeting_recording(filename: str = "", *,
@@ -545,10 +618,16 @@ def summarise_meeting_recording(filename: str = "", *,
                 "reason": f"{name} holds no audio, so there is nothing to summarise"}
     segments = transcribed.get("segments") or []
     if not segments:
+        if transcribed.get("partial"):
+            return {"ok": False,
+                    "reason": ("No speech could be transcribed from "
+                               f"{name}. "
+                               f"{transcribed.get('error') or ''} "
+                               "The recording is still saved.")}
         return {"ok": False,
                 "reason": f"No speech was detected in {name}"}
     duration = max((seg.get("end") or 0) for seg in segments)
-    return summarise_media(
+    summary = summarise_media(
         segments,
         source={"kind": "recording",
                 "location": "transcript of %s (data/recordings/)" % name,
@@ -556,6 +635,10 @@ def summarise_meeting_recording(filename: str = "", *,
         title=name, duration_s=duration,
         engine=str(transcribed.get("engine") or ""),
         model="faster-whisper small", polish_fn=polish_fn)
+    if transcribed.get("partial") and isinstance(summary, dict):
+        summary["partial_transcript"] = True
+        summary["partial_note"] = str(transcribed.get("error") or "")
+    return summary
 
 
 def _transcribe_wav(path: Path) -> dict[str, Any]:
@@ -565,44 +648,18 @@ def _transcribe_wav(path: Path) -> dict[str, Any]:
     on success, "unavailable" when the engine cannot run (with the
     first error), or "no-audio" when the file holds no frames.
     Nothing is fabricated: an unavailable engine yields empty text
-    and the error, never a made-up transcript.
+    and the error, never a made-up transcript. When some chunks
+    fail and others succeed the result is partial: "partial" is
+    True, "failed_chunks" names the missing ranges, and "error"
+    carries the plain partial note for the caller to surface.
     """
-    with wave.open(str(path), "rb") as wav:
-        channels = wav.getnchannels()
-        sampwidth = wav.getsampwidth()
-        rate = wav.getframerate()
-        n_frames = wav.getnframes()
-        if channels != 1 or sampwidth != 2:
-            return {
-                "text": "",
-                "engine": "unavailable",
-                "error": (
-                    f"unsupported WAV format: {channels} channel(s), "
-                    f"{sampwidth * 8}-bit — this path takes mono 16-bit only"
-                ),
-            }
-        if n_frames == 0:
-            return {"text": "", "engine": "no-audio",
-                    "error": "the recording holds no audio"}
-        frames_per_segment = _SEGMENT_SECONDS * rate
-        texts: list[str] = []
-        first_error: str | None = None
-        while True:
-            raw = wav.readframes(frames_per_segment)
-            if not raw:
-                break
-            pcm = _resample_to_16k(raw, rate)
-            result = _transcribe_pcm(pcm)
-            if result.get("engine") == "unavailable":
-                if first_error is None:
-                    first_error = str(result.get("error") or "engine unavailable")
-                continue
-            text = str(result.get("text") or "").strip()
-            if text:
-                texts.append(text)
-    if not texts and first_error is not None:
-        return {"text": "", "engine": "unavailable", "error": first_error}
-    return {"text": "\n".join(texts), "engine": "faster-whisper", "error": None}
+    result = _transcribe_wav_chunks(path)
+    return {"text": "\n".join(seg["text"] for seg in result["chunks"]),
+            "engine": result["engine"], "error": result["error"],
+            "partial": bool(result["failed"])
+                       and result["engine"] == "faster-whisper",
+            "failed_chunks": result["failed"],
+            "total_chunks": result["total_chunks"]}
 
 
 class _SoundDeviceBackend:
@@ -1505,6 +1562,18 @@ class MeetingSession:
         else:
             combined = text
             diarisation_note = _NO_DIARISATION
+        partial_notes = []
+        if transcribed.get("partial"):
+            partial_notes.append(str(transcribed.get("error") or ""))
+        if system_wav_path is not None and \
+                sys_transcribed.get("partial"):
+            partial_notes.append(
+                "System audio: "
+                + str(sys_transcribed.get("error") or ""))
+        partial_notes = [note for note in partial_notes if note]
+        if partial_notes:
+            result["partial_transcript"] = True
+            result["partial_note"] = " ".join(partial_notes)
         result["transcript"] = combined
         # Build Phase 4: reconcile the live store with the
         # authoritative full transcript, then build the notes
@@ -1565,9 +1634,12 @@ class MeetingSession:
                      if translation is not None else combined)
         result["transcript_bilingual"] = (
             file_text if translation is not None else None)
+        partial_header = (
+            "\n".join(partial_notes) + "\n\n" if partial_notes else "")
         transcript_path.write_text(
             f"Meeting transcript — {started_wall or ''}\n\n"
             f"{diarisation_note}\n\n"
+            f"{partial_header}"
             f"{file_text}\n",
             encoding="utf-8",
         )
@@ -1808,35 +1880,59 @@ def _tool_meeting_status() -> str:
 @_funnel_only_fn
 def _tool_transcribe_audio(filename: str = "") -> str:
     """Transcribe one recording from data/recordings/ via asr.py."""
-    name = Path(str(filename or "")).name
+    if not isinstance(filename, str):
+        return "Give the file name of a recording in the recordings folder, e.g. transcribe_audio with filename 'meeting_20261110_120000.wav'."
+    name = Path(filename).name
+    shown_name = "".join(
+        ch if ch.isprintable() else " " for ch in name)[:120]
     if not name:
         return "Give the file name of a recording in the recordings folder, e.g. transcribe_audio with filename 'meeting_20261110_120000.wav'."
-    if name != str(filename or ""):
+    if name != filename:
         return "The file must be a recording in the recordings folder — give just its file name, not a path."
     path = _meeting_dir() / name
     if path.suffix.lower() != ".wav":
-        return f"{name} is not a .wav recording — transcribe_audio only takes .wav files from the recordings folder."
+        return f"{shown_name} is not a .wav recording — transcribe_audio only takes .wav files from the recordings folder."
     if not path.is_file():
-        return f"No recording named {name} is in the recordings folder."
+        return f"No recording named {shown_name} is in the recordings folder."
     try:
         transcribed = _transcribe_wav(path)
     except Exception as exc:  # noqa: BLE001 — a bad file is an honest refusal
-        return f"Could not transcribe {name}: {exc}"
+        return f"Could not transcribe {shown_name}: {exc}"
     if transcribed.get("engine") == "unavailable":
         return (
             f"Transcription is unavailable right now: "
             f"{transcribed.get('error') or 'engine unavailable'}. "
-            f"The recording {name} is still saved."
+            f"The recording {shown_name} is still saved."
         )
     if transcribed.get("engine") == "no-audio":
-        return f"{name} holds no audio, so there is nothing to transcribe."
+        return f"{shown_name} holds no audio, so there is nothing to transcribe."
     text = str(transcribed.get("text") or "").strip()
+    partial_note = (str(transcribed.get("error") or "")
+                    if transcribed.get("partial") else "")
     if not text:
-        return f"No speech was detected in {name}."
-    return (
-        f"Transcript of {name} (no speaker labels — diarisation is not "
-        f"available in this build):\n{text}"
-    )
+        if partial_note:
+            return (f"No speech could be transcribed from {shown_name}. "
+                    f"{partial_note} The recording is still saved.")
+        return f"No speech was detected in {shown_name}."
+    notes = []
+    if partial_note:
+        notes.append(partial_note)
+    if int(transcribed.get("total_chunks") or 1) > 1:
+        notes.append(
+            "Transcribed in 2-minute chunks; a word split at a "
+            "chunk boundary may be garbled.")
+    cap = 20000
+    shown = text
+    if len(text) > cap:
+        shown = text[:cap]
+        notes.append(
+            f"Showing the first {cap} of {len(text)} characters; "
+            "the rest of the transcript was not included here.")
+    header = (f"Transcript of {shown_name} (no speaker labels — diarisation "
+              "is not available in this build):")
+    if notes:
+        header += "\n" + "\n".join(notes)
+    return f"{header}\n{shown}"
 
 
 @_funnel_only_fn

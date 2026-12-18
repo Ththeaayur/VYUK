@@ -43,7 +43,13 @@ translate):
   * translate — machine-translate one key's base text, or all keys
     missing in a target language, into one or more target
     languages, with the product's own Gemini key. The LM is told
-    to return ONLY the translation. Confirm-gated (C-14
+    to return ONLY the translation and to keep placeholders, tags
+    and numbers exactly; an answer that drops or adds a
+    placeholder, or returns the source text unchanged, is refused
+    and never stored. A machine translation whose source text has
+    since changed is stale: `missing` names it and `translate`
+    refreshes it instead of skipping it forever. Confirm-gated
+    (C-14
     approve-first): this calls the owner's Gemini endpoint and
     spends their LM quota (the audio_localise translate precedent).
   * import — import a JSON / PO / XLIFF file (operator-supplied
@@ -126,7 +132,22 @@ _MAX_TRANSLATE_LANGS = 10
 _MAX_EXPORT_KEYS = 5000
 _MAX_LIMIT = 100
 _MAX_PATH = 500
-_LANG_RE = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
+_ISO_639_1 = frozenset(
+    "aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br"
+    " bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu"
+    " fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy"
+    " ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko"
+    " kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn"
+    " mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa"
+    " pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so"
+    " sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty"
+    " ug uk ur uz ve vi vo wa wo xh yi yo za zh zu".split())
+_ISO_639_2_EXTRA = frozenset(
+    "ast bik brx ceb cmn doi fil gan hak hil hmn hsn ilo kok mai nan"
+    " pam sat war wuu yue".split())
+_PLACEHOLDER_RE = re.compile(
+    r"\{\{[^{}]+\}\}|\{[^{}]+\}|%\([^)]+\)[a-zA-Z]"
+    r"|%[0-9]+\$[a-zA-Z]|%[sdfixXc@%]|</?[a-zA-Z][^>]*>")
 
 
 class _Refusal(Exception):
@@ -153,10 +174,41 @@ def _clean_str(v, what, limit=_MAX_DESC, required=True):
 
 
 def _clean_lang(v, what="language"):
-    v = _clean_str(v, what, limit=10)
-    if not _LANG_RE.match(v):
+    v = _clean_str(v, what, limit=20)
+    parts = v.replace("_", "-").split("-")
+    primary = parts[0].lower()
+    if primary not in _ISO_639_1 and primary not in _ISO_639_2_EXTRA:
         raise _Refusal("%s must be a language code like en, hi, de"
                        " or pt-BR" % what)
+    out = [primary]
+    for part in parts[1:]:
+        if len(part) == 4 and part.isalpha():
+            out.append(part.title())
+        elif len(part) == 2 and part.isalpha():
+            out.append(part.upper())
+        elif len(part) == 3 and part.isdigit():
+            out.append(part)
+        else:
+            raise _Refusal("%s must be a language code like en, hi,"
+                           " de or pt-BR" % what)
+    return "-".join(out)
+
+
+def _clean_kind(v, default, what="kind"):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return default
+    if not isinstance(v, str):
+        raise _Refusal("%s must be a string" % what)
+    return v.strip().lower()
+
+
+def _clean_text(v, what="text", limit=_MAX_TEXT):
+    if v is None:
+        raise _Refusal("%s is required" % what)
+    if not isinstance(v, str) or not v.strip():
+        raise _Refusal("%s must be a non-empty string" % what)
+    if len(v) > limit:
+        raise _Refusal("%s must be at most %d chars" % (what, limit))
     return v
 
 
@@ -340,12 +392,15 @@ class _TranslationsStore(store_base.StoreBase):
         return row
 
     def next_id(self, conn, table, prefix):
-        row = conn.execute(
-            "SELECT id FROM %s WHERE id LIKE ?"
-            " ORDER BY id DESC LIMIT 1" % table,
-            (prefix + "-%",)).fetchone()
-        n = int(row[0].split("-")[1]) + 1 if row else 1
-        return "%s-%04d" % (prefix, n)
+        rows = conn.execute(
+            "SELECT id FROM %s WHERE id LIKE ?" % table,
+            (prefix + "-%",)).fetchall()
+        best = 0
+        for (rid,) in rows:
+            suffix = rid.rsplit("-", 1)[-1]
+            if suffix.isdigit():
+                best = max(best, int(suffix))
+        return "%s-%04d" % (prefix, best + 1)
 
 
 # Reentrant: the action handlers hold the lock while calling
@@ -374,8 +429,17 @@ def _flatten_json(obj, prefix=""):
             raise _Refusal("JSON keys must be non-empty strings")
         full = (prefix + "." + key) if prefix else key
         if isinstance(value, dict):
-            out.update(_flatten_json(value, full))
+            for sub_key, sub_text in _flatten_json(value, full).items():
+                if sub_key in out:
+                    raise _Refusal("JSON key %s appears twice after"
+                                   " flattening — refusing to pick"
+                                   " one silently" % sub_key)
+                out[sub_key] = sub_text
         elif isinstance(value, str):
+            if full in out:
+                raise _Refusal("JSON key %s appears twice after"
+                               " flattening — refusing to pick one"
+                               " silently" % full)
             out[full] = value
         else:
             raise _Refusal("JSON value for key %s must be a string,"
@@ -383,9 +447,22 @@ def _flatten_json(obj, prefix=""):
     return out
 
 
+def _json_no_duplicates(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise _Refusal("JSON key %s appears twice in one object"
+                           " — refusing to pick one silently" % key)
+        out[key] = value
+    return out
+
+
 def _parse_json_bytes(raw):
     try:
-        obj = json.loads(raw.decode("utf-8"))
+        obj = json.loads(raw.decode("utf-8"),
+                         object_pairs_hook=_json_no_duplicates)
+    except _Refusal:
+        raise
     except (ValueError, UnicodeDecodeError) as exc:
         raise _Refusal("the JSON file does not parse (%s)" % exc)
     pairs = _flatten_json(obj)
@@ -433,6 +510,11 @@ def _po_parse_quoted(line):
     return _po_unescape(line[1:-1])
 
 
+class _Pairs(dict):
+    duplicates = 0
+    inline_units = 0
+
+
 def _parse_po_bytes(raw):
     """Parse a gettext PO file into {key: text}. msgid is the key
     (Tolgee's convention); msgctxt becomes part of the key
@@ -443,15 +525,18 @@ def _parse_po_bytes(raw):
     except UnicodeDecodeError as exc:
         raise _Refusal("the PO file is not valid UTF-8 (%s)" % exc)
     pairs = {}
+    duplicates = 0
     msgid = None
     msgstr = None
     ctxt = None
     field = None  # "msgid", "msgstr", "msgctxt" or None
 
     def flush():
-        nonlocal msgid, msgstr, ctxt, field
+        nonlocal msgid, msgstr, ctxt, field, duplicates
         if msgid is not None and msgid != "":
             key = (ctxt + "|" + msgid) if ctxt else msgid
+            if key in pairs:
+                duplicates += 1
             pairs[key] = msgstr if msgstr is not None else ""
         msgid = None
         msgstr = None
@@ -502,7 +587,9 @@ def _parse_po_bytes(raw):
     flush()
     if not pairs:
         raise _Refusal("the PO file holds no entries")
-    return pairs
+    out = _Pairs(pairs)
+    out.duplicates = duplicates
+    return out
 
 
 def _local_name(tag):
@@ -525,6 +612,7 @@ def _parse_xliff_bytes(raw):
         raise _Refusal("the XLIFF file's root element is not <xliff>")
     pairs = {}
     lang = None
+    inline_units = 0
     for file_el in root.iter():
         if _local_name(file_el.tag) != "file":
             continue
@@ -540,13 +628,17 @@ def _parse_xliff_bytes(raw):
             target = None
             for child in unit:
                 if _local_name(child.tag) == "target":
-                    target = child.text or ""
+                    if len(child):
+                        inline_units += 1
+                    target = "".join(child.itertext())
             if target is None:
                 continue
             pairs[key] = target
     if not pairs:
         raise _Refusal("the XLIFF file holds no translated units")
-    return pairs, lang
+    out = _Pairs(pairs)
+    out.inline_units = inline_units
+    return out, lang
 
 
 def _read_import_file(path):
@@ -595,7 +687,7 @@ def _export_po(pairs, project_name):
     lines = [
         'msgid ""',
         'msgstr ""',
-        '"Project-Id-Version: %s\\n"' % project_name,
+        '"Project-Id-Version: %s\\n"' % _po_escape(project_name),
         '"Content-Type: text/plain; charset=UTF-8\\n"',
         '"Content-Transfer-Encoding: 8bit\\n"',
         "",
@@ -682,9 +774,36 @@ def _project_dict(row, store, conn):
             "languages": langs, "created": row[4]}
 
 
+def _project_languages(conn, project_id):
+    rows = conn.execute(
+        "SELECT DISTINCT language FROM translations"
+        " WHERE project_id = ?", (project_id,)).fetchall()
+    return {r[0] for r in rows}
+
+
+def _check_language_cap(conn, project, new_languages):
+    existing = _project_languages(conn, project[0])
+    fresh = [lang for lang in new_languages
+             if lang not in existing and lang != project[2]]
+    if len(existing) + len(fresh) > _MAX_LANGUAGES_PER_PROJECT:
+        raise _Refusal("at most %d languages per project — this"
+                       " project already has %d"
+                       % (_MAX_LANGUAGES_PER_PROJECT, len(existing)))
+
+
+def _showing(shown, total):
+    if total > shown:
+        return " (showing %d of %d)" % (shown, total)
+    return ""
+
+
+def _source_hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _do_project(store, kind, args, _db_path=None):
     store = store or _TranslationsStore(_db_path)
-    kind = (kind or "list").strip().lower()
+    kind = _clean_kind(kind, "list")
     with _LOCK:
         conn = store._connect()
         try:
@@ -720,12 +839,16 @@ def _do_project(store, kind, args, _db_path=None):
                         " %s)" % (pid, name, base), {"project": row})
             if kind == "list":
                 limit = _clean_limit(args.get("limit"))
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM projects").fetchone()[0]
                 rows = conn.execute(
                     "SELECT * FROM projects ORDER BY name LIMIT ?",
                     (limit,)).fetchall()
-                return ("ok", "%d project(s)" % len(rows),
+                return ("ok", "%d project(s)%s"
+                        % (total, _showing(len(rows), total)),
                         {"projects": [_project_dict(r, store, conn)
-                                      for r in rows]})
+                                      for r in rows],
+                         "total": total})
             if kind == "get":
                 row = _resolve_project(store, conn, args.get("project"))
                 return ("ok", "project %s" % row[0],
@@ -769,7 +892,7 @@ def _key_dict(row, store, conn):
 
 def _do_key(store, kind, args, _db_path=None):
     store = store or _TranslationsStore(_db_path)
-    kind = (kind or "list").strip().lower()
+    kind = _clean_kind(kind, "list")
     with _LOCK:
         conn = store._connect()
         try:
@@ -807,14 +930,19 @@ def _do_key(store, kind, args, _db_path=None):
                         {"key": _key_dict(row, store, conn)})
             if kind == "list":
                 limit = _clean_limit(args.get("limit"))
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM keys WHERE project_id = ?",
+                    (project[0],)).fetchone()[0]
                 rows = conn.execute(
                     "SELECT * FROM keys WHERE project_id = ?"
                     " ORDER BY name LIMIT ?", (project[0], limit)
                     ).fetchall()
-                return ("ok", "%d key(s) in project %s"
-                        % (len(rows), project[1]),
+                return ("ok", "%d key(s) in project %s%s"
+                        % (total, project[1],
+                           _showing(len(rows), total)),
                         {"keys": [_key_dict(r, store, conn)
-                                  for r in rows]})
+                                  for r in rows],
+                         "total": total})
             if kind == "get":
                 row = _resolve_key(store, conn, project[0],
                                    args.get("key"))
@@ -853,7 +981,7 @@ def _do_key(store, kind, args, _db_path=None):
 
 def _do_translation(store, kind, args, _db_path=None):
     store = store or _TranslationsStore(_db_path)
-    kind = (kind or "get").strip().lower()
+    kind = _clean_kind(kind, "get")
     with _LOCK:
         conn = store._connect()
         try:
@@ -862,16 +990,8 @@ def _do_translation(store, kind, args, _db_path=None):
                 row = _resolve_key(store, conn, project[0],
                                    args.get("key"))
                 lang = _clean_lang(args.get("language"))
-                text = _clean_str(args.get("text"), "text",
-                                  limit=_MAX_TEXT)
-                if (lang != project[2]
-                        and conn.execute(
-                            "SELECT COUNT(DISTINCT language)"
-                            " FROM translations WHERE project_id = ?",
-                            (project[0],)).fetchone()[0]
-                        >= _MAX_LANGUAGES_PER_PROJECT):
-                    raise _Refusal("at most %d languages per project"
-                                   % _MAX_LANGUAGES_PER_PROJECT)
+                text = _clean_text(args.get("text"), "text")
+                _check_language_cap(conn, project, [lang])
                 conn.execute(
                     "INSERT INTO translations (project_id, key_id,"
                     " language, text, source, source_hash, updated)"
@@ -941,8 +1061,19 @@ def _do_translation(store, kind, args, _db_path=None):
                         out.append({"key": r[0], "language": r[1],
                                     "text": r[2], "source": r[3],
                                     "updated": r[4]})
-                return ("ok", "%d translation(s)" % len(out),
-                        {"translations": out})
+                if lang is not None:
+                    total = conn.execute(
+                        "SELECT COUNT(*) FROM translations"
+                        " WHERE project_id = ? AND language = ?",
+                        (project[0], lang)).fetchone()[0]
+                else:
+                    total = conn.execute(
+                        "SELECT COUNT(*) FROM translations"
+                        " WHERE project_id = ?",
+                        (project[0],)).fetchone()[0]
+                return ("ok", "%d translation(s)%s"
+                        % (total, _showing(len(out), total)),
+                        {"translations": out, "total": total})
             if kind == "missing":
                 lang = _clean_lang(args.get("language"))
                 limit = _clean_limit(args.get("limit"))
@@ -950,47 +1081,104 @@ def _do_translation(store, kind, args, _db_path=None):
                     "SELECT k.name FROM keys k WHERE k.project_id = ?"
                     " AND NOT EXISTS (SELECT 1 FROM translations t"
                     " WHERE t.key_id = k.id AND t.language = ?)"
-                    " ORDER BY k.name LIMIT ?",
-                    (project[0], lang, limit)).fetchall()
-                return ("ok", "%d key(s) missing a %s translation"
-                        % (len(rows), lang),
-                        {"missing": [r[0] for r in rows]})
+                    " ORDER BY k.name",
+                    (project[0], lang)).fetchall()
+                stale_rows = conn.execute(
+                    "SELECT k.name, t.source_hash, b.text"
+                    " FROM translations t JOIN keys k"
+                    " ON k.id = t.key_id"
+                    " JOIN translations b ON b.key_id = t.key_id"
+                    " AND b.project_id = t.project_id"
+                    " AND b.language = ?"
+                    " WHERE t.project_id = ? AND t.language = ?"
+                    " AND t.source = 'machine'"
+                    " AND t.source_hash IS NOT NULL"
+                    " ORDER BY k.name",
+                    (project[2], project[0], lang)).fetchall()
+                stale = [name for name, digest, base_text
+                         in stale_rows
+                         if digest != _source_hash(base_text)]
+                msg = ("%d key(s) missing a %s translation%s"
+                       % (len(rows), lang,
+                          _showing(min(limit, len(rows)),
+                                   len(rows))))
+                if stale:
+                    msg += ("; %d machine translation(s) are stale"
+                            " (the %s text changed after they were"
+                            " translated) — translate again to"
+                            " refresh them" % (len(stale), project[2]))
+                return ("ok", msg,
+                        {"missing": [r[0] for r in rows[:limit]],
+                         "missing_total": len(rows),
+                         "stale": stale[:limit],
+                         "stale_total": len(stale)})
             raise _Refusal("unknown translation kind %r — set, get,"
                            " list or missing" % kind)
         finally:
             conn.close()
 
 
-def _translate_one(store, conn, project, row, source_lang, target,
-                   _opener, _client_factory=None):
-    """Machine-translate one key's source-language text into one
-    target language. Returns (text, source_hash, error)."""
-    src = conn.execute(
-        "SELECT text FROM translations WHERE project_id = ?"
-        " AND key_id = ? AND language = ?",
-        (project[0], row[0], source_lang)).fetchone()
-    if src is None:
-        return None, None, ("no %s text for key %s — set the"
-                            " %s translation first"
-                            % (source_lang, row[2], source_lang))
-    source_text = src[0]
+def _placeholders(text):
+    from collections import Counter
+    return Counter(_PLACEHOLDER_RE.findall(text))
+
+
+def _clean_answer(answer, source_text):
+    text = answer.strip()
+    if text.startswith("```") and text.endswith("```") \
+            and len(text) > 6:
+        lines = text.splitlines()
+        if len(lines) >= 3:
+            text = "\n".join(lines[1:-1]).strip()
+    if len(text) >= 2 and text[0] == text[-1] \
+            and text[0] in "\"'" \
+            and not (source_text.strip().startswith(text[0])
+                     and source_text.strip().endswith(text[0])):
+        text = text[1:-1].strip()
+    return text
+
+
+def _translate_one(source_text, source_lang, target, _opener,
+                   _client_factory=None):
     prompt = ("Translate this UI string from %s to %s. Return ONLY"
               " the translation, with no explanation, no quotes and"
-              " no markdown.\n\n%s"
+              " no markdown. Keep every placeholder ({name},"
+              " {{name}}, %%s, %%d), tag, number and name exactly"
+              " as written.\n\n%s"
               % (source_lang, target, source_text))
     from .prompt_tune import _lm_call as _gemini_call
     answer, err = _gemini_call(prompt, None, _opener=_opener,
-                               _client_factory=_client_factory, caller="translations")
+                               _client_factory=_client_factory,
+                               caller="translations")
     if err:
-        return None, None, err
+        return None, err, True
     if not answer or not answer.strip():
-        return None, None, "the LM returned no translation"
-    text = answer.strip()
+        return None, "the LM returned no translation", True
+    text = _clean_answer(answer, source_text)
+    if not text:
+        return None, "the LM returned no translation", True
     if len(text) > _MAX_TEXT:
-        return None, None, ("the LM returned %d chars — at most %d"
-                            % (len(text), _MAX_TEXT))
-    return text, hashlib.sha256(
-        source_text.encode("utf-8")).hexdigest(), None
+        return None, ("the LM returned %d chars — at most %d"
+                      % (len(text), _MAX_TEXT)), False
+    want = _placeholders(source_text)
+    got = _placeholders(text)
+    if want != got:
+        missing = sorted((want - got).elements())
+        extra = sorted((got - want).elements())
+        detail = []
+        if missing:
+            detail.append("dropped %s" % ", ".join(missing[:5]))
+        if extra:
+            detail.append("added %s" % ", ".join(extra[:5]))
+        return None, ("the translation did not keep the"
+                      " placeholders (%s) — not stored"
+                      % "; ".join(detail)), False
+    if text == source_text.strip() \
+            and target.split("-")[0] != source_lang.split("-")[0]:
+        return None, ("the LM returned the %s text unchanged —"
+                      " not stored as a %s translation"
+                      % (source_lang, target)), False
+    return text, None, False
 
 
 def _do_translate(store, args, _opener=None, _db_path=None,
@@ -1008,71 +1196,127 @@ def _do_translate(store, args, _opener=None, _db_path=None,
                 raise _Refusal("the source language %s is also a"
                                " target — it is already translated"
                                % source_lang)
+            _check_language_cap(conn, project, targets)
             if args.get("key"):
-                rows = [_resolve_key(store, conn, project[0],
-                                     args.get("key"))]
+                key_rows = [_resolve_key(store, conn, project[0],
+                                         args.get("key"))]
             else:
-                limit = _MAX_TRANSLATE_KEYS
-                rows = conn.execute(
+                key_rows = conn.execute(
                     "SELECT * FROM keys WHERE project_id = ?"
-                    " AND id IN (SELECT DISTINCT key_id FROM"
-                    " translations WHERE project_id = ?"
-                    " AND language = ?)"
-                    " AND NOT EXISTS (SELECT 1 FROM translations t"
-                    " WHERE t.key_id = keys.id AND t.language IN"
-                    " (%s)) ORDER BY name LIMIT ?"
-                    % ",".join("?" * len(targets)),
-                    (project[0], project[0], source_lang,
-                     *targets, limit)).fetchall()
-            if len(rows) > _MAX_TRANSLATE_KEYS:
-                raise _Refusal("at most %d keys per translate call"
-                               % _MAX_TRANSLATE_KEYS)
-            if not rows:
-                return ("ok", "nothing to translate — every key"
-                        " already has a translation in %s"
-                        % ", ".join(targets),
-                        {"translated": {}, "skipped": [], "failed": []})
-            translated = {lang: [] for lang in targets}
+                    " ORDER BY name", (project[0],)).fetchall()
+            work = []
             skipped = []
-            failed = []
-            for row in rows:
+            for row in key_rows:
+                src = conn.execute(
+                    "SELECT text FROM translations"
+                    " WHERE project_id = ? AND key_id = ?"
+                    " AND language = ?",
+                    (project[0], row[0], source_lang)).fetchone()
+                pairs = []
                 for target in targets:
-                    exists = conn.execute(
-                        "SELECT 1 FROM translations"
+                    existing = conn.execute(
+                        "SELECT source, source_hash FROM translations"
                         " WHERE project_id = ? AND key_id = ?"
                         " AND language = ?",
                         (project[0], row[0], target)).fetchone()
-                    if exists:
+                    if existing is None:
+                        pairs.append((target, False))
+                    elif existing[0] == "machine" \
+                            and existing[1] is not None \
+                            and src is not None \
+                            and existing[1] != _source_hash(src[0]):
+                        pairs.append((target, True))
+                    elif args.get("key"):
                         skipped.append("%s:%s" % (row[2], target))
+                if pairs or args.get("key"):
+                    work.append((row, src[0] if src else None, pairs))
+            remaining_keys = 0
+            if not args.get("key"):
+                needing = [w for w in work if w[2]]
+                remaining_keys = max(
+                    0, len(needing) - _MAX_TRANSLATE_KEYS)
+                work = needing[:_MAX_TRANSLATE_KEYS]
+            if not work or all(not w[2] for w in work):
+                return ("ok", "nothing to translate — every key"
+                        " already has a current translation in %s"
+                        % ", ".join(targets),
+                        {"translated": {lang: [] for lang in targets},
+                         "retranslated": [],
+                         "skipped": skipped, "failed": [],
+                         "not_attempted": 0, "remaining_keys": 0})
+            translated = {lang: [] for lang in targets}
+            retranslated = []
+            failed = []
+            not_attempted = 0
+            stopped = False
+            for row, source_text, pairs in work:
+                for target, is_stale in pairs:
+                    if stopped:
+                        not_attempted += 1
                         continue
-                    text, source_hash, err = _translate_one(
-                        store, conn, project, row, source_lang,
-                        target, _opener,
+                    if source_text is None:
+                        failed.append(
+                            "%s:%s (no %s text for key %s — set the"
+                            " %s translation first)"
+                            % (row[2], target, source_lang, row[2],
+                               source_lang))
+                        continue
+                    text, err, fatal = _translate_one(
+                        source_text, source_lang, target, _opener,
                         _client_factory=_client_factory)
                     if err:
                         failed.append("%s:%s (%s)"
                                       % (row[2], target, err))
+                        if fatal:
+                            stopped = True
                         continue
                     conn.execute(
                         "INSERT INTO translations (project_id, key_id,"
                         " language, text, source, source_hash,"
-                        " updated) VALUES (?, ?, ?, ?, 'machine', ?, ?)",
+                        " updated) VALUES (?, ?, ?, ?, 'machine', ?, ?)"
+                        " ON CONFLICT(project_id, key_id, language)"
+                        " DO UPDATE SET text = excluded.text,"
+                        " source = 'machine',"
+                        " source_hash = excluded.source_hash,"
+                        " updated = excluded.updated",
                         (project[0], row[0], target, text,
-                         source_hash, time.time()))
+                         _source_hash(source_text), time.time()))
                     store._append_event_locked(
                         conn, "translation.translate",
                         {"project": project[0], "key": row[0],
                          "language": target, "source": "machine",
-                         "source_hash": source_hash})
+                         "source_hash": _source_hash(source_text),
+                         "stale_refresh": is_stale})
                     translated[target].append(row[2])
+                    if is_stale:
+                        retranslated.append("%s:%s" % (row[2], target))
             conn.commit()
             n_done = sum(len(v) for v in translated.values())
-            return ("ok", "translated %d key(s) into %s (%d skipped"
-                    " already translated, %d failed)"
-                    % (n_done, ", ".join(targets), len(skipped),
-                       len(failed)),
-                    {"translated": translated, "skipped": skipped,
-                     "failed": failed})
+            parts = []
+            if retranslated:
+                parts.append("%d stale refreshed" % len(retranslated))
+            if skipped:
+                parts.append("%d skipped already translated"
+                             % len(skipped))
+            if failed:
+                parts.append("%d failed" % len(failed))
+            if not_attempted:
+                parts.append("%d not attempted after the first"
+                             " provider failure" % not_attempted)
+            if remaining_keys:
+                parts.append("%d more key(s) still need"
+                             " translation — run again"
+                             % remaining_keys)
+            msg = "translated %d translation(s) into %s" % (
+                n_done, ", ".join(targets))
+            if parts:
+                msg += " (%s)" % ", ".join(parts)
+            return ("ok", msg,
+                    {"translated": translated,
+                     "retranslated": retranslated,
+                     "skipped": skipped, "failed": failed,
+                     "not_attempted": not_attempted,
+                     "remaining_keys": remaining_keys})
         finally:
             conn.close()
 
@@ -1101,9 +1345,19 @@ def _do_import(store, args, _db_path=None):
                     raise _Refusal("the XLIFF file has no"
                                    " target-language and no language"
                                    " was given")
+            _check_language_cap(conn, project, [lang])
             created = updated = skipped = 0
-            for key_name, text in sorted(pairs.items()):
-                key_name = _clean_key_name(key_name)
+            skipped_empty = 0
+            skipped_invalid = []
+            overwrote_human = 0
+            for raw_key, text in sorted(pairs.items()):
+                try:
+                    key_name = _clean_key_name(raw_key)
+                except _Refusal:
+                    skipped += 1
+                    if len(skipped_invalid) < 5:
+                        skipped_invalid.append(str(raw_key)[:60])
+                    continue
                 if len(text) > _MAX_TEXT:
                     skipped += 1
                     continue
@@ -1124,14 +1378,20 @@ def _do_import(store, args, _db_path=None):
                     created += 1
                 else:
                     kid = row[0]
+                if not text.strip():
+                    skipped += 1
+                    skipped_empty += 1
+                    continue
                 existing = conn.execute(
-                    "SELECT text FROM translations"
+                    "SELECT text, source FROM translations"
                     " WHERE project_id = ? AND key_id = ?"
                     " AND language = ?",
                     (project[0], kid, lang)).fetchone()
                 if existing and existing[0] == text:
                     skipped += 1
                     continue
+                if existing and existing[1] == "human":
+                    overwrote_human += 1
                 conn.execute(
                     "INSERT INTO translations (project_id, key_id,"
                     " language, text, source, source_hash, updated)"
@@ -1142,18 +1402,52 @@ def _do_import(store, args, _db_path=None):
                     " updated = excluded.updated",
                     (project[0], kid, lang, text, time.time()))
                 updated += 1
+            duplicates = getattr(pairs, "duplicates", 0)
+            inline_units = getattr(pairs, "inline_units", 0)
             store._append_event_locked(
                 conn, "import",
                 {"project": project[0], "language": lang,
                  "format": fmt, "created": created,
-                 "updated": updated, "skipped": skipped})
+                 "updated": updated, "skipped": skipped,
+                 "skipped_empty": skipped_empty,
+                 "overwrote_human": overwrote_human})
             conn.commit()
-            return ("ok", "imported %s (%s): %d key(s) created,"
-                    " %d translation(s) written, %d skipped"
-                    % (fmt, lang, created, updated, skipped),
+            msg = ("imported %s (%s): %d key(s) created,"
+                   " %d translation(s) written, %d skipped"
+                   % (fmt, lang, created, updated, skipped))
+            notes = []
+            if skipped_empty:
+                notes.append("%d empty entr%s counted as"
+                             " untranslated, not stored"
+                             % (skipped_empty,
+                                "y" if skipped_empty == 1 else "ies"))
+            if skipped_invalid:
+                notes.append("invalid key name(s) skipped: %s"
+                             % ", ".join(skipped_invalid))
+            if duplicates:
+                notes.append("%d duplicate entr%s in the file,"
+                             " last one kept"
+                             % (duplicates,
+                                "y" if duplicates == 1 else "ies"))
+            if inline_units:
+                notes.append("%d unit(s) carried inline markup;"
+                             " the words were kept, the markup"
+                             " placeholders were not"
+                             % inline_units)
+            if overwrote_human:
+                notes.append("overwrote %d human translation(s)"
+                             % overwrote_human)
+            if notes:
+                msg += " (%s)" % "; ".join(notes)
+            return ("ok", msg,
                     {"format": fmt, "language": lang,
                      "created": created, "updated": updated,
-                     "skipped": skipped})
+                     "skipped": skipped,
+                     "skipped_empty": skipped_empty,
+                     "skipped_invalid": skipped_invalid,
+                     "duplicates": duplicates,
+                     "inline_units": inline_units,
+                     "overwrote_human": overwrote_human})
         finally:
             conn.close()
 
@@ -1165,7 +1459,7 @@ def _do_export(store, args, _db_path=None):
         try:
             project = _resolve_project(store, conn, args.get("project"))
             lang = _clean_lang(args.get("language"))
-            fmt = (args.get("format") or "json").strip().lower()
+            fmt = _clean_kind(args.get("format"), "json", "format")
             if fmt not in _FORMATS:
                 raise _Refusal("format must be one of %s"
                                % ", ".join(_FORMATS))
@@ -1202,10 +1496,17 @@ def _do_export(store, args, _db_path=None):
                 path = str(folder / ("%s_%s.%s" % (safe, lang, ext)))
             else:
                 path = _clean_str(path, "file", limit=_MAX_PATH)
-                if Path(path).suffix.lower() not in (
-                        ".json", ".po", ".xliff", ".xlf"):
-                    raise _Refusal("the export file must end in"
-                                   " .json, .po, .xliff or .xlf")
+                suffix = Path(path).suffix.lower()
+                allowed = {"json": (".json",), "po": (".po",),
+                           "xliff": (".xliff", ".xlf")}[fmt]
+                if suffix not in allowed:
+                    raise _Refusal(
+                        "the export format is %s but the file name"
+                        " ends in %s — name it %s so the file is"
+                        " not mislabelled"
+                        % (fmt, suffix or "no extension",
+                           " or ".join(allowed)))
+            replaced = Path(path).exists()
             try:
                 Path(path).write_bytes(data)
             except OSError as exc:
@@ -1214,12 +1515,19 @@ def _do_export(store, args, _db_path=None):
             store._append_event_locked(
                 conn, "export",
                 {"project": project[0], "language": lang,
-                 "format": fmt, "keys": len(pairs), "file": path})
+                 "format": fmt, "keys": len(pairs), "file": path,
+                 "replaced": replaced})
             conn.commit()
-            return ("ok", "exported %d %s translation(s) (%s) to %s"
-                    % (len(pairs), lang, fmt, path),
+            msg = ("exported %d %s translation(s) (%s) to %s"
+                   % (len(pairs), lang, fmt, path))
+            if not pairs:
+                msg += (" (no %s translations yet — the file"
+                        " holds no entries)" % lang)
+            if replaced:
+                msg += " (replaced the file that was there)"
+            return ("ok", msg,
                     {"file": path, "format": fmt, "language": lang,
-                     "keys": len(pairs)})
+                     "keys": len(pairs), "replaced": replaced})
         finally:
             conn.close()
 
@@ -1253,7 +1561,7 @@ def _do_status(store, args, _db_path=None):
 
 def _do_events(store, args, _db_path=None):
     store = store or _TranslationsStore(_db_path)
-    kind = (args.get("kind") or "list").strip().lower()
+    kind = _clean_kind(args.get("kind"), "list")
     if kind == "verify":
         ok, n = store.verify_chain()
         if not ok:

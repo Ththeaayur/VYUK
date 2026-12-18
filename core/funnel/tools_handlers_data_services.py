@@ -26,18 +26,31 @@ class ToolHandlersDataServicesMixin:
         hourly=True also appends the next ~8 hours from the same
         response's hourly block (temperature, plus precipitation
         probability when the API provides it)."""
+        if location is not None and not isinstance(location, str):
+            return ("location must be a place name in words - "
+                    "nothing was fetched.")
+        location = (location or "").strip()
+        if len(location) > 120:
+            return ("That place name is too long to look up - "
+                    "give the town or city name only.")
+        if isinstance(hourly, str):
+            hourly = hourly.strip().lower() in (
+                "true", "yes", "1", "on")
+        else:
+            hourly = hourly is True
         unit_key = str(units or "celsius").strip().lower()
         if unit_key in ("fahrenheit", "f", "imperial"):
             temp_unit, wind_unit = "fahrenheit", "mph"
-            temp_suffix, wind_suffix = "°F", "mph"
+            temp_suffix, wind_suffix = "\u00b0F", "mph"
         elif unit_key in ("celsius", "c", "metric"):
             temp_unit, wind_unit = "celsius", "kmh"
-            temp_suffix, wind_suffix = "°C", "km/h"
+            temp_suffix, wind_suffix = "\u00b0C", "km/h"
         else:
-            return ("units must be 'celsius' or 'fahrenheit' "
-                    f"(got '{units}').")
+            return ("units must be 'celsius' or 'fahrenheit' - "
+                    "nothing was fetched.")
         try:
             import json
+            import math
             import urllib.parse
             import urllib.request
 
@@ -59,26 +72,73 @@ class ToolHandlersDataServicesMixin:
                     raise ValueError("weather answer was not data")
                 return data
 
-            # First geocode the location
+            def _coord(value, low, high):
+                if isinstance(value, bool) or value is None:
+                    return None
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    return None
+                if not math.isfinite(number) or not low <= number <= high:
+                    return None
+                return number
+
+            def _clean_name(value, cap=80):
+                text = " ".join(str(value or "").split())
+                return text[:cap].strip(" ,")
+
+            def _reading(value, low, high):
+                number = _coord(value, low, high)
+                if number is None:
+                    return None
+                return int(number) if number == int(number) else round(number, 1)
+
+            ambiguity_note = ""
             if location:
                 geo_url = (
                     f"https://geocoding-api.open-meteo.com/v1/search?name="
-                    f"{urllib.parse.quote_plus(location)}&count=1&language=en&format=json"
+                    f"{urllib.parse.quote_plus(location)}&count=5&language=en&format=json"
                 )
                 geo = _get_json(geo_url)
-                results = geo.get("results", [])
+                results = [r for r in (geo.get("results") or [])
+                           if isinstance(r, dict)]
                 if not results:
                     return f"Could not find location: {location}"
-                lat = results[0]["latitude"]
-                lon = results[0]["longitude"]
-                place_name = results[0].get("name", location)
+                lat = _coord(results[0].get("latitude"), -90, 90)
+                lon = _coord(results[0].get("longitude"), -180, 180)
+                if lat is None or lon is None:
+                    return ("The place lookup gave unusable "
+                            "coordinates, so no forecast was "
+                            "fetched.")
+                place_name = _clean_name(
+                    results[0].get("name")) or location
+                chosen_where = ", ".join(
+                    part for part in (
+                        _clean_name(results[0].get("admin1")),
+                        _clean_name(results[0].get("country")))
+                    if part)
+                others = []
+                for other in results[1:]:
+                    if _clean_name(other.get("name")).lower() \
+                            != place_name.lower():
+                        continue
+                    where = ", ".join(
+                        part for part in (
+                            _clean_name(other.get("admin1")),
+                            _clean_name(other.get("country")))
+                        if part)
+                    if where and where != chosen_where \
+                            and where not in others:
+                        others.append(where)
+                if others and chosen_where:
+                    ambiguity_note = (
+                        f" (Matched {place_name}, {chosen_where}; "
+                        f"other places share the name: "
+                        f"{'; '.join(others[:3])} - name the "
+                        "region or country for a different one.)")
+                elif chosen_where:
+                    ambiguity_note = f" ({chosen_where}.)"
             else:
-                # Tier 7 (M12): no location was given, so the
-                # forecast falls back to an IP-based guess — the
-                # result says so plainly, and a missing
-                # coordinate refuses instead of silently
-                # reporting weather for (0, 0) in the Gulf of
-                # Guinea.
                 geo = _get_json("https://ipapi.co/json/")
                 from .. import record_family as _rf
 
@@ -86,16 +146,20 @@ class ToolHandlersDataServicesMixin:
                     "location-service", "location-check",
                     purpose="to guess your location for the "
                             "weather")
-                lat = geo.get("latitude")
-                lon = geo.get("longitude")
+                lat = _coord(geo.get("latitude"), -90, 90)
+                lon = _coord(geo.get("longitude"), -180, 180)
                 if lat is None or lon is None:
                     return ("I couldn't work out where you are "
-                            "from your network address — give me a "
+                            "from your network address \u2014 give me a "
                             "place name for the forecast.")
-                place_name = f"{geo.get('city', '')}, {geo.get('country_name', '')}"
-                ip_note = (" (Location guessed from your network "
-                           "address — give a place name for an "
-                           "exact forecast.)")
+                place_name = ", ".join(
+                    part for part in (
+                        _clean_name(geo.get("city")),
+                        _clean_name(geo.get("country_name")))
+                    if part) or "your area"
+                ambiguity_note = (" (Location guessed from your "
+                                  "network address \u2014 give a place "
+                                  "name for an exact forecast.)")
 
             hourly_part = (
                 "&hourly=temperature_2m,precipitation_probability"
@@ -106,36 +170,66 @@ class ToolHandlersDataServicesMixin:
                 f"latitude={lat}&longitude={lon}"
                 f"&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weathercode"
                 f"{hourly_part}"
-                f"&temperature_unit={temp_unit}&wind_speed_unit={wind_unit}&forecast_days=1"
+                f"&temperature_unit={temp_unit}&wind_speed_unit={wind_unit}"
+                f"&timezone=auto&forecast_days=2"
             )
             wx = _get_json(wx_url)
 
-            cur = wx.get("current", {})
-            temp = cur.get("temperature_2m", "?")
-            humidity = cur.get("relative_humidity_2m", "?")
-            wind = cur.get("wind_speed_10m", "?")
-            code = cur.get("weathercode", 0)
+            cur = wx.get("current") or {}
+            if not isinstance(cur, dict):
+                cur = {}
+            temp = _reading(cur.get("temperature_2m"), -130, 160)
+            humidity = _reading(cur.get("relative_humidity_2m"), 0, 100)
+            wind = _reading(cur.get("wind_speed_10m"), 0, 600)
+            code = cur.get("weathercode")
+            if isinstance(code, bool) or not isinstance(code, (int, float)) \
+                    or code != int(code):
+                code = None
+            else:
+                code = int(code)
 
-            # WMO weather interpretation
             WMO_CODES = {
                 0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
                 45: "Foggy", 48: "Icy fog",
                 51: "Light drizzle", 53: "Moderate drizzle", 55: "Heavy drizzle",
+                56: "Light freezing drizzle", 57: "Heavy freezing drizzle",
                 61: "Slight rain", 63: "Moderate rain", 65: "Heavy rain",
+                66: "Light freezing rain", 67: "Heavy freezing rain",
                 71: "Slight snow", 73: "Moderate snow", 75: "Heavy snow",
+                77: "Snow grains",
                 80: "Slight showers", 81: "Moderate showers", 82: "Violent showers",
+                85: "Slight snow showers", 86: "Heavy snow showers",
                 95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with heavy hail",
             }
-            condition = WMO_CODES.get(code, "Unknown conditions")
-
+            condition = WMO_CODES.get(code)
+            if temp is None and condition is None:
+                return ("The weather service answered without a "
+                        "usable reading for "
+                        f"{place_name}, so there is nothing "
+                        "honest to report - try again shortly.")
+            parts = []
+            if temp is not None:
+                parts.append(f"Temperature: {temp}{temp_suffix}")
+            if humidity is not None:
+                parts.append(f"Humidity: {humidity}%")
+            if wind is not None:
+                parts.append(f"Wind: {wind} {wind_suffix}")
+            missing = [label for label, value in (
+                ("temperature", temp), ("humidity", humidity),
+                ("wind", wind)) if value is None]
             result = (
-                f"Weather in {place_name}: {condition}. "
-                f"Temperature: {temp}{temp_suffix}, Humidity: {humidity}%, Wind: {wind} {wind_suffix}."
+                f"Weather in {place_name}: "
+                f"{condition or 'conditions not reported'}. "
+                + (", ".join(parts) + "." if parts else "")
             )
-            if not location:
-                result += ip_note
+            if missing:
+                result += (" (The service did not report "
+                           + " or ".join(missing) + ".)")
+            result += self._weather_age_note(wx, cur)
+            result += ambiguity_note
             if hourly:
                 result += self._hourly_block(wx, cur, temp_suffix)
+            result += " (Source: Open-Meteo.)"
             return result
         except Exception as e:  # noqa: BLE001
             from ..plain_errors import plain_error_text
@@ -146,6 +240,41 @@ class ToolHandlersDataServicesMixin:
             return "Weather fetch failed. " + plain_error_text(e)
 
     @staticmethod
+    def _weather_age_note(wx: dict, cur: dict) -> str:
+        """Staleness disclosure for the current reading: the
+        provider timestamp, converted with its own UTC offset,
+        against now. A reading hours old (or dated ahead) is
+        named as such instead of passing as live."""
+        try:
+            import datetime as _dt
+
+            stamp = str(cur.get("time") or "").strip()
+            offset = wx.get("utc_offset_seconds")
+            if not stamp or isinstance(offset, bool) \
+                    or not isinstance(offset, (int, float)):
+                return ""
+            local = _dt.datetime.fromisoformat(stamp)
+            if local.tzinfo is not None:
+                moment = local.astimezone(_dt.timezone.utc)
+            else:
+                moment = (local - _dt.timedelta(seconds=offset)
+                          ).replace(tzinfo=_dt.timezone.utc)
+            age = (_dt.datetime.now(_dt.timezone.utc)
+                   - moment).total_seconds()
+            if age > 3 * 3600:
+                return (f" (That reading is from "
+                        f"{moment.strftime('%d %b %Y %H:%M')} UTC, "
+                        f"about {age / 3600:.0f} hours ago - it "
+                        "may be out of date.)")
+            if age < -3600:
+                return (" (The service dates that reading in "
+                        "the future, so its timing cannot be "
+                        "trusted.)")
+            return ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    @staticmethod
     def _hourly_block(wx: dict, cur: dict, temp_suffix: str) -> str:
         """The 'next hours' appendix for get_weather(hourly=True),
         built from the forecast response's hourly block: the ~8
@@ -154,13 +283,15 @@ class ToolHandlersDataServicesMixin:
         where the API actually provides a value. When the block
         is absent or unusable, says so instead of inventing one."""
         try:
+            import math
+
             hourly = wx.get("hourly") or {}
             times = hourly.get("time") or []
             temps = hourly.get("temperature_2m") or []
             probs = hourly.get("precipitation_probability") or []
-            if not times or len(temps) < len(times):
-                return " Hourly detail is unavailable for this location."
             now_hour = str(cur.get("time") or "")[:13]
+            if not times or len(temps) < len(times) or not now_hour:
+                return " Hourly detail is unavailable for this location."
             start = None
             for i, t in enumerate(times):
                 if str(t)[:13] >= now_hour:
@@ -170,15 +301,35 @@ class ToolHandlersDataServicesMixin:
                 return " Hourly detail is unavailable for this location."
             entries = []
             for i in range(start, min(start + 8, len(times))):
+                temp = temps[i]
+                if isinstance(temp, bool) \
+                        or not isinstance(temp, (int, float)) \
+                        or not math.isfinite(temp):
+                    continue
                 hhmm = str(times[i])[11:16] or str(times[i])
-                piece = f"{hhmm} {temps[i]}{temp_suffix}"
-                if i < len(probs) and probs[i] is not None:
-                    piece += f", rain chance {probs[i]}%"
+                shown = int(temp) if temp == int(temp) else round(temp, 1)
+                piece = f"{hhmm} {shown}{temp_suffix}"
+                if i < len(probs):
+                    prob = probs[i]
+                    if isinstance(prob, (int, float)) \
+                            and not isinstance(prob, bool) \
+                            and math.isfinite(prob) \
+                            and 0 <= prob <= 100:
+                        piece += f", rain chance {int(round(prob))}%"
                 entries.append(piece)
             if not entries:
                 return " Hourly detail is unavailable for this location."
-            return " Next hours: " + "; ".join(entries) + "."
-        except Exception:  # noqa: BLE001 — detail must never sink the answer
+            zone = " ".join(
+                str(wx.get("timezone_abbreviation") or "").split())[:12]
+            zone_note = f" ({zone})" if zone else ""
+            short = ""
+            if len(entries) < 8:
+                short = (f" Only {len(entries)} hour"
+                         f"{'s' if len(entries) != 1 else ''} "
+                         "of detail came back.")
+            return (" Next hours" + zone_note + ": "
+                    + "; ".join(entries) + "." + short)
+        except Exception:  # noqa: BLE001
             return " Hourly detail is unavailable for this location."
 
     def _tool_set_reminder(self, message: str, minutes: int = 5,

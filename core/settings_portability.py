@@ -263,7 +263,7 @@ def parse_import_payload(raw: bytes, current_version: str) -> dict:
 def plan_import(incoming: dict) -> tuple[dict, dict]:
     planned: dict = {}
     skipped = {"secret": [], "state_or_consent": [], "unknown": [],
-               "invalid": []}
+               "invalid": [], "clamped": []}
     for raw_key, value in incoming.items():
         key = str(raw_key)
         if secret_shaped_key(key):
@@ -279,8 +279,39 @@ def plan_import(incoming: dict) -> tuple[dict, dict]:
         if not ok:
             skipped["invalid"].append(key)
             continue
+        bounds = _RANGES.get(key)
+        if bounds is not None and isinstance(value, (int, float)) \
+                and not isinstance(value, bool) \
+                and math.isfinite(float(value)) \
+                and not bounds[0] <= float(value) <= bounds[1]:
+            skipped["clamped"].append(key)
         planned[key] = coerced
     return planned, skipped
+
+
+def import_changes(store, planned: dict) -> tuple[list, list]:
+    stored = set(str(key) for key in store.allKeys())
+    changed: list = []
+    unchanged: list = []
+    for key, value in planned.items():
+        if key in stored:
+            current = store.value(key)
+        else:
+            current = _KNOWN[key][1]
+        if _same_value(current, value):
+            unchanged.append(key)
+        else:
+            changed.append(key)
+    return changed, unchanged
+
+
+def _same_value(current, value) -> bool:
+    if isinstance(current, bool) or isinstance(value, bool):
+        return current is value
+    if isinstance(current, (int, float)) \
+            and isinstance(value, (int, float)):
+        return float(current) == float(value)
+    return current == value
 
 
 def apply_import(store, planned: dict) -> None:

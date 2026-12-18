@@ -112,9 +112,10 @@ __all__ = ["chunk_rms", "run_mic_loop"]
 def chunk_rms(pcm: bytes) -> float:
     """RMS of one 16 kHz int16 mic chunk (the unit every VAD
     threshold in this module is expressed in)."""
-    if not pcm:
+    if not isinstance(pcm, (bytes, bytearray)) or not pcm:
         return 0.0
-    samples = np.frombuffer(pcm, dtype=np.int16)
+    samples = np.frombuffer(bytes(pcm[:len(pcm) - len(pcm) % 2]),
+                            dtype=np.int16)
     if samples.size == 0:
         return 0.0
     return float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
@@ -244,6 +245,11 @@ async def run_mic_loop(
 
         if _clean_mic is not None:
             chunk = _clean_mic(chunk)
+        if not isinstance(chunk, (bytes, bytearray)) or not chunk:
+            continue
+        chunk = bytes(chunk[:len(chunk) - len(chunk) % 2])
+        if not chunk:
+            continue
 
         duration = (len(chunk) // 2) / config.sample_rate_in or chunk_s
         rms = chunk_rms(chunk)
@@ -416,6 +422,7 @@ async def run_mic_loop(
                 speech_s += duration
                 silence_s = 0.0
             elif voiced:
+                voiced.append(chunk)
                 silence_s += duration
             else:
                 # Quiet, no utterance open: this chunk is room

@@ -305,6 +305,8 @@ class SettingRow:
     modified: bool
     kind: str
     qsettings_key: str | None
+    value_known: bool = True
+    owner: str = ""
 
 
 def build_rows(store: SettingsStore, filter_text: str = "") -> list[SettingRow]:
@@ -312,13 +314,15 @@ def build_rows(store: SettingsStore, filter_text: str = "") -> list[SettingRow]:
     needle = (filter_text or "").strip().lower()
     rows = []
     for name, spec in FIELD_SPECS.items():
-        label, default, kind, key, _owner = spec
+        label, default, kind, key, owner = spec
         value = store.read(name)
         if needle and needle not in label.lower() and needle not in name.lower():
             continue
+        known = key is not None
         rows.append(SettingRow(
             name=name, label=label, value=value, default=default,
-            modified=(value != default), kind=kind, qsettings_key=key,
+            modified=known and (value != default), kind=kind,
+            qsettings_key=key, value_known=known, owner=owner,
         ))
     return rows
 

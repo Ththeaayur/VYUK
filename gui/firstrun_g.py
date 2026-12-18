@@ -300,7 +300,9 @@ def setup_incomplete(store=None) -> bool:
         choice = store.get("setup/brain_choice")
     except Exception:  # noqa: BLE001 — unreadable reads as unset
         choice = None
-    return not (isinstance(choice, str) and choice.strip())
+    return not (isinstance(choice, str)
+                and choice.strip().lower()
+                in ("local", "cloud", "both"))
 
 
 def configured_without_onboarded_flag(store) -> bool:
@@ -322,7 +324,9 @@ def configured_without_onboarded_flag(store) -> bool:
         choice = store.get("setup/brain_choice")
     except Exception:
         return False
-    if not (isinstance(choice, str) and choice.strip()):
+    if not (isinstance(choice, str)
+            and choice.strip().lower()
+            in ("local", "cloud", "both")):
         return False
     progress = FirstRunProgress(store, FIRST_RUN_STEP_IDS)
     return all(progress.state(step) in ("done", "skipped")
@@ -385,7 +389,7 @@ def record_first_task_done(store=None, *, verified: bool) -> bool:
     and the current state is returned: navigation, dismiss, and
     "not quite" must never set Done. Returns True iff the flag
     is done afterwards. Never raises."""
-    if not verified:
+    if verified is not True:
         return is_first_task_done(store)
     if store is None:
         try:

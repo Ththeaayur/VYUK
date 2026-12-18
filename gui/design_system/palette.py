@@ -123,3 +123,42 @@ def luminance(token_value: str) -> float:
 
     return (0.2126 * channel(r) + 0.7152 * channel(g)
             + 0.0722 * channel(b))
+
+
+def contrast_ratio(first: str, second: str) -> float:
+    la, lb = luminance(first), luminance(second)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def readable_on(colour: str, background: str, floor: float = 4.5) -> str:
+    try:
+        if contrast_ratio(colour, background) >= floor:
+            return colour
+        toward_dark = luminance(background) > 0.18
+        for step in range(1, 21):
+            frac = step / 20
+            candidate = darken(colour, frac) if toward_dark \
+                else lighten(colour, frac)
+            if contrast_ratio(candidate, background) >= floor:
+                return candidate
+        return darken(colour, 1.0) if toward_dark \
+            else lighten(colour, 1.0)
+    except Exception:
+        return colour
+
+
+def ink_on(background: str, dark: str, light: str,
+           floor: float = 4.5) -> str:
+    try:
+        dark_ratio = contrast_ratio(dark, background)
+        light_ratio = contrast_ratio(light, background)
+        if dark_ratio >= floor and dark_ratio >= light_ratio:
+            return dark
+        if light_ratio >= floor:
+            return light
+        return readable_on(
+            dark if dark_ratio >= light_ratio else light,
+            background, floor)
+    except Exception:
+        return dark

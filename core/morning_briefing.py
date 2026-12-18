@@ -1052,9 +1052,11 @@ def _event_start_dt(event, now):
         return None
     if begin.tzinfo is None and now.tzinfo is not None:
         begin = begin.replace(tzinfo=now.tzinfo)
-    title = str(event.get("summary") or event.get("title")
-                or "(untitled event)").strip()
-    return begin, title
+    title = " ".join(str(event.get("summary") or event.get("title")
+                         or "(untitled event)").split())
+    if len(title) > 120:
+        title = title[:117].rstrip() + "..."
+    return begin, title or "(untitled event)"
 
 
 def _fresh_missed(missed, today=None):
@@ -1137,8 +1139,20 @@ def check_meeting_warnings(now=None, lead_minutes=None,
     reported, never an empty day."""
     t0 = _time.monotonic()
     moment = now or datetime.datetime.now().astimezone()
-    lead = (MEETING_WARNING_LEAD_MINUTES if lead_minutes is None
-            else int(lead_minutes))
+    lead = MEETING_WARNING_LEAD_MINUTES
+    if lead_minutes is not None:
+        try:
+            if isinstance(lead_minutes, bool):
+                raise ValueError("bool lead")
+            lead_value = float(lead_minutes)
+            if lead_value != lead_value or lead_value in (
+                    float("inf"), float("-inf")) \
+                    or lead_value != int(lead_value) \
+                    or not 1 <= lead_value <= 1440:
+                raise ValueError("lead out of range")
+            lead = int(lead_value)
+        except Exception:  # noqa: BLE001
+            lead = MEETING_WARNING_LEAD_MINUTES
     elapsed = lambda: int(round((_time.monotonic() - t0) * 1000))
     if calendar_fn is None:
         def _default_calendar():
@@ -1226,10 +1240,14 @@ def check_meeting_warnings(now=None, lead_minutes=None,
         if present is not True:
             skipped += 1
             continue
-        text = ("In %d minute%s: %s at %s."
-                % (int(round(minutes)),
-                   "" if int(round(minutes)) == 1 else "s",
-                   title, start.strftime("%H:%M")))
+        whole = int(round(minutes))
+        if whole < 1:
+            text = ("Starting in under a minute: %s at %s."
+                    % (title, start.strftime("%H:%M")))
+        else:
+            text = ("In %d minute%s: %s at %s."
+                    % (whole, "" if whole == 1 else "s",
+                       title, start.strftime("%H:%M")))
         if speak is None:
             speak = _default_speak_fn(registry=registry)
         if speak is None:

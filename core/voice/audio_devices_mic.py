@@ -4,6 +4,7 @@ silence guard, lifecycle spine, and the shared spectrum helper.
 Composed into AudioManager by the facade. Methods resolve bare
 names in this module's globals."""
 
+import math
 import queue
 import threading
 import time
@@ -1277,7 +1278,11 @@ class AudioDevicesMicMixin:
         # works on the gained signal, so turning her ears up helps
         # every downstream listener alike. Skip float32 roundtrip/clip
         # at unity gain (1.0) to avoid redundant allocations on the RT thread.
-        gain = float(self.mic_gain)
+        gain = self.mic_gain
+        if isinstance(gain, bool) or not isinstance(gain, (int, float)) \
+                or not math.isfinite(float(gain)):
+            gain = 1.0
+        gain = min(4.0, max(0.0, float(gain)))
         if gain == 1.0:
             gained = np.asarray(indata, dtype=np.int16)
         else:

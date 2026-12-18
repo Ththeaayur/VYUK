@@ -7,6 +7,7 @@ gui/onboarding.py as FlowMixin. No behaviour change.
 
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import gemini_oauth
+from voice_assistant.core.gui_facade import qsettings_get
 from voice_assistant.core.gui_facade import qsettings_set_noted
 from voice_assistant.core.gui_facade import set_preferred_language
 
@@ -180,6 +181,15 @@ class FlowMixin:
         this method."""
         name = str(getattr(self, "_pending_name", "") or "").strip()
         if not name:
+            if str(getattr(config, "user_name", "") or "").strip():
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        save_env_setting)
+
+                    save_env_setting("USER_NAME", "")
+                except Exception:  # noqa: BLE001
+                    self._record_persist_failure("your name")
+                config.user_name = ""
             return
         try:
             from voice_assistant.core.gui_facade import save_env_setting
@@ -391,14 +401,13 @@ class FlowMixin:
             return
         if self.brain_choice not in ("local", "both"):
             return
-        if self._setup_page is None:
-            return
         if getattr(self, "_download_deferred", False):
             return
         try:
             from voice_assistant.core.gui_facade import power_policy
 
-            if power_policy.detect_metered() is True:
+            if (self._setup_page is not None
+                    and power_policy.detect_metered() is True):
                 self._download_metered_deferred = True
                 _note = getattr(self, "_step_time", None)
                 if _note is not None:
@@ -411,6 +420,9 @@ class FlowMixin:
                 return
         except Exception:
             pass
+        self._download_consent = True
+        if self._setup_page is None:
+            return
         self._downloads_kicked = True
         # Session-design Fix C: choosing local/both in onboarding
         # IS the brain consent — record it before starting, so the
@@ -427,7 +439,7 @@ class FlowMixin:
             downloads.start(lambda line: None, lambda lines: None)
         except Exception:  # noqa: BLE001 — the page's polling shows the truth either way
             pass
-    def _persist_brain_choice(self):
+    def _persist_brain_choice(self, finishing=False):
         """v5.23: Finish makes the choice durable — the two
         QSettings keys the main window's launch gate reads, plus
         BRAIN_ENGINE in .env (and in-process, so this very run
@@ -441,11 +453,19 @@ class FlowMixin:
         # launch (or re-downloads the local pack). Each write is
         # noted on failure (log line + feed marker), never swallowed.
         qsettings_set_noted("setup/brain_choice", choice)
+        try:
+            _wanted_prior = qsettings_get(
+                "setup/local_pack_wanted") in (True, "true")
+        except Exception:  # noqa: BLE001
+            _wanted_prior = False
         qsettings_set_noted(
             "setup/local_pack_wanted",
             choice in ("local", "both")
             and not getattr(self, "_download_deferred", False)
-            and not getattr(self, "_download_metered_deferred", False))
+            and not getattr(self, "_download_metered_deferred", False)
+            and (bool(finishing)
+                 or bool(getattr(self, "_download_consent", False))
+                 or _wanted_prior))
         engine = "local" if choice == "local" else "gemini"
         try:
             from voice_assistant.core.gui_facade import save_env_setting
@@ -616,7 +636,7 @@ class FlowMixin:
                         except Exception:  # noqa: BLE001 — onboarding must not break on it
                             pass
                         break
-            self._persist_brain_choice()
+            self._persist_brain_choice(finishing=True)
             if not self.choice_only:
                 # v5.49 (programme item 34 completion): the
                 # profile page's pick becomes the stored
@@ -670,9 +690,40 @@ class FlowMixin:
                     # is already the choice, so downloads start
                     # here.
                     self._maybe_start_downloads()
+                if (current is self._hello_page
+                        and not getattr(self, "choice_only", False)):
+                    self._save_hello_answers()
                 self.pages.setCurrentWidget(nxt)
                 break
         self._sync_nav()
+
+    def _save_hello_answers(self):
+        if getattr(self, "choice_only", False):
+            return
+        self._persist_name_choice()
+        for rb in getattr(self, "ob_language_buttons", []):
+            if rb.isChecked():
+                try:
+                    set_preferred_language(
+                        str(rb.property("language_code")))
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+        self._hello_answers_saved = True
+
+    def _restore_session_language(self):
+        if getattr(self, "_hello_answers_saved", False):
+            return
+        prior = getattr(self, "_session_language_prior", None)
+        if not prior:
+            return
+        try:
+            config.preferred_language = prior[0]
+            if prior[1]:
+                config.kokoro_voice = prior[1]
+        except Exception:  # noqa: BLE001
+            pass
+
     def _back(self):
         current = self.pages.currentWidget()
         idx = self._page_order.index(current)
@@ -695,6 +746,7 @@ class FlowMixin:
         _cancel = getattr(self, "_cancel_pending_signin", None)
         if callable(_cancel):
             _cancel()
+        self._restore_session_language()
         if getattr(self, "choice_only", False):
             self.reject()
             return
@@ -737,5 +789,12 @@ class FlowMixin:
             if getattr(self, "brain_choice", None) is not None:
                 self._persist_brain_choice()
         except Exception:  # noqa: BLE001 — the close stands
+            pass
+        try:
+            from PySide6.QtWidgets import QDialog as _QD
+
+            if self.result() != _QD.DialogCode.Accepted:
+                self._restore_session_language()
+        except Exception:  # noqa: BLE001
             pass
         super().closeEvent(event)

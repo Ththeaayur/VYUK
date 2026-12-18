@@ -545,9 +545,31 @@ def http_headers(url: str, all_headers: bool = False) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _geo_clean(value, cap=80) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:cap].strip(" ,")
+
+
 def ip_geolocate(ip: str = "") -> str:
     """Country/city/ISP for an IP, via the free ip-api.com service."""
+    if ip is not None and not isinstance(ip, str):
+        return ("Give me an IP address as text, like 8.8.8.8, "
+                "or leave it empty for this PC's own address.")
     target = (ip or "").strip()
+    if target:
+        import ipaddress
+
+        try:
+            address = ipaddress.ip_address(target)
+        except ValueError:
+            return (f"'{_geo_clean(target, 60)}' is not an IP "
+                    "address, so there is nothing to locate. "
+                    "Give me an address like 8.8.8.8, or leave "
+                    "it empty for this PC's own address.")
+        if not address.is_global:
+            return (f"{target} is a private or reserved "
+                    "address, so it has no public location. "
+                    "It was not sent to the lookup service.")
     endpoint = ("http://ip-api.com/json/"
                 + urllib.parse.quote(target, safe=""))
     body, _resp, err = _fetch(endpoint, 64 * 1024)
@@ -566,28 +588,38 @@ def ip_geolocate(ip: str = "") -> str:
     if data.get("status") != "success":
         return (f"The geolocation service couldn't place "
                 f"{target or 'that address'}: "
-                f"{data.get('message', 'unknown reason')}. (Private "
-                "and reserved addresses have no public location.)")
-    who = data.get("query") or target or "Your public IP"
-    where = ", ".join(x for x in (data.get("city"),
-                                  data.get("regionName"),
-                                  data.get("country")) if x) or "unknown"
+                f"{_geo_clean(data.get('message')) or 'unknown reason'}. "
+                "(Private and reserved addresses have no public "
+                "location.)")
+    who = _geo_clean(data.get("query"), 60) or target \
+        or "Your public IP"
+    where = ", ".join(x for x in (_geo_clean(data.get("city")),
+                                  _geo_clean(data.get("regionName")),
+                                  _geo_clean(data.get("country")))
+                      if x)
+    if not where:
+        return (f"The geolocation service answered for {who} "
+                "without a place, so there is no honest "
+                "location to report.")
     lines = [f"{who} is in {where}."]
-    if data.get("isp"):
-        lines.append(f"Provider: {data['isp']}"
-                     + (f" ({data['org']})" if data.get("org")
-                        and data.get("org") != data["isp"] else "")
+    isp = _geo_clean(data.get("isp"), 120)
+    org = _geo_clean(data.get("org"), 120)
+    if isp:
+        lines.append(f"Provider: {isp}"
+                     + (f" ({org})" if org and org != isp else "")
                      + ".")
-    if data.get("timezone"):
-        lines.append(f"Local timezone there: {data['timezone']}.")
-    if data.get("as"):
-        lines.append(f"Network: {data['as']}.")
+    timezone = _geo_clean(data.get("timezone"), 60)
+    if timezone:
+        lines.append(f"Local timezone there: {timezone}.")
+    network = _geo_clean(data.get("as"), 120)
+    if network:
+        lines.append(f"Network: {network}.")
     flags = []
-    if data.get("proxy"):
+    if data.get("proxy") is True:
         flags.append("a proxy or VPN exit")
-    if data.get("hosting"):
+    if data.get("hosting") is True:
         flags.append("a hosting/datacentre address")
-    if data.get("mobile"):
+    if data.get("mobile") is True:
         flags.append("a mobile network")
     if flags:
         lines.append("The service flags this address as "

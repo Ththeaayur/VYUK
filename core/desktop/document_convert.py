@@ -229,6 +229,8 @@ from pathlib import Path
 # the cap bounds the synchronous converter work. Refused BEFORE
 # the file is read.
 MAX_BYTES = 50 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_PARTS = 10000
 
 # The formats this wrapper converts (OOXML only). PDF stays on
 # U11's pypdf path; legacy OLE .doc/.xls are refused.
@@ -411,7 +413,15 @@ def supported_formats() -> tuple:
 # Per-format converters (direct libraries, no dispatcher)
 # ----------------------------------------------------------------
 
-def _convert_docx(fh) -> str:
+def _clean_reason(text) -> str:
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > 300:
+        cleaned = cleaned[:297] + "..."
+    return cleaned
+
+
+def _convert_docx(fh):
     """A .docx file object -> Markdown, via mammoth HTML +
     markdownify (ATX headings). Probed 2026-11-09: this path
     reproduces the B-D3 (markitdown) output byte-for-byte on
@@ -419,8 +429,19 @@ def _convert_docx(fh) -> str:
     and the data-URI image embedding."""
     import mammoth
     import markdownify
-    html = mammoth.convert_to_html(fh).value
-    return markdownify.markdownify(html, heading_style="ATX")
+    result = mammoth.convert_to_html(fh)
+    warnings = []
+    seen = set()
+    for message in getattr(result, "messages", []) or []:
+        text = _clean_reason(getattr(message, "message", message))
+        if text and text not in seen:
+            seen.add(text)
+            warnings.append("converter note: " + text)
+        if len(warnings) >= 10:
+            break
+    return (markdownify.markdownify(result.value,
+                                    heading_style="ATX"),
+            warnings)
 
 
 def _pptx_is_picture(shape) -> bool:
@@ -604,7 +625,17 @@ def _pptx_shape_text(shape, title_shape) -> str:
     return out
 
 
-def _convert_pptx(fh) -> str:
+def _escape_marker_lines(text: str) -> str:
+    lines = []
+    for line in str(text).splitlines():
+        if _SLIDE_MARKER.match(line.strip()):
+            lines.append("\\" + line.strip())
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _convert_pptx(fh):
     """A .pptx file object -> Markdown, via the in-tree slide
     walker over python-pptx. Reproduces markitdown's
     PptxConverter OBSERVABLE behavior: "<!-- Slide number: N
@@ -616,13 +647,19 @@ def _convert_pptx(fh) -> str:
     import pptx
     presentation = pptx.Presentation(fh)
     slide_texts = []
+    warnings = []
+    hidden = []
     slide_num = 0
     for slide in presentation.slides:
         slide_num += 1
+        if str(slide._element.get("show")) == "0":
+            hidden.append(slide_num)
         md = f"<!-- Slide number: {slide_num} -->\n"
         title = slide.shapes.title
+        body = ""
         for shape in _pptx_sorted_shapes(slide.shapes):
-            md += _pptx_shape_text(shape, title)
+            body += _pptx_shape_text(shape, title)
+        md += _escape_marker_lines(body)
         md = md.strip()
         if slide.has_notes_slide:
             # PowerPoint attaches a notes slide to a slide whose
@@ -633,10 +670,15 @@ def _convert_pptx(fh) -> str:
             notes_text = ((notes_frame.text or "")
                           if notes_frame is not None else "")
             if notes_text.strip():
-                md += "\n\n### Notes:\n" + notes_text
+                md += ("\n\n### Notes:\n"
+                       + _escape_marker_lines(notes_text))
                 md = md.strip()
         slide_texts.append(md)
-    return "\n\n".join(slide_texts)
+    if hidden:
+        warnings.append(
+            f"{len(hidden)} hidden slide(s) included "
+            f"(slide {', '.join(str(n) for n in hidden[:10])})")
+    return "\n\n".join(slide_texts), warnings
 
 
 _XLSX_MAX_ROWS = 2000
@@ -683,7 +725,7 @@ def _xlsx_sheet_rows(ws):
     return rows
 
 
-def _convert_xlsx(fh) -> str:
+def _convert_xlsx(fh):
     import openpyxl
     wb = openpyxl.load_workbook(fh, data_only=True, read_only=True)
     sheets = []
@@ -693,6 +735,7 @@ def _convert_xlsx(fh) -> str:
                        _xlsx_sheet_rows(ws)))
     wb.close()
     formulas = {}
+    formula_check_failed = False
     try:
         fh.seek(0)
         wb2 = openpyxl.load_workbook(fh, data_only=False,
@@ -710,6 +753,7 @@ def _convert_xlsx(fh) -> str:
         wb2.close()
     except Exception:
         formulas = {}
+        formula_check_failed = True
     parts = []
     for title, state, max_row, max_col, raw_rows in sheets:
         sheet_formulas = formulas.get(title, {})
@@ -760,7 +804,12 @@ def _convert_xlsx(fh) -> str:
                 "formula itself is shown; open the file in Excel "
                 "or LibreOffice to compute them.)")
         parts.append("\n".join(block))
-    return "\n\n".join(parts)
+    warnings = []
+    if formula_check_failed:
+        warnings.append(
+            "the formula check could not run, so formula cells "
+            "without a stored value may read blank")
+    return "\n\n".join(parts), warnings
 
 
 # ----------------------------------------------------------------
@@ -778,8 +827,14 @@ def detect_format(path) -> dict:
     dropped. ok False with a named reason for: a missing file,
     an oversize file, a non-ZIP file, a ZIP that is none of the
     three Office formats, or an unreadable zip."""
+    if not isinstance(path, (str, os.PathLike)) \
+            or isinstance(path, bool):
+        return {"ok": False, "format": None, "extension": None,
+                "warnings": [],
+                "reason": "not a usable path: expected a file "
+                          "path string"}
     try:
-        target = Path(str(path or "")).expanduser()
+        target = Path(path).expanduser()
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "format": None, "extension": None,
                 "warnings": [],
@@ -823,18 +878,34 @@ def detect_format(path) -> dict:
                           f"(not a ZIP container)"}
     try:
         with zipfile.ZipFile(target) as zf:
-            names = zf.namelist()
+            infos = zf.infolist()
+            names = [info.filename for info in infos]
     except zipfile.BadZipFile as exc:
         return {"ok": False, "format": None,
                 "extension": target.suffix.lower() or None,
                 "warnings": [],
                 "reason": f"{target.name} is not a readable ZIP "
                           f"archive: {exc}"}
-    detected = None
-    for part, fmt in _PART_MARKERS:
-        if part in names:
-            detected = fmt
-            break
+    if len(names) > MAX_PARTS:
+        return {"ok": False, "format": None,
+                "extension": target.suffix.lower() or None,
+                "warnings": [],
+                "reason": f"{target.name} holds {len(names)} "
+                          f"parts - over the {MAX_PARTS}-part "
+                          f"conversion limit"}
+    uncompressed = sum(info.file_size for info in infos)
+    if uncompressed > MAX_UNCOMPRESSED_BYTES or (
+            uncompressed > 20 * 1024 * 1024
+            and uncompressed > 10 * max(size, 1024 * 1024)):
+        return {"ok": False, "format": None,
+                "extension": target.suffix.lower() or None,
+                "warnings": [],
+                "reason": f"{target.name} expands to "
+                          f"{uncompressed} bytes - over the "
+                          f"{MAX_UNCOMPRESSED_BYTES}-byte "
+                          f"conversion limit"}
+    found = [fmt for part, fmt in _PART_MARKERS if part in names]
+    detected = found[0] if found else None
     if detected is None:
         return {"ok": False, "format": None,
                 "extension": target.suffix.lower() or None,
@@ -842,13 +913,32 @@ def detect_format(path) -> dict:
                 "reason": f"{target.name} is a ZIP archive but not "
                           f"a Word, PowerPoint, or Excel document"}
     warnings = []
+    if len(found) > 1:
+        warnings.append(
+            "the file also contains "
+            + " and ".join(found[1:])
+            + f" parts - converted as {detected} only")
+    dropped = []
+    for prefix, label in (
+            ("word/header", "headers"),
+            ("word/footer", "footers"),
+            ("word/comments.xml", "comments"),
+            ("word/footnotes.xml", "footnotes"),
+            ("word/endnotes.xml", "endnotes")):
+        if any(n.startswith(prefix) for n in names):
+            dropped.append(label)
+    if dropped:
+        warnings.append(
+            "not converted: " + ", ".join(dropped)
+            + " are left out of the Markdown")
     ext = target.suffix.lower()
     if ext and ext != f".{detected}":
         warnings.append(
             f"extension {ext!r} disagrees with the file's bytes "
             f"(a {detected} document) — converted as {detected}")
     media = [n for n in names
-             if n.startswith(_MEDIA_PREFIXES)]
+             if n.startswith(_MEDIA_PREFIXES)
+             and not n.endswith("/")]
     return {"ok": True, "format": detected, "extension": ext or None,
             "warnings": warnings,
             "media_count": len(media), "reason": ""}
@@ -936,8 +1026,14 @@ def convert(path) -> dict:
     type (PDF, legacy .doc/.xls), an unavailable engine, a
     converter that raises, or an empty conversion. The source
     file is opened read-only and never rewritten."""
+    if not isinstance(path, (str, os.PathLike)) \
+            or isinstance(path, bool) or not str(path).strip():
+        return {"ok": False, "markdown": "", "format": None,
+                "report": None, "source": None,
+                "reason": "not a usable path: expected a file "
+                          "path string"}
     try:
-        resolved = str(Path(str(path or "")).expanduser().resolve())
+        resolved = str(Path(path).expanduser().resolve())
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "markdown": "", "format": None,
                 "report": None, "source": None,
@@ -985,21 +1081,37 @@ def convert(path) -> dict:
                 "reason": f"engine_unavailable: {e.detail}"}
     try:
         with open(resolved, "rb") as fh:
-            markdown = converter(fh).strip()
-    except Exception as exc:  # noqa: BLE001 — the converters
-        # raise BadZipFile / ValueError / KeyError on garbage; any
-        # of those is an honest failure, never an empty success.
+            converted = converter(fh)
+        if isinstance(converted, tuple):
+            markdown, converter_warnings = converted
+        else:
+            markdown, converter_warnings = converted, []
+        markdown = markdown.strip()
+    except Exception as exc:  # noqa: BLE001
         return {"ok": False, "markdown": "", "format": fmt,
                 "report": None, "source": None,
                 "reason": f"could not convert {Path(resolved).name} "
-                          f"as {fmt}: {type(exc).__name__}: {exc}"}
-    if not markdown:
+                          f"as {fmt}: {type(exc).__name__}: "
+                          f"{_clean_reason(exc)}"}
+    warnings = list(detected["warnings"]) + list(converter_warnings)
+    cleaned = markdown.encode("utf-8", "replace").decode("utf-8")
+    if cleaned != markdown:
+        markdown = cleaned
+        warnings.append(
+            "unreadable characters were replaced in the "
+            "converted text")
+    pages = _split_pages(markdown, fmt)
+    if not markdown or not any(p["text"].strip() for p in pages):
         return {"ok": False, "markdown": "", "format": fmt,
                 "report": None, "source": None,
                 "reason": f"conversion of {Path(resolved).name} "
                           f"produced no text"}
-    pages = _split_pages(markdown, fmt)
-    warnings = list(detected["warnings"])
+    empty_units = [p["unit"] for p in pages
+                   if not p["text"].strip()]
+    if empty_units:
+        warnings.append(
+            f"{len(empty_units)} unit(s) had no text: "
+            + ", ".join(empty_units[:10]))
     # Images, decided from the OUTPUT, not the namelist alone:
     # mammoth embeds docx images as data URIs (they ARE in the
     # output); the pptx walker only references slide images
@@ -1007,7 +1119,9 @@ def convert(path) -> dict:
     # embeddings against the media parts the zip actually holds.
     media_count = detected.get("media_count", 0)
     if media_count:
-        embedded = markdown.count("data:image/")
+        embedded = len(re.findall(
+            r"!\[[^\]]*\]\(data:image/", markdown)) \
+            if fmt == "docx" else 0
         if embedded >= media_count:
             warnings.append(
                 f"{media_count} image(s) embedded as data URIs "
@@ -1045,18 +1159,30 @@ def convert_to_file(path, out_path, overwrite=False) -> dict:
     existing output file unless ``overwrite=True`` is passed
     explicitly; refuses when the conversion itself fails (no
     empty file is ever written)."""
+    if not isinstance(path, (str, os.PathLike)) \
+            or isinstance(path, bool):
+        return {"ok": False, "out": None, "format": None,
+                "report": None,
+                "reason": "not a usable path: expected a file "
+                          "path string"}
+    if not isinstance(out_path, (str, os.PathLike)) \
+            or isinstance(out_path, bool):
+        return {"ok": False, "out": None, "format": None,
+                "report": None,
+                "reason": "not a usable output path: expected a "
+                          "file path string"}
     try:
-        resolved = str(Path(str(path or "")).expanduser().resolve())
+        resolved = str(Path(path).expanduser().resolve())
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "out": None, "format": None,
                 "report": None, "reason": f"not a usable path: {exc}"}
     try:
-        out = str(Path(str(out_path or "")).expanduser())
+        out = str(Path(out_path).expanduser())
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "out": None, "format": None,
                 "report": None,
                 "reason": f"not a usable output path: {exc}"}
-    if not str(out_path or "").strip():
+    if not str(out_path).strip():
         return {"ok": False, "out": None, "format": None,
                 "report": None,
                 "reason": "an output path is required — the wrapper "
@@ -1072,7 +1198,27 @@ def convert_to_file(path, out_path, overwrite=False) -> dict:
                 "report": None,
                 "reason": "the output path is the source file — "
                           "refusing to overwrite it"}
-    if not overwrite and Path(out_resolved).exists():
+    out_suffix = Path(out_resolved).suffix.lower()
+    if out_suffix in SUPPORTED_SUFFIXES + (
+            ".pdf", ".doc", ".xls", ".ppt", ".zip"):
+        return {"ok": False, "out": None, "format": None,
+                "report": None,
+                "reason": f"the output name ends {out_suffix} but "
+                          f"the conversion writes Markdown text - "
+                          f"name it .md so the file is not "
+                          f"mislabelled"}
+    try:
+        same_file = Path(out_resolved).exists() and os.path.samefile(
+            out_resolved, resolved)
+    except OSError:
+        same_file = False
+    if same_file:
+        return {"ok": False, "out": None, "format": None,
+                "report": None,
+                "reason": "the output path is the source file "
+                          "(same file under another name) - "
+                          "refusing to overwrite it"}
+    if overwrite is not True and Path(out_resolved).exists():
         # D-03: any other existing file at the output path is a
         # user document until the driver says otherwise — refuse
         # rather than destroying it with the conversion.
@@ -1090,11 +1236,12 @@ def convert_to_file(path, out_path, overwrite=False) -> dict:
     try:
         Path(out_resolved).write_text(converted["markdown"],
                                       encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return {"ok": False, "out": None,
                 "format": converted["format"],
                 "report": converted["report"],
-                "reason": f"could not write {out_resolved}: {exc}"}
+                "reason": f"could not write {out_resolved}: "
+                          f"{_clean_reason(exc)}"}
     return {"ok": True, "out": out_resolved,
             "format": converted["format"],
             "report": converted["report"], "reason": ""}

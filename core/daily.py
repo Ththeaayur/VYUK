@@ -113,7 +113,7 @@ from .daily_helpers import (_load_json, _save_json_atomic, _parse_time)  # noqa:
 from .daily_quiet import (QuietHours, can_speak, can_notify, can_alarm, gate_speak, gate_notify, CalendarQuietCache, calendar_quiet_enabled, calendar_quiet_cache, reset_calendar_quiet_cache)  # noqa: F401
 from .daily_alarms import (Alarm, AlarmStore)  # noqa: F401
 from .daily_sos import (SosVerdict, _normalise_sender_result, send_sos)  # noqa: F401
-from .daily_meeting import (MeetingCaptureRefused, _MEETING_DENY_PROCESSES, _MEETING_DENY_TITLES, _denylist_hit, MeetingGate, detect_meeting, _ACTION_VERBS, _extract_action_items, produce_meeting_notes)  # noqa: F401
+from .daily_meeting import (MeetingCaptureRefused, _MEETING_DENY_PROCESSES, _MEETING_DENY_TITLES, _denylist_hit, MeetingGate, detect_meeting, _ACTION_VERB_RE, _extract_action_items, produce_meeting_notes)  # noqa: F401
 from .daily_breach import (BreachRefused, breach_prefix, BreachSource)  # noqa: F401
 from .daily_money import (SUPPORTED_DOC_KINDS, _PNR_LABELLED_RE, _PNR_BARE_RE, redact_pnr, redact_pnr_for_record, record_money_event, organise_document, flag_discrepancies, refuse_portal_login, RAIL_DOCTRINE, refuse_rail_booking, build_facturx_xml, embed_facturx)  # noqa: F401
 from .daily_presence import (ABSENCE_DWELL_SECONDS, ACTIVITY_GRACE_SECONDS, PresenceRefused, PresenceLock)  # noqa: F401

@@ -52,6 +52,7 @@ field harness, not asserted here.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
@@ -77,8 +78,18 @@ def resample_linear(samples: np.ndarray, src_rate: int,
     — it pins the rate-conversion interface and the cost shape
     (one multiply per output sample), not the filter quality.
     """
+    if isinstance(src_rate, bool) or isinstance(dst_rate, bool):
+        return np.zeros(0, dtype=np.float32)
+    try:
+        src_rate = int(src_rate)
+        dst_rate = int(dst_rate)
+    except (TypeError, ValueError):
+        return np.zeros(0, dtype=np.float32)
+    if src_rate <= 0 or dst_rate <= 0:
+        return np.zeros(0, dtype=np.float32)
     arr = np.asarray(samples, dtype=np.float32).reshape(-1)
-    if arr.size == 0 or int(src_rate) == int(dst_rate):
+    arr = np.where(np.isfinite(arr), arr, 0.0).astype(np.float32)
+    if arr.size == 0 or src_rate == dst_rate:
         return arr.astype(np.float32)
     n_out = max(1, int(round(arr.size * int(dst_rate) / int(src_rate))))
     if n_out == 1:
@@ -107,6 +118,10 @@ def frame_10ms(samples: np.ndarray,
     (``reframe`` keeps the remainder).
     """
     arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if isinstance(sample_rate, bool) or not isinstance(
+            sample_rate, (int, float)) or not math.isfinite(
+            float(sample_rate)) or sample_rate <= 0:
+        return []
     frame = max(1, int(round(sample_rate * APM_FRAME_MS / 1000.0)))
     n = arr.size // frame
     return [arr[i * frame:(i + 1) * frame] for i in range(n)]
@@ -119,7 +134,12 @@ def reframe(buffer: np.ndarray, frame_samples: int = APM_FRAME_SAMPLES_16K):
     buffering the 1024-sample chunks force on any APM wire.
     """
     arr = np.asarray(buffer, dtype=np.float32).reshape(-1)
-    n = arr.size // int(frame_samples)
+    if isinstance(frame_samples, bool) or not isinstance(
+            frame_samples, (int, float)) or not math.isfinite(
+            float(frame_samples)) or int(frame_samples) <= 0:
+        return [], arr
+    frame_samples = int(frame_samples)
+    n = arr.size // frame_samples
     frames = [arr[i * frame_samples:(i + 1) * frame_samples]
               for i in range(n)]
     return frames, arr[n * frame_samples:]
@@ -134,10 +154,20 @@ def estimate_delay_samples(mic: np.ndarray, ref: np.ndarray,
     shifted forward by that many samples to align with the mic.
     Bounded: the correlation window is capped at ``max_delay``.
     """
+    if isinstance(max_delay, bool) or not isinstance(
+            max_delay, (int, float)) or not math.isfinite(
+            float(max_delay)) or max_delay < 0:
+        return 0
+    max_delay = min(int(max_delay), MAX_DELAY_SAMPLES)
     m = np.asarray(mic, dtype=np.float32).reshape(-1)
     r = np.asarray(ref, dtype=np.float32).reshape(-1)
     if m.size == 0 or r.size == 0:
         return 0
+    if not np.all(np.isfinite(m)) or not np.all(np.isfinite(r)):
+        return 0
+    cap = max_delay + 16000
+    m = m[-cap:]
+    r = r[-cap:]
     if float(np.dot(m, m)) == 0.0 or float(np.dot(r, r)) == 0.0:
         return 0
     # Full correlation: index centre+lag holds sum_t mic[t]*ref[t-lag],
@@ -166,7 +196,14 @@ class NLMSEchoCanceller:
 
     def __init__(self, filter_len: int = NLMS_FILTER_LEN,
                  step: float = NLMS_STEP):
-        self.filter_len = int(filter_len)
+        if isinstance(filter_len, bool) or not isinstance(
+                filter_len, (int, float)) or not math.isfinite(
+                float(filter_len)):
+            filter_len = NLMS_FILTER_LEN
+        self.filter_len = min(4096, max(1, int(filter_len)))
+        if isinstance(step, bool) or not isinstance(step, (int, float)) \
+                or not math.isfinite(float(step)) or not 0 < float(step) < 2:
+            step = NLMS_STEP
         self.step = float(step)
         self._w = np.zeros(self.filter_len, dtype=np.float32)
         self._ref_hist = np.zeros(self.filter_len, dtype=np.float32)
@@ -180,6 +217,10 @@ class NLMSEchoCanceller:
         """Cancel echo sample-by-sample over one frame."""
         mic = np.asarray(mic_frame, dtype=np.float32).reshape(-1)
         ref = np.asarray(ref_frame, dtype=np.float32).reshape(-1)
+        mic = np.where(np.isfinite(mic), mic, 0.0).astype(np.float32)
+        ref = np.where(np.isfinite(ref), ref, 0.0).astype(np.float32)
+        if not np.all(np.isfinite(self._w)):
+            self.reset()
         out = np.zeros_like(mic)
         for i in range(mic.size):
             x = float(ref[i]) if i < ref.size else 0.0
@@ -353,7 +394,7 @@ class RenderReferenceAEC:
         self.engine = engine
 
     def status(self) -> dict[str, Any]:
-        applied = self._processed_samples > 0
+        applied = self._processed_samples > 0 and self._reference_fresh()
         return {
             "engine": getattr(self.engine, "engine",
                               type(self.engine).__name__),
@@ -366,11 +407,12 @@ class RenderReferenceAEC:
             "on_realtime_callback": False,
             "applied_to_mic": applied,
             "note": (
-                "Echo cancellation is running on the mic path."
+                "Echo cancellation is running on the mic path "
+                "against a fresh render reference."
                 if applied else
-                "Echo cancellation is not running: the render "
-                "reference is collected, but the microphone audio "
-                "is never cleaned against it."),
+                "Echo cancellation is not currently cleaning the "
+                "microphone audio: no fresh render reference is "
+                "being applied to it."),
             "render_rate": RENDER_RATE,
             "mic_rate": MIC_RATE,
             "apm_frame_samples_16k": APM_FRAME_SAMPLES_16K,
@@ -398,9 +440,9 @@ class SelfInterruptionMeter:
         self.interrupted_while_speaking = 0
 
     def note_turn(self, speaking: bool, interrupted: bool) -> None:
-        if speaking:
+        if speaking is True:
             self.speaking_turns += 1
-            if interrupted:
+            if interrupted is True:
                 self.interrupted_while_speaking += 1
 
     def rate(self) -> float | None:

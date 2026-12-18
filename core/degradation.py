@@ -184,6 +184,50 @@ def cloud_reachable() -> bool:
     return value
 
 
+_INTERNET_PROBE_HOSTS = (
+    ("one.one.one.one", 443),
+    ("generativelanguage.googleapis.com", 443),
+)
+_INTERNET_PROBE_CACHE: dict = {"at": 0.0, "value": False}
+
+
+def _probe_internet_reachable() -> bool:
+    for host, port in _INTERNET_PROBE_HOSTS:
+        try:
+            with socket.create_connection(
+                    (host, port), timeout=_CLOUD_PROBE_TIMEOUT_S):
+                from . import record_family as _rf
+
+                _rf.record_egress_quiet(
+                    "network-host", "network-probe",
+                    purpose="background check that the internet "
+                            "is reachable, at most one entry "
+                            "an hour",
+                    dedupe_seconds=3600)
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def internet_reachable() -> bool:
+    """True when the internet answers at all, cached for 60 s.
+
+    Distinct from cloud_reachable: that probe answers for the
+    cloud brain's host only, so a network where Google is
+    blocked but the web works would read as offline for tasks
+    that merely need the internet. This probe tries a generic
+    host first, then the cloud host."""
+    now = time.monotonic()
+    cached_at = _INTERNET_PROBE_CACHE.get("at", 0.0)
+    if now - cached_at < _CLOUD_PROBE_CACHE_TTL_S:
+        return bool(_INTERNET_PROBE_CACHE.get("value", False))
+    value = _probe_internet_reachable()
+    _INTERNET_PROBE_CACHE["at"] = now
+    _INTERNET_PROBE_CACHE["value"] = value
+    return value
+
+
 def cloud_hearing_available() -> bool:
     """True when the "hear you through the cloud" claim holds:
     signed in AND reachable. Either half missing makes the claim

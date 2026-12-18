@@ -328,8 +328,7 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
                 if have > 0 and status == 206:
                     range_start = _content_range_start(
                         resp.headers.get("Content-Range"))
-                    if range_start is not None and \
-                            range_start != have:
+                    if range_start != have:
                         # The server resumed from a different
                         # offset than the .part holds: appending
                         # would splice two different byte ranges

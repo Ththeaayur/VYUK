@@ -29,7 +29,9 @@ class StatusPill(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         self._glyph = QLabel()
+        self._glyph.setAccessibleName("")
         self._label = QLabel(text)
+        self.setAccessibleName(str(text or ""))
         self._label.setStyleSheet("color: %s;" % TEXT)
         layout.addWidget(self._glyph)
         layout.addWidget(self._label)
@@ -80,8 +82,15 @@ class StatusPill(QWidget):
     def set_text(self, text):
         """Replace the pill's text (severity unchanged)."""
         self._label.setText(text)
+        self.setAccessibleName(str(text or ""))
 
     def set_severity(self, severity):
         """Re-role the pill; unknown severities fall back to neutral."""
+        previous = self._severity
         self._severity = severity if severity in _GLYPHS else "neutral"
         self._refresh()
+        if self._severity != previous and self.isVisible() \
+                and self._label.text():
+            from ..accessibility import announce
+
+            announce(self._label.text(), widget=self)

@@ -36,6 +36,7 @@ asserts no latency figure.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -45,6 +46,7 @@ from typing import Any
 FASTER_WHISPER_BEAM_SIZE = 5
 FASTER_WHISPER_NO_SPEECH_THRESHOLD = 0.6
 FASTER_WHISPER_LOG_PROB_THRESHOLD = -1.0
+MAX_PCM_SECONDS = 600
 
 
 def faster_whisper_available() -> bool:
@@ -438,49 +440,111 @@ def _pcm_to_float(pcm_bytes: bytes) -> Any:
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _clean_time(value: Any) -> float:
+    number = _finite_float(value)
+    return max(0.0, number) if number is not None else 0.0
+
+
+def _clean_probability(value: Any) -> float | None:
+    number = _finite_float(value)
+    if number is None:
+        return None
+    return min(1.0, max(0.0, number))
+
+
 def _segment_to_dict(segment: Any) -> dict[str, Any]:
     words = []
     for word in (getattr(segment, "words", None) or ()):
         try:
+            start = _clean_time(getattr(word, "start", 0.0))
             words.append({
                 "word": str(getattr(word, "word", "")),
-                "start": float(getattr(word, "start", 0.0)),
-                "end": float(getattr(word, "end", 0.0)),
-                "probability": (
-                    float(getattr(word, "probability"))
-                    if getattr(word, "probability", None) is not None
-                    else None
-                ),
+                "start": start,
+                "end": max(start, _clean_time(getattr(word, "end", 0.0))),
+                "probability": _clean_probability(
+                    getattr(word, "probability", None)),
             })
         except Exception:  # noqa: BLE001
             continue
+    start = _clean_time(getattr(segment, "start", 0.0))
     return {
         "text": str(getattr(segment, "text", "")),
-        "start": float(getattr(segment, "start", 0.0)),
-        "end": float(getattr(segment, "end", 0.0)),
-        # Phase 18 section 3 (D-RISK-3): the faster-whisper
-        # segment confidences, for hearing_from_segments. None
-        # when the engine does not report them (a missing
-        # confidence is no evidence of clear hearing, so the
-        # hearing reader treats it as uncertain, fail-closed).
-        "avg_logprob": _segment_confidence(segment, "avg_logprob"),
-        "no_speech_prob": _segment_confidence(
-            segment, "no_speech_prob"),
+        "start": start,
+        "end": max(start, _clean_time(getattr(segment, "end", 0.0))),
+        "avg_logprob": _finite_float(
+            getattr(segment, "avg_logprob", None)),
+        "no_speech_prob": _clean_probability(
+            getattr(segment, "no_speech_prob", None)),
         "words": words,
     }
 
 
-def _segment_confidence(segment: Any, name: str) -> float | None:
-    """Best-effort float of one faster-whisper segment
-    confidence (``avg_logprob`` / ``no_speech_prob``), or None
-    when the segment does not carry it."""
-    value = getattr(segment, name, None)
-    if value is None:
+def _assemble_text(seg_dicts: list[dict[str, Any]],
+                   no_speech_threshold: float,
+                   log_prob_threshold: float) -> tuple[str, int]:
+    kept = []
+    dropped = 0
+    for seg in seg_dicts:
+        no_speech = seg.get("no_speech_prob")
+        log_prob = seg.get("avg_logprob")
+        if (no_speech is not None and log_prob is not None
+                and no_speech > no_speech_threshold
+                and log_prob < log_prob_threshold):
+            dropped += 1
+            continue
+        text = str(seg.get("text") or "").strip()
+        if text:
+            kept.append(text)
+    return " ".join(kept).strip(), dropped
+
+
+def _collect_segments(segments):
+    seg_dicts = []
+    error = None
+    try:
+        for segment in segments:
+            seg_dicts.append(_segment_to_dict(segment))
+    except Exception as exc:  # noqa: BLE001
+        from ..plain_errors import plain_error_text
+
+        error = plain_error_text(exc)
+    return seg_dicts, error
+
+
+def _valid_thresholds(no_speech_threshold, log_prob_threshold):
+    no_speech = (FASTER_WHISPER_NO_SPEECH_THRESHOLD
+                 if no_speech_threshold is None
+                 else _finite_float(no_speech_threshold))
+    log_prob = (FASTER_WHISPER_LOG_PROB_THRESHOLD
+                if log_prob_threshold is None
+                else _finite_float(log_prob_threshold))
+    if no_speech is None or not 0.0 <= no_speech <= 1.0:
+        return None
+    if log_prob is None or not -10.0 <= log_prob <= 0.0:
+        return None
+    return no_speech, log_prob
+
+
+def _valid_beam_size(beam_size) -> int | None:
+    if isinstance(beam_size, bool):
         return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        value = int(beam_size)
+    except (TypeError, ValueError, OverflowError):
         return None
+    if isinstance(beam_size, float) and not beam_size.is_integer():
+        return None
+    return value if 1 <= value <= 20 else None
 
 
 def transcribe_file_with_words(
@@ -542,6 +606,13 @@ def transcribe_file_with_words(
         return _unavailable("no file path given")
     if not Path(src).is_file():
         return _unavailable(f"no file at {src!r}")
+    thresholds = _valid_thresholds(no_speech_threshold,
+                                   log_prob_threshold)
+    beam = _valid_beam_size(beam_size)
+    if thresholds is None or beam is None:
+        return _unavailable(
+            "invalid transcription settings (beam size or "
+            "confidence thresholds out of range)")
     if not faster_whisper_available():
         return _unavailable(
             "faster-whisper is not installed — voice input disabled "
@@ -557,24 +628,23 @@ def transcribe_file_with_words(
         segments, info = whisper.transcribe(
             src,
             language=language,
-            beam_size=int(beam_size),
+            beam_size=beam,
             word_timestamps=bool(word_timestamps),
             initial_prompt=initial_prompt,
-            no_speech_threshold=(
-                FASTER_WHISPER_NO_SPEECH_THRESHOLD
-                if no_speech_threshold is None
-                else float(no_speech_threshold)),
-            log_prob_threshold=(
-                FASTER_WHISPER_LOG_PROB_THRESHOLD
-                if log_prob_threshold is None
-                else float(log_prob_threshold)),
+            no_speech_threshold=thresholds[0],
+            log_prob_threshold=thresholds[1],
         )
-        seg_dicts = [_segment_to_dict(s) for s in segments]
-        text = " ".join(s["text"] for s in seg_dicts).strip()
+        seg_dicts, collect_error = _collect_segments(segments)
+        if collect_error is not None and not seg_dicts:
+            raise RuntimeError(collect_error)
+        text, dropped = _assemble_text(seg_dicts, *thresholds)
         return {
             "engine": "faster-whisper",
             "text": text,
             "segments": seg_dicts,
+            "dropped_segments": dropped,
+            "partial": collect_error is not None,
+            "partial_error": collect_error,
             "language": (getattr(info, "language", None) or language),
             "model_arg": model_arg,
             "elapsed_s": time.monotonic() - started,
@@ -632,10 +702,23 @@ def transcribe_with_words(
             "error": error,
         }
 
-    if int(sample_rate) != 16000:
+    rate = _finite_float(sample_rate)
+    if rate is None or rate != 16000:
         return _unavailable(
             f"unsupported sample_rate {sample_rate!r}: this path "
             "takes 16 kHz mic PCM only (no silent resampling)")
+    thresholds = _valid_thresholds(no_speech_threshold,
+                                   log_prob_threshold)
+    beam = _valid_beam_size(beam_size)
+    if thresholds is None or beam is None:
+        return _unavailable(
+            "invalid transcription settings (beam size or "
+            "confidence thresholds out of range)")
+    if isinstance(pcm_bytes, (bytes, bytearray)) and \
+            len(pcm_bytes) > MAX_PCM_SECONDS * 16000 * 2:
+        return _unavailable(
+            f"audio is longer than {MAX_PCM_SECONDS} seconds; "
+            "transcribe it in chunks instead of one call")
     try:
         audio = _pcm_to_float(pcm_bytes)
     except ValueError:
@@ -653,24 +736,23 @@ def transcribe_with_words(
         segments, info = whisper.transcribe(
             audio,
             language=language,
-            beam_size=int(beam_size),
+            beam_size=beam,
             word_timestamps=bool(word_timestamps),
             initial_prompt=initial_prompt,
-            no_speech_threshold=(
-                FASTER_WHISPER_NO_SPEECH_THRESHOLD
-                if no_speech_threshold is None
-                else float(no_speech_threshold)),
-            log_prob_threshold=(
-                FASTER_WHISPER_LOG_PROB_THRESHOLD
-                if log_prob_threshold is None
-                else float(log_prob_threshold)),
+            no_speech_threshold=thresholds[0],
+            log_prob_threshold=thresholds[1],
         )
-        seg_dicts = [_segment_to_dict(s) for s in segments]
-        text = " ".join(s["text"] for s in seg_dicts).strip()
+        seg_dicts, collect_error = _collect_segments(segments)
+        if collect_error is not None and not seg_dicts:
+            raise RuntimeError(collect_error)
+        text, dropped = _assemble_text(seg_dicts, *thresholds)
         return {
             "engine": "faster-whisper",
             "text": text,
             "segments": seg_dicts,
+            "dropped_segments": dropped,
+            "partial": collect_error is not None,
+            "partial_error": collect_error,
             "language": getattr(info, "language", language),
             "model_arg": model_arg,
             "elapsed_s": time.monotonic() - started,

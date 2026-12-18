@@ -85,11 +85,58 @@ def _event_start(event: dict):
     return None
 
 
+def _clean_line(value, cap=200) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) > cap:
+        text = text[:cap - 3].rstrip() + "..."
+    return text
+
+
+def _self_response(event: dict) -> str:
+    for attendee in event.get("attendees") or []:
+        if isinstance(attendee, dict) and attendee.get("self") is True:
+            return str(attendee.get("responseStatus") or "").strip().lower()
+    return ""
+
+
+def _response_note(event: dict) -> str:
+    status = _self_response(event)
+    if status == "tentative":
+        return " (you replied maybe)"
+    if status == "needsaction":
+        return " (you have not replied to this invite)"
+    return ""
+
+
+def _tz_note(event: dict) -> str:
+    start = event.get("start") or {}
+    tz_name = str(start.get("timeZone") or "").strip()
+    if not tz_name or not start.get("dateTime"):
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+
+        zone = ZoneInfo(tz_name)
+    except Exception:  # noqa: BLE001
+        return " (stored time zone unreadable; shown in local time)"
+    try:
+        raw = datetime.datetime.fromisoformat(
+            str(start["dateTime"]).replace("Z", "+00:00"))
+    except Exception:  # noqa: BLE001
+        return ""
+    if raw.tzinfo is not None and raw.astimezone(zone).utcoffset() \
+            != raw.utcoffset():
+        return (" (stored time zone disagrees with its offset; "
+                "shown by the offset in local time)")
+    return ""
+
+
 def _format_event(event: dict, today: datetime.date, with_date_prefix: bool) -> str:
     parsed = _event_start(event)
-    title = (event.get("summary") or "(untitled event)").strip()
-    location = (event.get("location") or "").strip()
+    title = _clean_line(event.get("summary")) or "(untitled event)"
+    location = _clean_line(event.get("location"), 120)
     suffix = f" ({location})" if location else ""
+    suffix += _response_note(event) + _tz_note(event)
     if parsed is None:
         return f"• {title}{suffix}"
     kind, begin, finish = parsed
@@ -100,9 +147,13 @@ def _format_event(event: dict, today: datetime.date, with_date_prefix: bool) -> 
     if kind == "allday":
         if finish is not None and finish > begin + datetime.timedelta(days=1):
             last = finish - datetime.timedelta(days=1)
+            year = f" {last.year}" if last.year != begin.year else ""
             return (f"• {prefix}All day  {title}{suffix} "
-                    f"(until {last.day} {_MONTHS[last.month - 1]})")
+                    f"(until {last.day} {_MONTHS[last.month - 1]}{year})")
         return f"• {prefix}All day  {title}{suffix}"
+    if finish is not None and finish <= begin:
+        return (f"• {prefix}{begin:%H:%M}  {title}{suffix} "
+                "(stored end is not after the start)")
     if finish is not None:
         if finish.date() != begin.date():
             return (
@@ -224,17 +275,31 @@ def _dedupe_events(tagged, primary_id):
         if uid:
             key = ("uid", uid, occurrence)
         elif event.get("id"):
-            key = ("id", str(event["id"]), occurrence)
+            organizer = event.get("organizer") or {}
+            org_email = str(organizer.get("email") or "").strip().lower() \
+                if isinstance(organizer, dict) else ""
+            title = _clean_line(event.get("summary")).lower()
+            end_key = _occurrence_key({"start": event.get("end") or {}})
+            if title and occurrence[0] != "none":
+                key = ("copy", title, occurrence, end_key, org_email)
+            else:
+                key = ("id", str(event["id"]), occurrence)
         else:
             key = ("anon", len(order), occurrence)
         rank = (-_updated_stamp(event),
                 1 if _is_cancelled(event) else 0,
                 0 if cid == primary_id else 1)
         if key not in best:
-            best[key] = (rank, event)
+            best[key] = (rank, event, cid)
             order.append(key)
+        elif key[0] == "copy" and best[key][2] == cid \
+                and str(best[key][1].get("id") or "") \
+                != str(event.get("id") or ""):
+            anon = ("anon", len(order), occurrence)
+            best[anon] = (rank, event, cid)
+            order.append(anon)
         elif rank < best[key][0]:
-            best[key] = (rank, event)
+            best[key] = (rank, event, cid)
     return [best[key][1] for key in order]
 
 
@@ -694,16 +759,9 @@ def _is_self_declined(event: dict) -> bool:
     user created carry no self attendee (or an accepted one), so
     they never read as declined here."""
     try:
-        for attendee in event.get("attendees") or []:
-            if not isinstance(attendee, dict):
-                continue
-            if attendee.get("self") and str(
-                    attendee.get("responseStatus") or "").strip(
-                    ).lower() == "declined":
-                return True
+        return _self_response(event) == "declined"
     except Exception:  # noqa: BLE001 — a malformed attendee list
         return False  # never reads as declined
-    return False
 
 
 def todays_timed_events() -> list[dict]:
@@ -790,13 +848,24 @@ def _parse_attendees(value):
         if email and email.lower() not in seen:
             seen.add(email.lower())
             emails.append(email)
+    if len(emails) > 100:
+        return [], ("That is %d guests - I can invite at most "
+                    "100 at once." % len(emails))
     for email in emails:
         local, sep, domain = email.partition("@")
-        if (not sep or not local or not domain or " " in email
-                or "." not in domain):
+        labels = domain.split(".")
+        if (not sep or not local or len(email) > 254
+                or len(local) > 64 or " " in email
+                or email.count("@") != 1 or len(labels) < 2
+                or any(not label or len(label) > 63
+                       or label.startswith("-")
+                       or label.endswith("-")
+                       or not re.fullmatch(r"[A-Za-z0-9-]+", label)
+                       for label in labels)
+                or not re.fullmatch(r"[^@\s]+", local)):
             return [], ("'%s' isn't an email address — I need an "
                         "email for each guest, so resolve the name "
-                        "in contacts first." % email)
+                        "in contacts first." % _clean_line(email, 80))
     return emails, None
 
 
@@ -828,6 +897,42 @@ def _recurrence_phrase_note(title: str, description: str) -> str:
     return ""
 
 
+def _wall_clock_issue(value) -> str:
+    text = str(value or "").strip()
+    if ":" not in text[10:]:
+        return ""
+    try:
+        naive = datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except Exception:  # noqa: BLE001
+        return ""
+    if naive.tzinfo is not None:
+        return ""
+    zone = _local_tz()
+    first = naive.replace(tzinfo=zone, fold=0)
+    second = naive.replace(tzinfo=zone, fold=1)
+    back = first.astimezone(datetime.timezone.utc).astimezone(
+        zone).replace(tzinfo=None)
+    if back != naive:
+        return "gap"
+    if first.utcoffset() != second.utcoffset():
+        return "ambiguous"
+    return ""
+
+
+def _wall_clock_refusal(value, label: str) -> str:
+    issue = _wall_clock_issue(value)
+    if issue == "gap":
+        return (f"The {label} time does not happen that day - "
+                "the clocks jump over it. Give a time before "
+                "or after the jump.")
+    if issue == "ambiguous":
+        return (f"The {label} time happens twice that day - "
+                "the clocks go back. Give it with a UTC offset "
+                "so I know which one you mean.")
+    return ""
+
+
 def create_event(title: str = "", start: str = "", end: str = "",
                  description: str = "", location: str = "",
                  calendar_id: str = "primary",
@@ -844,9 +949,35 @@ def create_event(title: str = "", start: str = "", end: str = "",
     comma-separated string) — names must be resolved to emails
     first, never guessed; a guest that cannot be invited is
     warned about, never silently dropped from the event."""
-    title = (title or "").strip()
+    if not isinstance(title, str) or not isinstance(start, str) \
+            or not isinstance(end, str) \
+            or (description is not None
+                and not isinstance(description, str)) \
+            or (location is not None
+                and not isinstance(location, str)):
+        from . import tool_outcome as _outcome
+        return _outcome.failed(
+            "The title, times, description and location need "
+            "to be text.", "bad argument shape")
+    title = title.strip()
     if not title:
         return "The event needs a title — what should I call it?"
+    if len(title) > 500 or "\n" in title or "\r" in title:
+        from . import tool_outcome as _outcome
+        return _outcome.failed(
+            "That title is too long or spans lines - give a "
+            "short one-line title.", "bad title")
+    if location and (len(location) > 500 or "\n" in location
+                     or "\r" in location):
+        from . import tool_outcome as _outcome
+        return _outcome.failed(
+            "That location is too long or spans lines - give "
+            "a short one-line location.", "bad location")
+    if description and len(description) > 8000:
+        from . import tool_outcome as _outcome
+        return _outcome.failed(
+            "That description is too long to put on an event.",
+            "description too long")
     start_date_only = _is_date_only(start)
     end_date_only = _is_date_only(end)
     if start_date_only != end_date_only:
@@ -878,6 +1009,11 @@ def create_event(title: str = "", start: str = "", end: str = "",
                 "That event would end before it starts — check the "
                 "start and end times."
             )
+        for value, label in ((start, "start"), (end, "end")):
+            refusal = _wall_clock_refusal(value, label)
+            if refusal:
+                from . import tool_outcome as _outcome
+                return _outcome.failed(refusal, "wall clock time")
     recurrence_note = _recurrence_phrase_note(title, description)
     emails, attendees_error = _parse_attendees(attendees)
     if attendees_error is not None:
@@ -907,6 +1043,45 @@ def create_event(title: str = "", start: str = "", end: str = "",
         # "succeeded". The failure sentence itself names the cause.
         from . import tool_outcome as _outcome  # R1b: seam wiring
         return _outcome.failed(failure, "calendar service unavailable")
+    duplicate_note = ""
+    try:
+        if all_day_span is not None:
+            win_start, _ = _day_bounds(all_day_span[0])
+            _, win_end = _day_bounds(
+                all_day_span[1] - datetime.timedelta(days=1))
+        else:
+            win_start = begin - datetime.timedelta(minutes=1)
+            win_end = finish + datetime.timedelta(minutes=1)
+        existing, _complete = _fetch_events(
+            svc, win_start, win_end,
+            calendar_ids=[calendar_id or "primary"])
+        for other in existing or []:
+            if _is_cancelled(other):
+                continue
+            if _clean_line(other.get("summary")).lower() \
+                    != title.lower():
+                continue
+            parsed = _event_start(other)
+            if parsed is None:
+                continue
+            if all_day_span is not None:
+                same = parsed[0] == "allday" \
+                    and parsed[1] == all_day_span[0] \
+                    and (parsed[2] or parsed[1]
+                         + datetime.timedelta(days=1)) \
+                    == all_day_span[1]
+            else:
+                same = parsed[0] == "timed" \
+                    and parsed[1] == begin and parsed[2] == finish
+            if same:
+                duplicate_note = (
+                    " Note: an identical event already exists"
+                    + (f" (event id {other.get('id')})"
+                       if other.get("id") else "")
+                    + " - this is a second copy.")
+                break
+    except Exception:  # noqa: BLE001
+        duplicate_note = ""
     import uuid
 
     if all_day_span is not None:
@@ -1008,7 +1183,10 @@ def create_event(title: str = "", start: str = "", end: str = "",
                     "the calendar."
                     % (", ".join(missing),
                        "is" if len(missing) == 1 else "are"))
-    return result + "." + recurrence_note
+    if all_day_span is None:
+        zone_name = getattr(_local_tz(), "key", "") or "local"
+        result += f" (times in {zone_name})"
+    return result + "." + duplicate_note + recurrence_note
 
 
 def _wall_time(day: datetime.date, hour: int):
@@ -1183,7 +1361,7 @@ def _resolve_event(svc, event: str, date: str, calendar_id: str,
 
 def _describe_raw_event(event: dict) -> str:
     """\"Dentist, 23 Nov 15:00–16:00\" for a raw Google event."""
-    title = (event.get("summary") or "(untitled event)").strip()
+    title = _clean_line(event.get("summary")) or "(untitled event)"
     parsed = _event_start(event)
     if parsed is None:
         return title
@@ -1208,6 +1386,15 @@ def _get_event(svc, calendar_id: str, event_id: str):
         if status == 404 or "404" in str(e):
             return None
         return {"__fetch_error__": _short(e)}
+
+
+def _is_attendee_copy(target: dict, calendar_id: str) -> bool:
+    if (calendar_id or "primary") != "primary":
+        return False
+    organizer = target.get("organizer") if isinstance(target, dict) \
+        else None
+    return isinstance(organizer, dict) \
+        and organizer.get("self") is False
 
 
 def _guest_kwargs(target: dict) -> dict:
@@ -1346,6 +1533,48 @@ def cancel_event(event: str = "", date: str = "", event_id: str = "",
     conflict = _conflict_since_read(svc, cid, target)
     if conflict is not None:
         return _outcome.failed(conflict, "event changed since read")
+    if _is_attendee_copy(target, cid):
+        if _self_response(target) == "declined":
+            return (f"Already declined - {title}. The "
+                    "organizer's event is unchanged.")
+        attendees = []
+        for attendee in target.get("attendees") or []:
+            if isinstance(attendee, dict):
+                entry = dict(attendee)
+                if entry.get("self") is True:
+                    entry["responseStatus"] = "declined"
+                attendees.append(entry)
+        if not any(a.get("self") is True for a in attendees):
+            return _outcome.failed(
+                "That invite is on your calendar but carries "
+                "no reply slot for you, so I cannot decline "
+                "it here - decline it in Google Calendar.",
+                "no self attendee")
+        try:
+            svc.events().patch(
+                calendarId=cid, eventId=eid,
+                body={"attendees": attendees},
+                sendUpdates="all").execute()
+        except Exception as e:  # noqa: BLE001
+            if _is_scope_error(e):
+                return _outcome.failed(
+                    _scope_missing_message("cancelling events"),
+                    "scope missing")
+            if not _is_ambiguous_write_error(e):
+                return _outcome.failed(
+                    f"Couldn't decline that invite just now "
+                    f"({_short(e)}).", "decline failed")
+        after = _get_event(svc, cid, eid)
+        if not isinstance(after, dict) \
+                or after.get("__fetch_error__") \
+                or _self_response(after) != "declined":
+            return _outcome.unverified(
+                "I couldn't verify the decline took - check "
+                "the calendar before asking again.",
+                "decline unverified")
+        return (f"Declined - {title}. That removes it from "
+                "your day; the organizer's event itself is "
+                "unchanged." + _instance_note(target))
     try:
         svc.events().delete(calendarId=cid, eventId=eid,
                             **_guest_kwargs(target)).execute()
@@ -1396,6 +1625,11 @@ def reschedule_event(event: str = "", date: str = "", event_id: str = "",
             "I couldn't understand the new start — give it as an "
             "ISO time, like 2026-11-23T17:00:00.",
             "new start unparseable")
+    for value, label in ((new_start, "new start"),
+                         (new_end, "new end")):
+        refusal = _wall_clock_refusal(value, label) if value else ""
+        if refusal:
+            return _outcome.failed(refusal, "wall clock time")
     finish = _parse_event_dt(new_end or "") if new_end else None
     if new_end and finish is None:
         return _outcome.failed(
@@ -1445,6 +1679,12 @@ def reschedule_event(event: str = "", date: str = "", event_id: str = "",
     refusal = _write_scope_refusal(target)
     if refusal is not None:
         return _outcome.failed(refusal, "event scope refused")
+    if _is_attendee_copy(target, cid):
+        return _outcome.failed(
+            "That is someone else's invite - only the "
+            "organizer can change it. I can decline it for "
+            "you, or you can ask the organizer.",
+            "attendee copy")
     conflict = _conflict_since_read(svc, cid, target)
     if conflict is not None:
         return _outcome.failed(conflict, "event changed since read")
@@ -1632,6 +1872,12 @@ def update_calendar_event(event: str = "", date: str = "",
     refusal = _write_scope_refusal(target)
     if refusal is not None:
         return _outcome.failed(refusal, "event scope refused")
+    if _is_attendee_copy(target, cid):
+        return _outcome.failed(
+            "That is someone else's invite - only the "
+            "organizer can change it. I can decline it for "
+            "you, or you can ask the organizer.",
+            "attendee copy")
     conflict = _conflict_since_read(svc, cid, target)
     if conflict is not None:
         return _outcome.failed(conflict, "event changed since read")

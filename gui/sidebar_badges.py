@@ -30,6 +30,7 @@ centred in the 64 px rail).
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 
 from voice_assistant.gui.pending_approval import pending_approvals_count
@@ -60,6 +61,9 @@ def make_badge(button, accent=ACCENT, on_accent=BG):
     until a count is set)."""
     badge = QLabel(button)
     badge.setObjectName("navBadge")
+    badge.setAttribute(
+        Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    accent, on_accent = _readable_pair(accent, on_accent)
     badge.setStyleSheet(
         "QLabel#navBadge { background: %s; color: %s;"
         " border-radius: 8px; padding: 0px 5px;"
@@ -82,6 +86,18 @@ def make_badge(button, accent=ACCENT, on_accent=BG):
     return badge
 
 
+def _readable_pair(accent, on_accent):
+    try:
+        from .design_system.palette import ink_on, readable_on
+        from .style import BG
+        from .style_tokens import WHITE
+
+        ink = ink_on(accent, on_accent, WHITE)
+        return readable_on(accent, ink), ink
+    except Exception:
+        return accent, on_accent
+
+
 def position_badge(badge, button, compact):
     """Anchor the pill to the icon's top-right corner."""
     if badge is None or button is None:
@@ -99,14 +115,17 @@ def position_badge(badge, button, compact):
 
 
 def set_badge(badge, button, count, compact, accent=ACCENT,
-              on_accent=BG):
+              on_accent=BG, label="items"):
     """Set a badge's count (hide at 0 / unknown) and position
     it. Never raises."""
     try:
         text = badge_text(count)
         if not text:
+            badge.setAccessibleName("")
             badge.hide()
             return
+        accent, on_accent = _readable_pair(accent, on_accent)
+        badge.setAccessibleName(f"{text} {label}")
         badge.setStyleSheet(
             "QLabel#navBadge { background: %s; color: %s;"
             " border-radius: 8px; padding: 0px 5px;"
@@ -163,7 +182,8 @@ def refresh_sidebar_badges(window):
             except StopIteration:
                 btn = None
             set_badge(activity, btn, pending_approvals_count(),
-                      compact, accent, on_accent)
+                      compact, accent, on_accent,
+                      label="pending approvals")
         if inbox is not None:
             try:
                 btn = next(
@@ -172,6 +192,7 @@ def refresh_sidebar_badges(window):
                 btn = None
             set_badge(inbox, btn,
                       getattr(window, "_views_inbox_unread_count", None),
-                      compact, accent, on_accent)
+                      compact, accent, on_accent,
+                      label="unread messages")
     except Exception:  # noqa: BLE001 — badges never break
         pass  # the sidebar.

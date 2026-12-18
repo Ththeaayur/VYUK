@@ -46,6 +46,7 @@ read — the code path is behaviour-identical to pre-v5.45.
 """
 
 import json
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -362,6 +363,15 @@ class _VoskSpotter:
         return _match_from_result(result, self.wake_words)
 
 
+def _sane_sensitivity(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 1.0
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        return 1.0
+    return min(4.0, max(0.25, number))
+
+
 class WakeWordDetector:
     def __init__(self, wake_words: list[str] | None = None,
                  sensitivity: float | None = None):
@@ -400,13 +410,7 @@ class WakeWordDetector:
         # equals the old literal exactly.
         if sensitivity is None:
             sensitivity = config.wake_sensitivity
-        try:
-            sensitivity = float(sensitivity)
-        except (TypeError, ValueError):
-            sensitivity = 1.0
-        if not sensitivity > 0.0:  # also catches NaN
-            sensitivity = 1.0
-        self.sensitivity = min(4.0, max(0.25, sensitivity))
+        self.sensitivity = _sane_sensitivity(sensitivity)
         self.sr_energy_threshold = 300.0 / self.sensitivity
         self.cadence_burst_level = 0.18 / self.sensitivity
         self.cadence_recent_min = 0.22 / self.sensitivity
@@ -458,13 +462,7 @@ class WakeWordDetector:
         Settings slider takes effect without restarting the
         detector. The Vosk grammar path is untouched, as always:
         sensitivity never weakens matching correctness."""
-        try:
-            sensitivity = float(sensitivity)
-        except (TypeError, ValueError):
-            sensitivity = 1.0
-        if not sensitivity > 0.0:  # also catches NaN
-            sensitivity = 1.0
-        self.sensitivity = min(4.0, max(0.25, sensitivity))
+        self.sensitivity = _sane_sensitivity(sensitivity)
         self.sr_energy_threshold = 300.0 / self.sensitivity
         self.cadence_burst_level = 0.18 / self.sensitivity
         self.cadence_recent_min = 0.22 / self.sensitivity

@@ -193,8 +193,8 @@ def enter_hands_free() -> str:
 
 def _coach_online() -> bool:
     try:
-        from .degradation import cloud_reachable
-        return bool(cloud_reachable())
+        from .degradation import internet_reachable
+        return bool(internet_reachable())
     except Exception:
         return False
 
@@ -222,7 +222,7 @@ def what_can_i_say(about: str = "") -> str:
 
     signed_in = _coach_signed_in()
     online = _coach_online()
-    about = (about or "").strip()
+    about = about.strip() if isinstance(about, str) else ""
     if re.fullmatch(
             r"(how (do|can) i )?stop( vyuk| talking| it| you)?",
             about.lower().strip(" ?.")):
@@ -456,9 +456,9 @@ def get_news_headlines() -> str:
     lines = [f"Here are the top {total} headline"
              f"{'s' if total != 1 else ''}:"]
     for head in shown:
-        title = str(head.get("title") or "").strip()
-        source = str(head.get("source") or "").strip()
-        date = str(head.get("date") or "").strip()
+        title = " ".join(str(head.get("title") or "").split())[:200]
+        source = " ".join(str(head.get("source") or "").split())[:80]
+        date = " ".join(str(head.get("date") or "").split())[:60]
         lines.append(f"• {title}"
                      + (f" — {source}" if source else "")
                      + (f" ({date})" if date else ""))
@@ -482,11 +482,16 @@ def get_news_headlines() -> str:
         if newest.tzinfo is None:
             newest = newest.replace(tzinfo=timezone.utc)
         age_days = (datetime.now(timezone.utc) - newest).days
-        if age_days > 2:
+        if age_days < -1:
+            lines.append(
+                "Note: the feed dates a headline in the "
+                "future, so its dates cannot be trusted.")
+        elif age_days > 2:
             lines.append(
                 f"Note: the newest headline is from "
                 f"{newest.strftime('%d %B %Y')}, {age_days} days "
                 "ago - this feed is not current.")
+    lines.append("(Headlines from Google News.)")
     return "\n".join(lines)
 
 

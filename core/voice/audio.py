@@ -5,6 +5,7 @@ Provides low-latency recording, playback, and real-time FFT spectrum analysis.
 
 
 import collections
+import math
 import queue
 import sys
 import threading
@@ -42,6 +43,15 @@ from .audio_helpers import (
 from .audio_devices_mic import AudioDevicesMicMixin
 from .audio_streams_playback import AudioStreamsPlaybackMixin
 
+
+
+def sane_mic_gain(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 1.0
+    number = float(value)
+    if not math.isfinite(number):
+        return 1.0
+    return min(4.0, max(0.0, number))
 
 
 class AudioManager(AudioDevicesMicMixin, AudioStreamsPlaybackMixin):
@@ -193,10 +203,7 @@ class AudioManager(AudioDevicesMicMixin, AudioStreamsPlaybackMixin):
         # the VAD and the wake spotter all hear the gained signal.
         # A plain attribute (not a property) so the GUI's gain
         # slider can write it live; config only seeds the start.
-        try:
-            self.mic_gain: float = float(config.mic_gain)
-        except (TypeError, ValueError):
-            self.mic_gain = 1.0
+        self.mic_gain: float = sane_mic_gain(config.mic_gain)
 
         # Playback transport (v5.17): pause holds the queue in
         # place — the callback emits silence and consumes nothing —

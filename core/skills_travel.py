@@ -42,26 +42,34 @@ def _num(value) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
+        number = float(value)
+    elif isinstance(value, str):
         try:
-            return float(value.strip())
+            number = float(value.strip())
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def _parse_date(text: str):
     """-> a date, or None. ISO yyyy-mm-dd, the house format."""
+    if not isinstance(text, str):
+        return None
     try:
-        return _date_cls.fromisoformat((text or "").strip())
-    except (TypeError, ValueError):
+        return _date_cls.fromisoformat(text.strip())
+    except ValueError:
         return None
 
 
 def _parse_hhmm(text: str):
     """-> (hour, minute), or None. Accepts '9:05' and '09:05'."""
-    parts = (text or "").strip().split(":")
+    if not isinstance(text, str):
+        return None
+    parts = text.strip().split(":")
     if len(parts) != 2:
         return None
     try:
@@ -77,6 +85,8 @@ def _duration_words(total_minutes: float) -> str:
     """'1 hour 40 minutes' / '45 minutes' / '1 hour'."""
     minutes = int(round(total_minutes))
     if minutes <= 0:
+        if total_minutes > 0:
+            return "less than a minute"
         return "no time at all"
     hours, mins = divmod(minutes, 60)
     parts = []
@@ -92,6 +102,15 @@ def _clock_words(dt: datetime) -> str:
     return dt.strftime("%I:%M %p").lstrip("0")
 
 
+def _clean_label(text, limit=120) -> str:
+    cleaned = " ".join(
+        "".join(ch if ch.isprintable() else " "
+                for ch in text).split())
+    if len(cleaned) > limit:
+        cleaned = cleaned[:limit].rstrip() + "..."
+    return cleaned
+
+
 # ---------------------------------------------------------------------------
 # TRIP COUNTDOWN — days to a date, in words
 # ---------------------------------------------------------------------------
@@ -103,10 +122,13 @@ def trip_countdown(destination: str = "", date: str = "") -> str:
     if target is None:
         return ("I couldn't read that date — give it as "
                 "yyyy-mm-dd, like 2026-12-25.")
+    if destination is not None and not isinstance(destination, str):
+        return ("Tell me what the date is for as plain words, "
+                "like 'Goa' or 'the exam'.")
     today = _date_cls.today()
     delta = (target - today).days
     weekday = target.strftime("%A")
-    where = (destination or "").strip()
+    where = _clean_label(destination or "")
     subject = f"Your trip to {where}" if where else "That date"
     if delta == 0:
         return f"{subject} is today! ({weekday} {target.isoformat()})."
@@ -160,9 +182,16 @@ def journey_time(distance_km: float = 0, speed_kmh: float = 0,
     stop_minutes = int(stop_minutes_raw)
     if stop_count < 0 or stop_minutes < 0:
         return "Stops can't be negative."
+    if stop_count > 1000 or stop_minutes > 1440:
+        return ("That is more stops than a journey can hold - "
+                "up to 1000 stops, and up to 1440 minutes "
+                "(a full day) per stop.")
     moving = distance / speed * 60.0
     stopped = stop_count * stop_minutes
     total = moving + stopped
+    if not math.isfinite(total):
+        return ("Those numbers make a journey too large to "
+                "state honestly - check the distance and speed.")
     lines = [f"{distance:g} km at {speed:g} km/h takes "
              f"{_duration_words(total)} of travel."]
     if stopped:
@@ -207,8 +236,15 @@ def fuel_cost_split(distance_km: float = 0, km_per_litre: float = 0,
     count = int(count_raw)
     if count < 1:
         return "Tell me how many people are splitting it — at least one."
+    if count > 10000:
+        return ("That is more people than a fuel split can "
+                "hold - up to 10000 people.")
     litres = distance / economy
     total = litres * price
+    if not (math.isfinite(litres) and math.isfinite(total)):
+        return ("Those numbers make a fuel bill too large to "
+                "state honestly - check the distance, economy "
+                "and price.")
     lines = [f"The trip needs about {litres:,.2f} litres of fuel "
              f"({distance:g} km at {economy:g} km per litre), "
              f"costing {total:,.2f} in total."]
@@ -238,11 +274,13 @@ def layover_time(arrival: str = "", departure: str = "") -> str:
         end += 24 * 60
         assumption = "the next day (the departure is after midnight)"
     minutes = end - start
+    arr_label = f"{arr[0]:02d}:{arr[1]:02d}"
+    dep_label = f"{dep[0]:02d}:{dep[1]:02d}"
     if minutes == 0:
         # C-L8: arrival == departure is no time at all, not a
         # "very tight connection".
-        return (f"Layover from {arrival.strip()} to "
-                f"{departure.strip()} ({assumption}) is no time at "
+        return (f"Layover from {arr_label} to "
+                f"{dep_label} ({assumption}) is no time at "
                 f"all — the arrival and departure are the same "
                 f"moment, so there's no connection to make.")
     if minutes < 45:
@@ -254,8 +292,8 @@ def layover_time(arrival: str = "", departure: str = "") -> str:
     else:
         band = ("that's a long layover — enough time to leave the "
                 "airport area briefly and still get back")
-    return (f"Layover from {arrival.strip()} to "
-            f"{departure.strip()} ({assumption}) is "
+    return (f"Layover from {arr_label} to "
+            f"{dep_label} ({assumption}) is "
             f"{_duration_words(minutes)} — {band}.")
 
 
@@ -273,6 +311,12 @@ def timezone_meeting_planner(time: str = "", from_city: str = "",
     parsed = _parse_hhmm(time)
     if parsed is None:
         return ("Give me the time as HH:MM — like '15:30'.")
+    if from_city is not None and not isinstance(from_city, str):
+        return "Tell me which city the time starts in, as a city name."
+    if cities is not None and not isinstance(cities, str):
+        return ("Tell me which cities to convert to — a "
+                "comma-separated list like 'London, Tokyo, "
+                "New York'.")
     origin = (from_city or "").strip()
     if not origin:
         return "Tell me which city the time starts in."
@@ -295,12 +339,32 @@ def timezone_meeting_planner(time: str = "", from_city: str = "",
         return ("Timezone data isn't available on this system, "
                 "so I can't convert times between cities.")
     origin_label = zone_name.rsplit("/", 1)[-1].replace("_", " ")
-    lines = [f"{_clock_words(moment)} in {origin_label} today is:"]
+    round_trip = moment.astimezone(timezone.utc).astimezone(origin_zone)
+    if (round_trip.hour, round_trip.minute) != parsed:
+        return (f"{parsed[0]:02d}:{parsed[1]:02d} does not happen "
+                f"in {origin_label} today - the clocks skip over "
+                "it when daylight saving starts. Pick a time "
+                "outside that skipped hour.")
+    fold_note = ""
+    later = moment.replace(fold=1)
+    if later.utcoffset() != moment.utcoffset():
+        later_round_trip = later.astimezone(
+            timezone.utc).astimezone(origin_zone)
+        if (later_round_trip.hour, later_round_trip.minute) == parsed:
+            fold_note = (f" (That time happens twice in "
+                         f"{origin_label} today when the clocks "
+                         "go back; this uses the first one.)")
+    lines = [f"{_clock_words(moment)} in {origin_label} today "
+             f"is:{fold_note}"]
     unknown = []
+    ambiguous = []
     for name in capped:
         target_zone_name, issue = _resolve_zone(name)
         if issue:
-            unknown.append(name)
+            if "matches more than one timezone" in issue:
+                ambiguous.append(_clean_label(name, 60))
+            else:
+                unknown.append(_clean_label(name, 60))
             continue
         try:
             target = moment.astimezone(ZoneInfo(target_zone_name))
@@ -321,14 +385,18 @@ def timezone_meeting_planner(time: str = "", from_city: str = "",
     if len(names) > _MAX_CITIES:
         lines.append(f"(I converted the first {_MAX_CITIES} "
                      "cities — the list goes up to ten.)")
+    if ambiguous:
+        lines.append("(These match more than one timezone, so "
+                     "I did not guess: " + ", ".join(ambiguous)
+                     + " - name the region or a nearby big city.)")
     if unknown:
         lines.append("(I couldn't find a timezone for: "
                      + ", ".join(unknown) + " — try names like "
                      "Tokyo, New York, London, Mumbai or Sydney.)")
-    if len(lines) == 1:
-        return ("I couldn't convert to any of those cities — "
-                "try names like Tokyo, New York, London, Mumbai "
-                "or Sydney.")
+    if not any(line.startswith("•") for line in lines):
+        detail = " ".join(lines[1:])
+        return ("I couldn't convert to any of those cities. "
+                + detail).strip()
     return "\n".join(lines)
 
 
@@ -376,6 +444,9 @@ def sunrise_sunset(latitude: float = 0, longitude: float = 0,
     if not -180 <= lng <= 180:
         return (f"Longitude {lng:g} is outside the possible "
                 "range, −180 to 180.")
+    if date is not None and not isinstance(date, str):
+        return ("I couldn't read that date — give it as "
+                "yyyy-mm-dd, like 2026-12-25.")
     if (date or "").strip():
         day = _parse_date(date)
         if day is None:
@@ -388,6 +459,7 @@ def sunrise_sunset(latitude: float = 0, longitude: float = 0,
         return ("The timezone offset has to be a number of "
                 "hours between −14 and +14, like 5.5 for "
                 "India or −4.")
+    offset = round(offset * 60) / 60.0
     # NOAA fractional year (evaluated at midday) and its series.
     gamma = 2 * math.pi / 365.0 * (day.timetuple().tm_yday - 1 + 0.5)
     eqtime = 229.18 * (0.000075
@@ -423,10 +495,26 @@ def sunrise_sunset(latitude: float = 0, longitude: float = 0,
     sunrise = _minutes_clock(sunrise_utc + shift)
     sunset = _minutes_clock(sunset_utc + shift)
     length = _duration_words((sunset_utc - sunrise_utc) % (24 * 60))
+    wrap_notes = []
+    for event, raw in (("sunrise", sunrise_utc + shift),
+                       ("sunset", sunset_utc + shift)):
+        if raw >= 24 * 60:
+            wrap_notes.append(
+                f"the {event} clock time falls on the next "
+                "calendar day at that offset")
+        elif raw < 0:
+            wrap_notes.append(
+                f"the {event} clock time falls on the previous "
+                "calendar day at that offset")
+    wrap = ""
+    if wrap_notes:
+        wrap = (" Note: " + " and ".join(wrap_notes)
+                + ", so the offset probably does not match "
+                "that longitude.")
     return (f"{place} {when}: sunrise is {sunrise} and sunset "
             f"is {sunset} ({label}), giving {length} of "
             "daylight. (NOAA approximation — within a few "
-            "minutes, not exact to the second.)")
+            f"minutes, not exact to the second.){wrap}")
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +532,9 @@ _PHASE_NAMES = (
 
 def moon_phase(date: str = "") -> str:
     """The moon's phase name and illumination for a date."""
+    if date is not None and not isinstance(date, str):
+        return ("I couldn't read that date — give it as "
+                "yyyy-mm-dd, like 2026-12-25.")
     if (date or "").strip():
         day = _parse_date(date)
         if day is None:
@@ -508,6 +599,7 @@ def _haversine_km(lat1: float, lon1: float,
     dlmb = math.radians(lon2 - lon1)
     a = (math.sin(dphi / 2) ** 2
          + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2)
+    a = min(1.0, max(0.0, a))
     return 2 * _EARTH_KM * math.asin(math.sqrt(a))
 
 
@@ -548,12 +640,20 @@ def compass_bearing(lat1: float = 0, lon1: float = 0,
          - math.sin(p1) * math.cos(p2) * math.cos(dlmb))
     bearing = (math.degrees(math.atan2(y, x)) + 360) % 360
     point = _COMPASS16[int((bearing + 11.25) / 22.5) % 16]
+    shown = int(round(bearing)) % 360
+    antipode_note = ""
+    if km > 20000:
+        antipode_note = (" Those points are nearly opposite "
+                         "each other on Earth, so the starting "
+                         "direction is ill-defined - almost any "
+                         "heading gets there in about the same "
+                         "distance.")
     return (f"From ({la1:g}, {lo1:g}) to ({la2:g}, {lo2:g}), "
             f"the starting direction is {point} — a bearing "
-            f"of {bearing:.0f}° — and the distance is "
+            f"of {shown}° — and the distance is "
             f"{km:,.1f} km as the crow flies. (The bearing is "
             "where you start out; a great-circle path curves "
-            "from there.)")
+            f"from there.){antipode_note}")
 
 
 # ---------------------------------------------------------------------------
@@ -567,7 +667,7 @@ def speed_distance_time(mode: str = "", a: float = 0,
                         b: float = 0) -> str:
     """Solve a speed–distance–time problem for whichever of
     the three values is missing."""
-    mode_key = (mode or "").strip().lower()
+    mode_key = mode.strip().lower() if isinstance(mode, str) else ""
     if mode_key not in _SDT_MODES:
         return ("Tell me what to solve for: 'solve_time' "
                 "(a = distance in km, b = speed in km/h), "
@@ -584,6 +684,9 @@ def speed_distance_time(mode: str = "", a: float = 0,
             return ("The speed has to be more than zero — at "
                     "zero you'd never get there.")
         minutes = first / second * 60.0
+        if not math.isfinite(minutes):
+            return ("Those numbers make a journey too large "
+                    "to state honestly - check them.")
         return (f"Covering {first:g} kilometres at {second:g} "
                 f"km/h takes {_duration_words(minutes)}.")
     if mode_key == "solve_distance":
@@ -591,6 +694,9 @@ def speed_distance_time(mode: str = "", a: float = 0,
             return "The speed has to be more than zero km/h."
         if second <= 0:
             return "The time has to be more than zero hours."
+        if not math.isfinite(first * second):
+            return ("Those numbers make a distance too large "
+                    "to state honestly - check them.")
         return (f"At {first:g} km/h for {second:g} hours, you "
                 f"cover {first * second:,.1f} kilometres.")
     # solve_speed
@@ -599,6 +705,9 @@ def speed_distance_time(mode: str = "", a: float = 0,
     if second <= 0:
         return ("The time has to be more than zero hours — "
                 "covering ground in no time isn't a speed.")
+    if not math.isfinite(first / second):
+        return ("Those numbers make a speed too large to "
+                "state honestly - check them.")
     return (f"Covering {first:g} kilometres in {second:g} "
             f"hours means an average speed of "
             f"{first / second:,.1f} km/h.")

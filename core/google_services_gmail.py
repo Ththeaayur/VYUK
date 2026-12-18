@@ -64,10 +64,19 @@ def _decode_mime(value: str) -> str:
         return value
 
 
+def _clean_line(value, cap: int = 200) -> str:
+    text = " ".join(str(value or "").split())
+    text = "".join(
+        ch for ch in text if ord(ch) >= 32 and ord(ch) != 127)
+    if len(text) > cap:
+        text = text[:cap - 1].rstrip() + "…"
+    return text
+
+
 def _sender_name(from_value: str) -> str:
     name, addr = parseaddr(from_value or "")
-    name = _decode_mime(name).strip()
-    return name or addr or "Unknown sender"
+    name = _clean_line(_decode_mime(name))
+    return name or _clean_line(addr) or "Unknown sender"
 
 
 def _message_time(date_value: str, today: datetime.date) -> str:
@@ -99,16 +108,21 @@ def _render_message(svc, stub: dict, today: datetime.date,
         return []
     headers = (msg.get("payload") or {}).get("headers") or []
     sender = _sender_name(_header(headers, "From"))
-    subject = _decode_mime(_header(headers, "Subject")).strip() or "(no subject)"
+    subject = _clean_line(
+        _decode_mime(_header(headers, "Subject"))) or "(no subject)"
     when = _message_time(_header(headers, "Date"), today)
     lines = [f"• {sender} — {subject}" + (f" ({when})" if when else "")]
-    cc = _header(headers, "Cc").strip()
+    cc = _clean_line(_decode_mime(_header(headers, "Cc")))
     if cc:
-        lines.append(f"  Cc: {_decode_mime(cc)}")
+        lines.append(f"  Cc: {cc}")
     if stub_id and stub.get("id"):
-        rfc_id = _header(headers, "Message-ID").strip()
+        rfc_id = _clean_line(_header(headers, "Message-ID"), cap=300)
         if rfc_id:
             lines[0] += f" [message-id: {rfc_id}]"
+        thread_id = _clean_line(
+            stub.get("threadId") or msg.get("threadId"), cap=300)
+        if thread_id:
+            lines[0] += f" [thread-id: {thread_id}]"
         # The id is how the brain names THIS message later
         # (e.g. download_email_attachment) — #25.
         lines[0] += f" [id: {stub['id']}]"
@@ -239,6 +253,12 @@ def unread_email(limit: int = 8) -> str:
     today = datetime.datetime.now().astimezone().date()
     lines: list[str] = []
     total = listing.get("resultSizeEstimate") or 0
+    try:
+        total = int(total)
+    except Exception:  # noqa: BLE001
+        total = 0
+    if total and total < len(stubs) + hidden:
+        total = 0
     if total:
         # resultSizeEstimate is exactly what its name says — an
         # ESTIMATE (Gmail documents it as approximate). Never present
@@ -296,8 +316,14 @@ def unread_count(limit: int = 50) -> int:
         return 0
     if _read_scope_failure(GMAIL_READONLY_SCOPE, "reading") is not None:
         return 0
+    if isinstance(limit, bool):
+        limit = 50
     try:
-        listing = _list_messages(svc, "is:unread", max(1, int(limit)))
+        limit = max(1, min(int(limit), 500))
+    except Exception:  # noqa: BLE001
+        limit = 50
+    try:
+        listing = _list_messages(svc, "is:unread", limit)
     except Exception:  # noqa: BLE001
         return 0
     stubs = listing.get("messages") or []
@@ -350,8 +376,20 @@ def _message_body_text(svc, message_id: str) -> str:
     html_part_owner = {}
     while queue:
         part = queue.pop(0)
+        if not isinstance(part, dict):
+            continue
         mime = (part.get("mimeType") or "").lower()
+        disposition = ""
+        for header in part.get("headers") or []:
+            if str(header.get("name") or "").lower() \
+                    == "content-disposition":
+                disposition = str(
+                    header.get("value") or "").lower()
+        attached = bool((part.get("filename") or "").strip()) \
+            or disposition.startswith("attachment")
         data_field = ((part.get("body") or {}).get("data") or "")
+        if attached:
+            data_field = ""
         if data_field and mime == "text/plain":
             try:
                 raw = base64.urlsafe_b64decode(
@@ -390,9 +428,24 @@ def search_email(query: str, limit: int = 6,
     scope_failure = _read_scope_failure(GMAIL_READONLY_SCOPE, "searching")
     if scope_failure is not None:
         return scope_failure
-    query = (query or "").strip()
+    if not isinstance(query, str):
+        return "Give me something to search for — a name, a subject, or a word."
+    query = " ".join(query.split())
     if not query:
         return "Give me something to search for — a name, a subject, or a word."
+    if len(query) > 500:
+        return ("That search is too long — keep it under 500 "
+                "characters and try again.")
+    tokens = [token.strip("(){}").lower()
+              for token in query.split()]
+    for operator in ("in:sent", "in:spam", "in:trash", "in:drafts",
+                     "in:anywhere", "in:chats", "-in:inbox"):
+        if operator in tokens:
+            return (
+                "I search the inbox only, so a query with "
+                f"'{operator}' would not look where it says — "
+                "remove that part and search the inbox, or check "
+                "that folder in Gmail.")
     try:
         limit = max(1, min(int(limit), MAX_LIST_ITEMS))
     except Exception:  # noqa: BLE001
@@ -421,7 +474,8 @@ def search_email(query: str, limit: int = 6,
                 return _read_scope_missing_message("searching")
             return ("Couldn't search your mail just now"
                     f"{describe_partial(listing)}.")
-        return f"No emails found for '{query}'."
+        return (f"No emails found in your inbox for "
+                f"'{_clean_line(query)}'.")
     today = datetime.datetime.now().astimezone().date()
     lines: list[str] = []
     failed = 0
@@ -435,6 +489,15 @@ def search_email(query: str, limit: int = 6,
             body_lines.extend(rendered)
         else:
             failed += 1
+    estimate = listing.get("resultSizeEstimate") or 0
+    try:
+        estimate = int(estimate)
+    except Exception:  # noqa: BLE001
+        estimate = 0
+    if estimate > len(stubs):
+        lines.append(
+            f"Showing {len(stubs)} of about {estimate} matching "
+            "emails in your inbox:")
     if body_lines:
         lines.append(injection.wrap_untrusted("email", "\n".join(body_lines)))
     if failed:
@@ -501,7 +564,8 @@ def recent_messages(limit: int = 20) -> list[dict]:
             {
                 "id": str(stub.get("id") or ""),
                 "sender": _sender_name(_header(headers, "From")),
-                "subject": _decode_mime(_header(headers, "Subject")).strip()
+                "subject": _clean_line(
+                    _decode_mime(_header(headers, "Subject")))
                 or "(no subject)",
                 "when": _message_time(_header(headers, "Date"), today),
                 "snippet": snippet,
@@ -1031,6 +1095,8 @@ def _human_size(num_bytes) -> str:
         n = float(num_bytes or 0)
     except Exception:  # noqa: BLE001
         n = 0.0
+    if n != n or n in (float("inf"), float("-inf")) or n < 0:
+        n = 0.0
     if n < 1024:
         return f"{int(n)} B"
     for unit, factor in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
@@ -1040,28 +1106,52 @@ def _human_size(num_bytes) -> str:
     return f"{int(n)} B"
 
 
-def _collect_attachments(part: dict, out: list) -> None:
+def _collect_attachments(part: dict, out: list,
+                         inline_out: list = None) -> None:
     """Walks a message payload's parts tree (multipart nesting can
     bury the real attachment several levels down) collecting every
     part that carries a filename and a downloadable body."""
-    if not isinstance(part, dict):
-        return
-    body = part.get("body") or {}
-    filename = (part.get("filename") or "").strip()
-    disposition = ""
-    for header in part.get("headers") or []:
-        if str(header.get("name") or "").lower() == "content-disposition":
-            disposition = str(header.get("value") or "").lower()
-    inline = disposition.startswith("inline")
-    if filename and body.get("attachmentId") and not inline:
-        out.append({
-            "filename": filename,
-            "attachment_id": body["attachmentId"],
-            "size": body.get("size") or 0,
-            "mime_type": (part.get("mimeType") or "").split(";")[0].strip(),
-        })
-    for child in part.get("parts") or []:
-        _collect_attachments(child, out)
+    stack = [part]
+    seen = 0
+    while stack and seen < 10000:
+        current = stack.pop()
+        seen += 1
+        if not isinstance(current, dict):
+            continue
+        body = current.get("body") or {}
+        if not isinstance(body, dict):
+            body = {}
+        filename = str(current.get("filename") or "").strip()
+        disposition = ""
+        for header in current.get("headers") or []:
+            if isinstance(header, dict) and str(
+                    header.get("name") or "").lower() \
+                    == "content-disposition":
+                disposition = str(header.get("value") or "").lower()
+        inline = disposition.startswith("inline")
+        attachment_id = body.get("attachmentId")
+        data_field = body.get("data")
+        if filename and (attachment_id or data_field):
+            try:
+                size = int(body.get("size") or 0)
+            except Exception:  # noqa: BLE001
+                size = 0
+            if size < 0:
+                size = 0
+            target = inline_out if inline else out
+            if target is None:
+                target = []
+            target.append({
+                "filename": filename,
+                "attachment_id": attachment_id or "",
+                "data": data_field or "",
+                "size": size,
+                "mime_type": str(current.get("mimeType") or "")
+                .split(";")[0].strip(),
+            })
+        children = current.get("parts") or []
+        if isinstance(children, list):
+            stack.extend(reversed(children))
 
 
 def _sanitise_filename(raw_name: str, mime_type: str = "") -> str:
@@ -1091,12 +1181,17 @@ def _sanitise_filename(raw_name: str, mime_type: str = "") -> str:
     if not name:
         name = "attachment" + _MIME_EXTENSIONS.get(
             (mime_type or "").lower(), "")
+    stem = name.split(".")[0].upper()
+    if stem in ("CON", "PRN", "AUX", "NUL") or (
+            len(stem) == 4 and stem[:3] in ("COM", "LPT")
+            and stem[3].isdigit()):
+        name = "_" + name
     return name
 
 
 def _attachment_listing(attachments: list) -> str:
     return ", ".join(
-        f"'{a['filename']}' ({_human_size(a['size'])})"
+        f"'{_clean_line(a['filename'])}' ({_human_size(a['size'])})"
         for a in attachments)
 
 
@@ -1115,7 +1210,12 @@ def download_attachment(message_id: str = "", filename: str = "",
     the sender's filename, never overwriting an existing file."""
     import base64
 
-    message_id = (message_id or "").strip()
+    if not isinstance(message_id, str) \
+            or not isinstance(filename, str) \
+            or not isinstance(save_dir, str):
+        return ("I need the message id, filename and folder as "
+                "text — check them and try again.")
+    message_id = message_id.strip()
     if not message_id:
         return ("I need to know which email the attachment is on — "
                 "give me its message id.")
@@ -1140,10 +1240,18 @@ def download_attachment(message_id: str = "", filename: str = "",
         "to download an attachment from Gmail",
         bytes_band="unknown")
     attachments: list[dict] = []
-    _collect_attachments((msg or {}).get("payload") or {}, attachments)
+    inline_parts: list[dict] = []
+    _collect_attachments((msg or {}).get("payload") or {},
+                         attachments, inline_parts)
     if not attachments:
+        if inline_parts:
+            return (
+                "That email has no downloadable attachments — "
+                f"only {len(inline_parts)} inline "
+                f"{'image' if len(inline_parts) == 1 else 'images'} "
+                "shown in the message body.")
         return "That email doesn't have any attachments."
-    wanted = (filename or "").strip()
+    wanted = filename.strip()
     chosen = None
     if wanted:
         exact = [a for a in attachments
@@ -1154,7 +1262,7 @@ def download_attachment(message_id: str = "", filename: str = "",
             chosen = exact[0]
         elif len(exact) > 1 or len(partial) > 1:
             return (
-                f"'{wanted}' matches more than one attachment on "
+                f"'{_clean_line(wanted)}' matches more than one attachment on "
                 f"that email: {_attachment_listing(attachments)}. "
                 "Which one — give me the full name."
             )
@@ -1162,7 +1270,7 @@ def download_attachment(message_id: str = "", filename: str = "",
             chosen = partial[0]
         else:
             return (
-                f"There's no attachment called '{wanted}' on that "
+                f"There's no attachment called '{_clean_line(wanted)}' on that "
                 f"email — it has {_attachment_listing(attachments)}."
             )
     elif len(attachments) == 1:
@@ -1176,24 +1284,27 @@ def download_attachment(message_id: str = "", filename: str = "",
     declared = chosen["size"]
     if declared and declared > _ATTACHMENT_MAX_BYTES:
         return (
-            f"'{chosen['filename']}' is {_human_size(declared)} — "
+            f"'{_clean_line(chosen['filename'])}' is {_human_size(declared)} — "
             "over the 25 MB attachment limit, so I didn't "
             "download it."
         )
-    try:
-        blob = (
-            svc.users()
-            .messages()
-            .attachments()
-            .get(userId="me", messageId=message_id,
-                 id=chosen["attachment_id"])
-            .execute()
-        )
-    except Exception as e:  # noqa: BLE001 — B2: scope, not transient.
-        if _is_scope_error(e):
-            return _read_scope_missing_message("reading")
-        return f"Couldn't download that attachment just now ({_short(e)})."
-    data_field = (blob or {}).get("data") or ""
+    if chosen.get("attachment_id"):
+        try:
+            blob = (
+                svc.users()
+                .messages()
+                .attachments()
+                .get(userId="me", messageId=message_id,
+                     id=chosen["attachment_id"])
+                .execute()
+            )
+        except Exception as e:  # noqa: BLE001 — B2: scope, not transient.
+            if _is_scope_error(e):
+                return _read_scope_missing_message("reading")
+            return f"Couldn't download that attachment just now ({_short(e)})."
+        data_field = (blob or {}).get("data") or ""
+    else:
+        data_field = chosen.get("data") or ""
     try:
         raw = base64.urlsafe_b64decode(
             data_field + "=" * (-len(data_field) % 4))
@@ -1201,7 +1312,7 @@ def download_attachment(message_id: str = "", filename: str = "",
         return f"Couldn't download that attachment just now ({_short(e)})."
     if len(raw) > _ATTACHMENT_MAX_BYTES:
         return (
-            f"'{chosen['filename']}' is {_human_size(len(raw))} — "
+            f"'{_clean_line(chosen['filename'])}' is {_human_size(len(raw))} — "
             "over the 25 MB attachment limit, so I didn't save it."
         )
     if save_dir:
@@ -1232,7 +1343,7 @@ def download_attachment(message_id: str = "", filename: str = "",
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the attachment ({_short(e)})."
     result = (
-        f"Saved '{chosen['filename']}' "
+        f"Saved '{_clean_line(chosen['filename'])}' "
         f"({_human_size(len(raw))}) to {target}"
     )
     if renamed:
@@ -1331,6 +1442,21 @@ def _parse_address_field(value):
     return addresses, None
 
 
+def _normalise_reply_ref(value):
+    parts = str(value or "").split()
+    if not parts or len(parts) > 20:
+        return None
+    normalised = []
+    for part in parts:
+        core = part[1:-1] if part.startswith("<") \
+            and part.endswith(">") else part
+        if not core or len(core) > 300 or "@" not in core \
+                or any(ch in core for ch in '<>"()[]:;\\,'):
+            return None
+        normalised.append(f"<{core}>")
+    return " ".join(normalised)
+
+
 def _outgoing_header_error(to, cc, subject, in_reply_to,
                            thread_id=""):
     for name, value in (("recipient", to), ("cc", cc),
@@ -1347,9 +1473,7 @@ def _outgoing_header_error(to, cc, subject, in_reply_to,
         return ("That thread_id contains a space, so I did not "
                 "send it - check it and try again.")
     reply_ref = str(in_reply_to or "").strip()
-    if reply_ref and " " in reply_ref and not all(
-            part.startswith("<") and part.endswith(">")
-            for part in reply_ref.split()):
+    if reply_ref and _normalise_reply_ref(reply_ref) is None:
         return ("That in_reply_to is not a message id, so I did "
                 "not send it - check it and try again.")
     for value in (to, cc):
@@ -1524,8 +1648,9 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         message["Cc"] = cc
     message["Subject"] = subject
     if in_reply_to:
-        message["In-Reply-To"] = in_reply_to
-        message["References"] = in_reply_to
+        reply_ref = _normalise_reply_ref(in_reply_to)
+        message["In-Reply-To"] = reply_ref
+        message["References"] = reply_ref
     message.set_content(body)
     total_bytes = 0
     for path in attach_paths:
@@ -1605,6 +1730,11 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     result = f"Email sent to {to} — '{subject or '(no subject)'}'"
     if mid:
         result += f" (Gmail message id {mid})"
+    if thread_id and in_reply_to:
+        result += " as a threaded reply"
+    elif thread_id or in_reply_to:
+        result += (" (only half the threading details were given, "
+                   "so it may land as a new conversation)")
     return result + "."
 
 
@@ -1655,8 +1785,9 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
         message["Cc"] = cc
     message["Subject"] = subject
     if in_reply_to:
-        message["In-Reply-To"] = in_reply_to
-        message["References"] = in_reply_to
+        reply_ref = _normalise_reply_ref(in_reply_to)
+        message["In-Reply-To"] = reply_ref
+        message["References"] = reply_ref
     message.set_content(body)
     payload = {
         "message": {

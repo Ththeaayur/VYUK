@@ -254,6 +254,7 @@ from .travel_checks import (
     _check_legs,
     _check_text,
     _dedup,
+    _leg_gaps,
     _refuse,
     _words,
 )

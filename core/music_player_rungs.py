@@ -505,32 +505,76 @@ def _local_rung(q: str, tried: list):
     final text, or None with the reason appended to *tried*.
     Extracted in v5.53 (F2) for the recheck's fall-through,
     like _web_rung."""
-    tracks = _local_tracks()
+    if not isinstance(q, str):
+        tried.append("the local track request was not text")
+        return None
+    q = " ".join(q.split())[:200]
+    tracks = [t for t in _local_tracks()
+              if _track_still_there(t)]
     if tracks:
-        pick = tracks[0]
+        matches = tracks
         if q:
             needle = q.lower()
+
+            def _haystacks(t):
+                parts = [t.stem.lower()]
+                parts.extend(p.lower() for p in t.parts[-3:-1])
+                return parts
+
             exact = [t for t in tracks if t.stem.lower() == needle]
             word = [t for t in tracks
-                    if re.search(r"(?<![a-z0-9])" + re.escape(needle)
-                                 + r"(?![a-z0-9])", t.stem.lower())]
-            named = exact or word or [t for t in tracks
-                                      if needle in t.stem.lower()]
-            if named:
-                pick = named[0]
-            else:
+                    if any(re.search(
+                        r"(?<![a-z0-9])" + re.escape(needle)
+                        + r"(?![a-z0-9])", h) for h in _haystacks(t))]
+            matches = exact or word or [
+                t for t in tracks
+                if any(needle in h for h in _haystacks(t))]
+            if not matches:
                 tried.append(f"no local track matches '{q}'")
                 return None
-        if _open_local(pick):
-            if _confirm_audio_evidence():
-                return (f"Playing '{pick.name}' from your "
-                        "Music folder (audio confirmed).")
-            return (f"Opened '{pick.name}' in your default "
-                    "player; couldn't confirm audio.")
+        for pick in matches:
+            if not _track_still_there(pick):
+                continue
+            if _open_local(pick):
+                where = _track_where(pick)
+                copies = ""
+                if q and len(matches) > 1:
+                    copies = (f" ({len(matches)} local matches; "
+                              f"playing the one in {where})")
+                if _confirm_audio_evidence():
+                    return (f"Playing '{_clean_track_name(pick.name)}' "
+                            f"from {where}{copies} "
+                            "(audio confirmed).")
+                return (f"Opened '{_clean_track_name(pick.name)}' "
+                        f"in your default player from {where}"
+                        f"{copies}; couldn't confirm audio.")
+            break
         tried.append("the local player wouldn't open")
     else:
         tried.append("no audio files in your Music folder")
     return None
+
+
+def _track_still_there(path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _clean_track_name(name: str) -> str:
+    return " ".join(str(name).split())[:120]
+
+
+def _track_where(path) -> str:
+    parts = [p.lower() for p in path.parts]
+    if "downloads" in parts:
+        return "your Downloads folder"
+    if "onedrive" in parts:
+        return "your OneDrive Music folder"
+    if "music" in parts:
+        return "your Music folder"
+    return "your local files"
 
 
 # Tier 7 (L16): the playback-confirmation markers, defined

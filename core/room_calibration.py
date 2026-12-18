@@ -92,8 +92,8 @@ CALIBRATION_PROMPTS = (
     "Now, talk normally for 20 seconds — read something out "
     "loud, or just chat to me.",
     "Now stay quiet for 5 seconds while I listen to the room itself.",
-    "Done — I'll use these settings whenever this microphone "
-    "is selected.",
+    "Done — the profile is saved for this microphone. It is "
+    "not applied automatically yet.",
 )
 
 DEFAULT_DEVICE_ID = "default"

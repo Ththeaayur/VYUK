@@ -40,6 +40,7 @@ backend degrades, and the error is reported — never papered over.
 
 from __future__ import annotations
 
+import math
 import os
 from .. import config_spec
 from pathlib import Path
@@ -138,6 +139,30 @@ def onnxruntime_available() -> bool:
     return True
 
 
+def _sane_rms_threshold(value) -> float:
+    if value is None or isinstance(value, bool):
+        return _energy_threshold()
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return _energy_threshold()
+    if not math.isfinite(number) or number <= 0:
+        return _energy_threshold()
+    return number
+
+
+def _sane_probability_threshold(value) -> float:
+    if isinstance(value, bool):
+        return SILERO_DEFAULT_THRESHOLD
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return SILERO_DEFAULT_THRESHOLD
+    if not math.isfinite(number) or not 0.0 < number <= 1.0:
+        return SILERO_DEFAULT_THRESHOLD
+    return number
+
+
 class EnergyVAD:
     """The previous VAD: RMS energy against the configured floor.
 
@@ -155,12 +180,14 @@ class EnergyVAD:
     backend = "energy"
 
     def __init__(self, rms_threshold: float | None = None):
-        self.rms_threshold = float(
-            rms_threshold if rms_threshold else _energy_threshold())
+        self.rms_threshold = _sane_rms_threshold(rms_threshold)
 
     def rms(self, frame: np.ndarray) -> float:
-        arr = np.asarray(frame, dtype=np.float32).reshape(-1)
-        if arr.size == 0:
+        try:
+            arr = np.asarray(frame, dtype=np.float64).reshape(-1)
+        except (TypeError, ValueError):
+            return 0.0
+        if arr.size == 0 or not np.all(np.isfinite(arr)):
             return 0.0
         return float(np.sqrt(np.mean(arr ** 2)))
 
@@ -173,7 +200,9 @@ class EnergyVAD:
 
     def probability(self, frame: np.ndarray) -> float:
         ratio = (self.rms(frame) * 32768.0) / max(self.rms_threshold, 1e-9)
-        return float(min(1.0, ratio))
+        if not math.isfinite(ratio):
+            return 0.0
+        return float(min(1.0, max(0.0, ratio)))
 
     def status(self) -> dict[str, Any]:
         return {
@@ -200,7 +229,7 @@ class SileroVAD:
 
     def __init__(self, weights: str | os.PathLike | None = None,
                  threshold: float = SILERO_DEFAULT_THRESHOLD):
-        self.threshold = float(threshold)
+        self.threshold = _sane_probability_threshold(threshold)
         self.weights_path = find_silero_weights(weights)
         self._session = None
         self._error: str | None = None
@@ -253,8 +282,12 @@ class SileroVAD:
             if len(out) >= 3:
                 self._h = np.asarray(out[1], dtype=np.float32)
                 self._c = np.asarray(out[2], dtype=np.float32)
-            prob = out[0]
-            return float(np.asarray(prob, dtype=np.float32).reshape(-1)[0])
+            prob = float(np.asarray(prob, dtype=np.float32).reshape(-1)[0])
+            if not math.isfinite(prob):
+                self._session = None
+                self._error = "ONNX run returned a non-finite probability"
+                return None
+            return min(1.0, max(0.0, prob))
         except Exception as e:  # noqa: BLE001
             self._session = None
             self._error = f"ONNX run failed: {e}"
@@ -304,7 +337,13 @@ class VoiceActivityDetector:
 
     def is_speech(self, frame: np.ndarray) -> bool:
         if self._silero.available:
-            return self._silero.is_speech(frame)
+            prob = self._silero.probability(frame)
+            if prob is not None:
+                self.backend = "silero-onnx"
+                return prob >= self._silero.threshold
+            self.backend = "energy"
+        else:
+            self.backend = "energy"
         return self._energy.is_speech(frame)
 
     def reset(self) -> None:

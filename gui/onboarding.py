@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import (
     qsettings_contains,
+    qsettings_get as _qsettings_get,
     qsettings_set,
     qsettings_store,
 )
@@ -286,10 +287,26 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
             # page applies and a skipped sign-in falls back to
             # local, never to a dead end. The choice itself is
             # still offered any time in Settings ("Compare all
-            # three brain options").
+            # three brain options"). A stored choice from an
+            # earlier partial run or a re-run wins over the
+            # default — resuming or re-running setup must never
+            # silently replace a local/cloud pick with "both".
             self.brain_choice = "both"
+            try:
+                _stored = _qsettings_get("setup/brain_choice")
+                if isinstance(_stored, str) and _stored.strip(
+                        ).lower() in ("local", "cloud", "both"):
+                    self.brain_choice = _stored.strip().lower()
+            except Exception:  # noqa: BLE001 — the default stands
+                pass
         self.choice_cards: dict[str, _ChoiceCard] = {}
         self._card_markers: dict[str, QLabel] = {}
+        self._download_consent = False
+        self._hello_answers_saved = False
+        self._session_language_prior = (
+            str(getattr(config, "preferred_language", "en-gb")
+                or "en-gb"),
+            str(getattr(config, "kokoro_voice", "") or ""))
         self._downloads_kicked = False
         self._download_deferred = False
         self._download_metered_deferred = False
@@ -530,8 +547,8 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
             nav_hint = QLabel(
                 "Every step is optional — Continue moves ahead. "
                 "Skip setup exits and keeps the answers you already "
-                "gave; your language, voice and name picks are only "
-                "saved when you Finish.")
+                "gave; your voice pick is only saved when you "
+                "Finish.")
         nav_hint.setObjectName("muted")
         nav_hint.setWordWrap(True)
         root.addWidget(nav_hint)

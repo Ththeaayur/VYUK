@@ -250,6 +250,10 @@ class AlwaysAllowDialog(HudDialog):
     def _set_status(self, text: str) -> None:
         self.status_label.setText(text)
         self.status_label.setVisible(bool(text))
+        if text:
+            from .accessibility import announce
+
+            announce(text, widget=self)
 
     def _clear_rows(self) -> None:
         while self._rows_container.count():
@@ -344,6 +348,12 @@ class AlwaysAllowDialog(HudDialog):
             self._remove_error.set_headline(
                 f"Couldn't remove {thing}")
             self._remove_error.setVisible(True)
+            from .accessibility import announce
+
+            announce(
+                f"Couldn't remove {thing}. VYUK will keep "
+                "asking about it.",
+                assertive=True, widget=self)
         self._refresh_rows()
 
     def _on_forget_all(self) -> None:

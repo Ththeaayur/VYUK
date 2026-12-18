@@ -75,6 +75,7 @@ does not import it and does not promote it.
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 import sqlite3
@@ -123,6 +124,8 @@ def topological_sort(nodes: list[str], edges: dict[str, list[str]]) -> list[str]
     """Topological order (Kahn's algorithm). Raises CycleError."""
     in_degree: dict[str, int] = {n: 0 for n in nodes}
     for src, dsts in edges.items():
+        if src not in in_degree:
+            continue
         for dst in dsts:
             if dst in in_degree:
                 in_degree[dst] += 1
@@ -449,8 +452,13 @@ class Workflow:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Workflow":
-        workflow_id = str(data.get("workflow_id", ""))
-        description = str(data.get("description", ""))
+        workflow_id = data.get("workflow_id", "")
+        if not isinstance(workflow_id, str):
+            raise ValueError("workflow_id must be a string")
+        description = data.get("description", "")
+        if not isinstance(description, str):
+            raise ValueError("description must be a string")
+        description = " ".join(description.split())[:300]
         raw_tasks = data.get("tasks") or []
         if not isinstance(raw_tasks, list):
             raise ValueError("tasks must be a list")
@@ -604,6 +612,14 @@ def define_workflow(
     errors = workflow.validate(known_tools=_known_tools())
     if errors:
         return False, "definition refused: " + "; ".join(errors)
+    replaced = None
+    existing = _definition_path(workflows_dir, workflow.workflow_id)
+    if existing.is_file():
+        try:
+            replaced = len(Workflow.from_dict(
+                json.loads(existing.read_text(encoding="utf-8"))).tasks)
+        except Exception:
+            replaced = -1
     try:
         workflows_dir.mkdir(parents=True, exist_ok=True)
         path = _definition_path(workflows_dir, workflow.workflow_id)
@@ -621,10 +637,15 @@ def define_workflow(
             return False, "definition refused: re-read mismatch after write"
     except Exception as exc:  # noqa: BLE001
         return False, f"definition refused: could not store: {exc}"
+    note = ""
+    if replaced is not None:
+        note = ("; replaced the existing definition"
+                + (f" (was {replaced} tasks)" if replaced >= 0
+                   else " (previous file was unparseable)"))
     return True, (
         f"workflow '{workflow.workflow_id}' defined with "
         f"{len(workflow.tasks)} tasks "
-        f"({', '.join(workflow.get_execution_order())})"
+        f"({', '.join(workflow.get_execution_order())}){note}"
     )
 
 
@@ -633,6 +654,8 @@ def load_workflow(
     workflows_dir: Optional[Path] = None,
 ) -> Optional[Workflow]:
     """A built-in by id, else a stored definition, else None."""
+    if not isinstance(workflow_id, str) or not _WORKFLOW_ID_RE.match(workflow_id):
+        return None
     if workflow_id in BUILTIN_WORKFLOWS:
         return Workflow.from_dict(BUILTIN_WORKFLOWS[workflow_id])
     workflows_dir = Path(workflows_dir) if workflows_dir else default_workflows_dir()
@@ -785,6 +808,9 @@ def save_dag_run(dag_run: DagRun, db_path: Optional[Path] = None) -> None:
     path = Path(db_path) if db_path else default_db_path()
     conn = _connect(path)
     try:
+        conn.execute(
+            "DELETE FROM task_runs WHERE run_id = ?", (dag_run.run_id,)
+        )
         conn.execute(
             """
             INSERT OR REPLACE INTO dag_runs
@@ -952,10 +978,11 @@ def _classify_result(result: Any) -> tuple[str, bool, str]:
             # stays an honest success (B13). Only a success with no
             # verdict at all is read by its text.
             if result.get("outcome_verified") is False:
-                if result.get("outcome_kind") == "failed":
-                    return "failed", False, f"failed: {_short(text)}"
                 if result.get("outcome_kind") == "unverified":
                     return "success", False, ""
+                return "failed", False, f"failed: {_short(text)}"
+            if result.get("outcome_kind") == "failed":
+                return "failed", False, f"failed: {_short(text)}"""
             if is_refusal_text(text):
                 return "refused", False, f"refused: {_short(text)}"
             return "success", False, ""
@@ -1067,12 +1094,17 @@ def run_dag(
     db_path: Optional[Path] = None,
     execute_fn=None,
     sleep_fn=None,
+    cancel_check=None,
 ) -> DagRun:
     """Execute a validated workflow, level by level, sequentially
     within a level. Returns the DagRun (also persisted to SQLite
     by the caller-facing run_workflow handler — this function
     itself only executes and records in memory, so the suite can
     run it against a temp store without touching production)."""
+    if isinstance(run_budget_seconds, bool) or not isinstance(
+            run_budget_seconds, (int, float)) or not math.isfinite(
+            float(run_budget_seconds)):
+        raise ValueError("run_budget_seconds must be a finite number")
     budget = max(_MIN_RUN_BUDGET_S, min(_MAX_RUN_BUDGET_S, float(run_budget_seconds)))
     sleep = sleep_fn or time.sleep
     started = time.monotonic()
@@ -1083,6 +1115,21 @@ def run_dag(
         state=TaskState.RUNNING,
         started_at=_now_iso(),
     )
+    errors = workflow.validate(known_tools=None)
+    if errors:
+        dag_run.state = TaskState.FAILED
+        dag_run.reason = ("workflow cannot run: "
+                          + "; ".join(errors)
+                          + "; nothing ran")
+        dag_run.finished_at = _now_iso()
+        dag_run.duration = 0.0
+        for tid in workflow.tasks:
+            dag_run.task_runs[tid] = TaskRun(
+                run_id=rid, workflow_id=workflow.workflow_id,
+                task_id=tid, state=TaskState.SKIPPED,
+                error=dag_run.reason,
+                finished_at=dag_run.finished_at)
+        return dag_run
     levels = workflow.levels()
     level_of: dict[str, int] = {}
     for level_idx, level_tasks in enumerate(levels):
@@ -1116,6 +1163,12 @@ def run_dag(
 
     for level_tasks in levels:
         for tid in level_tasks:
+            if cancel_check is not None and cancel_check():
+                return _finish(
+                    TaskState.FAILED,
+                    "stopped before this node ran; remaining "
+                    "nodes did not run",
+                )
             if _budget_left() <= 0:
                 return _finish(
                     TaskState.FAILED,
@@ -1201,6 +1254,20 @@ def run_dag(
                 delay = min(delay, max(0.0, _budget_left()))
                 if delay > 0:
                     sleep(delay)
+                if cancel_check is not None and cancel_check():
+                    task_run.state = TaskState.FAILED
+                    task_run.error = (
+                        f"{reason} (stopped during retry backoff; "
+                        "the node was not re-run)"
+                    )
+                    break
+                if _budget_left() <= 0:
+                    task_run.state = TaskState.FAILED
+                    task_run.error = (
+                        f"{reason} (run budget exhausted during "
+                        "retry backoff; the node was not re-run)"
+                    )
+                    break
             task_run.finished_at = _now_iso()
             task_run.duration = time.monotonic() - task_started
 
@@ -1212,8 +1279,18 @@ def run_dag(
             t for t, tr in dag_run.task_runs.items()
             if tr.state in (TaskState.FAILED, TaskState.TIMED_OUT)
         )
+        timed_out = sorted(
+            t for t, tr in dag_run.task_runs.items()
+            if tr.state == TaskState.TIMED_OUT
+        )
+        note = ""
+        if timed_out:
+            note = ("; timed-out node(s) "
+                    + ", ".join(timed_out)
+                    + " may still land in their thread")
         return _finish(
-            TaskState.FAILED, f"failed nodes: {', '.join(failed)}"
+            TaskState.FAILED,
+            f"failed nodes: {', '.join(failed)}{note}",
         )
     # Everything else is skipped — nothing failed, nothing ran:
     # that is a completed run with nothing done, not a failure.
@@ -1263,6 +1340,7 @@ def define_workflow_handler(
 def run_workflow_handler(
     workflow_id: str = "",
     run_budget_seconds: Any = _DEFAULT_RUN_BUDGET_S,
+    cancel_token: Any = None,
 ) -> dict[str, Any]:
     """Run a defined workflow end-to-end. Synchronous and bounded
     (default 600 s run budget); every node passes its own gate —
@@ -1270,10 +1348,15 @@ def run_workflow_handler(
     SQLite AND re-read before the summary is returned
     (A9-measure): a failed write yields the refusal, never a
     claimed run."""
-    try:
-        budget = float(run_budget_seconds)
-    except (TypeError, ValueError):
-        return _result("run refused: run_budget_seconds must be a number", ok=False)
+    if isinstance(run_budget_seconds, bool) or not isinstance(
+            run_budget_seconds, (int, float)) or not math.isfinite(
+            float(run_budget_seconds)):
+        return _result(
+            "run refused: run_budget_seconds must be a finite number",
+            ok=False)
+    budget = float(run_budget_seconds)
+    if not isinstance(workflow_id, str) or not workflow_id.strip():
+        return _result("run refused: workflow_id must be a string", ok=False)
     workflow = load_workflow(workflow_id)
     if workflow is None:
         return _result(
@@ -1284,7 +1367,11 @@ def run_workflow_handler(
     errors = workflow.validate(known_tools=_known_tools())
     if errors:
         return _result("run refused: " + "; ".join(errors), ok=False)
-    dag_run = run_dag(workflow, run_budget_seconds=budget)
+    dag_run = run_dag(
+        workflow, run_budget_seconds=budget,
+        cancel_check=(
+            (lambda: bool(getattr(cancel_token, "cancelled", False)))
+            if cancel_token is not None else None))
     try:
         save_dag_run(dag_run)
         reread = get_run_detail(dag_run.run_id)
@@ -1337,10 +1424,12 @@ def workflow_runs_handler(
     limit: Any = 10,
 ) -> dict[str, Any]:
     """Recent runs for a workflow (or all workflows). Read-only."""
-    try:
-        limit_n = max(1, min(50, int(limit)))
-    except (TypeError, ValueError):
-        return _result("runs refused: limit must be a number", ok=False)
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) \
+            or not math.isfinite(float(limit)) or float(limit) != int(limit):
+        return _result("runs refused: limit must be a whole number", ok=False)
+    limit_n = max(1, min(50, int(limit)))
+    if not isinstance(workflow_id, str):
+        return _result("runs refused: workflow_id must be a string", ok=False)
     runs = get_runs(
         workflow_id=workflow_id or None,
         limit=limit_n,

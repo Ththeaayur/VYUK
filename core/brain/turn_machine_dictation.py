@@ -60,16 +60,28 @@ class DictationMode:
     authoritative if that sync ever fails.
     """
 
+    MAX_STORED_SEGMENTS = 10000
+    MAX_STORED_CHARS = 1000000
+
     def __init__(self):
         self._lock = threading.Lock()
         self._active = False
         self._segments: list[str] = []
+        self._stored_chars = 0
+        self._dropped_segments = 0
 
     # -- transitions ----------------------------------------------------
     def enter(self) -> str:
-        """Turn dictation on. Returns the announcement."""
+        """Turn dictation on. Returns the announcement. A new
+        session starts with a clean segment store: text from a
+        previous dictation session is never mixed into this
+        one's full_text (it stayed readable after exit, until
+        this enter)."""
         with self._lock:
             self._active = True
+            self._segments.clear()
+            self._stored_chars = 0
+            self._dropped_segments = 0
         self._sync_turn_context(True)
         try:
             from ..languages import dictation_announcement
@@ -127,10 +139,15 @@ class DictationMode:
         before firing any end-of-turn prediction."""
         if not self.active:
             return True
+        if isinstance(trailing_silence_s, bool):
+            return False
         try:
-            return float(trailing_silence_s) >= DICTATION_TRAILING_SILENCE_S
+            silence = float(trailing_silence_s)
         except (TypeError, ValueError):
             return False
+        if silence != silence or silence in (float("inf"), float("-inf")):
+            return False
+        return silence >= DICTATION_TRAILING_SILENCE_S
 
     # -- routing (the T18 hard gate) ------------------------------------
     def route_text(self, text: str) -> tuple[str, str]:
@@ -139,10 +156,17 @@ class DictationMode:
         text and does nothing else. While not dictating it
         returns ``("execute", text)`` (normal turn handling).
         Dictated text is never returned as "execute"."""
-        value = "" if text is None else str(text)
+        value = text if isinstance(text, str) else ""
         if self.active:
-            with self._lock:
-                self._segments.append(value)
+            if value.strip():
+                with self._lock:
+                    if (len(self._segments) >= self.MAX_STORED_SEGMENTS
+                            or self._stored_chars + len(value)
+                            > self.MAX_STORED_CHARS):
+                        self._dropped_segments += 1
+                    else:
+                        self._segments.append(value)
+                        self._stored_chars += len(value)
             return ("insert", value)
         return ("execute", value)
 
@@ -160,6 +184,14 @@ class DictationMode:
         with self._lock:
             return list(self._segments)
 
+    def dropped_segments(self) -> int:
+        """Segments routed for insertion but not kept in the
+        stored copy because the store bound was reached. The
+        host still inserted them; only this copy is bounded,
+        and the count says so instead of dropping silently."""
+        with self._lock:
+            return self._dropped_segments
+
     def full_text(self) -> str:
         with self._lock:
             return "\n".join(self._segments)
@@ -167,5 +199,7 @@ class DictationMode:
     def clear_segments(self) -> None:
         with self._lock:
             self._segments.clear()
+            self._stored_chars = 0
+            self._dropped_segments = 0
 
 

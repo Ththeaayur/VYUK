@@ -99,6 +99,8 @@ def load_compose_draft(path=None, mode="compose"):
     clean = _clean(data)
     if clean is None or not _has_content(clean):
         return None
+    if path is None and clean["mode"] != _slot(mode):
+        return None
     return clean
 
 

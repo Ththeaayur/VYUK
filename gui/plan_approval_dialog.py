@@ -169,7 +169,13 @@ def build_plan_approval_dialog(window, task_title, preview):
     # is the default and holds initial focus — Enter asks
     # each time, never approves.
     btn_ask.setDefault(True)
-    btn_ask.setFocus()
+    dlg.set_initial_focus(btn_ask)
+    from PySide6.QtWidgets import QWidget as _QWidget
+
+    chain = ([plan_list] if plan_list is not None else []) + \
+        [btn_ask, btn_approve]
+    for _first, _second in zip(chain, chain[1:]):
+        _QWidget.setTabOrder(_first, _second)
     btn_ask.clicked.connect(dlg.reject)
     btn_approve.clicked.connect(dlg.accept)
 

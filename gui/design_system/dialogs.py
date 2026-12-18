@@ -18,6 +18,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QWidget,
     QCheckBox,
     QDialog,
     QFileDialog,
@@ -89,6 +90,28 @@ class HudDialog(QDialog):
         self._countdown_bar = None
         self._countdown_timer = None
         self._countdown_remaining_s = None
+        self._initial_focus = None
+        self._return_focus = None
+        self._focus_captured = False
+        self._countdown_announced = False
+        self.finished.connect(self._restore_focus)
+
+    def set_initial_focus(self, widget) -> None:
+        self._initial_focus = widget
+
+    def _restore_focus(self, *_args) -> None:
+        target = self._return_focus
+        self._return_focus = None
+        if target is None:
+            return
+        try:
+            if target.isVisible() and target.isEnabled():
+                window = target.window()
+                if window is not None:
+                    window.activateWindow()
+                target.setFocus(Qt.FocusReason.TabFocusReason)
+        except Exception:
+            pass
 
     def set_theme(self, resolved: dict) -> None:
         try:
@@ -99,7 +122,7 @@ class HudDialog(QDialog):
         self.update()
 
     def _apply_theme_sheet(self, resolved) -> None:
-        from .palette import darken, luminance, with_alpha
+        from .palette import darken, ink_on, luminance, with_alpha
 
         theme = resolved if isinstance(resolved, dict) else {}
         bg = theme.get("surface_l2") or theme.get("surface_2") or SURFACE_L2
@@ -159,7 +182,9 @@ class HudDialog(QDialog):
             % (
                 bg, text, muted, surface, line,
                 RADIUS_SM, text, bg, pressed, disabled,
-                accent, accent, base_bg, danger, danger,
+                accent, accent,
+                ink_on(accent, BG, theme.get("text") or TEXT),
+                danger, danger,
                 danger, danger,
                 amber, surface, line, amber,
                 input_bg, text, line, RADIUS_MD,
@@ -190,11 +215,20 @@ class HudDialog(QDialog):
 
     def showEvent(self, event):  # noqa: N802 (Qt naming)
         super().showEvent(event)
-        # Focus belongs here, at show time — setFocus() during
-        # construction (or in add_buttons) fires before the
-        # dialog is visible and can be lost.
-        if self._default_button is not None:
-            self._default_button.setFocus()
+        if not self._focus_captured:
+            self._focus_captured = True
+            try:
+                current = QApplication.focusWidget()
+                if current is not None and not self.isAncestorOf(current):
+                    self._return_focus = current
+            except Exception:
+                self._return_focus = None
+        target = self._initial_focus or self._default_button
+        if target is not None:
+            try:
+                target.setFocus(Qt.FocusReason.TabFocusReason)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------ content
     def content_layout(self):
@@ -240,13 +274,23 @@ class HudDialog(QDialog):
         and the toggle reveals them. Returns (toggle, label).
         """
         label = QLabel(details_text)
+        label.setAccessibleName("Details text")
         label.setWordWrap(True)
         label.setFont(QFont(first_font_family(MONO_FONT_STACK), 11))
         label.setVisible(False)
         toggle = QPushButton("Details")
         toggle.setObjectName("chipBtn")
+        toggle.setAccessibleName("Details")
         toggle.setCheckable(True)
         toggle.toggled.connect(label.setVisible)
+
+        def _announce_details(shown):
+            from ..accessibility import announce
+
+            announce("Details shown" if shown else "Details hidden",
+                     widget=self)
+
+        toggle.toggled.connect(_announce_details)
         self.content_layout().addWidget(toggle)
         self.content_layout().addWidget(label)
         return toggle, label
@@ -283,6 +327,10 @@ class HudDialog(QDialog):
             row.addWidget(button)
             self._buttons[key] = button
         self.content_layout().addLayout(row)
+        ordered = [self._buttons[key] for key, *_rest in specs
+                   if key in self._buttons]
+        for first, second in zip(ordered, ordered[1:]):
+            QWidget.setTabOrder(first, second)
         return self._buttons
 
     def button(self, key):
@@ -322,6 +370,7 @@ class HudDialog(QDialog):
         label.setWordWrap(True)
         bar = QProgressBar()
         bar.setAccessibleName("Time left to answer")
+        bar.setAccessibleDescription(str(consequence or ""))
         bar.setObjectName("hudCountdownBar")
         bar.setRange(0, total_ms)
         bar.setValue(total_ms)
@@ -338,6 +387,13 @@ class HudDialog(QDialog):
             if secs != state["shown_s"]:
                 state["shown_s"] = secs
                 label.setText(f"{secs}s left — {consequence}")
+                if 0 < secs <= 10 and not self._countdown_announced:
+                    self._countdown_announced = True
+                    from ..accessibility import announce
+
+                    announce(
+                        f"{secs} seconds left. {consequence}",
+                        assertive=True, widget=self)
             bar.setValue(remaining)
             self._countdown_remaining_s = secs
 
@@ -461,8 +517,9 @@ class HudDialog(QDialog):
         dialog = cls(parent, title=title, eyebrow=eyebrow, severity="info")
         dialog.add_title(title, eyebrow=eyebrow)
         dialog.add_body(text)
-        dialog.add_details(details_text)
+        toggle, _label = dialog.add_details(details_text)
         dialog.add_buttons([("ok", "OK", "accept", True, False)])
+        QWidget.setTabOrder(toggle, dialog.button("ok"))
         dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
         return None
@@ -480,6 +537,7 @@ class HudDialog(QDialog):
         dialog.add_body(text)
         field = QLineEdit()
         field.setPlaceholderText(placeholder)
+        field.setAccessibleName(placeholder or title)
         if masked:
             field.setEchoMode(QLineEdit.EchoMode.Password)
         dialog.content_layout().addWidget(field)
@@ -495,7 +553,11 @@ class HudDialog(QDialog):
             (ok_label, ok_label, "accept", True, False),
             ("cancel", "Cancel", "reject", False, False),
         ])
-        field.setFocus()
+        chain = [field] + ([show] if show is not None else []) + [
+            dialog.button(ok_label), dialog.button("cancel")]
+        for first, second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(first, second)
+        dialog.set_initial_focus(field)
         dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return None
@@ -601,8 +663,10 @@ class HudDialog(QDialog):
         dialog.add_body(text)
         first = QLineEdit()
         first.setPlaceholderText(placeholder)
+        first.setAccessibleName(placeholder or title)
         second = QLineEdit()
         second.setPlaceholderText(confirm_text)
+        second.setAccessibleName(confirm_text or title)
         if masked:
             first.setEchoMode(QLineEdit.EchoMode.Password)
             second.setEchoMode(QLineEdit.EchoMode.Password)
@@ -639,9 +703,13 @@ class HudDialog(QDialog):
         dialog._prompt_confirm_second = second
 
         def _show_error(headline, sentence):
+            from ..accessibility import announce
+
             error.set_headline(headline)
             error.set_sentence(sentence)
             error.setVisible(True)
+            announce(f"{headline}. {sentence}",
+                     assertive=True, widget=dialog)
 
         def _try_accept():
             value = first.text()
@@ -681,7 +749,11 @@ class HudDialog(QDialog):
         row.addWidget(btn_cancel)
         dialog.content_layout().addLayout(row)
         dialog._buttons = {"ok": btn_ok, "cancel": btn_cancel}
-        first.setFocus()
+        chain = [first, second] + \
+            ([show] if show is not None else []) + [btn_ok, btn_cancel]
+        for _first, _second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(_first, _second)
+        dialog.set_initial_focus(first)
         dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return None
@@ -748,6 +820,8 @@ class HudDialog(QDialog):
             hex_field.setText(state["selected"])
             _paint_preview()
             for _hex, _btn in buttons.values():
+                _btn.setChecked(
+                    _hex.upper() == state["selected"])
                 _btn.setStyleSheet(
                     "background-color: %s; border: 2px solid %s;"
                     " border-radius: 8px;"
@@ -765,7 +839,11 @@ class HudDialog(QDialog):
             cell_layout = QVBoxLayout(cell)
             cell_layout.setContentsMargins(0, 0, 0, 0)
             cell_layout.setSpacing(4)
-            btn = QPushButton(name)
+            btn = QPushButton("")
+            btn.setAccessibleName(f"{name} accent")
+            btn.setCheckable(True)
+            btn.setChecked(
+                str(hex_value).upper() == state["selected"])
             btn.setToolTip(name)
             btn.setFixedSize(46, 30)
             btn.setStyleSheet(
@@ -819,6 +897,15 @@ class HudDialog(QDialog):
         dialog.content_layout().addWidget(error)
         dialog._pick_color_error = error
 
+        def _show_hex_error():
+            from ..accessibility import announce
+
+            error.setVisible(True)
+            announce(
+                "That is not a colour. Use 6 hex digits, like "
+                + ACCENT + ".",
+                assertive=True, widget=dialog)
+
         def _try_accept():
             text = hex_field.text().strip()
             if text:
@@ -826,11 +913,11 @@ class HudDialog(QDialog):
                     try:
                         int(text[1:], 16)
                     except ValueError:
-                        error.setVisible(True)
+                        _show_hex_error()
                         return
                     state["selected"] = text.upper()
                 else:
-                    error.setVisible(True)
+                    _show_hex_error()
                     return
             dialog.accept()
 
@@ -846,7 +933,12 @@ class HudDialog(QDialog):
         row.addWidget(btn_cancel)
         dialog.content_layout().addLayout(row)
         dialog._buttons = {"ok": btn_ok, "cancel": btn_cancel}
-        hex_field.setFocus()
+        hex_field.setAccessibleName("Hex colour")
+        chain = [btn for _hex, btn in buttons.values()] + \
+            [hex_field, btn_ok, btn_cancel]
+        for _first, _second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(_first, _second)
+        dialog.set_initial_focus(hex_field)
         dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.Accepted:
             return None

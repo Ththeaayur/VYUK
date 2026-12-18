@@ -1,5 +1,6 @@
 """WAV audio + folder-size group of the skills_files_media_ops pack (moved verbatim)."""
 
+import math
 import os
 import wave
 from pathlib import Path
@@ -52,6 +53,11 @@ def _read_wav(target: Path, np):
         if params["framerate"] <= 0:
             raise ValueError(
                 "WAV has no sample rate (framerate is 0)")
+        if params["nframes"] > 100_000_000:
+            raise ValueError(
+                "WAV is too large to edit here (over 100 million "
+                "frames); trim a section with a dedicated editor "
+                "first")
         raw = handle.readframes(params["nframes"])
     if params["comptype"] != "NONE":
         raise ValueError(f"compressed WAV ({params['comptype']}) isn't supported")
@@ -60,6 +66,11 @@ def _read_wav(target: Path, np):
         raise ValueError(f"{params['sampwidth'] * 8}-bit WAV samples aren't supported")
     data = np.frombuffer(raw, dtype=np.dtype(dtype))
     frames = data.size // params["channels"]
+    if frames < params["nframes"]:
+        raise ValueError(
+            f"truncated WAV: the header promises "
+            f"{params['nframes']} frames but only {frames} "
+            "are in the file")
     data = data[:frames * params["channels"]].reshape(frames, params["channels"])
     if params["sampwidth"] == 1:  # 8-bit WAV is unsigned, centred on 128
         samples = (data.astype(np.float64) - 128.0) / 128.0
@@ -106,6 +117,34 @@ def _wav_target(path: str, verb: str):
     return target
 
 
+def _finite_number(value, name):
+    if isinstance(value, bool):
+        return None, f"{name} must be a number (got {value!r})."
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None, f"{name} must be a number (got {value!r})."
+    if not math.isfinite(number):
+        return None, f"{name} must be a finite number (got {value!r})."
+    return number, ""
+
+
+def _wav_dest(output_path, target, default_name):
+    if output_path is None or (isinstance(output_path, str)
+                               and not output_path.strip()):
+        return target.with_name(default_name)
+    if not isinstance(output_path, str):
+        return "output_path must be a file path."
+    dest = Path(output_path).expanduser()
+    if dest.is_dir():
+        return f"output_path '{dest}' is a folder, not a file."
+    if dest.suffix.lower() != ".wav":
+        return (f"output_path must end in .wav - the result is WAV "
+                f"audio, and naming it '{dest.name}' would mislabel "
+                "the format.")
+    return dest
+
+
 def _fmt_seconds(seconds: float) -> str:
     if seconds < 60:
         return f"{seconds:.1f} seconds"
@@ -122,14 +161,12 @@ def audio_trim(path: str, start_s: float, end_s: float,
     np, err = _load_numpy()
     if err:
         return err
-    try:
-        start = float(start_s)
-    except (TypeError, ValueError):
-        return f"start_s must be a number of seconds (got {start_s!r})."
-    try:
-        end = float(end_s)
-    except (TypeError, ValueError):
-        return f"end_s must be a number of seconds (got {end_s!r})."
+    start, err = _finite_number(start_s, "start_s")
+    if err:
+        return err
+    end, err = _finite_number(end_s, "end_s")
+    if err:
+        return err
     try:
         params, samples = _read_wav(target, np)
     except (wave.Error, EOFError, ValueError) as e:
@@ -144,7 +181,10 @@ def audio_trim(path: str, start_s: float, end_s: float,
     if start >= duration:
         return (f"start_s ({start:g}s) is at or past the end of the "
                 f"file — '{target.name}' is only {_fmt_seconds(duration)} long.")
-    if end <= 0:  # 0 / negative reads as "to the end of the file"
+    if end < 0:
+        return (f"end_s can't be negative (got {end:g}) - use 0 "
+                "for 'to the end of the file'.")
+    if end == 0:
         end = duration
     if end <= start:
         return (f"end_s ({end:g}s) must be after start_s ({start:g}s) — "
@@ -153,10 +193,10 @@ def audio_trim(path: str, start_s: float, end_s: float,
     first = int(start * rate)
     last = int(end * rate)
     cut = samples[first:last]
-    if output_path and str(output_path).strip():
-        dest = Path(str(output_path)).expanduser()
-    else:
-        dest = target.with_name(f"{target.stem}_trimmed.wav")
+    dest = _wav_dest(output_path, target,
+                     f"{target.stem}_trimmed.wav")
+    if isinstance(dest, str):
+        return dest
     try:
         final = _write_wav(dest, params, cut, np)
     except Exception as e:  # noqa: BLE001
@@ -178,11 +218,12 @@ def audio_fade(path: str, fade_in_s: float = 1.0, fade_out_s: float = 2.0,
     np, err = _load_numpy()
     if err:
         return err
-    try:
-        fade_in = float(fade_in_s)
-        fade_out = float(fade_out_s)
-    except (TypeError, ValueError):
-        return "fade_in_s and fade_out_s must be numbers of seconds."
+    fade_in, err = _finite_number(fade_in_s, "fade_in_s")
+    if err:
+        return err
+    fade_out, err = _finite_number(fade_out_s, "fade_out_s")
+    if err:
+        return err
     if fade_in < 0 or fade_out < 0:
         return "Fade lengths can't be negative — use 0 for no fade on that end."
     if fade_in == 0 and fade_out == 0:
@@ -197,6 +238,8 @@ def audio_fade(path: str, fade_in_s: float = 1.0, fade_out_s: float = 2.0,
         return f"Couldn't read '{target.name}': {e}"
     rate = params["framerate"]
     frames = params["nframes"]
+    if frames == 0:
+        return f"'{target.name}' holds no audio frames - nothing to fade."
     duration = frames / rate if rate else 0.0
     # One envelope: the lower of the in-ramp and the out-ramp at
     # every frame, so fades longer than the file (or overlapping)
@@ -212,10 +255,10 @@ def audio_fade(path: str, fade_in_s: float = 1.0, fade_out_s: float = 2.0,
             envelope[frames - out_frames:],
             np.linspace(1.0, 0.0, out_frames))
     faded = samples * envelope[:, None]
-    if output_path and str(output_path).strip():
-        dest = Path(str(output_path)).expanduser()
-    else:
-        dest = target.with_name(f"{target.stem}_faded.wav")
+    dest = _wav_dest(output_path, target,
+                     f"{target.stem}_faded.wav")
+    if isinstance(dest, str):
+        return dest
     try:
         final = _write_wav(dest, params, faded, np)
     except Exception as e:  # noqa: BLE001

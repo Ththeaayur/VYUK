@@ -34,6 +34,15 @@ from urllib.parse import urlparse
 _VERSION = 1
 _FILENAME = "browser_site_grants.json"
 _LOCK = threading.RLock()
+_MAX_GRANTS = 500
+_PUBLIC_SUFFIXES = frozenset({
+    "ac.uk", "co.in", "co.jp", "co.kr", "co.nz", "co.uk", "co.za",
+    "com.ar", "com.au", "com.bd", "com.br", "com.cl", "com.cn",
+    "com.co", "com.eg", "com.hk", "com.mx", "com.my", "com.ng",
+    "com.pe", "com.ph", "com.pk", "com.pl", "com.sg", "com.tr",
+    "com.tw", "com.ua", "com.ve", "com.vn", "gov.uk", "net.au",
+    "org.au", "org.uk",
+})
 
 
 def _app_data_dir() -> Path:
@@ -59,7 +68,9 @@ def grants_path() -> Path:
 def _normalise_domain(value: str) -> str:
     """Lower-case a domain, stripping scheme, port, path and a
     trailing dot. Returns ``""`` when nothing usable remains."""
-    raw = (value or "").strip().lower()
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().lower()
     if not raw:
         return ""
     if "://" in raw:
@@ -77,6 +88,21 @@ def _normalise_domain(value: str) -> str:
 def host_of(value: str) -> str:
     """Host part of a URL or a bare host, lower-cased, or ``""``."""
     return _normalise_domain(value)
+
+
+def _grantable_shape(host: str) -> bool:
+    if not host or len(host) > 253 or host in _PUBLIC_SUFFIXES:
+        return False
+    if host == "localhost":
+        return True
+    labels = host.split(".")
+    if len(labels) < 2 or labels[-1].isdigit():
+        return False
+    return all(
+        label and len(label) <= 63
+        and not label.startswith("-") and not label.endswith("-")
+        and all(ch.isalnum() or ch == "-" for ch in label)
+        for label in labels)
 
 
 def _read_file() -> dict:
@@ -97,9 +123,11 @@ def _read_file() -> dict:
         return {"version": _VERSION, "grants": {}}
     clean = {}
     for key, entry in grants.items():
-        norm = _normalise_domain(str(key))
-        if norm:
+        norm = _normalise_domain(key)
+        if norm and _grantable_shape(norm):
             clean[norm] = entry if isinstance(entry, dict) else {}
+        if len(clean) >= _MAX_GRANTS:
+            break
     return {"version": _VERSION, "grants": clean}
 
 
@@ -144,7 +172,7 @@ def is_granted(host_or_url: str) -> bool:
         if _deny.is_denied_url(host_or_url):
             return False
     except Exception:  # noqa: BLE001 — denylist unreadable: no grant
-        pass
+        return False
     grants = _read_file()["grants"]
     return any(_domain_matches(host, granted) for granted in grants)
 
@@ -166,15 +194,13 @@ def validate_grantable(host_or_url: str) -> str:
             "That site name is %d characters long - a real site "
             "name is at most 253 characters, so nothing was "
             "granted" % len(host))
-    labels = host.split(".")
-    if any(not label or len(label) > 63 or
-           label.startswith("-") or label.endswith("-") or
-           not all(ch.isalnum() or ch == "-" for ch in label)
-           for label in labels):
+    if not _grantable_shape(host):
         raise ValueError(
-            "Not a usable site name - give a site like "
+            "Not a usable site name - give one site like "
             "example.com, with letters, numbers and hyphens "
-            "between the dots")
+            "between the dots. A bare ending like com, or a "
+            "shared ending like co.uk, would grant every site "
+            "under it, so it is never granted")
     try:
         from . import denylist as _deny
         if _deny.is_denied_url(host_or_url):
@@ -194,6 +220,11 @@ def _grant_site_impl(host_or_url: str) -> dict:
     the denylist)."""
     host = validate_grantable(host_or_url)
     grants = _read_file()["grants"]
+    if host not in grants and len(grants) >= _MAX_GRANTS:
+        raise ValueError(
+            "There are already %d granted sites, the most VYUK "
+            "keeps - take one back in Settings, then grant this "
+            "one" % _MAX_GRANTS)
     grants[host] = {"granted_at": time.time()}
     _write_file(grants)
     return grants
@@ -204,10 +235,13 @@ def _revoke_site_impl(host_or_url: str) -> dict:
     cover, which came from it). Returns the updated grants dict."""
     host = _normalise_domain(host_or_url)
     grants = _read_file()["grants"]
-    grants = {g: v for g, v in grants.items()
-              if not _domain_matches(host, g) and g != host}
-    _write_file(grants)
-    return grants
+    if not host:
+        return grants
+    kept = {g: v for g, v in grants.items()
+            if g != host and not g.endswith("." + host)}
+    if len(kept) != len(grants):
+        _write_file(kept)
+    return kept
 
 
 def list_grants() -> list:
@@ -220,7 +254,12 @@ def site_grant_prompt(host_or_url: str) -> str:
     use of a site (the extension asks the same question in the
     browser; this is VYUK's side of it). No jargon: no host,
     no permission, no origin."""
-    host = _normalise_domain(host_or_url) or str(host_or_url or "").strip()
+    host = _normalise_domain(host_or_url)
+    if not _grantable_shape(host):
+        host = ""
+    if not host:
+        raw = host_or_url if isinstance(host_or_url, str) else ""
+        host = " ".join(raw.split())[:120] or "this site"
     return (
         f"Allow VYUK to work on {host}? She can only see the page "
         "and click what you ask her to while you're on that site — "

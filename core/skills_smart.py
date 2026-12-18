@@ -632,20 +632,94 @@ def _write_clipboard(text: str) -> bool:
     return False
 
 
+_PASSWORD_CLEAR_SECONDS = 60
+
+
+def _clipboard_clearable() -> bool:
+    try:
+        from .desktop.desktop_clipboard import clipboard_backend_active
+
+        return bool(clipboard_backend_active()
+                    or sys.platform.startswith("win"))
+    except Exception:
+        return False
+
+
+def _clear_clipboard_if_still(password: str) -> bool:
+    try:
+        from .desktop.desktop_clipboard import (
+            clear_clipboard_formats, read_clipboard_text_prefix)
+
+        current = read_clipboard_text_prefix(len(password) + 1)
+        if current == password:
+            return bool(clear_clipboard_formats())
+    except Exception:
+        pass
+    return False
+
+
+def _schedule_password_clear(password: str) -> bool:
+    if not _clipboard_clearable():
+        return False
+    try:
+        import threading
+
+        timer = threading.Timer(
+            _PASSWORD_CLEAR_SECONDS, _clear_clipboard_if_still,
+            args=(password,))
+        timer.daemon = True
+        timer.start()
+        return True
+    except Exception:
+        return False
+
+
 def generate_password(length=16, symbols=True) -> str:
     """Generate a strong password and copy it — never display it."""
-    try:
-        n = int(length)
-    except (TypeError, ValueError):
-        n = 16
-    requested = n
-    n = max(_MIN_PASSWORD, min(_MAX_PASSWORD, n))
-    # C-L14: say so when the requested length was clamped.
+    if length is None:
+        length = 16
+    if isinstance(length, bool):
+        return ("That length isn't a whole number I can use — "
+                "nothing was generated and your clipboard is "
+                "unchanged.")
+    if isinstance(length, float):
+        if not math.isfinite(length) or length != int(length):
+            return ("That length isn't a whole number I can use — "
+                    "nothing was generated and your clipboard is "
+                    "unchanged.")
+        length = int(length)
+    if isinstance(length, str):
+        text = length.strip()
+        if not text.lstrip("+-").isdigit():
+            return ("That length isn't a whole number I can use — "
+                    "nothing was generated and your clipboard is "
+                    "unchanged.")
+        length = int(text)
+    if not isinstance(length, int):
+        return ("That length isn't a whole number I can use — "
+                "nothing was generated and your clipboard is "
+                "unchanged.")
+    requested = length
+    n = max(_MIN_PASSWORD, min(_MAX_PASSWORD, requested))
     clamp_note = (f" (you asked for {requested}, which I clamped "
-                  f"to the {_MIN_PASSWORD}–{_MAX_PASSWORD} range)"
+                  f"to the {_MIN_PASSWORD}\u2013{_MAX_PASSWORD} range)"
                   if requested != n else "")
-    if isinstance(symbols, str):
-        symbols = symbols.strip().lower() in ("true", "yes", "1", "on")
+    if symbols is None:
+        symbols = True
+    elif isinstance(symbols, str):
+        word = symbols.strip().lower()
+        if word in ("true", "yes", "1", "on"):
+            symbols = True
+        elif word in ("false", "no", "0", "off"):
+            symbols = False
+        else:
+            return ("I couldn't tell whether you want symbols in "
+                    "it — nothing was generated and your clipboard "
+                    "is unchanged.")
+    elif not isinstance(symbols, bool):
+        return ("I couldn't tell whether you want symbols in "
+                "it — nothing was generated and your clipboard "
+                "is unchanged.")
     classes = [string.ascii_lowercase, string.ascii_uppercase,
                string.digits]
     if symbols:
@@ -664,9 +738,18 @@ def generate_password(length=16, symbols=True) -> str:
                 "will not print it here or save it. On Linux, "
                 "installing xclip or xsel gives me a clipboard; "
                 "then ask again.")
-    return (f"Generated a {n}-character password and put it on your "
-            f"clipboard — paste it where you need it; it isn't shown "
-            f"here or saved.{clamp_note}")
+    symbols_note = "" if symbols else " (no symbols, as asked)"
+    if _schedule_password_clear(password):
+        clear_note = (" I'll clear it from the clipboard in "
+                      "about a minute if it's still there.")
+    else:
+        clear_note = (" It stays on the clipboard until you copy "
+                      "something else, so copy anything after "
+                      "pasting to clear it.")
+    return (f"Generated a {n}-character password{symbols_note} and "
+            f"put it on your clipboard \u2014 paste it where you "
+            f"need it; it isn't shown here or saved."
+            f"{clamp_note}{clear_note}")
 
 
 # ---------------------------------------------------------------------------

@@ -725,44 +725,117 @@ def empty_recycle_bin(confirm: bool = False) -> str:
 # NETWORK — file download
 # ---------------------------------------------------------------------------
 
-_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
+_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
+_DOWNLOAD_LOCKS = {}
+_DOWNLOAD_LOCKS_GUARD = None
+_WINDOWS_RESERVED_NAMES = {
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
+
+
+def _clean_download_name(raw):
+    name = urllib.parse.unquote(str(raw or ""))
+    name = name.replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(ch for ch in name if ord(ch) >= 32 and ch not in '<>:"|?*')
+    name = name.strip().rstrip(". ")
+    if not name or name in (".", ".."):
+        return "nova_download"
+    stem = name.split(".", 1)[0].strip().lower()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        name = "_" + name
+    if len(name) > 200:
+        suffix = Path(name).suffix
+        name = name[:200 - len(suffix)].rstrip(". ") + suffix
+    return name
+
+
+def _disposition_name(header):
+    if not header or not isinstance(header, str):
+        return None
+    import re
+
+    star = re.search(r"filename\*\s*=\s*([^;]+)", header, re.IGNORECASE)
+    if star:
+        value = star.group(1).strip().strip('"')
+        parts = value.split("'", 2)
+        if len(parts) == 3:
+            try:
+                return _clean_download_name(
+                    urllib.parse.unquote(parts[2], encoding=parts[0] or "utf-8",
+                                         errors="replace"))
+            except (LookupError, ValueError):
+                pass
+        return _clean_download_name(value)
+    plain = re.search(r'filename\s*=\s*("[^"]*"|[^;]+)', header, re.IGNORECASE)
+    if plain:
+        return _clean_download_name(plain.group(1).strip().strip('"'))
+    return None
+
+
+def _download_lock_for(dest):
+    global _DOWNLOAD_LOCKS_GUARD
+    import threading
+
+    if _DOWNLOAD_LOCKS_GUARD is None:
+        _DOWNLOAD_LOCKS_GUARD = threading.Lock()
+    key = str(dest.resolve()) if hasattr(dest, "resolve") else str(dest)
+    with _DOWNLOAD_LOCKS_GUARD:
+        lock = _DOWNLOAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DOWNLOAD_LOCKS[key] = lock
+    return lock
 
 
 def download_file(url: str, destination: str = "",
-                  cancel_token=None, overwrite: bool = False) -> str:
+                  overwrite: bool = False, cancel_token=None) -> str:
     """Download an http(s) file (max 25 MB) to ~/Downloads or the given path.
 
-    B20: ``cancel_token`` is checked per 64 KB chunk — a Stop
-    pressed mid-download ends it promptly, deletes the .part
-    (like the over-cap path), and returns the cancelled DICT
-    (a string return would wrap as success). The destination
-    is never created from a partial download.
-
-    Tier 5 M15: an existing destination is refused unless
-    overwrite=true — the old code promoted the download over
-    any existing file with no confirm, no rescue and no
-    disclosure, unlike file_control.
+    A Stop pressed mid-download deletes the .part and returns the
+    cancelled dict. An existing destination is refused unless
+    overwrite is exactly True, and an approved overwrite rescues
+    the old file to the central trash first. The saved name comes
+    from Content-Disposition, then the final URL after redirects,
+    cleaned of path traversal and Windows-reserved shapes.
     """
-    if not url or not str(url).strip():
+    if not isinstance(url, str) or not url.strip():
         return "No URL given."
-    url = str(url).strip()
+    if destination and not isinstance(destination, str):
+        return "Download needs the destination as text."
+    url = url.strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https"):
         return (f"Refused: only http(s) URLs can be downloaded (got scheme '{parsed.scheme or 'none'}'). "
                 "Open the link in your browser to download it there instead.")
+    overwrite = overwrite is True
+    dest_dir = None
     if destination:
-        dest = Path(str(destination)).expanduser()
+        dest = Path(destination).expanduser()
         if dest.is_dir():
-            dest = dest / (Path(parsed.path).name or "nova_download")
+            dest_dir = dest
+            dest = dest / _clean_download_name(Path(parsed.path).name)
     else:
-        name = Path(parsed.path).name or "nova_download"
-        dest = Path.home() / "Downloads" / name
-    # Tier 5 M15: refuse to destroy an existing file at the
-    # destination (checked before any bytes are fetched).
+        dest_dir = Path.home() / "Downloads"
+        dest = dest_dir / _clean_download_name(Path(parsed.path).name)
     if dest.exists() and not overwrite:
-        return (f"Refused: {dest} already exists — the download "
+        return (f"Refused: {dest} already exists - the download "
                 "would overwrite it. Pick a different destination; "
                 "this tool never replaces an existing file.")
+    lock = _download_lock_for(dest)
+    if not lock.acquire(blocking=False):
+        return (f"Refused: a download to {dest} is already in "
+                "progress; wait for it to finish.")
+    try:
+        return _download_file_locked(url, parsed, dest, dest_dir,
+                                     overwrite, cancel_token)
+    finally:
+        lock.release()
+
+
+def _download_file_locked(url, parsed, dest, dest_dir, overwrite,
+                          cancel_token):
     try:
         from .. import power_policy as _power_policy
 
@@ -782,41 +855,97 @@ def download_file(url: str, destination: str = "",
     refusal, addresses = _guarded_addresses(url, allow_private=True)
     if refusal:
         return f"Refused: {refusal}."
+    tmp = None
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})
         _stamp_target(req, url, addresses)
         written = 0
+        notes = []
         opener = _build_guarded_opener(url=url, allow_private=True)
         with opener.open(req, timeout=30) as resp:
-            length = resp.headers.get("Content-Length")
+            headers = getattr(resp, "headers", None)
+            length = headers.get("Content-Length") if headers else None
             try:
                 length_value = int(length) if length else None
             except (TypeError, ValueError):
                 length_value = None
+            if length_value is not None and length_value < 0:
+                length_value = None
             if length_value is not None and length_value > _MAX_DOWNLOAD_BYTES:
                 return (f"Refused: the file is {length_value} bytes, over VYUK's 25 MB download cap. "
                         "I can open it in your browser to download it there, or fetch a smaller file.")
-            content_type = resp.headers.get("Content-Type", "") \
-                if getattr(resp, "headers", None) else ""
+            encoding = ""
+            if headers:
+                encoding = str(headers.get("Content-Encoding") or "").strip().lower()
+            decoder = None
+            if encoding in ("gzip", "x-gzip", "deflate"):
+                import zlib
+
+                decoder = zlib.decompressobj(
+                    16 + zlib.MAX_WBITS if encoding != "deflate"
+                    else zlib.MAX_WBITS)
+                notes.append(f"the server sent it {encoding}-encoded, "
+                             "so it was decoded before saving")
+            elif encoding and encoding != "identity":
+                return (f"Refused: the server sent the file with "
+                        f"{encoding} encoding, which VYUK cannot "
+                        "decode; nothing was saved. Open the link "
+                        "in your browser to download it there.")
+            if dest_dir is not None:
+                server_name = _disposition_name(
+                    headers.get("Content-Disposition") if headers else None)
+                if server_name is None:
+                    final_url = ""
+                    geturl = getattr(resp, "geturl", None)
+                    if callable(geturl):
+                        try:
+                            final_url = str(geturl() or "")
+                        except Exception:
+                            final_url = ""
+                    if final_url and final_url != url:
+                        server_name = _clean_download_name(
+                            Path(urllib.parse.urlparse(final_url).path).name)
+                        final_host = urllib.parse.urlparse(final_url).hostname
+                        if final_host and final_host != parsed.hostname:
+                            notes.append(
+                                f"the link redirected to {final_host}")
+                if server_name:
+                    named = dest_dir / server_name
+                    if named != dest:
+                        dest = named
+                        if dest.exists() and not overwrite:
+                            return (f"Refused: {dest} already exists - "
+                                    "the download would overwrite it. "
+                                    "Pick a different destination; this "
+                                    "tool never replaces an existing file.")
+            if length_value:
+                import shutil
+
+                try:
+                    free = shutil.disk_usage(dest.parent).free
+                except OSError:
+                    free = None
+                if free is not None and length_value > free:
+                    return (f"Refused: the file is {length_value} bytes "
+                            f"but only {free} bytes are free on this "
+                            "disk; nothing was saved. Free some "
+                            "space, then try again.")
+            content_type = headers.get("Content-Type", "") if headers else ""
             started = time.monotonic()
             policy_checked_at = started
             first_chunk = True
             tmp = dest.with_suffix(dest.suffix + ".part")
+            replaced_partial = tmp.exists() and tmp.stat().st_size > 0
             with open(tmp, "wb") as fh:
                 while True:
-                    # B20: the per-chunk yield point — a Stop
-                    # pressed mid-download ends the loop here;
-                    # the .part is deleted below, exactly like
-                    # the over-cap path (a partial download is
-                    # never promoted to the destination).
                     if cancel_token is not None and cancel_token.cancelled:
                         fh.close()
                         tmp.unlink(missing_ok=True)
                         from ..funnel.tool_result import cancelled_result
                         return cancelled_result(
                             f"Download of {url} cancelled at the user's "
-                            f"request after {written} bytes — the partial "
+                            f"request after {written} bytes - the partial "
                             "download was deleted; nothing was saved.")
                     if time.monotonic() - policy_checked_at >= 2.0:
                         policy_checked_at = time.monotonic()
@@ -846,16 +975,39 @@ def download_file(url: str, destination: str = "",
                         break
                     if first_chunk:
                         first_chunk = False
+                        probe = chunk
+                        if decoder is not None:
+                            try:
+                                probe = decoder.decompress(chunk)
+                            except Exception:
+                                fh.close()
+                                tmp.unlink(missing_ok=True)
+                                return ("Download failed: the server "
+                                        "sent damaged encoded data; "
+                                        "nothing was saved.")
+                            chunk = probe
                         if dest.suffix.lower() not in (
-                                ".html", ".htm", ".txt") and \
+                                ".html", ".htm", ".txt") and (
                                 looks_like_captive_portal(
-                                    chunk, content_type) or chunk.lstrip(
-                                        b" \xef\xbb\xbf\r\n\t").lower().startswith(
-                                            (b"<!doctype html", b"<html")):
+                                    probe, content_type)
+                                or probe.lstrip(
+                                    b" \xef\xbb\xbf\r\n\t").lower().startswith(
+                                        (b"<!doctype html", b"<html"))):
                             fh.close()
                             tmp.unlink(missing_ok=True)
                             return "Refused: " + captive_portal_line(
                                 "The file")
+                    elif decoder is not None:
+                        try:
+                            chunk = decoder.decompress(chunk)
+                        except Exception:
+                            fh.close()
+                            tmp.unlink(missing_ok=True)
+                            return ("Download failed: the server sent "
+                                    "damaged encoded data; nothing "
+                                    "was saved.")
+                    if not chunk:
+                        continue
                     written += len(chunk)
                     if written > _MAX_DOWNLOAD_BYTES:
                         fh.close()
@@ -863,22 +1015,51 @@ def download_file(url: str, destination: str = "",
                         return ("Refused: the download exceeded VYUK's 25 MB cap and was deleted. "
                                 "I can open it in your browser to download it there, or fetch a smaller file.")
                     fh.write(chunk)
-            # Integrity (v4.4, audit): a clean EOF is not proof of a
-            # complete transfer — when the server declared a length,
-            # the received bytes must match it. A truncated file is
-            # an error and is NOT promoted to the destination (the
-            # .part is kept and named, so nothing is silently lost).
-            expected = length_value
-            if expected is not None and written != expected:
+                if decoder is not None:
+                    tail = decoder.flush()
+                    if tail:
+                        written += len(tail)
+                        if written > _MAX_DOWNLOAD_BYTES:
+                            fh.close()
+                            tmp.unlink(missing_ok=True)
+                            return ("Refused: the download exceeded VYUK's 25 MB cap and was deleted. "
+                                    "I can open it in your browser to download it there, or fetch a smaller file.")
+                        fh.write(tail)
+            if decoder is None and length_value is not None \
+                    and written != length_value:
                 return (
-                    f"Download failed: the connection closed early — got "
-                    f"{written} of {expected} bytes from {url}. The "
+                    f"Download failed: the connection closed early - got "
+                    f"{written} of {length_value} bytes from {url}. The "
                     f"incomplete file was kept as {tmp} (not saved as "
                     f"{dest}); try again to resume from scratch."
                 )
+            if dest.exists() and not overwrite:
+                return (f"Refused: {dest} appeared while downloading, "
+                        "so the download was not saved over it. The "
+                        f"downloaded file was kept as {tmp}.")
+            if dest.exists() and overwrite:
+                from .control_files import _rescue_overwrite_victim
+
+                rescued = _rescue_overwrite_victim(dest)
+                notes.append(f"the previous file was moved to {rescued}")
             tmp.replace(dest)
-        return f"Downloaded {url} -> {dest} ({written} bytes)."
-    except Exception as e:  # noqa: BLE001
+        if written == 0:
+            notes.append("the file was empty (0 bytes)")
+        if replaced_partial:
+            notes.append("an earlier incomplete download at the same "
+                         "place was replaced")
+        result = f"Downloaded {url} -> {dest} ({written} bytes)."
+        if notes:
+            result += " Note: " + "; ".join(notes) + "."
+        return result
+    except Exception as e:
         from ..plain_errors import plain_error_text
 
-        return "Download failed. " + plain_error_text(e)
+        message = "Download failed. " + plain_error_text(e)
+        try:
+            if tmp is not None and tmp.exists() and tmp.stat().st_size > 0:
+                message += (f" The incomplete download was kept as "
+                            f"{tmp}; nothing was saved as {dest}.")
+        except OSError:
+            pass
+        return message

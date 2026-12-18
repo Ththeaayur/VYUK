@@ -284,16 +284,26 @@ def _window_info(win, monitors):
     """A window object -> the structured dict the API returns.
     ``monitors`` is the normalised monitor list (for the monitor
     index); None when monitors are unknown."""
+    def _coord(value):
+        number = float(value)
+        if number != number or number in (float("inf"),
+                                           float("-inf")):
+            raise ValueError("non-finite window geometry")
+        return int(number)
+
+    left = _coord(win.left)
+    top = _coord(win.top)
+    width = _coord(win.width)
+    height = _coord(win.height)
     info = {
         "handle": win.getHandle(),
-        "title": win.title,
-        "left": int(win.left),
-        "top": int(win.top),
-        "width": int(win.width),
-        "height": int(win.height),
+        "title": str(win.title or ""),
+        "left": left,
+        "top": top,
+        "width": width,
+        "height": height,
         "monitor": _monitor_for_box(
-            monitors, int(win.left), int(win.top),
-            int(win.width), int(win.height)) if monitors else None,
+            monitors, left, top, width, height) if monitors else None,
     }
     return info
 
@@ -450,13 +460,26 @@ def list_windows(backend=None) -> dict:
         return _fail(f"engine_unavailable: {e.detail}", windows=[])
     try:
         monitors = _list_monitors(backend)
-        windows = [_window_info(w, monitors)
-                   for w in backend.list_windows()]
-    except Exception as e:  # noqa: BLE001 — a backend that dies
-        # mid-list is an honest failure, not a partial list.
+        raw = list(backend.list_windows())
+    except Exception as e:
         return _fail(f"list_failed: {type(e).__name__}: {e}",
                      windows=[])
-    return {"ok": True, "windows": windows, "reason": None}
+    windows = []
+    seen_handles = set()
+    skipped = 0
+    for win in raw:
+        try:
+            info = _window_info(win, monitors)
+        except Exception:
+            skipped += 1
+            continue
+        if info["handle"] in seen_handles:
+            skipped += 1
+            continue
+        seen_handles.add(info["handle"])
+        windows.append(info)
+    return {"ok": True, "windows": windows, "reason": None,
+            "skipped": skipped}
 
 
 def monitors(backend=None) -> dict:
@@ -501,7 +524,8 @@ def resolve(title: str, backend=None) -> dict:
     if not query:
         return _fail("no_match: empty title", handle=None,
                      title=None, candidates=[])
-    exact = [w for w in listed["windows"] if w["title"] == query]
+    exact = [w for w in listed["windows"]
+             if (w["title"] or "").strip().lower() == query.lower()]
     if len(exact) == 1:
         return {"ok": True, "handle": exact[0]["handle"],
                 "title": exact[0]["title"], "candidates": [],

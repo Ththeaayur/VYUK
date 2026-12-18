@@ -274,6 +274,7 @@ _state: dict = {
     # is ignored instead of wiping the fresh session.
     "generation": 0,
     "dialogs": [],
+    "other_context_tabs": 0,
 }
 
 
@@ -308,7 +309,7 @@ def _reset_state(reason: str = "", generation: int | None = None):
     except Exception:  # noqa: BLE001
         pass
     _state.update(pw=None, browser=None, context=None, page=None, mode=None,
-                  snapshot=None, dialogs=[])
+                  snapshot=None, dialogs=[], other_context_tabs=0)
     _state["generation"] = int(_state.get("generation", 0)) + 1
     _log_browser_event(
         "browser state reset" + (f" ({reason})" if reason else ""))
@@ -378,6 +379,13 @@ def _dialogs_since(count: int) -> list:
 def _page_closed(page) -> bool:
     try:
         return bool(page.is_closed())
+    except Exception:
+        return False
+
+
+def _page_live(page) -> bool:
+    try:
+        return not page.is_closed()
     except Exception:
         return False
 
@@ -514,7 +522,7 @@ def _active_page():
     except Exception:  # noqa: BLE001
         pass
     try:
-        pages = [p for p in ctx.pages if not p.is_closed()]
+        pages = [p for p in ctx.pages if _page_live(p)]
     except Exception:  # noqa: BLE001
         pages = []
     if not pages:
@@ -537,6 +545,8 @@ def _page_label(page) -> str:
         url = page.url
     except Exception:  # noqa: BLE001
         url = "?"
+    title = " ".join(str(title or "?").split())[:120] or "?"
+    url = " ".join(str(url or "?").split())[:200] or "?"
     return f"'{title}' — {url}"
 
 
@@ -816,7 +826,10 @@ def _impl_attach_cdp(port=None) -> str:
             "didn't create one. Open a tab in Chrome first, then ask again."
         )
     page = _active_page()
-    n_tabs = len(_state["context"].pages)
+    try:
+        n_tabs = len(_state["context"].pages)
+    except Exception:  # noqa: BLE001
+        n_tabs = 0
     if page is None:
         # Tier 5 C-M5: attached, but no front tab can be
         # identified (Chrome is in the background or minimised,
@@ -827,11 +840,12 @@ def _impl_attach_cdp(port=None) -> str:
             f"tabs included). {n_tabs} tab(s) open, but I couldn't tell "
             "which tab is in front (Chrome is in the background or "
             "minimised) — bring the tab you mean to the front and I'll pick it up."
+            + _other_context_note()
         )
     return (
         "Attached to your Chrome (your real session — logins and open "
         f"tabs included). Active tab: {_page_label(page)}. "
-        f"{n_tabs} tab(s) open."
+        f"{n_tabs} tab(s) open." + _other_context_note()
     )
 
 
@@ -853,6 +867,13 @@ def _adopt_browser(browser, mode: str) -> bool:
         return False
     _state["context"] = contexts[0]
     _state["page"] = None
+    other_tabs = 0
+    for extra in contexts[1:]:
+        try:
+            other_tabs += len(extra.pages)
+        except Exception:  # noqa: BLE001
+            pass
+    _state["other_context_tabs"] = other_tabs
     try:
         for existing in list(contexts[0].pages):
             _attach_dialog_handler(existing)
@@ -864,6 +885,16 @@ def _adopt_browser(browser, mode: str) -> bool:
         pass
     _active_page()
     return True
+
+
+def _other_context_note() -> str:
+    count = _state.get("other_context_tabs") or 0
+    if not count:
+        return ""
+    return (
+        f" {count} more tab(s) are open in another Chrome window "
+        "or profile, which I can't see or drive — only this "
+        "window's tabs are in the session.")
 
 
 def _impl_close() -> str:
@@ -918,7 +949,10 @@ def _impl_status() -> str:
             "debug profile instead)."
         )
     page = _active_page()
-    n_tabs = len(_state["context"].pages)
+    try:
+        n_tabs = len(_state["context"].pages)
+    except Exception:  # noqa: BLE001
+        n_tabs = 0
     if page is None:
         # Tier 5 C-M5: no front tab to report — never a conjured one.
         if n_tabs == 0:
@@ -931,11 +965,13 @@ def _impl_status() -> str:
             f"{n_tabs} tab(s) open. "
             "No tab is in front right now (Chrome is in the background "
             "or minimised) — bring the tab you mean to the front and I'll pick it up."
+            + _other_context_note()
         )
     return (
         "Connected to your Chrome (CDP attach). "
         f"{n_tabs} tab(s) open. "
         f"Active tab: {_page_label(page)}."
+        + _other_context_note()
     )
 
 

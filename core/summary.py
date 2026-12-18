@@ -153,10 +153,15 @@ def extractive_summary(text: str, max_sentences: int = 5) -> dict:
     sentences than requested returns them all; empty text
     returns an empty summary, honestly.
     """
-    try:
-        wanted = int(max_sentences)
-    except (TypeError, ValueError):
+    if isinstance(max_sentences, bool) or (
+            isinstance(max_sentences, float)
+            and not max_sentences.is_integer()):
         wanted = 5
+    else:
+        try:
+            wanted = int(max_sentences)
+        except (TypeError, ValueError, OverflowError):
+            wanted = 5
     wanted = max(1, min(20, wanted))
     sentences = split_sentences(text)
     total = len(sentences)
@@ -169,17 +174,26 @@ def extractive_summary(text: str, max_sentences: int = 5) -> dict:
                 "sentence_count": total, "total_sentences": total,
                 "method": "extractive-textrank"}
     word_lists = [_content_words(s) for s in sentences]
-    # Sparse adjacency: edges[i] = [(j, weight)] for j != i.
     edges: list[list[tuple[int, float]]] = [[] for _ in range(total)]
     out_weight = [0.0] * total
-    for i in range(total):
-        for j in range(total):
-            if i == j:
-                continue
-            w = _similarity(word_lists[i], word_lists[j])
-            if w > 0:
-                edges[i].append((j, w))
-                out_weight[i] += w
+    by_word: dict[str, list[int]] = {}
+    for idx, words in enumerate(word_lists):
+        for word in set(words):
+            by_word.setdefault(word, []).append(idx)
+    pairs: set[tuple[int, int]] = set()
+    for holders in by_word.values():
+        if len(holders) > 400:
+            continue
+        for a_pos in range(len(holders)):
+            for b_pos in range(a_pos + 1, len(holders)):
+                pairs.add((holders[a_pos], holders[b_pos]))
+    for i, j in pairs:
+        w = _similarity(word_lists[i], word_lists[j])
+        if w > 0:
+            edges[i].append((j, w))
+            edges[j].append((i, w))
+            out_weight[i] += w
+            out_weight[j] += w
     scores = [1.0] * total
     for _ in range(_MAX_ITERATIONS):
         new_scores = []
@@ -244,9 +258,14 @@ _MAX_SENTENCES_BY_MINUTES = ((5, 5), (30, 10), (120, 15))
 
 def max_sentences_for_duration(duration_s):
     """Extractive sentence count for a transcript of this length."""
-    try:
-        minutes = float(duration_s or 0) / 60.0
-    except (TypeError, ValueError):
+    if isinstance(duration_s, bool):
+        minutes = 0
+    else:
+        try:
+            minutes = float(duration_s or 0) / 60.0
+        except (TypeError, ValueError, OverflowError):
+            minutes = 0
+    if not math.isfinite(minutes) or minutes < 0:
         minutes = 0
     for limit_minutes, count in _MAX_SENTENCES_BY_MINUTES:
         if minutes <= limit_minutes:
@@ -256,10 +275,15 @@ def max_sentences_for_duration(duration_s):
 
 def format_mmss(seconds):
     """[mm:ss] for a segment offset (meeting_live._format_ts shape)."""
-    try:
-        total = max(0, int(float(seconds or 0)))
-    except (TypeError, ValueError):
+    if isinstance(seconds, bool):
         return "[--:--]"
+    try:
+        value = float(seconds or 0)
+    except (TypeError, ValueError, OverflowError):
+        return "[--:--]"
+    if not math.isfinite(value) or value < 0:
+        return "[--:--]"
+    total = int(value)
     return "[%02d:%02d]" % (total // 60, total % 60)
 
 
@@ -271,8 +295,10 @@ def _normalise_segments(segments):
     the summary then carries no timestamp for it, and says so,
     rather than inventing one).
     """
+    if not isinstance(segments, (list, tuple)):
+        return []
     out = []
-    for seg in (segments or []):
+    for seg in segments:
         if isinstance(seg, str):
             text = seg.strip()
             if text:
@@ -280,19 +306,30 @@ def _normalise_segments(segments):
             continue
         if not isinstance(seg, dict):
             continue
-        text = str(seg.get("text") or "").strip()
+        raw_text = seg.get("text")
+        if not isinstance(raw_text, str):
+            continue
+        text = raw_text.strip()
         if not text:
             continue
-        try:
-            start = float(seg.get("start")) if seg.get("start") is not None else None
-        except (TypeError, ValueError):
-            start = None
-        try:
-            end = float(seg.get("end")) if seg.get("end") is not None else None
-        except (TypeError, ValueError):
+        start = _clean_offset(seg.get("start"))
+        end = _clean_offset(seg.get("end"))
+        if start is not None and end is not None and end < start:
             end = None
         out.append({"start": start, "end": end, "text": text})
     return out
+
+
+def _clean_offset(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
 
 
 def _segment_for_sentence(sentence, segments):
@@ -329,10 +366,16 @@ def verify_quotes(quotes, segments):
     segments = _normalise_segments(segments)
     bad = []
     for quote in (quotes or []):
-        text = str((quote or {}).get("text") or "").strip()
-        timestamp = str((quote or {}).get("timestamp") or "").strip()
-        verbatim = any(text and text in seg["text"] for seg in segments)
-        if not text or not verbatim or not timestamp:
+        if not isinstance(quote, dict):
+            bad.append(quote)
+            continue
+        text = str(quote.get("text") or "").strip()
+        timestamp = str(quote.get("timestamp") or "").strip()
+        pinned = bool(text) and any(
+            text in seg["text"] and seg["start"] is not None
+            and format_mmss(seg["start"]) == timestamp
+            for seg in segments)
+        if not pinned:
             bad.append(quote)
     return (not bad), bad
 
@@ -345,20 +388,34 @@ def _action_items_with_timestamps(transcript_text, segments):
     keeps only items that appear verbatim in a segment and pins
     that segment's timestamp to each. No inferred action items.
     """
+    joined_parts = []
+    offsets = []
+    position = 0
+    for seg in segments:
+        offsets.append(position)
+        joined_parts.append(seg["text"])
+        position += len(seg["text"]) + 1
+    joined = " ".join(joined_parts)
     try:
         from .daily_meeting import _extract_action_items
-        items = _extract_action_items(transcript_text)
-    except Exception:  # noqa: BLE001 — no extractor, no items (not a failure)
+        items = _extract_action_items(
+            "\n".join(split_sentences(joined)))
+    except Exception:
         items = []
     out = []
     for item in items:
-        lowered = str(item).lower()
-        for seg in segments:
-            if lowered in seg["text"].lower():
-                out.append({"text": str(item),
-                            "timestamp": format_mmss(seg["start"])
-                            if seg["start"] is not None else ""})
-                break
+        lowered = str(item).lower().rstrip("…").strip()
+        found_at = joined.lower().find(lowered)
+        if found_at < 0:
+            continue
+        owner = None
+        for seg, offset in zip(segments, offsets):
+            if offset <= found_at:
+                owner = seg
+        out.append({"text": str(item),
+                    "timestamp": format_mmss(owner["start"])
+                    if owner is not None
+                    and owner["start"] is not None else ""})
     return out
 
 
@@ -373,6 +430,26 @@ def _numbers_in(text):
         found.add(str(int(value)) if value == int(value)
                   else str(value))
     return found
+
+
+_POLISH_GUARD_TERMS = frozenset("""
+monday tuesday wednesday thursday friday saturday sunday
+january february march april june july august september
+october november december tomorrow yesterday tonight
+decided agreed approved confirmed promised committed cancelled
+canceled resigned hired fired postponed rejected accepted
+two three four five six seven eight nine ten eleven twelve
+thirteen fourteen fifteen sixteen seventeen eighteen nineteen
+twenty thirty forty fifty sixty seventy eighty ninety hundred
+thousand million billion dozen third fourth fifth sixth seventh
+eighth ninth tenth eleventh twelfth thirteenth fourteenth
+fifteenth sixteenth seventeenth eighteenth nineteenth twentieth
+""".split())
+
+_NEGATION_WORDS = frozenset({
+    "not", "no", "never", "none", "nobody", "nothing", "neither",
+    "nor", "cannot",
+})
 
 
 def polish_post_check(polished_text, segments):
@@ -396,6 +473,7 @@ def polish_post_check(polished_text, segments):
         if not sentence:
             continue
         quoted = re.findall(r'"([^"]+)"', sentence)
+        quoted += re.findall(r"'([^']{3,})'", sentence)
         bad_quote = None
         for span in quoted:
             if span.strip() and not any(
@@ -431,10 +509,46 @@ def polish_post_check(polished_text, segments):
                           + ", ".join(sorted(set(invented_names)))
                           + " - dropped, not shipped"})
             continue
+        sentence_words = set(re.findall(r"[a-z]+", sentence.lower()))
+        invented_terms = sorted(
+            (sentence_words & _POLISH_GUARD_TERMS) - source_words)
+        if invented_terms:
+            dropped.append({
+                "sentence": sentence,
+                "reason": "date/decision/number word(s) not in the "
+                          "transcript: " + ", ".join(invented_terms)
+                          + " - dropped, not shipped"})
+            continue
         seg, verbatim = _segment_for_sentence(sentence, segments)
         if verbatim:
             kept.append(sentence)
             continue
+        words_now = set(_content_words(sentence))
+        supporting = [s for s in segments
+                      if len(words_now
+                             & set(_content_words(s["text"]))) >= 2]
+        if supporting:
+            sentence_negated = bool(
+                sentence_words & _NEGATION_WORDS
+                or "n't" in sentence.lower())
+            support_negated = [
+                bool(set(re.findall(r"[a-z]+", s["text"].lower()))
+                     & _NEGATION_WORDS or "n't" in s["text"].lower())
+                for s in supporting]
+            if sentence_negated and not any(support_negated):
+                dropped.append({
+                    "sentence": sentence,
+                    "reason": "negation not in the supporting "
+                              "transcript segment(s) - dropped, "
+                              "not shipped"})
+                continue
+            if not sentence_negated and all(support_negated):
+                dropped.append({
+                    "sentence": sentence,
+                    "reason": "supporting transcript segment(s) are "
+                              "negated but this sentence is not - "
+                              "dropped, not shipped"})
+                continue
         words = set(_content_words(sentence))
         mapped = any(len(words & set(_content_words(seg["text"]))) >= 2
                      for seg in segments)
@@ -469,6 +583,7 @@ def summarise_segments(segments, *, source, title="", duration_s=None,
     if words == 0:
         return {"ok": False,
                 "reason": "the transcript holds no words to summarise"}
+    duration_s = _clean_offset(duration_s)
     if duration_s is None:
         ends = [seg["end"] for seg in segments
                 if seg["end"] is not None]
@@ -496,6 +611,18 @@ def summarise_segments(segments, *, source, title="", duration_s=None,
         bad_texts = {str(q.get("text") or "") for q in bad_quotes}
         quotes = [q for q in quotes if q["text"] not in bad_texts]
     gaps = []
+    if extractive["sentence_count"] < extractive["total_sentences"]:
+        gaps.append(
+            "summary picks %d of %d transcript sentences - the rest "
+            "are in the transcript, not summarised"
+            % (extractive["sentence_count"],
+               extractive["total_sentences"]))
+    if words < 25:
+        gaps.append("very short transcript (%d words) - the summary "
+                    "is close to the whole of it" % words)
+    if main_points and not quotes:
+        gaps.append("no timestamps on the transcript, so no quotes "
+                    "are pinned to a time")
     silent = sum(1 for seg in segments if not seg["text"].strip())
     if silent:
         gaps.append("%d segment(s) held no speech" % silent)
@@ -508,9 +635,15 @@ def summarise_segments(segments, *, source, title="", duration_s=None,
     if (source or {}).get("caption_kind") == "auto":
         gaps.append("captions are auto-generated — their errors are the "
                     "video's, quoted as heard")
+    clean_title = " ".join(str(title or "").split())[:120]
     summary = {
+        "coverage": {
+            "sentences_picked": extractive["sentence_count"],
+            "sentences_total": extractive["total_sentences"],
+            "words": words,
+        },
         "what_it_was": "%s (%s, %d segment(s), %d words)" % (
-            title or "transcript",
+            clean_title or "transcript",
             format_mmss(duration_s).strip("[]") if duration_s else "?",
             len(segments), words),
         "main_points": main_points,
@@ -592,13 +725,22 @@ def media_summary_speech(result):
     for quote in (summary.get("quotes") or [])[:1]:
         lines.append("For example, at %s: \"%s\"" % (
             quote.get("timestamp") or "?", quote.get("text")))
-    for item in (summary.get("decisions_action_items") or []):
+    items = summary.get("decisions_action_items") or []
+    for item in items[:10]:
         lines.append("Action item: %s" % item.get("text"))
+    if len(items) > 10:
+        lines.append("And %d more action item(s) in the notes."
+                     % (len(items) - 10))
     for gap in (summary.get("gaps") or []):
         lines.append("Note: %s." % gap)
     polish = result.get("polish") or {}
     if polish.get("available") and polish.get("text"):
         lines.append("In short: %s" % polish["text"])
+    if polish.get("dropped"):
+        lines.append(
+            "(%d polished sentence(s) were dropped because the "
+            "transcript does not support them.)"
+            % len(polish["dropped"]))
     elif polish.get("reason"):
         lines.append("(%s.)" % polish["reason"])
     source = (summary.get("source") or {})

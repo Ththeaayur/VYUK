@@ -313,10 +313,35 @@ def _preflight_refusal(dest: Path, required_bytes: int) -> str | None:
         str(dest.parent), int(required_bytes), free)
 
 
+_ACTIVE_DOWNLOADS = {}
+_ACTIVE_DOWNLOADS_GUARD = threading.Lock()
+
+
 def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
                   label: str,
                   cancel_event: threading.Event | None = None,
                   progress_asset: str | None = None) -> str | None:
+    key = str(dest)
+    with _ACTIVE_DOWNLOADS_GUARD:
+        lock = _ACTIVE_DOWNLOADS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _ACTIVE_DOWNLOADS[key] = lock
+    if not lock.acquire(blocking=False):
+        return (f"the {label} download is already in progress; "
+                "wait for it to finish")
+    try:
+        return _download_file_inner(url, dest, progress_cb, label,
+                                    cancel_event, progress_asset)
+    finally:
+        lock.release()
+
+
+def _download_file_inner(url: str, dest: Path,
+                         progress_cb: Callable[[str], None],
+                         label: str,
+                         cancel_event: threading.Event | None = None,
+                         progress_asset: str | None = None) -> str | None:
     """Streams `url` to `dest`, reporting progress lines to progress_cb.
 
     Returns None on success, the sentinel string "CANCELLED" when
@@ -486,7 +511,14 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
         if existing > 0:
             headers["Range"] = f"bytes={existing}-"
         req = urllib.request.Request(url, headers=headers)
+        final_url = url
         with _open_response(req, opener, _DOWNLOAD_TIMEOUT_S) as resp:
+            geturl = getattr(resp, "geturl", None)
+            if callable(geturl):
+                try:
+                    final_url = str(geturl() or url)
+                except Exception:
+                    final_url = url
             status = getattr(resp, "status", 200) or 200
             length = resp.headers.get("Content-Length") if resp.headers else None
             try:
@@ -495,6 +527,31 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                 length_val = 0
 
             if existing > 0 and status == 206:
+                range_header = resp.headers.get("Content-Range") \
+                    if resp.headers else None
+                range_start = None
+                if isinstance(range_header, str) and \
+                        range_header.strip().lower().startswith("bytes "):
+                    start_text = range_header.strip()[6:].split(
+                        "-", 1)[0].strip()
+                    if start_text.isdigit():
+                        range_start = int(start_text)
+                if range_start != existing:
+                    if not _range_retried:
+                        try:
+                            part.unlink()
+                        except OSError:
+                            pass
+                        progress_cb(
+                            f"{label}: the saved partial download "
+                            "can't be resumed - starting this file "
+                            "fresh.")
+                        return _download_once(
+                            url, dest, progress_cb, label,
+                            cancel_event, progress_asset, opener,
+                            _range_retried=True)
+                    return (f"The {label} download did not finish. "
+                            "The server resumed from the wrong place.")
                 # Resume accepted: append; the expected total is what
                 # we already have plus what this response will send.
                 downloaded = existing
@@ -551,38 +608,43 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             first_chunk = not (existing > 0 and status == 206)
             content_type = resp.headers.get("Content-Type", "") \
                 if getattr(resp, "headers", None) else ""
+            pending = None
+            if first_chunk and not cancelled():
+                pending = resp.read(_CHUNK_BYTES)
+                if pending:
+                    from ..senses_wifi import (
+                        captive_portal_line, looks_like_captive_portal)
+
+                    if looks_like_captive_portal(
+                            pending, content_type) or pending.lstrip(
+                                b" \xef\xbb\xbf\r\n\t").lower().startswith(
+                                    (b"<!doctype html", b"<html")):
+                        err_text = captive_portal_line(
+                            f"The {label} download")
+                        if progress_asset:
+                            _la._progress_update(
+                                progress_asset, done=downloaded,
+                                state="error", error=err_text)
+                        return _INTEGRITY_PREFIX + err_text
+            if pending is None and cancelled():
+                if progress_asset:
+                    _la._progress_update(progress_asset, done=downloaded,
+                                         state="paused")
+                return "CANCELLED"
             with open(part, mode) as out:
                 while True:
-                    if cancelled():
+                    if pending is not None:
+                        chunk = pending
+                        pending = None
+                    elif cancelled():
                         if progress_asset:
                             _la._progress_update(progress_asset, done=downloaded,  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
                                              state="paused")
                         return "CANCELLED"
-                    chunk = resp.read(_CHUNK_BYTES)
+                    else:
+                        chunk = resp.read(_CHUNK_BYTES)
                     if not chunk:
                         break
-                    if first_chunk:
-                        first_chunk = False
-                        from ..senses_wifi import (
-                            captive_portal_line,
-                            looks_like_captive_portal)
-
-                        if looks_like_captive_portal(
-                                chunk, content_type) or chunk.lstrip(
-                                    b" \xef\xbb\xbf\r\n\t").lower().startswith(
-                                        (b"<!doctype html", b"<html")):
-                            out.close()
-                            try:
-                                part.unlink()
-                            except OSError:
-                                pass
-                            err_text = captive_portal_line(
-                                f"The {label} download")
-                            if progress_asset:
-                                _la._progress_update(
-                                    progress_asset, done=0,
-                                    state="error", error=err_text)
-                            return _INTEGRITY_PREFIX + err_text
                     out.write(chunk)
                     downloaded += len(chunk)
                     if progress_asset and (
@@ -596,7 +658,7 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                                              state="paused")
                         return "CANCELLED"
                     if total > 0:
-                        pct = int(downloaded * 100 / total)
+                        pct = min(100, int(downloaded * 100 / total))
                         if pct - last_pct >= 2 or downloaded >= total:
                             progress_cb(f"{prefix} {label} — {pct}%")
                             last_pct = pct
@@ -621,6 +683,41 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                 _la._progress_update(progress_asset, done=downloaded,  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
                                  state="error", error=err_text)
             return err_text
+        if downloaded == 0:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            err_text = (f"The {label} download arrived empty, so "
+                        "nothing was saved. Download it again.")
+            if progress_asset:
+                _la._progress_update(progress_asset, done=0,
+                                 state="error", error=err_text)
+            return _INTEGRITY_PREFIX + err_text
+        if total <= 0:
+            known_total = _known_download_bytes(dest)
+            if known_total is not None and downloaded != known_total:
+                if downloaded > known_total:
+                    try:
+                        part.unlink()
+                    except OSError:
+                        pass
+                    err_text = (f"The {label} download arrived "
+                                "damaged, so the bad file was "
+                                "removed. Download it again.")
+                    if progress_asset:
+                        _la._progress_update(
+                            progress_asset, done=downloaded,
+                            state="error", error=err_text)
+                    return _INTEGRITY_PREFIX + err_text
+                err_text = (f"The {label} download stopped before "
+                            "it finished. It will resume next "
+                            "time.")
+                if progress_asset:
+                    _la._progress_update(
+                        progress_asset, done=downloaded,
+                        state="error", error=err_text)
+                return err_text
         # v4.2 INTEGRITY GATE (extended v5.47, programme item 17):
         # a PINNED file — a tier brain file (MODEL_TIERS) or one of
         # the DOWNLOAD_SHA256 assets (Kokoro pair, Vosk wake zip,
@@ -665,7 +762,7 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             # Record which host actually served the file — the
             # doctor quotes it, and it is how a mirror save becomes
             # visible instead of silent.
-            host = urllib.parse.urlsplit(url).hostname
+            host = urllib.parse.urlsplit(final_url).hostname
             if host:
                 _la._progress_update(progress_asset, via=host)  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
                 _la._record_served_by(host)  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)

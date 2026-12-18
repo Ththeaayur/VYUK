@@ -17,7 +17,7 @@ from voice_assistant.core.gui_facade import qsettings_contains, qsettings_get, q
 
 class BrainLocalMixin:
 
-    def _setup_local_brain(self):
+    def _setup_local_brain(self, record_consent=True):
         # "Download her on-PC brain" — runs through the shared
         # DownloadManager in core.voice.local_assets, so a paused or interrupted
         # download resumes from its .part files instead of starting over.
@@ -33,12 +33,13 @@ class BrainLocalMixin:
         # ensure_local_assets lets the explicit download through.
         # The doctor's "Download her on-PC brain" repair funnels
         # here too, so it is covered by the same line.
-        try:
-            from voice_assistant.core.voice.local_assets_progress import (
-                record_brain_consent)
-            record_brain_consent(True)
-        except Exception:  # noqa: BLE001 — the download still starts; consent re-asks at worst
-            pass
+        if record_consent:
+            try:
+                from voice_assistant.core.voice.local_assets_progress import (
+                    record_brain_consent)
+                record_brain_consent(True)
+            except Exception:  # noqa: BLE001 — the download still starts; consent re-asks at worst
+                pass
         self._pack_last_line = ""
 
         def progress(line):
@@ -396,7 +397,7 @@ class BrainLocalMixin:
                 return
         except Exception:  # noqa: BLE001 — provisioning is best-effort
             return
-        self._setup_local_brain()
+        self._setup_local_brain(record_consent=False)
 
     def _remove_offline_pack(self):
         # Two-click guard: the first click arms the button, the second one

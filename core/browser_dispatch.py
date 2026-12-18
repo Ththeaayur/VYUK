@@ -61,6 +61,8 @@ def browser_control(action: str, url: str = "", tab_index: int = -1,
     with the own-browser launch). Connection actions (status /
     launch / close) are not session-requiring and dispatch exactly
     as before."""
+    if action is not None and not isinstance(action, str):
+        return "browser_control needs an action as text."
     act = (action or "").strip().lower()
     if act in _SESSION_CONTROL_ACTIONS:
         return _with_bootstrap(
@@ -75,6 +77,8 @@ def browser_control(action: str, url: str = "", tab_index: int = -1,
 def _browser_control_dispatch(action: str, url: str = "", tab_index: int = -1,
                               direction: str = "", amount: int = 600,
                               path: str = "", seconds: float = 1.0) -> str:
+    if action is not None and not isinstance(action, str):
+        return "browser_control needs an action as text."
     act = (action or "").strip().lower()
     if act == "status":
         return _submit(_impl_status)
@@ -104,7 +108,9 @@ def _browser_control_dispatch(action: str, url: str = "", tab_index: int = -1,
     if act == "screenshot":
         return _submit(lambda: _impl_screenshot(path))
     return (
-        f"Unknown browser_control action: '{action}'. Valid actions: "
+        "Unknown browser_control action: '"
+        + " ".join(str(action or "").split())[:60]
+        + "'. Valid actions: "
         "status, launch, close, "
         "goto, back, forward, reload, new_tab, close_tab, switch_tab, "
         "list_tabs, scroll, wait, screenshot. (v5.70: your real Chrome "
@@ -120,6 +126,8 @@ def browser_read(action: str, query: str = "", filter: str = "") -> str:
 
     Every read action needs a controllable session, so reads run
     behind the v5.52 auto-bootstrap gate (see browser_control)."""
+    if action is not None and not isinstance(action, str):
+        return "browser_read needs an action as text."
     act = (action or "").strip().lower()
     if act in ("text", "find", "links", "fields", "elements",
                "title_url"):
@@ -130,6 +138,8 @@ def browser_read(action: str, query: str = "", filter: str = "") -> str:
 
 def _browser_read_dispatch(action: str, query: str = "",
                            filter: str = "") -> str:
+    if action is not None and not isinstance(action, str):
+        return "browser_read needs an action as text."
     act = (action or "").strip().lower()
     if act == "text":
         return _submit(_impl_read_text)
@@ -152,7 +162,9 @@ def _browser_read_dispatch(action: str, query: str = "",
             return _page_label(page)
         return _submit(_title_url)
     return (
-        f"Unknown browser_read action: '{action}'. Valid actions: "
+        "Unknown browser_read action: '"
+        + " ".join(str(action or "").split())[:60]
+        + "'. Valid actions: "
         "text, find, links, fields, elements, title_url."
     )
 

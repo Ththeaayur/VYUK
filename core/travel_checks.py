@@ -60,6 +60,10 @@ def _check_text(text, field):
     routing phrase anywhere in one free-text field."""
     if not isinstance(text, str):
         return f"{field} must be a string"
+    if len(text) > 1000:
+        return f"{field} is too long: up to 1000 characters"
+    if any(not ch.isprintable() for ch in text):
+        return f"{field} carries control characters"
     lowered = text.lower()
     for phrase in _CLAIM_PHRASES + _SAFETY_PHRASES + _FAKE_PHRASES:
         if phrase in lowered:
@@ -81,6 +85,8 @@ def _check_labels(labels, field):
     label, no refused phrase. Returns an error or None."""
     if not isinstance(labels, list):
         return f"{field} must be a list"
+    if len(labels) > 200:
+        return f"{field} carries too many entries: up to 200"
     for label in labels:
         if not isinstance(label, str) or not label.strip():
             return f"{field} entries must be non-empty strings"
@@ -125,9 +131,34 @@ def _check_leg(leg):
     return None
 
 
+def _leg_gaps(legs):
+    gaps = []
+    for index, leg in enumerate(legs):
+        origin = " ".join(leg["origin"].split()).casefold()
+        destination = " ".join(
+            leg["destination"].split()).casefold()
+        if origin == destination:
+            gaps.append({"leg": index + 1,
+                         "kind": "same_origin_destination",
+                         "place": leg["destination"].strip()})
+        if index + 1 < len(legs):
+            next_origin = " ".join(
+                legs[index + 1]["origin"].split()).casefold()
+            if destination != next_origin:
+                gaps.append({
+                    "leg": index + 1,
+                    "kind": "discontinuous",
+                    "from": leg["destination"].strip(),
+                    "to": legs[index + 1]["origin"].strip(),
+                })
+    return gaps
+
+
 def _check_legs(legs):
     if not isinstance(legs, list):
         return "legs must be a list"
+    if len(legs) > 50:
+        return "legs carries too many legs: up to 50 waypoints"
     for leg in legs:
         err = _check_leg(leg)
         if err:

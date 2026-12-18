@@ -3,7 +3,7 @@
 import re
 import time
 from pathlib import Path
-from .browser_session import (_GOTO_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _tracked_page, _set_active_page, _context_pages, _new_context_page, _focused_live_page, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed + state accessors
+from .browser_session import (_GOTO_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _tracked_page, _set_active_page, _context_pages, _new_context_page, _focused_live_page, _page_live, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed + state accessors
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result)
 
 
@@ -97,6 +97,8 @@ def _scam_hash_warning(url: str) -> str | None:
 def _impl_goto(url: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
+    if url is not None and not isinstance(url, str):
+        return "browser_control 'goto' needs a url as text."
     clean = (url or "").strip()
     if not clean:
         return "browser_control 'goto' needs a url."
@@ -110,6 +112,10 @@ def _impl_goto(url: str) -> str:
     if page is None:
         # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
         return _NO_ACTIVE_PAGE
+    try:
+        before_url = page.url
+    except Exception:  # noqa: BLE001
+        before_url = None
     try:
         # v5.53 (F5): the page counts as opened at
         # DOMContentLoaded, not at the full load event — heavy
@@ -125,6 +131,20 @@ def _impl_goto(url: str) -> str:
             # page goes on loading. A soft result, in the same
             # family as _submit's nav class: still loading,
             # connection alive, nothing reset.
+            try:
+                now_url = page.url
+            except Exception:  # noqa: BLE001
+                now_url = None
+            if before_url is not None and now_url == before_url \
+                    and now_url != clean:
+                return (
+                    f"Couldn't reach {clean} — it didn't load "
+                    f"within {_GOTO_TIMEOUT_MS // 1000}s and the "
+                    f"tab is still on {_page_label(page)}. The "
+                    "connection is fine; the page itself is slow "
+                    "or unreachable. Ask me to try again, or to "
+                    "read the page I'm on."
+                )
             return (
                 f"Still loading {clean} — the page didn't "
                 f"finish within {_GOTO_TIMEOUT_MS // 1000}s, "
@@ -149,6 +169,10 @@ def _impl_goto(url: str) -> str:
 
 
 def _impl_history(action: str) -> str:
+    if action not in ("back", "forward", "reload"):
+        return (
+            "browser_control history needs 'back', 'forward' or "
+            "'reload' — nothing was done.")
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
@@ -156,20 +180,37 @@ def _impl_history(action: str) -> str:
         # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
         return _NO_ACTIVE_PAGE
     try:
+        before_url = page.url
+    except Exception:  # noqa: BLE001
+        before_url = None
+    try:
         # v5.53 (F5): DOMContentLoaded, as in _impl_goto — a
         # reload of a heavy page is a refresh once it commits,
         # not once every last resource lands.
         if action == "back":
-            page.go_back(timeout=_GOTO_TIMEOUT_MS,
-                         wait_until="domcontentloaded")
+            landed = page.go_back(timeout=_GOTO_TIMEOUT_MS,
+                                  wait_until="domcontentloaded")
         elif action == "forward":
-            page.go_forward(timeout=_GOTO_TIMEOUT_MS,
-                            wait_until="domcontentloaded")
+            landed = page.go_forward(timeout=_GOTO_TIMEOUT_MS,
+                                     wait_until="domcontentloaded")
         else:
-            page.reload(timeout=_GOTO_TIMEOUT_MS,
-                        wait_until="domcontentloaded")
+            landed = page.reload(timeout=_GOTO_TIMEOUT_MS,
+                                 wait_until="domcontentloaded")
     except Exception as e:  # noqa: BLE001
         if _looks_like_timeout(e):
+            try:
+                now_url = page.url
+            except Exception:  # noqa: BLE001
+                now_url = None
+            if action != "reload" and before_url is not None \
+                    and now_url == before_url:
+                return (
+                    f"Couldn't go {action} — the page didn't "
+                    f"load within {_GOTO_TIMEOUT_MS // 1000}s and "
+                    f"the tab is still on {_page_label(page)}. "
+                    "The connection is fine. Ask me to try "
+                    "again, or to read the page I'm on."
+                )
             return (
                 f"Went {action} — the page is still loading "
                 f"(it didn't finish within "
@@ -178,6 +219,11 @@ def _impl_history(action: str) -> str:
                 "read the page."
             )
         return f"Browser action failed: '{action}' didn't work ({_short(e)})."
+    if action in ("back", "forward") and landed is None:
+        where = "earlier" if action == "back" else "later"
+        return (
+            f"There's no {where} page in this tab's history, so "
+            f"I stayed on {_page_label(page)}.")
     # Tier 5 C-M6: surface the unsettled state (see _impl_goto).
     # (`is False`: a seam that returns None reads as unknown.)
     still_loading = "" if _settle(page) is not False else (
@@ -189,11 +235,35 @@ def _impl_history(action: str) -> str:
 def _impl_new_tab(url: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
-    page = _new_context_page()
+    if url is not None and not isinstance(url, str):
+        return "browser_control 'new_tab' needs a url as text."
+    if (url or "").strip():
+        _target, refusal = _goto_target(url.strip())
+        if refusal is not None:
+            return refusal + " No new tab was opened."
+    try:
+        page = _new_context_page()
+    except Exception as e:  # noqa: BLE001
+        return f"Browser action failed: couldn't open a new tab ({_short(e)})."
     if (url or "").strip():
         result = _impl_goto(url)
+        if result.startswith(("Refused:", "Browser action failed")):
+            try:
+                page.close()
+            except Exception:  # noqa: BLE001
+                return f"Opened a new tab, but it is still blank. {result}"
+            _set_active_page(None)
+            _active_page()
+            return f"{result} The blank new tab was closed again."
         return f"Opened a new tab. {result}"
     return "Opened a new blank tab."
+
+
+def _safe_context_pages():
+    try:
+        return list(_context_pages())
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _impl_close_tab() -> str:
@@ -210,7 +280,8 @@ def _impl_close_tab() -> str:
     except Exception as e:  # noqa: BLE001
         return f"Browser action failed: couldn't close the tab ({_short(e)})."
     _set_active_page(None)
-    remaining = [p for p in _context_pages() if not p.is_closed()]
+    remaining = [p for p in (_safe_context_pages() or [])
+                 if _page_live(p)]
     if remaining:
         # Tier 5 C-M4: the new active tab is the one in front
         # (focus/visibility), not the last-created one — Chrome
@@ -241,7 +312,15 @@ def _impl_switch_tab(tab_index) -> str:
     # because it survives reordering entirely.
     if (msg := _need_connection()) is not None:
         return msg
-    pages = _context_pages()
+    if isinstance(tab_index, bool) or isinstance(tab_index, float):
+        return ("switch_tab needs a tab index as a whole number, "
+                "or part of its URL/title.")
+    pages = _safe_context_pages()
+    if pages is None:
+        return ("Browser action failed: I couldn't read the tab "
+                "list — the browser session may have closed. "
+                "Ask me to check the connection.")
+    pages = [p for p in pages if _page_live(p)]
     if not pages:
         return "No tabs are open — nothing to switch to."
     # -1 is the dispatch default: no tab was named at all.
@@ -251,11 +330,9 @@ def _impl_switch_tab(tab_index) -> str:
     if label:
         # A plain integer (or a numeric string) is an index into
         # the FRESH list; anything else is an identity match.
-        try:
-            index = int(label)
-            is_index = str(index) == label.lstrip("+")
-        except (TypeError, ValueError):
-            is_index = False
+        digits = label.lstrip("+-")
+        is_index = digits.isascii() and digits.isdigit()
+        index = int(label) if is_index else -1
         if is_index:
             if index < 0 or index >= len(pages):
                 return (
@@ -269,24 +346,39 @@ def _impl_switch_tab(tab_index) -> str:
                 (i, p) for i, p in enumerate(pages)
                 if needle in _page_label(p).lower()
             ]
+            shown_label = " ".join(label.split())[:80]
             if not matches:
-                lines = [f"No tab matches '{label}' — {len(pages)} tab(s) open:"]
-                for i, p in enumerate(pages):
+                lines = [f"No tab matches '{shown_label}' — {len(pages)} tab(s) open:"]
+                for i, p in enumerate(pages[:50]):
                     lines.append(f"{i}: {_page_label(p)}")
+                if len(pages) > 50:
+                    lines.append(f"…and {len(pages) - 50} more.")
                 return "\n".join(lines)
             if len(matches) > 1:
-                lines = [f"{len(matches)} tabs match '{label}' — say which one:"]
-                for i, p in matches:
+                lines = [f"{len(matches)} tabs match '{shown_label}' — say which one:"]
+                for i, p in matches[:50]:
                     lines.append(f"{i}: {_page_label(p)}")
+                if len(matches) > 50:
+                    lines.append(f"…and {len(matches) - 50} more.")
                 return "\n".join(lines)
             page = matches[0][1]
     else:
         return "switch_tab needs a tab — an index (see list_tabs) or part of its URL/title."
-    _set_active_page(page)
     try:
         page.bring_to_front()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        if not _page_live(page):
+            _set_active_page(None)
+            _active_page()
+            return (
+                "That tab closed before I could switch to it — "
+                "ask me to list the tabs again.")
+        _set_active_page(page)
+        return (
+            f"Switched my attention to tab: {_page_label(page)}. "
+            f"I couldn't bring it to the front ({_short(e)}), so "
+            "it may not be the tab on screen.")
+    _set_active_page(page)
     # Report the full identity of the tab landed on, so a stale
     # index is visible in the receipt instead of silent.
     return f"Switched to tab: {_page_label(page)}."
@@ -295,12 +387,21 @@ def _impl_switch_tab(tab_index) -> str:
 def _impl_list_tabs() -> str:
     if (msg := _need_connection()) is not None:
         return msg
-    pages = _context_pages()
+    pages = _safe_context_pages()
+    if pages is None:
+        return ("Browser action failed: I couldn't read the tab "
+                "list — the browser session may have closed. "
+                "Ask me to check the connection.")
+    pages = [p for p in pages if _page_live(p)]
     active = _tracked_page()
     lines = [f"{len(pages)} tab(s) open:"]
-    for i, p in enumerate(pages):
+    for i, p in enumerate(pages[:50]):
         marker = " <- active" if p is active else ""
         lines.append(f"{i}: {_page_label(p)}{marker}")
+    if len(pages) > 50:
+        lines.append(
+            f"…and {len(pages) - 50} more tab(s) not listed — "
+            "switch by part of a URL or title to reach them.")
     return "\n".join(lines)
 
 
@@ -318,7 +419,15 @@ def _impl_scroll(direction: str, amount: int) -> str:
     if page is None:
         # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
         return _NO_ACTIVE_PAGE
-    d = (direction or "down").strip().lower()
+    if direction is not None and not isinstance(direction, str):
+        return "The scroll direction needs to be up, down, top or bottom."
+    d = (direction or "down").strip().lower() or "down"
+    if d not in ("up", "down", "top", "bottom"):
+        return (
+            "I can scroll up, down, to the top or to the bottom "
+            "— I didn't scroll anywhere.")
+    if isinstance(amount, bool) or isinstance(amount, float):
+        return "The scroll amount needs to be a whole number of pixels (e.g. 600)."
     # Tier 5 C-L35: the amount parse used to run outside the
     # try — a non-numeric amount raised ValueError out of the
     # tool handler. Parse it here, with a plain-words refusal.
@@ -376,7 +485,15 @@ def _impl_scroll(direction: str, amount: int) -> str:
 def _impl_wait(seconds: float) -> str:
     if (msg := _need_connection()) is not None:
         return msg
-    secs = max(0.0, min(float(seconds or 1.0), 10.0))
+    if isinstance(seconds, bool):
+        return "The wait needs a number of seconds (up to 10)."
+    try:
+        value = float(seconds) if seconds is not None else 1.0
+    except (TypeError, ValueError):
+        return "The wait needs a number of seconds (up to 10)."
+    if value != value or value in (float("inf"), float("-inf")):
+        return "The wait needs a number of seconds (up to 10)."
+    secs = max(0.0, min(value, 10.0))
     page = _active_page()
     if page is None:
         # Tier 5 C-M5: waiting needs no tab — the wait still runs,
@@ -396,6 +513,8 @@ def _impl_wait(seconds: float) -> str:
 def _impl_screenshot(path: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
+    if path is not None and not isinstance(path, str):
+        return "The screenshot path needs to be text."
     page = _active_page()
     if page is None:
         # Tier 5 C-M5: no live tab — refuse instead of conjuring one.

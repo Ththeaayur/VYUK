@@ -44,7 +44,7 @@ from ..style import (
     TEXT,
     TEXT_MUTED,
 )
-from .palette import luminance
+from .palette import ink_on, luminance, readable_on
 from ..style_tokens import (
     SPACING_MD,
     SPACING_SM,
@@ -151,7 +151,8 @@ class ErrorState(QWidget):
         muted = resolved.get("text_muted", TEXT_MUTED)
         accent = resolved.get("accent", ACCENT)
         bg = resolved.get("bg", BG)
-        ink = WHITE if luminance(bg) > 0.5 else BG
+        ink = ink_on(accent, BG, WHITE)
+        accent_text = readable_on(accent, bg)
         self.setStyleSheet(
             "QLabel#errorHeadline { color: %s; }"
             "QLabel#errorSentence { color: %s; }"
@@ -163,7 +164,7 @@ class ErrorState(QWidget):
             "ErrorState[inline='true'] QPushButton#errorFix {"
             " background: transparent; border: none; color: %s;"
             " padding: 4px 0px; font-weight: 600; text-align: left; }"
-            % (text, muted, muted, accent, ink, muted, accent))
+            % (text, muted, muted, accent, ink, muted, accent_text))
 
     def set_theme(self, resolved: dict) -> None:
         try:

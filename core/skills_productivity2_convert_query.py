@@ -396,6 +396,28 @@ def _humanize_seconds(seconds: float) -> str:
     return "longer than the age of the universe, many times over"
 
 
+_LEET_MAP = str.maketrans({"@": "a", "4": "a", "0": "o", "1": "l",
+                           "!": "i", "|": "i", "3": "e", "5": "s",
+                           "$": "s", "7": "t", "8": "b", "+": "t"})
+
+
+def _common_variant_core(pw: str):
+    lowered = pw.lower()
+    cores = set()
+    for form in (lowered, lowered.translate(_LEET_MAP)):
+        core = re.sub(r"[^a-z]+$", "", form)
+        core = re.sub(r"^[^a-z]+", "", core)
+        if core:
+            cores.add(core)
+    for core in cores:
+        if core in _COMMON_PASSWORDS:
+            return core
+        stripped = re.sub(r"\d+$", "", core)
+        if stripped and stripped in _COMMON_PASSWORDS:
+            return stripped
+    return None
+
+
 def _password_penalties(pw: str) -> list[tuple[str, float]]:
     """(reason, bits lost) for each pattern weakness found."""
     penalties: list[tuple[str, float]] = []
@@ -403,6 +425,18 @@ def _password_penalties(pw: str) -> list[tuple[str, float]]:
     if lowered in _COMMON_PASSWORDS:
         penalties.append(("it is on the common-password list — "
                           "attackers try these first", 40.0))
+    elif _common_variant_core(pw) is not None:
+        penalties.append(("it is a dressed-up common password "
+                          "(case, leet swaps or trailing digits/"
+                          "symbols on a list word) — attackers "
+                          "try these variants early", 40.0))
+    if re.search(r"(?:19|20)\d\d", pw):
+        penalties.append(("it contains a year — years are among "
+                          "the first things guessed", 12.0))
+    unique = len(set(pw))
+    if len(pw) >= 8 and unique <= 2:
+        penalties.append((f"only {unique} different character(s) "
+                          "in the whole password", 45.0))
     runs = 0
     sequence = 1
     for i in range(1, len(lowered)):
@@ -431,10 +465,31 @@ def _password_penalties(pw: str) -> list[tuple[str, float]]:
            for walk in _KEYBOARD_WALKS if len(walk) >= 4):
         penalties.append(("a keyboard walk (a straight line across "
                           "the keys)", 8.0))
-    if re.fullmatch(r"\d+", pw):
+    if re.fullmatch(r"[0-9]+", pw):
         penalties.append(("digits only — the smallest alphabet "
                           "there is", 6.0))
+    else:
+        import unicodedata
+
+        if pw and all(unicodedata.category(c) == "Nd" for c in pw):
+            penalties.append(("digits only — the smallest "
+                              "alphabet there is", 6.0))
+    period = _repeat_period(pw)
+    if period is not None:
+        penalties.append((f"the same {period}-character chunk "
+                          "repeated over and over", 30.0))
     return penalties
+
+
+def _repeat_period(pw: str):
+    if len(pw) < 16:
+        return None
+    for period in range(1, 17):
+        unit = pw[:period]
+        if len(pw) >= 4 * period and \
+                (unit * (len(pw) // period + 1))[:len(pw)] == pw:
+            return period
+    return None
 
 
 def password_strength(password: str) -> str:
@@ -443,7 +498,9 @@ def password_strength(password: str) -> str:
     pw = password if isinstance(password, str) else ""
     if not pw:
         return ("That needs a password to analyse — and a note: I "
-                "only score it here, I never store or log it.")
+                "only score it here and keep nothing, but it does "
+                "pass through this conversation to reach me, so "
+                "treat a real one checked here as exposed.")
     pool = 0
     classes = []
     if re.search(r"[a-z]", pw):
@@ -452,12 +509,15 @@ def password_strength(password: str) -> str:
     if re.search(r"[A-Z]", pw):
         pool += 26
         classes.append("uppercase")
-    if re.search(r"\d", pw):
+    if re.search(r"[0-9]", pw):
         pool += 10
         classes.append("digits")
-    if re.search(r"[^a-zA-Z0-9\s]", pw):
+    if re.search(r"[^a-zA-Z0-9\s\x80-\U0010ffff]", pw):
         pool += 33
         classes.append("symbols")
+    if re.search(r"[^\x00-\x7f]", pw):
+        pool += 40
+        classes.append("non-ASCII characters")
     if re.search(r"\s", pw):
         pool += 1
         classes.append("spaces")
@@ -467,6 +527,16 @@ def password_strength(password: str) -> str:
     penalties = _password_penalties(pw)
     lost = sum(bits for _reason, bits in penalties)
     effective = max(0.0, entropy - lost)
+    if _common_variant_core(pw) is not None or \
+            pw.lower() in _COMMON_PASSWORDS:
+        effective = min(effective, 18.0)
+    unique = len(set(pw))
+    if len(pw) >= 8 and unique <= 2:
+        effective = min(effective, 12.0 + 4.0 * unique)
+    period = _repeat_period(pw)
+    if period is not None:
+        effective = min(effective,
+                        period * math.log2(pool) + 8.0)
     guesses = 2 ** min(max(effective - 1, 0), 200)
     offline = _humanize_seconds(guesses / _GUESSES_OFFLINE)
     online = _humanize_seconds(guesses / _GUESSES_ONLINE)
@@ -496,8 +566,14 @@ def password_strength(password: str) -> str:
         lines.append("Advice: length beats cleverness — a longer "
                      "phrase of unrelated words, with a digit and a "
                      "symbol, would raise this a lot.")
-    lines.append("This analysis happened here and was forgotten — "
-                 "the password wasn't stored, logged or sent anywhere.")
+    if len(pw) >= 12 and pw.isalpha():
+        lines.append("Note: that estimate assumes random letters. "
+                     "If these are dictionary words, the real "
+                     "strength is far lower than the figure above.")
+    lines.append("The scoring happened here and I kept nothing — "
+                 "but the password passed through this "
+                 "conversation to reach me, so treat a real one "
+                 "checked here as exposed and change it.")
     return "\n".join(lines)
 
 

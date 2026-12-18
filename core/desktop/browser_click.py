@@ -128,6 +128,25 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
                     return verdict
     before = _page_probe(page)
     dialogs_before = _dialog_count()
+    downloads = []
+
+    def _on_download(download) -> None:
+        try:
+            name = str(download.suggested_filename or "")
+        except Exception:  # noqa: BLE001
+            name = ""
+        downloads.append(" ".join(name.split())[:120])
+
+    listening = False
+    try:
+        page.on("download", _on_download)
+        listening = True
+    except Exception:  # noqa: BLE001
+        listening = False
+    try:
+        pages_before = len(page.context.pages)
+    except Exception:  # noqa: BLE001
+        pages_before = None
     try:
         loc.scroll_into_view_if_needed(timeout=_ELEMENT_TIMEOUT_MS)
         if kind == "double":
@@ -139,6 +158,11 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
         else:
             loc.click(timeout=_ELEMENT_TIMEOUT_MS)
     except Exception as e:  # noqa: BLE001
+        if listening:
+            try:
+                page.remove_listener("download", _on_download)
+            except Exception:  # noqa: BLE001
+                pass
         return (
             f"Browser action failed: couldn't {_CLICK_NOUNS[kind]} "
             f"{display} ({_short(e)})."
@@ -150,6 +174,31 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             "left to read back."
         )
     settled = _settle(page)
+    if listening:
+        try:
+            page.remove_listener("download", _on_download)
+        except Exception:  # noqa: BLE001
+            pass
+    side_note = ""
+    if downloads:
+        named = downloads[0]
+        side_note += (
+            " A download started"
+            + (f" ('{named}')" if named else "")
+            + " — I can't see Chrome's download shelf, so I "
+            "can't confirm it finished; check the downloads "
+            "list in Chrome.")
+        if len(downloads) > 1:
+            side_note += f" ({len(downloads)} downloads started.)"
+    if pages_before is not None:
+        try:
+            pages_after = len(page.context.pages)
+        except Exception:  # noqa: BLE001
+            pages_after = pages_before
+        if pages_after > pages_before:
+            side_note += (
+                " A new tab opened from that click — I'm still "
+                "on this tab; ask me to switch to it.")
     after = _page_probe(page)
     new_dialogs = _dialogs_since(dialogs_before)
     dialog_note = ""
@@ -167,7 +216,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             and ask.strip().lower() not in ident.lower()):
         echo = f" (the element reads: {ident[:80]})"
     change = _change_sentence(page, before, after)
-    if kind in ("click", "double") and not new_dialogs and change == "The page looks unchanged.":
+    if kind in ("click", "double") and not new_dialogs and not side_note and change == "The page looks unchanged.":
         # Conversion pass, Phase 0 (browser-click field fix):
         # Playwright's click() succeeding only proves the event
         # was dispatched to the element — a SPA handler can
@@ -215,7 +264,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
     still_loading = "" if settled is not False else (
         " The page is still loading, so the change above may be "
         "from the half-loaded page.")
-    return f"{_CLICK_VERBS[kind]} {display}{echo}{note}. {change}{dialog_note}{still_loading}"
+    return f"{_CLICK_VERBS[kind]} {display}{echo}{note}. {change}{dialog_note}{side_note}{still_loading}"
 
 
 def _impl_click(target: str, by: str, confirm: bool,

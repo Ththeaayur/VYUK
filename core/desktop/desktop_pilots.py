@@ -111,6 +111,10 @@ def _parse_desktop_target(spec, desktops):
     list. Neither form is guessed: an out-of-range number and an
     unmatched name are both refusals naming the desktops that do
     exist."""
+    if isinstance(spec, bool) or not isinstance(spec, (str, int)):
+        if spec is not None:
+            return None, ("A desktop target must be a number or a "
+                          "name — nothing was switched or moved.")
     raw = str(spec or "").strip()
     if not raw:
         return None, "No desktop was named — give a desktop number (1, 2, …) or part of its name."
@@ -129,6 +133,14 @@ def _parse_desktop_target(spec, desktops):
         return None, (f"There is no virtual desktop {number} "
                       f"(desktops: {names}).")
     needle = raw.lower()
+    exact = [d for d in desktops
+             if str(_desk_name(d) or "").strip().lower() == needle]
+    if len(exact) == 1:
+        return exact[0], None
+    if len(exact) > 1:
+        names = ", ".join(_desk_label(d) for d in exact)
+        return None, (f"More than one desktop is named '{raw}': {names} "
+                      "— give a number instead.")
     matches = [d for d in desktops
                if needle in str(_desk_name(d) or "").lower()]
     if len(matches) == 1:
@@ -142,12 +154,19 @@ def _parse_desktop_target(spec, desktops):
                   f"(desktops: {names}).")
 
 
+def _clean_text(text) -> str:
+    cleaned = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        for ch in str(text or ""))
+    return " ".join(cleaned.split())[:200]
+
+
 def _desk_name(desk) -> str:
     try:
         name = desk.name
         if callable(name):
             name = name()
-        return str(name or "")
+        return _clean_text(name)
     except Exception:  # noqa: BLE001
         return ""
 
@@ -220,6 +239,14 @@ def virtual_desktop_switch(spec) -> str:
         desk, err = _parse_desktop_target(spec, desktops)
         if err:
             return err
+        try:
+            target_number = int(desk.number)
+        except Exception:
+            target_number = None
+        if (target_number is not None
+                and _current_desktop_number(mod) == target_number):
+            return (f"Already on virtual desktop "
+                    f"{_desk_label(desk)} — nothing to switch.")
         desk.go()
         # Tier 5 L26: read the current desktop back — desk.go()
         # not raising is not proof the switch took (pyvda calls
@@ -254,6 +281,28 @@ def virtual_desktop_move(hwnd, spec) -> str:
         if err:
             return err
         view = mod.AppView(hwnd=int(hwnd))
+        before = None
+        try:
+            getter = getattr(view, "get_desktop", None)
+            if callable(getter):
+                before = getter()
+            elif getattr(view, "desktop", None) is not None:
+                before = view.desktop
+        except Exception:
+            before = None
+        if before is not None:
+            try:
+                before_number = int(before.number)
+            except Exception:
+                before_number = None
+            try:
+                target_number = int(desk.number)
+            except Exception:
+                target_number = None
+            if (before_number is not None
+                    and before_number == target_number):
+                return (f"The window is already on virtual desktop "
+                        f"{_desk_label(desk)} — nothing to move.")
         view.move(desk)
         # Tier 5 L26: read the window's desktop back where the
         # API offers one. pyvda's AppView exposes no documented
@@ -302,6 +351,16 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
         return _pyvda_unavailable()
     try:
         view = mod.AppView(hwnd=int(hwnd))
+        try:
+            already = bool(view.is_pinned())
+        except Exception:
+            already = None
+        if already is not None and already == bool(pin):
+            if pin:
+                return ("The window is already pinned so it shows "
+                        "on all virtual desktops.")
+            return ("The window is already unpinned — it shows "
+                    "only on its own desktop.")
         if pin:
             view.pin()
         else:
@@ -379,12 +438,23 @@ def _match_window(windows, needle):
     if not candidates:
         return None, None, f"No window found with title containing '{needle}'."
     if len(candidates) > 1:
-        lines = [f"{i}. {t}" for i, (_h, t) in enumerate(candidates, 1)]
+        lines = [f"{i}. {_clean_text(t)}"
+                 for i, (_h, t) in enumerate(candidates[:20], 1)]
+        if len(candidates) > 20:
+            lines.append(f"... and {len(candidates) - 20} more")
         kind = "with that exact title" if exact else "containing that text"
+        if exact:
+            advice = ("\nThose windows share the identical title, so "
+                      "the title alone cannot tell them apart — focus "
+                      "or minimize all but the right one yourself, "
+                      "then ask again.")
+        else:
+            advice = ("\nAsk again with the exact full title of "
+                      "the right window.")
         return None, None, (
             f"{len(candidates)} windows match '{needle}' ({kind}) — "
             "I won't guess which one to act on.\n" + "\n".join(lines)
-            + "\nAsk again with the exact full title of the right window.")
+            + advice)
     hwnd, title = candidates[0]
     return hwnd, title, None
 
@@ -434,19 +504,30 @@ def desktop_action(action: str, title_substring: str = "",
     hwnd, window_title, refusal = _match_window(windows, title)
     if refusal:
         return refusal
+    window_title = _clean_text(window_title)
     if act == "desktop_move":
         result = virtual_desktop_move(hwnd, spec)
         if result.startswith("Moved the window"):
-            return f"Moved '{window_title}' to virtual desktop {spec}."
+            return (f"Moved '{window_title}' to virtual desktop "
+                    f"{_clean_text(spec)}.")
+        if result.startswith("The window is already"):
+            return (f"'{window_title}' is already on virtual "
+                    f"desktop {_clean_text(spec)} — nothing to move.")
         return result
     if act == "desktop_pin":
         result = virtual_desktop_pin(hwnd, True)
         if result.startswith("Pinned the window"):
             return f"Pinned '{window_title}' so it shows on all virtual desktops."
+        if result.startswith("The window is already pinned"):
+            return (f"'{window_title}' is already pinned so it "
+                    "shows on all virtual desktops.")
         return result
     result = virtual_desktop_pin(hwnd, False)
     if result.startswith("Unpinned the window"):
         return f"Unpinned '{window_title}' — it now shows only on its own desktop."
+    if result.startswith("The window is already unpinned"):
+        return (f"'{window_title}' is already unpinned — it shows "
+                "only on its own desktop.")
     return result
 
 

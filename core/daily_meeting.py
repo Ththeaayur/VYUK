@@ -1,5 +1,6 @@
 from __future__ import annotations  # INTENTIONAL (skills split B21): moved code was written under postponed evaluation.
 import datetime
+import re as _re
 
 from .summary import summarise_text  # R8-3 sumy port: real summaries, not first-5-lines
 
@@ -126,31 +127,45 @@ def detect_meeting(calendar_events, mic_active: bool = False):
     return None
 
 
-_ACTION_VERBS = (
-    "action", "todo", "follow up", "follow-up", "will do", "shall",
-    "must", "need to", "assign", "owner", "due", "send", "prepare",
-    "book", "call", "email", "share", "review", "deliver",
-)
+_ACTION_VERB_RE = _re.compile(
+    r"\b(?:action|todo|follow[ -]up|will do|shall|must|need to|"
+    r"needs to|assign|assigned|owner:|due|send|prepare|book|call|"
+    r"email|share|review|deliver)\b")
+_NEGATED_ACTION_RE = _re.compile(
+    r"\b(?:must not|mustn't|need not|no need|nobody needs|"
+    r"not going to|will not|won't|never need)\b")
+
+_MAX_ACTION_ITEMS = 50
+_MAX_ACTION_ITEM_CHARS = 300
 
 
 def _extract_action_items(transcript: str) -> list[str]:
     items = []
     for line in str(transcript or "").splitlines():
-        stripped = line.strip(" \t-•*").strip()
+        stripped = " ".join(line.strip(" \t-•*").split())
         if not stripped:
             continue
         lowered = stripped.lower()
-        if lowered.startswith(("action:", "todo:", "action item:")):
+        explicit = lowered.startswith(
+            ("action:", "todo:", "action item:"))
+        if explicit:
             items.append(stripped)
-        elif any(verb in lowered for verb in _ACTION_VERBS) and len(stripped) > 8:
+        elif (len(stripped) > 8 and not stripped.endswith("?")
+              and not _NEGATED_ACTION_RE.search(lowered)
+              and _ACTION_VERB_RE.search(lowered)):
             items.append(stripped)
-    # De-duplicate, keep order.
     seen = set()
     unique = []
     for item in items:
-        if item not in seen:
-            seen.add(item)
-            unique.append(item)
+        key = item.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if len(item) > _MAX_ACTION_ITEM_CHARS:
+            item = item[:_MAX_ACTION_ITEM_CHARS].rstrip() + "…"
+        unique.append(item)
+        if len(unique) >= _MAX_ACTION_ITEMS:
+            break
     return unique
 
 
@@ -173,12 +188,15 @@ def produce_meeting_notes(transcript, gate: MeetingGate,
     # "hello world\nAction: ship it" still summarises to itself).
     summary = summarise_text(text)
     summary_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    clean_title = " ".join(str(meeting_title or "").split())[:120]
     notes = {
-        "title": str(meeting_title or "Meeting notes"),
+        "title": clean_title or "Meeting notes",
         "captured_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "summary": summary["summary"],
         "summary_method": summary["method"],
         "summary_sentences": summary["sentence_count"],
+        "summary_total_sentences": summary["total_sentences"],
+        "transcript_empty": not text.strip(),
         "action_items": _extract_action_items(text),
         "line_count": len(summary_lines),
     }

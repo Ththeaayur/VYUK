@@ -234,6 +234,10 @@ def _find_windows(title_substring: str):
     that act on a window must handle the multi-match case (audit
     m4): silently acting on the first of several windows is how the
     wrong window gets moved, pinned or faded."""
+    if title_substring is not None and not isinstance(
+            title_substring, str):
+        return [], ("That needs part of a window's title as text, "
+                    "e.g. 'Chrome' — nothing was changed.")
     needle = (title_substring or "").strip().lower()
     if not needle:
         return [], "That needs part of a window's title, e.g. 'Chrome'."
@@ -273,7 +277,13 @@ def _pick_window(title_substring: str):
     exact = [m for m in matches if m[1].strip().lower() == needle]
     if len(exact) == 1:
         return exact[0], ""
-    titles = "; ".join(f"'{t}'" for _h, t in matches[:8])
+    def _clean(t):
+        text = "".join(
+            ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+            for ch in str(t or ""))
+        return " ".join(text.split())[:200]
+
+    titles = "; ".join(f"'{_clean(t)}'" for _h, t in matches[:8])
     extra = f" (and {len(matches) - 8} more)" if len(matches) > 8 else ""
     return None, (f"'{title_substring}' matches {len(matches)} windows: "
                   f"{titles}{extra}. Say the exact title so the wrong "
@@ -282,6 +292,9 @@ def _pick_window(title_substring: str):
 
 def window_always_on_top(title_substring: str, on: bool = True) -> str:
     """Pin a window above all others, or unpin it."""
+    if on is not True and on is not False:
+        return ("Always-on-top needs a plain yes or no — nothing "
+                "was changed.")
     if not _is_windows():
         return f"Window layering uses Windows APIs — {_NOT_WINDOWS}"
     try:

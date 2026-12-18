@@ -117,11 +117,28 @@ def _weather_now(place: str):
             geo = json.loads(
                 read_capped_deadline(r, 512 * 1024, 12.0).decode(
                     "utf-8", "replace"))
-        results = geo.get("results") or []
+        results = [r for r in (geo.get("results") or [])
+                   if isinstance(r, dict)]
         if not results:
             return None
-        lat = results[0]["latitude"]
-        lon = results[0]["longitude"]
+        import math as _math
+
+        def _coord(value, low, high):
+            if isinstance(value, bool) or value is None:
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            if not _math.isfinite(number) \
+                    or not low <= number <= high:
+                return None
+            return number
+
+        lat = _coord(results[0].get("latitude"), -90, 90)
+        lon = _coord(results[0].get("longitude"), -180, 180)
+        if lat is None or lon is None:
+            return None
         wx_url = (
             "https://api.open-meteo.com/v1/forecast?"
             f"latitude={lat}&longitude={lon}"
@@ -134,14 +151,17 @@ def _weather_now(place: str):
                     "utf-8", "replace"))
         cur = wx.get("current") or {}
         code = cur.get("weathercode")
-        temp = cur.get("temperature_2m")
-        if code is None or temp is None:
+        temp = _coord(cur.get("temperature_2m"), -90, 60)
+        if isinstance(code, bool) \
+                or not isinstance(code, (int, float)) \
+                or code != int(code) or temp is None:
             return None
+        wind = _coord(cur.get("wind_speed_10m"), 0, 400)
         return {
             "condition": _WMO_CODES.get(int(code), "Unknown conditions"),
             "code": int(code),
-            "temp_c": float(temp),
-            "wind_kmh": float(cur.get("wind_speed_10m") or 0),
+            "temp_c": temp,
+            "wind_kmh": wind,
         }
     except Exception:  # noqa: BLE001 — weather is best-effort colour
         return None
@@ -569,10 +589,13 @@ def packing_list(destination: str, days: int = 3) -> str:
     lines = [f"Packing for {place} — {n} day"
              f"{'s' if n != 1 else ''}:"]
     if wx:
+        wind_part = (
+            f" (wind {wx['wind_kmh']:g} km/h)"
+            if wx.get("wind_kmh") is not None else "")
         lines.append(
             f"Right now there it's {wx['temp_c']:g}°C and "
-            f"{wx['condition'].lower()} (wind "
-            f"{wx['wind_kmh']:g} km/h).")
+            f"{wx['condition'].lower()}{wind_part} "
+            "(Open-Meteo).")
     else:
         lines.append(
             "I couldn't fetch the live weather there, so this "

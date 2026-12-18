@@ -70,7 +70,11 @@ def piece_states(signals: dict[str, bool],
     """{piece: "done" | "declined" | "open"}. A done signal wins
     over a decline (the user declined, then completed it — the
     completion stands). Unknown pieces are ignored."""
-    declines = set(declines or set())
+    if not isinstance(signals, dict):
+        signals = {}
+    if not isinstance(declines, (set, frozenset, list, tuple)):
+        declines = set()
+    declines = set(declines)
     out = {}
     for pid in PIECE_IDS:
         if signals.get(pid):
@@ -101,7 +105,15 @@ def snooze_until(days: int = SNOOZE_DAYS,
                  now: datetime | None = None) -> str:
     """An ISO snooze deadline ``days`` from ``now``."""
     base = now if now is not None else datetime.now()
-    return (base + timedelta(days=days)).isoformat(timespec="seconds")
+    try:
+        span = float(days)
+    except Exception:
+        span = float(SNOOZE_DAYS)
+    if span != span or span in (float("inf"), float("-inf")) \
+            or isinstance(days, bool):
+        span = float(SNOOZE_DAYS)
+    span = min(max(span, 0.0), 365.0)
+    return (base + timedelta(days=span)).isoformat(timespec="seconds")
 
 
 def is_snoozed(until: str | None,
@@ -109,7 +121,7 @@ def is_snoozed(until: str | None,
     """True while the snooze deadline is still in the future. An
     empty or unparseable value is not snoozed — a broken pin
     must never hide the card forever."""
-    if not until:
+    if not until or not isinstance(until, str):
         return False
     try:
         deadline = datetime.fromisoformat(str(until).strip())

@@ -1,5 +1,6 @@
 """vad concern extracted from core/voice/local_client.py (refactor Phase 1 step 2). Behaviour identical; every name here stays importable from core.local_client."""
 
+import math
 import time
 from collections import deque
 from typing import Any
@@ -19,16 +20,21 @@ VAD_TRAILING_SILENCE_S = 0.8   # this much trailing silence ends an utterance
 # the start of a longer utterance.
 _SHORT_UTTERANCE_SILENCE_S = 2.0
 MAX_UTTERANCE_S = 30.0         # hard flush so a noisy room can't buffer forever
+def _config_number(name, default):
+    raw = getattr(config, name, default)
+    if isinstance(raw, bool):
+        raise ValueError(name)
+    return float(raw)
 def _vad_threshold() -> float:
     """The speech/no-speech RMS threshold actually used (v5.17, EARS):
     config.vad_rms_threshold when it holds a sane positive number,
     else the module constant — a garbage setting degrades to today's
     behaviour, never to a deaf or hair-trigger session."""
     try:
-        value = float(getattr(config, "vad_rms_threshold", VAD_RMS_THRESHOLD))
+        value = _config_number("vad_rms_threshold", VAD_RMS_THRESHOLD)
     except (TypeError, ValueError):
         return float(VAD_RMS_THRESHOLD)
-    if value != value or value <= 0:  # NaN or non-positive
+    if not math.isfinite(value) or value <= 0:
         return float(VAD_RMS_THRESHOLD)
     return value
 def _barge_in_threshold() -> float:
@@ -41,10 +47,10 @@ def _barge_in_threshold() -> float:
     threshold."""
     base = _vad_threshold()
     try:
-        factor = float(getattr(config, "barge_in_factor", 1.6))
+        factor = _config_number("barge_in_factor", 1.6)
     except (TypeError, ValueError):
         return base
-    if factor != factor or factor <= 0:  # NaN or non-positive
+    if not math.isfinite(factor) or factor <= 0:
         return base
     return base * factor
 VAD_NOISE_WINDOW_S = 10.0      # rolling history kept for the floor
@@ -73,6 +79,18 @@ def _noise_floor_snapshot() -> dict[str, Any] | None:
 def _reset_noise_floor_snapshot() -> None:
     global _LAST_NOISE_FLOOR_SNAPSHOT
     _LAST_NOISE_FLOOR_SNAPSHOT = None
+def _sane_positive(value, default):
+    if isinstance(value, bool):
+        return float(default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(number) or number <= 0:
+        return float(default)
+    return number
+
+
 class NoiseFloorEstimator:
     """Rolling room-noise floor + effective VAD threshold (A3).
 
@@ -84,9 +102,9 @@ class NoiseFloorEstimator:
     def __init__(self, window_s: float = VAD_NOISE_WINDOW_S,
                  multiplier: float = VAD_NOISE_MULTIPLIER,
                  cap_factor: float = VAD_NOISE_CAP_FACTOR):
-        self.window_s = float(window_s)
-        self.multiplier = float(multiplier)
-        self.cap_factor = float(cap_factor)
+        self.window_s = _sane_positive(window_s, VAD_NOISE_WINDOW_S)
+        self.multiplier = _sane_positive(multiplier, VAD_NOISE_MULTIPLIER)
+        self.cap_factor = _sane_positive(cap_factor, VAD_NOISE_CAP_FACTOR)
         self._samples: deque[tuple[float, float]] = deque()
         # GAPS-25 (V-7a): a new estimator is a new listening
         # period — it starts with NO floor from the previous
@@ -110,9 +128,14 @@ class NoiseFloorEstimator:
             value = float(rms)
         except (TypeError, ValueError):
             return self.noise_floor()
-        if value != value or value < 0:  # NaN or negative
+        if not math.isfinite(value) or value < 0:
             return self.noise_floor()
-        ts = time.monotonic() if now is None else float(now)
+        try:
+            ts = time.monotonic() if now is None else float(now)
+        except (TypeError, ValueError):
+            return self.noise_floor()
+        if not math.isfinite(ts):
+            return self.noise_floor()
         self._samples.append((ts, value))
         cutoff = ts - self.window_s
         while self._samples and self._samples[0][0] < cutoff:
@@ -150,7 +173,7 @@ class NoiseFloorEstimator:
                 base = float(config_floor)
             except (TypeError, ValueError):
                 base = _vad_threshold()
-            if base != base or base <= 0:
+            if not math.isfinite(base) or base <= 0:
                 base = _vad_threshold()
         floor = self.noise_floor()
         if floor is None:
@@ -176,11 +199,10 @@ def _barge_in_guard_s() -> float:
     utterance for this long — her echo tail's favourite window.
     Garbage/negative degrades to the 250 ms default; 0 disables."""
     try:
-        value = float(getattr(config, "barge_in_guard_ms",
-                              POST_PLAYBACK_GUARD_MS))
+        value = _config_number("barge_in_guard_ms", POST_PLAYBACK_GUARD_MS)
     except (TypeError, ValueError):
         return POST_PLAYBACK_GUARD_MS / 1000.0
-    if value != value or value < 0:  # NaN or negative
+    if not math.isfinite(value) or value < 0:
         return POST_PLAYBACK_GUARD_MS / 1000.0
     return value / 1000.0
 def _barge_in_sustain_s() -> float:
@@ -189,10 +211,9 @@ def _barge_in_sustain_s() -> float:
     negative degrades to the 150 ms default; 0 = a single chunk
     interrupts, the pre-v5.44 behaviour."""
     try:
-        value = float(getattr(config, "barge_in_sustain_ms",
-                              BARGE_IN_SUSTAIN_MS))
+        value = _config_number("barge_in_sustain_ms", BARGE_IN_SUSTAIN_MS)
     except (TypeError, ValueError):
         return BARGE_IN_SUSTAIN_MS / 1000.0
-    if value != value or value < 0:  # NaN or negative
+    if not math.isfinite(value) or value < 0:
         return BARGE_IN_SUSTAIN_MS / 1000.0
     return value / 1000.0

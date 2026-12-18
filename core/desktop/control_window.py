@@ -4,6 +4,32 @@ from .control_base import (_DATA_DIR, _is_windows, _routed_backend, _truncate, _
 from .control_gesture import (_GESTURE_TAKEOVER_PX, _GESTURE_POLL_S, _GESTURE_REASON, _gesture_lock, _gesture_depth, _gesture_expected, _gesture_watcher, _gesture_position_reader, _gesture_trip_fn, _read_gesture_mouse_pos, _trip_for_gesture, gesture_active, _note_synthetic_mouse_pos, check_gesture_takeover, _gesture_watch_loop, _begin_assistant_gesture, _end_assistant_gesture, assistant_gesture, _foreground_title, _foreground_elevated, _foreground_is_shell, _note_input_pressed, _note_input_released, _expected_lock, _expected_foreground, _foreground_identity_fn, _foreground_identity, note_expected_foreground, get_expected_foreground, clear_expected_foreground, set_expected_foreground, _foreground_label, _foreground_matches, _expectation_refusal, _last_input_tick, _tick_is_newer)
 
 
+def _is_listable_window(user32, dwmapi, hwnd) -> bool:
+    try:
+        if not user32.IsWindowVisible(hwnd):
+            return False
+    except Exception:
+        return False
+    try:
+        exstyle = user32.GetWindowLongW(hwnd, -20)
+        if exstyle & 0x00000080 and not exstyle & 0x00040000:
+            return False
+    except Exception:
+        pass
+    if dwmapi is not None:
+        try:
+            import ctypes
+
+            cloaked = ctypes.c_int(0)
+            if dwmapi.DwmGetWindowAttribute(
+                    hwnd, 14, ctypes.byref(cloaked),
+                    ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+                return False
+        except Exception:
+            pass
+    return True
+
+
 def _enum_windows():
     """Return [(hwnd, title)] for visible titled windows. Windows only.
 
@@ -23,16 +49,24 @@ def _enum_windows():
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
+    try:
+        dwmapi = ctypes.windll.dwmapi
+    except Exception:
+        dwmapi = None
     results = []
+    seen = set()
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _cb(hwnd, _lparam):
-        if user32.IsWindowVisible(hwnd):
+        if hwnd in seen:
+            return True
+        if _is_listable_window(user32, dwmapi, hwnd):
             length = user32.GetWindowTextLengthW(hwnd)
             if length:
                 buf = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 if buf.value:
+                    seen.add(hwnd)
                     results.append((hwnd, buf.value))
         return True
 
@@ -216,8 +250,28 @@ def window_control(action: str, title_substring: str = "",
         if action == "list":
             if not windows:
                 return "No visible windows with titles were found."
-            lines = [f"• {_clean_title(title)}"
-                     for _hwnd, title in windows[:50]]
+            try:
+                list_user32 = ctypes.windll.user32
+            except Exception:
+                list_user32 = None
+            list_fg = None
+            try:
+                if list_user32 is not None:
+                    list_fg = list_user32.GetForegroundWindow()
+            except Exception:
+                list_fg = None
+            lines = []
+            for _hwnd, title in windows[:50]:
+                marks = []
+                if list_fg is not None and _hwnd == list_fg:
+                    marks.append("currently focused")
+                try:
+                    if list_user32 is not None and list_user32.IsIconic(_hwnd):
+                        marks.append("minimized")
+                except Exception:
+                    pass
+                suffix = f" ({', '.join(marks)})" if marks else ""
+                lines.append(f"• {_clean_title(title)}{suffix}")
             # H11: the 50-line cap is stated, like every sibling list.
             header = f"Open windows ({len(windows)}):"
             if len(windows) > 50:
@@ -259,18 +313,34 @@ def window_control(action: str, title_substring: str = "",
         if len(candidates) > 1:
             lines = []
             for i, (h, t) in enumerate(candidates[:20], 1):
-                mark = " (currently focused)" if h == fg_hwnd else ""
+                marks = []
+                if h == fg_hwnd:
+                    marks.append("currently focused")
+                try:
+                    if user32 is not None and user32.IsIconic(h):
+                        marks.append("minimized")
+                except Exception:
+                    pass
+                mark = f" ({', '.join(marks)})" if marks else ""
                 lines.append(f"{i}. {_clean_title(t)}{mark}")
             if len(candidates) > 20:
                 lines.append(
                     f"... and {len(candidates) - 20} more")
             kind = "with that exact title" if exact else "containing that text"
+            if exact:
+                advice = ("\nThose windows share the identical title, so "
+                          "the title alone cannot tell them apart — focus "
+                          "or minimize all but the right one yourself, "
+                          "then ask again.")
+            else:
+                advice = ("\nAsk again with the exact full title of "
+                          "the right window.")
             return (
                 f"{len(candidates)} windows match '{title_substring}' ({kind}) — "
                 "I won't guess which one to act on. The rule: I act only on a "
                 "unique match or a single exact-title match.\n"
                 + "\n".join(lines)
-                + "\nAsk again with the exact full title of the right window."
+                + advice
             )
         hwnd, title = candidates[0]
         title = _clean_title(title)

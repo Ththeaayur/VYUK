@@ -3,6 +3,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from ..accessibility import announce
 from ..style import AMBER, LINE_STRONG, SURFACE_L2, TEXT
+from .palette import readable_on
 from .motion import TOAST_MS
 
 MAX_WIDTH = 360
@@ -41,6 +42,7 @@ class HudToast(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         self._label = QLabel(display_text(self._full_text))
+        self._label.setAccessibleName(self._full_text)
         self._label.setWordWrap(True)
         self._label.setMaximumWidth(MAX_WIDTH - 48)
         layout.addWidget(self._label)
@@ -103,12 +105,15 @@ class HudToast(QWidget):
 
     def set_theme(self, resolved: dict) -> None:
         try:
+            surface = resolved.get("surface_l2", SURFACE_L2)
+            border = AMBER if self._attention else LINE_STRONG
             self.setStyleSheet(
                 "background-color: %s; border: 1px solid %s; color: %s;"
                 " padding: 10px 14px;"
-                % (resolved.get("surface_l2", SURFACE_L2),
-                   AMBER if self._attention else LINE_STRONG,
-                   resolved.get("text", TEXT))
+                % (surface,
+                   readable_on(border, surface, floor=3.0),
+                   readable_on(
+                       resolved.get("text", TEXT), surface))
             )
         except Exception:
             pass

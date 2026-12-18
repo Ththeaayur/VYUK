@@ -178,22 +178,82 @@ class KnowledgePack:
                 "live fact." % row[1]}
 
 
+def _normalise_sha256(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().lower()
+    if text.startswith("sha256:"):
+        text = text[len("sha256:"):].strip()
+    if len(text) == 64 and all(ch in "0123456789abcdef" for ch in text):
+        return text
+    return ""
+
+
+def _content_range_start(header):
+    if not isinstance(header, str):
+        return None
+    text = header.strip().lower()
+    if not text.startswith("bytes "):
+        return None
+    start = text[6:].split("-", 1)[0].strip()
+    return int(start) if start.isdigit() else None
+
+
+def _sha256_of_file(path):
+    hasher = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 256)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def download_resumable(url: str, dest_path: str,
                        expected_sha256: str | None = None,
-                       timeout_s: float = 60.0) -> dict:
+                       timeout_s: float = 60.0,
+                       max_bytes: int | None = None) -> dict:
     """RL-5.2 resumable download: ONE attempt, no hidden retry loop.
 
     If ``dest_path`` already holds a partial file, the request carries
-    ``Range: bytes=<existing>-`` and appends; if the server answers 200
-    (Range ignored), the file restarts from zero. On success the SHA-256
-    is verified when ``expected_sha256`` is given; a mismatch reports
-    "hash-mismatch" and the file is NOT presented as complete. On any
-    transport error the helper returns an "error" verdict with the bytes
-    written so far — the CALLER may invoke again to resume. That
-    caller-driven resume is not a retry layer: this function never
-    re-attempts on its own.
+    ``Range: bytes=<existing>-`` and appends only when the 206
+    Content-Range starts exactly at the existing size; a missing or
+    mismatched range restarts fresh once inside the call. A declared
+    Content-Length must match the bytes received or the verdict is
+    an error with the partial kept, never complete. On success the
+    SHA-256 is verified when ``expected_sha256`` is given (a
+    ``sha256:`` prefix and upper case are accepted; a malformed hash
+    is refused before any byte moves and nothing is deleted). A 416
+    against a file whose hash already matches is complete. On any
+    transport error the helper returns an "error" verdict with the
+    bytes on disk so far; the CALLER may invoke again to resume.
     """
-    if str(url or "").lower().startswith(("http://", "https://")):
+    expected = _normalise_sha256(expected_sha256)
+    if expected == "":
+        return {"status": "error",
+                "error": "the expected SHA-256 is not a 64-character "
+                         "hex digest; nothing was downloaded",
+                "bytes_written": 0, "dest": dest_path}
+    if not isinstance(url, str) or not url.strip():
+        return {"status": "error", "error": "no URL given",
+                "bytes_written": 0, "dest": dest_path}
+    if not isinstance(dest_path, str) or not dest_path.strip():
+        return {"status": "error", "error": "no destination given",
+                "bytes_written": 0, "dest": dest_path}
+    if os.path.isdir(dest_path):
+        return {"status": "error",
+                "error": "the destination is a folder, not a file",
+                "bytes_written": 0, "dest": dest_path}
+    if max_bytes is not None and (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int) or max_bytes <= 0):
+        return {"status": "error",
+                "error": "the size cap must be a positive whole number",
+                "bytes_written": 0, "dest": dest_path}
+    if url.lower().startswith(("http://", "https://")):
         try:
             from .. import power_policy as _power_policy
 
@@ -208,94 +268,165 @@ def download_resumable(url: str, dest_path: str,
     directory = os.path.dirname(os.path.abspath(dest_path))
     if directory:
         os.makedirs(directory, exist_ok=True)
-    existing = 0
-    if os.path.isfile(dest_path):
-        existing = os.path.getsize(dest_path)
-    request = urllib.request.Request(url)
-    if existing > 0:
-        request.add_header("Range", "bytes=%d-" % existing)
-    written = existing
-    try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as resp:
-            status = resp.status
-            mode = "ab" if (status == 206 and existing > 0) else "wb"
-            written = existing if mode == "ab" else 0
-            first_chunk = mode == "wb"
-            policy_checked_at = time.monotonic()
-            with open(dest_path, mode) as out:
-                while True:
-                    if time.monotonic() - policy_checked_at >= 2.0:
-                        policy_checked_at = time.monotonic()
-                        try:
-                            from .. import power_policy as _pp_mid
 
-                            if not _pp_mid.downloads_still_allowed():
-                                return {
-                                    "status": "error",
-                                    "error": "download paused: this "
-                                             "connection became "
-                                             "metered while "
-                                             "downloading; the "
-                                             "partial file was kept "
-                                             "so a later call can "
-                                             "resume on an unmetered "
-                                             "connection",
-                                    "bytes_written": written,
-                                    "dest": dest_path}
-                        except Exception:
-                            pass
-                    chunk = resp.read(1024 * 256)
-                    if not chunk:
-                        break
-                    if first_chunk:
-                        first_chunk = False
-                        from ..senses_wifi import (
-                            captive_portal_line,
-                            looks_like_captive_portal)
+    def on_disk():
+        try:
+            return os.path.getsize(dest_path)
+        except OSError:
+            return 0
 
-                        content_type = resp.headers.get(
-                            "Content-Type", "") if getattr(
-                                resp, "headers", None) else ""
-                        if looks_like_captive_portal(
-                                chunk, content_type):
+    written = on_disk()
+    restarted = False
+    while True:
+        existing = 0 if restarted else on_disk()
+        request = urllib.request.Request(url)
+        if existing > 0:
+            request.add_header("Range", "bytes=%d-" % existing)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s) as resp:
+                status = getattr(resp, "status", 200) or 200
+                headers = getattr(resp, "headers", None)
+                if existing > 0 and status == 206:
+                    range_start = _content_range_start(
+                        headers.get("Content-Range") if headers else None)
+                    if range_start != existing:
+                        if not restarted:
+                            restarted = True
+                            continue
+                        return {"status": "error",
+                                "error": "the server resumed from the "
+                                         "wrong place; the partial "
+                                         "file was kept unchanged",
+                                "bytes_written": on_disk(),
+                                "dest": dest_path}
+                encoding = ""
+                if headers:
+                    encoding = str(
+                        headers.get("Content-Encoding") or "").strip().lower()
+                if encoding and encoding != "identity":
+                    return {"status": "error",
+                            "error": f"the server sent {encoding}-encoded "
+                                     "data, which this download cannot "
+                                     "decode; nothing was written",
+                            "bytes_written": on_disk(),
+                            "dest": dest_path}
+                length = headers.get("Content-Length") if headers else None
+                try:
+                    length_value = int(length) if length else None
+                except (TypeError, ValueError):
+                    length_value = None
+                if length_value is not None and length_value < 0:
+                    length_value = None
+                append = status == 206 and existing > 0
+                expected_total = None
+                if length_value is not None:
+                    expected_total = (existing + length_value
+                                      if append else length_value)
+                if max_bytes is not None and expected_total is not None \
+                        and expected_total > max_bytes:
+                    return {"status": "error",
+                            "error": f"the file is {expected_total} bytes, "
+                                     f"over the {max_bytes}-byte cap; "
+                                     "nothing was written",
+                            "bytes_written": on_disk(),
+                            "dest": dest_path}
+                first = resp.read(1024 * 256)
+                if not append and first:
+                    from ..senses_wifi import (
+                        captive_portal_line, looks_like_captive_portal)
+
+                    content_type = headers.get(
+                        "Content-Type", "") if headers else ""
+                    if looks_like_captive_portal(first, content_type):
+                        return {"status": "error",
+                                "error": captive_portal_line("The download"),
+                                "bytes_written": on_disk(),
+                                "dest": dest_path}
+                written = existing if append else 0
+                policy_checked_at = time.monotonic()
+                with open(dest_path, "ab" if append else "wb") as out:
+                    chunk = first
+                    while chunk:
+                        if time.monotonic() - policy_checked_at >= 2.0:
+                            policy_checked_at = time.monotonic()
+                            try:
+                                from .. import power_policy as _pp_mid
+
+                                if not _pp_mid.downloads_still_allowed():
+                                    return {
+                                        "status": "error",
+                                        "error": "download paused: this "
+                                                 "connection became "
+                                                 "metered while "
+                                                 "downloading; the "
+                                                 "partial file was kept "
+                                                 "so a later call can "
+                                                 "resume on an unmetered "
+                                                 "connection",
+                                        "bytes_written": written,
+                                        "dest": dest_path}
+                            except Exception:
+                                pass
+                        if max_bytes is not None \
+                                and written + len(chunk) > max_bytes:
                             out.close()
                             try:
                                 os.remove(dest_path)
                             except OSError:
                                 pass
-                            return {
-                                "status": "error",
-                                "error": captive_portal_line(
-                                    "The download"),
-                                "bytes_written": 0,
-                                "dest": dest_path}
-                    out.write(chunk)
-                    written += len(chunk)
-    except Exception as exc:  # noqa: BLE001 — transport error is a verdict
-        from ..plain_errors import plain_error_text
+                            return {"status": "error",
+                                    "error": "the download exceeded the "
+                                             f"{max_bytes}-byte cap and "
+                                             "was deleted",
+                                    "bytes_written": 0,
+                                    "dest": dest_path}
+                        out.write(chunk)
+                        written += len(chunk)
+                        chunk = resp.read(1024 * 256)
+                if expected_total is not None and written != expected_total:
+                    return {"status": "error",
+                            "error": "the connection closed early - got "
+                                     f"{written} of {expected_total} "
+                                     "bytes; the partial file was kept "
+                                     "so a later call can resume",
+                            "bytes_written": on_disk(),
+                            "dest": dest_path}
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and existing > 0 and expected is not None:
+                try:
+                    digest = _sha256_of_file(dest_path)
+                except OSError:
+                    digest = None
+                if digest == expected:
+                    return {"status": "complete", "bytes": on_disk(),
+                            "sha256": digest, "sha256_ok": True,
+                            "dest": dest_path}
+                try:
+                    os.remove(dest_path)
+                except OSError:
+                    pass
+                return {"status": "hash-mismatch", "bytes": existing,
+                        "sha256": digest, "sha256_ok": False,
+                        "dest": dest_path}
+            from ..plain_errors import plain_error_text
 
-        return {"status": "error", "error": plain_error_text(exc),
-                "bytes_written": written,
-                "dest": dest_path}
+            return {"status": "error", "error": plain_error_text(exc),
+                    "bytes_written": on_disk(), "dest": dest_path}
+        except Exception as exc:
+            from ..plain_errors import plain_error_text
+
+            return {"status": "error", "error": plain_error_text(exc),
+                    "bytes_written": on_disk(), "dest": dest_path}
+        break
     from .. import record_family as _rf
 
     _rf.record_egress_quiet(
         "download-site", "download-request",
         purpose="to download a file", bytes_band=">100KB")
     digest = None
-    if expected_sha256 is not None:
-        hasher = hashlib.sha256()
-        with open(dest_path, "rb") as handle:
-            while True:
-                chunk = handle.read(1024 * 256)
-                if not chunk:
-                    break
-                hasher.update(chunk)
-        digest = hasher.hexdigest()
-        if digest != expected_sha256.lower():
-            # Tier 4 M4: drop the corrupt file so the next call
-            # restarts cleanly instead of resuming from full size
-            # into a 416/error loop forever.
+    if expected is not None:
+        digest = _sha256_of_file(dest_path)
+        if digest != expected:
             try:
                 os.remove(dest_path)
             except OSError:
@@ -303,20 +434,9 @@ def download_resumable(url: str, dest_path: str,
             return {"status": "hash-mismatch", "bytes": written,
                     "sha256": digest, "sha256_ok": False,
                     "dest": dest_path}
-    # Tier 4 M3: with no expected hash, no verification happened —
-    # never claim sha256_ok True.
     return {"status": "complete", "bytes": written,
             "sha256": digest, "sha256_ok": digest is not None,
             "dest": dest_path}
-
-
-# RL-7.4: model files are hash-verified at startup; a mismatch is
-# reported as corrupt-or-quarantined, never silently trusted. Models
-# are never served from %TEMP% (AV quarantine/scan churn lives there),
-# and an AV exclusion is a USER action — never added programmatically.
-MODELS_TEMP_EXCLUSION = (
-    "models are never served from %TEMP%; AV exclusion is a "
-    "USER action, never added programmatically")
 
 
 def verify_model_file(path: str, expected_sha256: str,

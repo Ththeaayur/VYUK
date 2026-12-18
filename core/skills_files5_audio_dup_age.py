@@ -51,6 +51,11 @@ def _read_wav(target: Path, np):
         if params["framerate"] <= 0:
             raise ValueError(
                 "WAV has no sample rate (framerate is 0)")
+        if params["nframes"] > 100_000_000:
+            raise ValueError(
+                "WAV is too large to edit here (over 100 million "
+                "frames); trim a section with a dedicated editor "
+                "first")
         raw = handle.readframes(params["nframes"])
     if params["comptype"] != "NONE":
         raise ValueError(f"compressed WAV ({params['comptype']}) isn't supported")
@@ -59,6 +64,11 @@ def _read_wav(target: Path, np):
         raise ValueError(f"{params['sampwidth'] * 8}-bit WAV samples aren't supported")
     data = np.frombuffer(raw, dtype=np.dtype(dtype))
     frames = data.size // params["channels"]
+    if frames < params["nframes"]:
+        raise ValueError(
+            f"truncated WAV: the header promises "
+            f"{params['nframes']} frames but only {frames} "
+            "are in the file")
     data = data[:frames * params["channels"]].reshape(frames, params["channels"])
     if params["sampwidth"] == 1:  # 8-bit WAV is unsigned, centred on 128
         samples = (data.astype(np.float64) - 128.0) / 128.0
@@ -105,6 +115,34 @@ def _wav_target(path: str, verb: str):
                 f"{target.suffix.lower() or 'extensionless'} — convert "
                 "it to WAV first (converting is a different tool's job).")
     return target
+
+
+def _finite_number(value, name):
+    if isinstance(value, bool):
+        return None, f"{name} must be a number (got {value!r})."
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None, f"{name} must be a number (got {value!r})."
+    if not math.isfinite(number):
+        return None, f"{name} must be a finite number (got {value!r})."
+    return number, ""
+
+
+def _wav_dest(output_path, target, default_name):
+    if output_path is None or (isinstance(output_path, str)
+                               and not output_path.strip()):
+        return target.with_name(default_name)
+    if not isinstance(output_path, str):
+        return "output_path must be a file path."
+    dest = Path(output_path).expanduser()
+    if dest.is_dir():
+        return f"output_path '{dest}' is a folder, not a file."
+    if dest.suffix.lower() != ".wav":
+        return (f"output_path must end in .wav - the result is WAV "
+                f"audio, and naming it '{dest.name}' would mislabel "
+                "the format.")
+    return dest
 
 
 def _wav_duration(path: Path) -> float | None:
@@ -212,10 +250,9 @@ def audio_speed_change(path: str, factor: float = 1.5,
     target = _wav_target(path, "change the speed of")
     if isinstance(target, str):
         return target
-    try:
-        factor = float(factor)
-    except (TypeError, ValueError):
-        return f"factor must be a number between 0.5 and 2.0 (got {factor!r})."
+    factor, err = _finite_number(factor, "factor")
+    if err:
+        return err
     if not 0.5 <= factor <= 2.0:
         return (f"factor must be between 0.5 (half speed) and 2.0 "
                 f"(double speed) — got {factor:g}.")
@@ -246,11 +283,11 @@ def audio_speed_change(path: str, factor: float = 1.5,
         return f"The speed change failed on '{target.name}': {e}"
     if stretched.shape[0] == 0:
         return f"The speed change produced no audio from '{target.name}'."
-    if output_path and str(output_path).strip():
-        dest = Path(str(output_path)).expanduser()
-    else:
-        tag = f"x{factor:g}".replace(".", "p")
-        dest = target.with_name(f"{target.stem}_{tag}.wav")
+    tag = f"x{factor:g}".replace(".", "p")
+    dest = _wav_dest(output_path, target,
+                     f"{target.stem}_{tag}.wav")
+    if isinstance(dest, str):
+        return dest
     try:
         final = _write_wav(dest, params, stretched, np)
     except Exception as e:  # noqa: BLE001
@@ -282,11 +319,12 @@ def silence_trim(path: str, output_path: str = "",
     target = _wav_target(path, "trim silence from")
     if isinstance(target, str):
         return target
-    try:
-        threshold_db = float(threshold_db)
-        min_silence_s = float(min_silence_s)
-    except (TypeError, ValueError):
-        return "threshold_db and min_silence_s must be numbers."
+    threshold_db, err = _finite_number(threshold_db, "threshold_db")
+    if err:
+        return err
+    min_silence_s, err = _finite_number(min_silence_s, "min_silence_s")
+    if err:
+        return err
     if not -80.0 <= threshold_db <= 0.0:
         return (f"threshold_db must be between -80 and 0 dB (got "
                 f"{threshold_db:g}) — 0 is full volume, -40 is a "
@@ -345,10 +383,10 @@ def silence_trim(path: str, output_path: str = "",
                 "nothing was written.")
     frame_keep = np.repeat(keep, block)[:frames]
     trimmed = samples[frame_keep]
-    if output_path and str(output_path).strip():
-        dest = Path(str(output_path)).expanduser()
-    else:
-        dest = target.with_name(f"{target.stem}_silence_trimmed.wav")
+    dest = _wav_dest(output_path, target,
+                     f"{target.stem}_silence_trimmed.wav")
+    if isinstance(dest, str):
+        return dest
     try:
         final = _write_wav(dest, params, trimmed, np)
     except Exception as e:  # noqa: BLE001
