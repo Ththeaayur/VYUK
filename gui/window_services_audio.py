@@ -192,6 +192,7 @@ class ServicesAudioMixin:
         lbl.setBuddy(slider)
         slider.setRange(lo, hi)
         slider.setFixedWidth(180)
+        value = max(lo, min(hi, int(value)))
         slider.setValue(value)
         value_lbl = QLabel(fmt(value))
         value_lbl.setObjectName("muted")

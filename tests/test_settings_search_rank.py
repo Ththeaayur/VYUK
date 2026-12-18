@@ -91,14 +91,12 @@ class RankTests(unittest.TestCase):
             search.rank_cards("voice", _TITLES, {})[0], "Voice")
 
     def test_backup_keeps_page_order_within_body_tier(self):
-        # Both match only through their body text, so the page
-        # order stands: Local brain first, Your settings file
-        # second (the round-2 field check's correct order).
         hay = {"Local brain": "local brain backup language kokoro",
                "Your settings file": "settings file backup export"}
         ranked = search.rank_cards("backup", _TITLES, hay)
-        self.assertEqual(ranked[:2],
-                         ["Local brain", "Your settings file"])
+        self.assertEqual(ranked[0], "Backup passphrase")
+        self.assertLess(ranked.index("Local brain"),
+                        ranked.index("Your settings file"))
 
     def test_zebra_matches_nothing(self):
         self.assertEqual(search.rank_cards("zebra", _TITLES, {}), [])

@@ -2484,7 +2484,8 @@ class HomeHudMixin:
             clauses.append("%d meeting%s today" % (
                 meetings, "s" if meetings != 1 else ""))
         if unread:
-            clauses.append("%d unread" % unread)
+            clauses.append("%s unread" % (
+                "50+" if unread >= 50 else unread))
         if approvals:
             clauses.append("%d approval%s waiting" % (
                 approvals, "s" if approvals != 1 else ""))
@@ -2819,6 +2820,29 @@ class HomeHudMixin:
             word = str(result.get("condition", "Unknown"))
         cond.setText(word)
         glyph.setText(self._weather_glyph_for(word))
+        place = str(result.get("place") or "").strip()
+        city = str(result.get("city") or "").strip()
+        tip_parts = []
+        if place and place.lower() != city.lower():
+            tip_parts.append("Matched place: %s" % place)
+        alternatives = result.get("alternatives") or []
+        if alternatives:
+            tip_parts.append(
+                "Other places share the name: %s. Add the "
+                "region or country to your home city for a "
+                "different one."
+                % "; ".join(str(a) for a in alternatives[:3]))
+        source = str(result.get("source") or "").strip()
+        age = result.get("age_minutes")
+        if source:
+            tip_parts.append("Source: %s" % source)
+        if isinstance(age, (int, float)) and age >= 30:
+            tip_parts.append(
+                "Nearest reading is about %d minutes from now"
+                % round(age))
+        block = getattr(self, "_home_weather_block", None)
+        if block is not None:
+            block.setToolTip(". ".join(tip_parts))
 
     def _weather_glyph_for(self, word: str) -> str:
         """Phosphor weather glyph name for a condition word."""
@@ -3413,8 +3437,9 @@ class HomeHudMixin:
 
             unread = int(_unread_count())
             if unread:
-                parts.append("%d unread email%s" % (
-                    unread, "s" if unread != 1 else ""))
+                parts.append("%s unread email%s" % (
+                    "50+" if unread >= 50 else unread,
+                    "s" if unread != 1 else ""))
         except Exception:  # noqa: BLE001
             pass
         # No missed-call line: there is no missed-call source in

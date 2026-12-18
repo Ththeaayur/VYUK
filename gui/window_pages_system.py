@@ -89,11 +89,16 @@ class _TypedConfirmDialog(HudDialog):
         self.add_title("Reset settings",
                        eyebrow="Destructive action")
         self.add_body(
-            "Clear VYUK's app settings back to defaults? Your "
-            "memories, milestones and licence file are kept. "
-            "Your .env is NOT touched, so keys, voice, language "
-            "and brain choices stay as they are. VYUK will "
-            "re-onboard on next launch.\n\n"
+            "Clear VYUK's app settings back to defaults? This "
+            "also clears consent choices (auto-act, telemetry, "
+            "watching), setup progress, drafts, recent history, "
+            "window layout and device picks stored with the "
+            "settings. Your memories, milestones and licence "
+            "file are kept. Your .env is NOT touched, so keys, "
+            "voice, language and brain choices stay as they "
+            "are. VYUK will re-onboard on next launch; until "
+            "you restart, this session keeps running as it "
+            "was.\n\n"
             "Type Reset to confirm.")
         self._edit = QLineEdit(self)
         self._edit.setPlaceholderText("Reset")
@@ -670,10 +675,13 @@ class PagesSystemMixin:
                 raise RuntimeError(
                     "some settings are still stored after clearing")
             self._w10_doctor_status.setText(
-                "App settings reset to defaults. Restart VYUK to "
-                "re-onboard; memories, milestones and .env kept, "
-                "so keys, voice, language and brain choices "
-                "stay as they are.")
+                "App settings reset to defaults, including "
+                "consent choices, drafts, history, layout and "
+                "device picks. Restart VYUK to re-onboard; "
+                "until then this session keeps running as it "
+                "was. Memories, milestones and .env kept, so "
+                "keys, voice, language and brain choices stay "
+                "as they are.")
         except Exception as exc:  # noqa: BLE001
             try:
                 self._w10_doctor_status.setText(

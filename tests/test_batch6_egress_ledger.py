@@ -244,7 +244,7 @@ COVERED_SITES = {
     "core/companion_client.py": (3, "direct deduped session record"),
     "core/creative_openverse_lane.py": (2, "direct record on search"),
     "core/curl_cffi_lane.py": (1, "funnel curl_cffi_read"),
-    "core/degradation.py": (1, "direct deduped probe record"),
+    "core/degradation.py": (2, "direct deduped probe records, cloud and internet"),
     "core/desktop/app_management.py": (8, "direct record in winget backend"),
     "core/desktop/control_plus_files.py": (1, "funnel download_file"),
     "core/funnel/tools_handlers_command_url.py": (7, "funnel web_search and open_url"),

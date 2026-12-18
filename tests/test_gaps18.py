@@ -40,7 +40,7 @@ EXPECTED_IMPORTS = {
     "browser_nav": {"_GOTO_TIMEOUT_MS", "_active_page", "_need_connection",
                     "_page_label", "_settle", "_short", "_tracked_page",
                     "_set_active_page", "_context_pages", "_new_context_page",
-                    "_focused_live_page", "_NO_ACTIVE_PAGE"},
+                    "_focused_live_page", "_page_live", "_NO_ACTIVE_PAGE"},
     "browser_playback": {"_active_page", "_log_browser_event", "_need_connection",
                          "_submit"},
     "browser_read": {"_active_page", "_need_connection",

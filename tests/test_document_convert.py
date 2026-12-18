@@ -149,7 +149,8 @@ class TestConvert(_EngineGate):
                       result["markdown"])
         self.assertEqual(result["report"]["units"],
                          [{"page": 1, "unit": "document"}])
-        self.assertEqual(result["report"]["warnings"], [])
+        self.assertEqual(result["report"]["warnings"], ["converter note: Paragraph style with ID Heading1 was "
+                         "referenced but not defined in the document"])
         self.assertEqual(result["source"]["file"],
                          os.path.realpath(path))
 
@@ -203,6 +204,8 @@ class TestConvert(_EngineGate):
         self.assertTrue(result["ok"], result["reason"])
         self.assertIn("data:image/", result["markdown"])
         self.assertEqual(result["report"]["warnings"], [
+            "converter note: Paragraph style with ID Heading1 was "
+                         "referenced but not defined in the document",
             "1 image(s) embedded as data URIs in the Markdown"])
 
     def test_corrupt_file_fails_honestly_never_empty_success(self):

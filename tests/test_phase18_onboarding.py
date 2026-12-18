@@ -106,15 +106,21 @@ class FirstRunCutTests(unittest.TestCase):
         from PySide6.QtCore import QSettings as _QS
 
         qs = _QS("NovaAI", "Nova")
-        prior = qs.value("firstrun/stage/first_task")
-        qs.setValue("firstrun/stage/first_task", "open")
+        stages = ("hello", "signin", "voice", "first_task",
+                  "interaction", "brain", "permissions",
+                  "first_mission")
+        prior = {stage: qs.value("firstrun/stage/" + stage)
+                 for stage in stages}
+        for stage in stages:
+            qs.setValue("firstrun/stage/" + stage, "open")
         qs.sync()
 
         def _restore():
-            if prior is None:
-                qs.remove("firstrun/stage/first_task")
-            else:
-                qs.setValue("firstrun/stage/first_task", prior)
+            for stage, value in prior.items():
+                if value is None:
+                    qs.remove("firstrun/stage/" + stage)
+                else:
+                    qs.setValue("firstrun/stage/" + stage, value)
             qs.sync()
 
         self.addCleanup(_restore)

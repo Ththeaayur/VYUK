@@ -78,6 +78,8 @@ class ShellSettingsIOMixin:
                 f"{plain_error_text(e)}")
             return
         planned, skipped = settings_portability.plan_import(incoming)
+        changed, unchanged = settings_portability.import_changes(
+            self.settings, planned)
         try:
             settings_portability.apply_import(self.settings, planned)
         except Exception as e:
@@ -85,9 +87,28 @@ class ShellSettingsIOMixin:
                 "Importing failed partway, so your settings were "
                 f"put back as they were. {plain_error_text(e)}")
             return
-        note = (
-            f"Imported {len(planned)} settings. Some choices apply "
-            "the next time you connect or restart VYUK.")
+        for _refresh in ("_apply_saved_settings",
+                         "_apply_appearance",
+                         "_refresh_settings_summary"):
+            try:
+                getattr(self, _refresh)()
+            except Exception:
+                pass
+        if changed:
+            note = (
+                f"Imported {len(planned)} settings; "
+                f"{len(changed)} changed on this PC"
+                + (f" and {len(unchanged)} already matched"
+                   if unchanged else "")
+                + ". Choices that apply instantly are live now; "
+                "brain, voice and language choices apply the "
+                "next time you connect or restart VYUK. "
+                "Switches on this page refresh when Settings "
+                "is reopened.")
+        else:
+            note = (
+                f"Nothing changed: all {len(planned)} settings "
+                "in the file already match this PC.")
         parts = []
         if skipped["state_or_consent"]:
             parts.append(
@@ -107,6 +128,12 @@ class ShellSettingsIOMixin:
                 f"{len(skipped['invalid'])} values in the wrong "
                 "shape were skipped ("
                 + ", ".join(sorted(skipped["invalid"])[:5]) + ")")
+        if skipped.get("clamped"):
+            parts.append(
+                f"{len(skipped['clamped'])} values outside the "
+                "allowed range were brought to the nearest "
+                "allowed value ("
+                + ", ".join(sorted(skipped["clamped"])[:5]) + ")")
         if parts:
             note += " " + "; ".join(parts) + "."
         self._settings_file_note(note)

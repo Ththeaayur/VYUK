@@ -69,11 +69,11 @@ def _metered_policy(metered):
 class _FakeResp:
     """A urllib response stand-in: status, Content-Length, chunks."""
 
-    def __init__(self, chunks, status=200, total=None):
+    def __init__(self, chunks, status=200, total=None, headers=None):
         self._chunks = list(chunks)
         self.status = status
         self._total = total
-        self.headers = _FakeHeaders(total)
+        self.headers = _FakeHeaders(total, headers)
 
     def read(self, n=-1):
         if not self._chunks:
@@ -88,13 +88,14 @@ class _FakeResp:
 
 
 class _FakeHeaders:
-    def __init__(self, total):
+    def __init__(self, total, extra=None):
         self._total = total
+        self._extra = {str(k).lower(): v for k, v in (extra or {}).items()}
 
     def get(self, name, default=None):
         if name.lower() == "content-length" and self._total is not None:
             return str(self._total)
-        return default
+        return self._extra.get(name.lower(), default)
 
 
 def _never_open(req, opener, timeout):
@@ -132,7 +133,8 @@ class DownloadTransportTests(unittest.TestCase):
         whole and the lines say Resuming."""
         dest = self._dest()
         dest.with_suffix(".bin.part").write_bytes(b"AB")
-        resp = _FakeResp([b"CDE"], status=206, total=3)
+        resp = _FakeResp([b"CDE"], status=206, total=3,
+                         headers={"Content-Range": "bytes 2-4/5"})
         with mock.patch.object(proxy_mod, "_open_response",
                                return_value=resp):
             err = self._dl("https://example.invalid/fixture.bin", dest)

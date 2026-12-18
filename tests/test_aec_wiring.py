@@ -170,7 +170,7 @@ class TestAecWiring(unittest.TestCase):
         m = _fed_manager()
         status = m._aec.status()
         self.assertIs(status["applied_to_mic"], False)
-        self.assertIn("not running", status["note"])
+        self.assertIn("not currently cleaning", status["note"])
 
     def test_mic_loop_calls_clean_mic_chunk(self):
         manager = _fed_manager()

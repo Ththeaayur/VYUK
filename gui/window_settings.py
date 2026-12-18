@@ -517,9 +517,17 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         except Exception:  # noqa: BLE001 — no explanations, next step stands
             SETTING_EXPLANATIONS = ()
         shown = 0
+        try:
+            from voice_assistant.core.gui_facade import (
+                settings_search as _ss_fold)
+            _fold = _ss_fold.fold_search_text
+        except Exception:
+            _fold = lambda text: str(text or "").strip().lower()
+        _query = _fold(query)
         for item in SETTING_EXPLANATIONS:
-            hay = f"{item.title} {item.plain_line} {item.where}".lower()
-            if query not in hay:
+            hay = _fold(
+                f"{item.title} {item.plain_line} {item.where}")
+            if _query not in hay:
                 continue
             row = QWidget()
             row_layout = QVBoxLayout(row)

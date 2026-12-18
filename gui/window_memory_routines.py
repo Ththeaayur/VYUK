@@ -349,13 +349,19 @@ class MemoryRoutinesMixin:
                     continue
                 seen.add(key)
                 self._save_heads_up_seen()
-                title = str(event.get("title") or "").strip() or "Event"
-                unit = "minute" if round(minutes) == 1 else "minutes"
+                title = " ".join(
+                    str(event.get("title") or "").split())[:120] \
+                    or "Event"
+                whole = int(round(minutes))
+                when = ("in under a minute" if whole < 1 else
+                        f"in {whole} "
+                        f"{'minute' if whole == 1 else 'minutes'}")
                 message = (
                     f"Coming up: {title} at {start.strftime('%H:%M')} — "
-                    f"in {int(round(minutes))} {unit}"
+                    f"{when}"
                 )
-                location = str(event.get("location") or "").strip()
+                location = " ".join(
+                    str(event.get("location") or "").split())[:120]
                 if location:
                     message += f" ({location})"
                 message += "."

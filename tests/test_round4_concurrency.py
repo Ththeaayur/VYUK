@@ -225,6 +225,9 @@ class WeatherStaleWorkerTests(unittest.TestCase):
             def setVisible(self, visible):
                 pass
 
+            def setToolTip(self, tip):
+                self.tooltip = tip
+
         for name in ("temp", "glyph", "cond"):
             labels[name] = _Label(name)
         hud._home_weather_temp = labels["temp"]

@@ -423,9 +423,16 @@ class SettingsAdvCardsMixin:
                 _model_card.addWidget(_mig)
             self._w9_model_rows = {}
             for _row in _w9s.settings_schema_rows(_store):
-                _line = QLabel(
-                    f"{_row.label}: {_row.value!r}"
-                    + (" (changed)" if _row.modified else ""))
+                if getattr(_row, "value_known", True):
+                    _text = (
+                        f"{_row.label}: {_row.value!r}"
+                        + (" (changed)" if _row.modified else ""))
+                else:
+                    _text = (
+                        f"{_row.label}: managed elsewhere "
+                        f"({_row.owner}); default "
+                        f"{_row.default!r}")
+                _line = QLabel(_text)
                 _line.setObjectName("cardHint")
                 _line.setWordWrap(True)
                 _model_card.addWidget(_line)
@@ -436,14 +443,22 @@ class SettingsAdvCardsMixin:
 
                     def _w9_reset(_checked=False, _name=_row.name,
                                   _label=_row.label, _lbl=_line,
-                                  _self=self):
+                                  _self=self, _btn_ref=None):
                         try:
                             _w9s.reset_settings_row(
                                 _w9s.settings_store(_self.settings),
                                 _name)
+                            _note = (
+                                " (restart VYUK for this to "
+                                "take effect)"
+                                if "restart" in _label.lower()
+                                else "")
                             _lbl.setText(
                                 f"{_label}: "
-                                f"{_w9s.settings_store(_self.settings).read(_name)!r}")
+                                f"{_w9s.settings_store(_self.settings).read(_name)!r}"
+                                + _note)
+                            if _btn_ref is not None:
+                                _btn_ref.setVisible(False)
                             _self._apply_saved_settings()
                             _self._apply_appearance()
                         except Exception as _exc:
@@ -452,7 +467,9 @@ class SettingsAdvCardsMixin:
                                 "changed value is still stored. "
                                 f"{plain_error_text(_exc)}")
 
-                    _btn.clicked.connect(_w9_reset)
+                    _btn.clicked.connect(
+                        lambda _checked=False, _b=_btn,
+                        _fn=_w9_reset: _fn(_btn_ref=_b))
                     _model_card.addWidget(
                         _btn, alignment=Qt.AlignmentFlag.AlignLeft)
         except Exception:  # noqa: BLE001 — Settings must still build

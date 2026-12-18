@@ -204,7 +204,7 @@ class TestPolishPostCheck(unittest.TestCase):
         checked = sm.polish_post_check(polished, _SEGMENTS)
         self.assertEqual(len(checked["kept"]), 1)
         self.assertEqual(len(checked["dropped"]), 1)
-        self.assertIn("no transcript segment supports",
+        self.assertIn("not in the transcript",
                       checked["dropped"][0]["reason"])
 
     def test_non_verbatim_quote_is_dropped(self):

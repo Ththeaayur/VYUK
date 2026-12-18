@@ -99,7 +99,11 @@ class TestRungHonesty(unittest.TestCase):
         self.assertEqual(rungs.playback_status(failed), "failed")
 
     def test_local_word_match_beats_substring(self):
-        tracks = [pathlib.Path("glove.mp3"), pathlib.Path("love song.mp3")]
+        import tempfile
+        folder = pathlib.Path(tempfile.mkdtemp())
+        tracks = [folder / "glove.mp3", folder / "love song.mp3"]
+        for track in tracks:
+            track.write_bytes(b"ID3x")
         with mock.patch.object(rungs, "_local_tracks", return_value=tracks), \
                 mock.patch.object(rungs, "_open_local", return_value=True), \
                 mock.patch.object(rungs, "_settle", lambda s=1.2: None), \

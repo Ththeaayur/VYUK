@@ -3018,7 +3018,9 @@ class PagesViewsMixin:
             self._views_inbox_unread_label.setText("")
         else:
             self._views_inbox_unread_label.setText(
-                f"{self._views_inbox_unread_count} unread")
+                f"{self._views_inbox_unread_count}+ unread"
+                if self._views_inbox_unread_count >= 200
+                else f"{self._views_inbox_unread_count} unread")
         try:
             messages = google_services.recent_messages(_INBOX_LIST_LIMIT)
         except Exception:  # noqa: BLE001
@@ -3512,6 +3514,7 @@ class PagesViewsMixin:
         head.setObjectName("sectionTitle")
         lay.addWidget(head)
         restored = None
+        other_reply_draft = False
         if prefill is None:
             try:
                 from voice_assistant.core.gui_facade import (
@@ -3530,9 +3533,14 @@ class PagesViewsMixin:
                 restored = saved
             if restored:
                 prefill = restored
+            elif saved and mode == "reply":
+                other_reply_draft = True
         draft_note = QLabel(
             "Draft restored — autosaved on this device only"
             if restored else
+            "An unsaved reply to another message is stored on "
+            "this device — typing here replaces it."
+            if other_reply_draft else
             "Draft — autosaves on this device only")
         draft_note.setObjectName("muted")
         lay.addWidget(draft_note)
@@ -3645,6 +3653,11 @@ class PagesViewsMixin:
             timer.timeout.connect(self._views_compose_autosave_now)
             self._views_compose_timer = timer
         timer.start(800)
+
+    def _views_compose_stop_autosave_timer(self) -> None:
+        timer = getattr(self, "_views_compose_timer", None)
+        if timer is not None:
+            timer.stop()
 
     def _views_compose_autosave_now(self) -> None:
         if self._views_private_on():
@@ -3787,6 +3800,7 @@ class PagesViewsMixin:
                     destructive=True):
                 return
         mode = values.get("mode") or "compose"
+        self._views_compose_stop_autosave_timer()
         self._views_compose_draft = None
         self._views_compose_saved = None
         if not self._views_compose_clear_saved(mode):
@@ -3855,6 +3869,8 @@ class PagesViewsMixin:
                         "than Gmail's 25 MB ceiling — remove one "
                         "or pick a smaller file.")
                 return
+        self._views_compose_stop_autosave_timer()
+        self._views_compose_autosave_now()
         drawer = self._views_inbox_drawer
         self._views_drawer_clear(drawer)
         # The form widgets are gone now — the draft reference must
@@ -3930,6 +3946,7 @@ class PagesViewsMixin:
         self._views_toast(str(result))
         saved_mode = (getattr(self, "_views_compose_saved", None)
                       or {}).get("mode") or "compose"
+        self._views_compose_stop_autosave_timer()
         self._views_compose_draft = None
         self._views_compose_saved = None
         if not self._views_compose_clear_saved(saved_mode):

@@ -375,7 +375,25 @@ class SettingsThinkMixin:
                 if input_box is not None else ""
         except Exception:  # noqa: BLE001
             current = ""
-        if attempt and current == attempt and stored != attempt:
+        attempt_matches = False
+        if attempt:
+            if isinstance(attempt, str) and \
+                    attempt.startswith("sha256:"):
+                import hashlib as _hashlib
+
+                digest = "sha256:" + _hashlib.sha256(
+                    current.encode("utf-8")).hexdigest()
+                stored_digest = (
+                    "sha256:" + _hashlib.sha256(
+                        str(stored).encode("utf-8")).hexdigest()
+                    if stored else None)
+                attempt_matches = bool(
+                    current and digest == attempt
+                    and stored_digest != attempt)
+            else:
+                attempt_matches = bool(
+                    current == attempt and stored != attempt)
+        if attempt_matches:
             label.setText(
                 f"{prefix}: the save didn't land — try saving again.")
         elif current and stored != current:

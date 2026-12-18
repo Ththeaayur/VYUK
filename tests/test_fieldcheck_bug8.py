@@ -15,6 +15,12 @@ from core import music_player_rungs as rungs
 from core import music_player_spotify as spotify
 
 
+def _real_track(name):
+    path = pathlib.Path(tempfile.mkdtemp()) / name
+    path.write_bytes(b"RIFFx")
+    return path
+
+
 def _realistic_click(target, by="text", confirm=False, click="click"):
     if by == "text":
         return "No match here."
@@ -205,7 +211,7 @@ class TestConfirmPolling(unittest.TestCase):
     def test_local_rung_confirms_when_audio_starts_late(self):
         with mock.patch.object(
                 rungs, "_local_tracks",
-                return_value=[pathlib.Path("/tmp/alpha.wav")]), \
+                return_value=[_real_track("alpha.wav")]), \
                 mock.patch.object(
                     rungs, "_open_local", return_value=True), \
                 mock.patch.object(

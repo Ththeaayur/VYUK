@@ -27,6 +27,15 @@ from PySide6.QtCore import (
     QTimer,
 )
 from voice_assistant.core.gui_facade import config
+
+def _percent_value(value, default):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return int(round(default * 100))
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return int(round(default * 100))
+    return int(round(number * 100))
+
 from .design_system.flowlayout import FlowLayout
 from .design_system.switches import HudSwitch, toggle_row
 
@@ -211,8 +220,8 @@ class SettingsVoiceMixin:
         mic.addWidget(self.lbl_output_dev)
         self._refresh_output_device_label()
         self.slider_mic_gain, _ = self._slider_row(
-            mic, "Microphone gain", 50, 200,
-            int(round(float(getattr(config, "mic_gain", 1.0) or 1.0) * 100)),
+            mic, "Microphone gain", 0, 400,
+            _percent_value(getattr(config, "mic_gain", 1.0), 1.0),
             lambda v: f"{v}%", self._on_mic_gain_changed)
         self.slider_noise_gate, _ = self._slider_row(
             mic, "Noise gate (how loud counts as speech)", 150, 1200,
@@ -234,8 +243,8 @@ class SettingsVoiceMixin:
             int(getattr(config, "barge_in_sustain_ms", 150) or 0),
             lambda v: f"{v} ms", self._on_barge_sustain_changed)
         self.slider_wake_sens, _ = self._slider_row(
-            mic, "Wake word sensitivity", 50, 200,
-            int(round(float(getattr(config, "wake_sensitivity", 1.0) or 1.0) * 100)),
+            mic, "Wake word sensitivity", 25, 400,
+            _percent_value(getattr(config, "wake_sensitivity", 1.0), 1.0),
             lambda v: f"{v}%", self._on_wake_sens_changed)
         wake_sens_lbl = QLabel(
             "Sensitivity tunes the fallback listener only. The "

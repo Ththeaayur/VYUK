@@ -204,7 +204,8 @@ class _QtCase(unittest.TestCase):
 
     def _click_button(self, dialog, text):
         for btn in dialog.findChildren(QPushButton):
-            if btn.text() == text:
+            if btn.text() == text or \
+                    btn.accessibleName() == f"{text} accent":
                 btn.click()
                 return True
         return False

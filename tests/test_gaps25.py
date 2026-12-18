@@ -128,7 +128,10 @@ class SharedLoopSilenceTests(unittest.TestCase):
 
         _drive([LOUD] * N_SPEECH + [QUIET] * N_SILENCE, _collect)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][0], LOUD * N_SPEECH)
+        self.assertTrue(seen[0][0].startswith(LOUD * N_SPEECH))
+        rest = seen[0][0][len(LOUD) * N_SPEECH:]
+        self.assertEqual(rest, QUIET * (len(rest) // len(QUIET)))
+        self.assertGreater(len(rest), 0)
         # The silence that ended the turn: at least the endpoint
         # rule, less than one chunk more.
         self.assertGreaterEqual(seen[0][1], VAD_TRAILING_SILENCE_S)

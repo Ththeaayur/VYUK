@@ -226,7 +226,9 @@ class TestUiP1Core(unittest.TestCase):
         self.assertEqual(home_feeds.condition_word("partlycloudy_day"),
                          "Partly cloudy")
         self.assertEqual(home_feeds.condition_word(""), "Unknown")
+        import datetime as _dt
         fixture = {"properties": {"timeseries": [{
+            "time": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             "data": {
                 "instant": {"details": {
                     "air_temperature": 29.4, "wind_speed": 3.1,

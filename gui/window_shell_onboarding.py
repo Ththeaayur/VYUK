@@ -140,10 +140,27 @@ class ShellOnboardingMixin:
                 # check (all stages done) can pass — except a run
                 # stopped early leaves stages open and the dialog
                 # is left for the user, not forced shut.
+                _driver = getattr(self, "_voice_setup_driver", None)
+                _brain = getattr(_driver, "brain_choice", None)
+                if _brain in ("local", "cloud", "both"):
+                    dlg.brain_choice = _brain
+                    if _brain in ("local", "both"):
+                        dlg._download_consent = True
+                if getattr(_driver, "mic_allowed", False):
+                    try:
+                        from .pf_permissions import (
+                            apply_mic_first_use_choice as _mic_choice)
+
+                        _mic_choice("always",
+                                    how="voice setup")
+                    except Exception:  # noqa: BLE001
+                        pass
                 from voice_assistant.core.setup_voice import (
                     STAGES as _stages)
                 if all(states.get(name) == "done" for name in _stages):
-                    dlg.accept()
+                    dlg.pages.setCurrentWidget(dlg._mic_page)
+                    dlg._sync_nav()
+                    dlg._next()
             except Exception:  # noqa: BLE001 — the dialog stands
                 pass
             finally:

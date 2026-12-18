@@ -871,7 +871,7 @@ class OutputDeviceTests(unittest.TestCase):
             (np.zeros(4800, dtype=np.int16)).tobytes())
         tapped = m.front_end_status()["aec"]
         self.assertIs(tapped["applied_to_mic"], False)
-        self.assertIn("not running", tapped["note"])
+        self.assertIn("not currently cleaning", tapped["note"])
 
     def test_mic_audio_byte_identical_with_aec_tap(self):
         rng = np.random.default_rng(7)

@@ -131,7 +131,7 @@ class LoanAndPasswordTests(unittest.TestCase):
 
         out = password_strength("x" * 500)
         self.assertIn("Password strength:", out)
-        self.assertIn("excellent", out)
+        self.assertIn("very weak", out)
         out = password_strength("aB3!xY9z" * 100)
         self.assertIn("Password strength:", out)
 

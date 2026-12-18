@@ -496,7 +496,7 @@ class TestOpenLocalHonesty(unittest.TestCase):
     def test_local_rung_names_the_failed_player(self):
         with mock.patch.object(
                 rungs, "_local_tracks",
-                return_value=[pathlib.Path("/tmp/x.wav")]), \
+                return_value=[_real_track("x.wav")]), \
                 mock.patch.object(rungs, "_open_local",
                                   return_value=False):
             tried = []
@@ -506,7 +506,7 @@ class TestOpenLocalHonesty(unittest.TestCase):
     def test_local_rung_claims_open_only_when_opener_succeeds(self):
         with mock.patch.object(
                 rungs, "_local_tracks",
-                return_value=[pathlib.Path("/tmp/alpha.wav")]), \
+                return_value=[_real_track("alpha.wav")]), \
                 mock.patch.object(rungs, "_open_local",
                                   return_value=True), \
                 mock.patch.object(rungs, "_playback_evidence",
@@ -517,6 +517,13 @@ class TestOpenLocalHonesty(unittest.TestCase):
             self.assertIn("Opened 'alpha.wav' in your default player",
                           out)
             self.assertEqual(tried, [])
+
+
+def _real_track(name):
+    import tempfile
+    path = pathlib.Path(tempfile.mkdtemp()) / name
+    path.write_bytes(b"RIFFx")
+    return path
 
 
 class _FakeProc:

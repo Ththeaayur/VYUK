@@ -143,7 +143,7 @@ class SharedLoopTests(unittest.TestCase):
         _drive([LOUD] * COUNTS.n_speech + [QUIET] * COUNTS.n_silence,
                fake)
         self.assertEqual(len(fake.utterances), 1)
-        self.assertEqual(fake.utterances[0], LOUD * COUNTS.n_speech)
+        self.assertEqual(fake.utterances[0], LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
         self.assertEqual(fake.interrupts, 0)
         # GAPS-25 (V-2): the utterance carries the trailing
         # silence that ended it — at least the endpoint rule, and
@@ -168,7 +168,8 @@ class SharedLoopTests(unittest.TestCase):
         self.assertEqual(fake.interrupts, 1)
         self.assertEqual(len(fake.utterances), 1)
         self.assertEqual(fake.utterances[0],
-                         LOUD * (COUNTS.n_sustain + COUNTS.n_speech))
+                         LOUD * (COUNTS.n_sustain + COUNTS.n_speech)
+                         + QUIET * COUNTS.n_silence)
 
     def test_post_playback_guard_swallows_echo_tail(self):
         fake = _FakeSession(speaking=True)
@@ -179,7 +180,7 @@ class SharedLoopTests(unittest.TestCase):
                if i >= 1 else None)
         self.assertEqual(fake.interrupts, 0)
         self.assertEqual(len(fake.utterances), 1)
-        self.assertEqual(fake.utterances[0], LOUD * COUNTS.n_speech)
+        self.assertEqual(fake.utterances[0], LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
 
     def test_adaptive_floor_is_the_live_truth(self):
         est = NoiseFloorEstimator()
@@ -192,7 +193,7 @@ class SharedLoopTests(unittest.TestCase):
                + [QUIET] * COUNTS.n_silence, fake, estimator=est)
         self.assertEqual(len(fake.utterances), 1)
         self.assertEqual(fake.utterances[0],
-                         speech_hi * COUNTS.n_speech)
+                         speech_hi * COUNTS.n_speech + QUIET * COUNTS.n_silence)
 
     def test_old_groq_trip_no_longer_interrupts(self):
         # 450 RMS would have cut a Groq reply at once (any chunk
@@ -212,7 +213,7 @@ class SharedLoopTests(unittest.TestCase):
         self.assertEqual(len(fake.utterances), 1)
         self.assertTrue(fake.utterances[0].startswith(b"PRE"))
         self.assertEqual(fake.utterances[0],
-                         b"PRE" + LOUD * COUNTS.n_speech)
+                         b"PRE" + LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
 
     def test_should_stop_hook_ends_the_loop_at_once(self):
         fake = _FakeSession()
@@ -263,7 +264,7 @@ class WrapperTests(unittest.TestCase):
             [LOUD] * COUNTS.n_speech + [QUIET] * COUNTS.n_silence,
             "_stopped", True)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0], LOUD * COUNTS.n_speech)
+        self.assertEqual(seen[0], LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
         # GAPS-25 (V-2): the trailing silence that ended the
         # utterance reaches the session's handler.
         self.assertEqual(len(silences), 1)
@@ -289,7 +290,7 @@ class WrapperTests(unittest.TestCase):
             [LOUD] * COUNTS.n_speech + [QUIET] * COUNTS.n_silence,
             "_running", False)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0], LOUD * COUNTS.n_speech)
+        self.assertEqual(seen[0], LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
         # GAPS-25 (V-2): the trailing silence that ended the
         # utterance reaches the session's handler.
         self.assertEqual(len(silences), 1)
@@ -324,7 +325,7 @@ class WrapperTests(unittest.TestCase):
             [LOUD] * COUNTS.n_speech + [QUIET] * COUNTS.n_silence,
             "_running", False)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0], LOUD * COUNTS.n_speech)
+        self.assertEqual(seen[0], LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
         # GAPS-25 (V-2): the trailing silence that ended the
         # utterance reaches the session's handler.
         self.assertEqual(len(silences), 1)
