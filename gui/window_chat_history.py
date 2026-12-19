@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QPushButton
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import memory_store
 from voice_assistant.core.gui_facade import qsettings_get
+from voice_assistant.core.gui_facade import qsettings_remove
+from voice_assistant.core.gui_facade import qsettings_set
 
 
 class ChatHistoryMixin:
@@ -41,7 +43,10 @@ class ChatHistoryMixin:
             fetched = memory_store.get_recent_history(limit + 1)
         except Exception:  # noqa: BLE001
             return
-        if not isinstance(fetched, (list, tuple)) or not fetched:
+        if not isinstance(fetched, (list, tuple)):
+            return
+        fetched = [e for e in fetched if isinstance(e, dict)]
+        if not fetched:
             return
         self._chat_history_limit = limit
         self._chat_history_has_older = len(fetched) > limit
@@ -60,9 +65,11 @@ class ChatHistoryMixin:
                 last_day = None
                 today = datetime.date.today()
                 for entry in entries:
-                    role = str(entry.get("role") or "")
-                    content = str(entry.get("content") or "")
-                    if not content:
+                    role = entry.get("role")
+                    role = role.strip().lower() \
+                        if isinstance(role, str) else ""
+                    content = entry.get("content")
+                    if not isinstance(content, str) or not content:
                         continue
                     day = self._history_entry_date(entry)
                     if day is not None and day != last_day:
@@ -76,6 +83,9 @@ class ChatHistoryMixin:
                         self._add_system(label)
                     when = self._history_entry_time(entry)
                     _store_id = entry.get("id")
+                    if not isinstance(_store_id, int) \
+                            or isinstance(_store_id, bool):
+                        _store_id = None
                     if role == "user":
                         self._add_bubble("You", content, is_user=True,
                                          animate=False, time_str=when,
@@ -202,7 +212,18 @@ class ChatHistoryMixin:
         and the rebuild re-renders from the store. That is the
         price of an order-correct restore: the thread has no
         insert-at-front."""
+        live = getattr(self, "_live_reply", None)
+        if getattr(self, "_chat_queue", None) or (
+                live is not None and not live.get("finalized")) \
+                or getattr(self, "_chat_turn_in_flight", False):
+            self._notify(
+                "Wait for this reply and any queued messages "
+                "before loading older history.")
+            return
         current = getattr(self, "_chat_history_limit", 30)
+        if not isinstance(current, int) \
+                or isinstance(current, bool):
+            current = 30
         if isinstance(current, int) and current >= 420:
             self._notify(
                 "Older messages are not loaded on screen - "
@@ -358,7 +379,19 @@ class ChatHistoryMixin:
         self._live_reply = None
         self._pending_version_target = None
         self._chat_queue = []
+        self._chat_queue_ids = []
         self._chat_new_since_lbl = None
+        self._chat_pruned_count = 0
+        self._chat_pruned_lbl = None
+        self._find_matches = []
+        self._find_index = -1
+        self._new_msgs_since = 0
+        self._chat_first_new_msg_id = None
+        self._chat_version_notes = {}
+        self._editing_msg_id = None
+        self._quoting_msg_id = None
+        self._pre_edit_draft = None
+        self._pre_edit_staged = None
         try:
             self._clear_deleted_undo()
         except Exception:  # noqa: BLE001
@@ -406,7 +439,38 @@ class ChatHistoryMixin:
                 "nothing was deleted. Check the disk and try "
                 "again.")
             return
-        self._transcript_history.clear()
+        stop = getattr(self, "_stop_live_reply", None)
+        if stop is not None:
+            try:
+                stop()
+            except Exception:  # noqa: BLE001
+                pass
+        history = getattr(self, "_transcript_history", None)
+        if history is not None:
+            try:
+                history.clear()
+            except Exception:  # noqa: BLE001
+                pass
+        self._sent_history = []
+        self._recall_idx = None
+        try:
+            qsettings_set("chat/composer_draft", "",
+                          settings=self.settings)
+            qsettings_remove("chat/last_seen_store_id",
+                            settings=self.settings)
+            qsettings_remove("chat/last_seen_id",
+                            settings=self.settings)
+        except Exception:  # noqa: BLE001
+            pass
+        if hasattr(self, "input_cmd"):
+            self.input_cmd.clear()
+        clear_staged = getattr(
+            self, "_chat_clear_staged_files", None)
+        if clear_staged is not None:
+            try:
+                clear_staged()
+            except Exception:  # noqa: BLE001
+                pass
         self._clear_chat_view()
         # An emptied chat is the empty state again: full hero,
         # starter chips (Phase 2, chatbox #1/#18).

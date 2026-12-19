@@ -51,7 +51,13 @@ def _memory_store():
 
 
 class ShellMemoryIOMixin:
-
+    def _mem_private_on(self) -> bool:
+        try:
+            from voice_assistant.core.gui_facade import (
+                private_mode as _private_mode)
+            return bool(_private_mode.private_mode_on())
+        except Exception:
+            return True
 
     def _note_mem_export(self, text: str):
         # A-19: the export label only exists after the Memory
@@ -68,6 +74,12 @@ class ShellMemoryIOMixin:
     def _export_memory(self):
         import json as _json
         from datetime import datetime as _dt
+
+        if self._mem_private_on():
+            self._note_mem_export(
+                "Private mode is on — memory export is paused "
+                "until it is off.")
+            return
 
         try:
             facts = _memory_store().get_all_facts()
@@ -127,6 +139,11 @@ class ShellMemoryIOMixin:
         the §7 export's missing other half."""
         import json as _json
 
+        if self._mem_private_on():
+            self._note_mem_export(
+                "Private mode is on — memory import is paused "
+                "until it is off.")
+            return
         # P9: the import picker is an in-theme preamble now.
         path = HudDialog.pick_file(
             self, "Import memory",
@@ -147,7 +164,7 @@ class ShellMemoryIOMixin:
                 "That file doesn't hold a memory export — "
                 "no facts list in it.")
             return
-        saved = skipped = 0
+        saved = skipped = replaced = refused = 0
         for row in rows:
             if not isinstance(row, dict):
                 skipped += 1
@@ -160,16 +177,28 @@ class ShellMemoryIOMixin:
             category = str(row.get("category") or "general").strip() \
                 or "general"
             try:
+                _before = _memory_store().get_fact(category, key)
+            except Exception:  # noqa: BLE001
+                _before = None
+            try:
                 if _memory_store().save_fact(category, key, value):
                     saved += 1
+                    if isinstance(_before, dict) and str(
+                            _before.get("value") or "") != value:
+                        replaced += 1
                 else:
-                    skipped += 1
+                    refused += 1
             except Exception:  # noqa: BLE001
-                skipped += 1
+                refused += 1
         self._refresh_memories()
         note = f"Imported {saved} memor{'y' if saved == 1 else 'ies'}"
+        if replaced:
+            note += (f" · replaced {replaced} existing "
+                     f"memor{'y' if replaced == 1 else 'ies'}")
         if skipped:
             note += f" · skipped {skipped} (no name or detail)"
+        if refused:
+            note += f" · refused {refused}"
         self._note_mem_export(note + ".")
 
 
@@ -198,6 +227,7 @@ class ShellMemoryIOMixin:
     def _forget_memory_facts(self, fact_ids):
         by_id = getattr(self, "_mem_facts_by_id", None) or {}
         gone = []
+        failed = 0
         for fid in fact_ids:
             fact = by_id.get(fid)
             if fact is None:
@@ -213,6 +243,7 @@ class ShellMemoryIOMixin:
                 except Exception:  # noqa: BLE001
                     fact = None
             if fact is None:
+                failed += 1
                 continue
             try:
                 ok = bool(_memory_store().delete_fact(fid))
@@ -220,9 +251,18 @@ class ShellMemoryIOMixin:
                 ok = False
             if ok:
                 gone.append(dict(fact))
+            else:
+                failed += 1
         self._refresh_memories()
         if gone:
-            self._show_mem_undo(gone)
+            label = None
+            if failed:
+                label = (
+                    f"Forgot {len(gone)} "
+                    f"memor{'y' if len(gone) == 1 else 'ies'} — "
+                    f"{failed} could not be forgotten and "
+                    f"{'is' if failed == 1 else 'are'} still stored.")
+            self._show_mem_undo(gone, label=label)
         else:
             self._notify("Those memories were already gone.")
 
@@ -248,9 +288,17 @@ class ShellMemoryIOMixin:
         else:
             undo_label.setText(f"Forgot {len(facts)} memories.")
         bar.setVisible(True)
-        QTimer.singleShot(8000, self._hide_mem_undo)
+        generation = getattr(self, "_mem_undo_generation", 0) + 1
+        self._mem_undo_generation = generation
+        QTimer.singleShot(
+            8000,
+            lambda generation=generation:
+            self._hide_mem_undo(generation))
 
-    def _hide_mem_undo(self):
+    def _hide_mem_undo(self, generation=None):
+        if generation is not None and generation != getattr(
+                self, "_mem_undo_generation", None):
+            return
         bar = getattr(self, "_mem_undo_bar", None)
         if bar is not None:
             bar.setVisible(False)
@@ -268,13 +316,26 @@ class ShellMemoryIOMixin:
             return
         restored = 0
         leftovers = 0
+        kept = 0
+        failed = 0
         for fact in facts:
             category = str(fact.get("category") or "general")
             key = str(fact.get("key") or "")
             try:
+                _current = _memory_store().get_fact(category, key)
+            except Exception:  # noqa: BLE001
+                _current = None
+            if isinstance(_current, dict) and str(
+                    _current.get("value") or "") != str(
+                    fact.get("value") or ""):
+                kept += 1
+                continue
+            _saved = False
+            try:
                 if _memory_store().save_fact(
                         category, key,
                         str(fact.get("value") or "")):
+                    _saved = True
                     restored += 1
                     if fact.get("user_pinned"):
                         try:
@@ -287,6 +348,8 @@ class ShellMemoryIOMixin:
                             pass
             except Exception:  # noqa: BLE001
                 pass
+            if not _saved:
+                failed += 1
             new_id = fact.get("_rename_new_id")
             if new_id is not None:
                 try:
@@ -301,15 +364,29 @@ class ShellMemoryIOMixin:
                     # of presenting a clean undo.
                     leftovers += 1
         self._refresh_memories()
-        if restored:
-            note = (f"Restored {restored} memor"
+        if restored or kept or failed:
+            parts = []
+            if restored:
+                parts.append(
+                    f"Restored {restored} memor"
                     f"{'y' if restored == 1 else 'ies'}.")
+            if kept:
+                parts.append(
+                    f"Kept the current version of {kept} "
+                    f"memor{'y' if kept == 1 else 'ies'} that "
+                    "changed since — undo did not overwrite "
+                    f"{'it' if kept == 1 else 'them'}.")
+            if failed:
+                parts.append(
+                    f"{failed} memor{'y' if failed == 1 else 'ies'} "
+                    "could not be restored.")
             if leftovers:
-                note += (f" ({leftovers} renamed "
-                         "cop{'y' if leftovers == 1 else 'ies'} "
-                         "could not be removed, so both versions "
-                         "are stored.)")
-            self._notify(note)
+                parts.append(
+                    f"{leftovers} renamed "
+                    f"cop{'y' if leftovers == 1 else 'ies'} "
+                    "could not be removed, so both versions "
+                    "are stored.")
+            self._notify(" ".join(parts))
         else:
             self._notify(
                 "Couldn't restore those memories — "

@@ -77,6 +77,14 @@ class _ScheduledTimelineRow(QWidget):
 
 
 class MemoryLearnedMixin:
+    def _mem_private_on(self) -> bool:
+        try:
+            from voice_assistant.core.gui_facade import (
+                private_mode as _private_mode)
+            return bool(_private_mode.private_mode_on())
+        except Exception:
+            return True
+
     # --------------------------------------- she learns you (v2.6)
     def _build_learned_section(self, layout):
         """The 'Learned about you' card on the Memory page: the
@@ -612,9 +620,10 @@ class MemoryLearnedMixin:
         # the same reminder read — no second read. The old
         # summary label is gone: its line IS the headline now
         # ("2 due today · next 09:00 · 1 already spoken").
+        _now = datetime.datetime.now()
         self._update_activity_headline(
             "scheduled",
-            scheduled_line(reminders, datetime.datetime.now().date()))
+            scheduled_line(reminders, _now.date(), now=_now))
         self._refresh_briefing_from_reminders()
         self._refresh_routines()
         # Phase 1: Plans are a Scheduled-tab surface too — a plan
@@ -758,6 +767,8 @@ class MemoryLearnedMixin:
             if epoch is None:
                 return "No time set"
             day = datetime.datetime.fromtimestamp(epoch).date()
+            if day < today:
+                return "Earlier"
             if day == today:
                 return "Today"
             if day == today + datetime.timedelta(days=1):
@@ -766,21 +777,34 @@ class MemoryLearnedMixin:
                 return "This week"
             return "Later"
 
+        _read_failures = []
         try:
             from voice_assistant.core.gui_facade import scheduler as _sched
             getter = getattr(_sched, "get_all_reminders_with_epoch", None)
             _rows = list(getter() or []) if callable(getter) else []
-        except Exception:  # noqa: BLE001 — no reminders then
+        except Exception:  # noqa: BLE001 — named below, not empty
             _rows = []
+            _read_failures.append("Reminders could not be read.")
         for r in _rows or []:
             if not isinstance(r, dict):
                 continue
             epoch = r.get("fire_at_epoch")
-            epoch = (float(epoch) if isinstance(epoch, (int, float))
-                     else None)
+            if isinstance(epoch, bool) or not isinstance(
+                    epoch, (int, float)):
+                epoch = None
+            else:
+                epoch = float(epoch)
+                if epoch != epoch or epoch in (
+                        float("inf"), float("-inf")):
+                    epoch = None
+                else:
+                    try:
+                        datetime.datetime.fromtimestamp(epoch)
+                    except (OverflowError, OSError, ValueError):
+                        epoch = None
             label = str(r.get("label") or "")
             message = str(r.get("message") or "")
-            fired = bool(r.get("fired"))
+            fired = r.get("fired") is True
             events.append({
                 "epoch": epoch,
                 "group": _group(epoch),
@@ -804,9 +828,10 @@ class MemoryLearnedMixin:
         try:
             from voice_assistant.core.gui_facade import planner as _planner
             routines = list(_planner.get_routines() or [])
-        except Exception:  # noqa: BLE001 — no routines then
+        except Exception:  # noqa: BLE001 — named below, not empty
             routines = []
             _planner = None
+            _read_failures.append("Routines could not be read.")
         for routine in routines or []:
             if not isinstance(routine, dict):
                 continue
@@ -833,8 +858,8 @@ class MemoryLearnedMixin:
         groups = {}
         for event in events:
             groups.setdefault(event["group"], []).append(event)
-        for group in ("Today", "Tomorrow", "This week", "Later",
-                      "No time set"):
+        for group in ("Earlier", "Today", "Tomorrow", "This week",
+                      "Later", "No time set"):
             rows = groups.get(group)
             if not rows:
                 continue
@@ -846,7 +871,12 @@ class MemoryLearnedMixin:
             layout.addWidget(header)
             for event in rows:
                 layout.addWidget(self._scheduled_timeline_row(event))
-        if not events:
+        for _failure in _read_failures:
+            _fail_lbl = QLabel(_failure)
+            _fail_lbl.setObjectName("muted")
+            _fail_lbl.setWordWrap(True)
+            layout.addWidget(_fail_lbl)
+        if not events and not _read_failures:
             # A-12 + B-A03: the timeline's empty state — the
             # resting ring + the tab's own line + one quiet
             # suggestion naming a real capability of the tab.

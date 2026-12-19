@@ -840,6 +840,7 @@ class PagesMixin:
             "One sign-in covers the cloud brain, Gmail and Calendar. "
             "Your sign-in is stored only on this device, never anywhere else."))
         self.ob_signin_status = QLabel("")
+        self.ob_signin_status.setTextFormat(Qt.TextFormat.PlainText)
         self.ob_signin_status.setObjectName("muted")
         # The status line carries long single lines (the no-sign-in
         # warning is ~200 chars); without wrapping its sizeHint
@@ -875,6 +876,7 @@ class PagesMixin:
         self.ob_btn_test_signin.clicked.connect(self._test_signin)
         layout.addWidget(self.ob_btn_test_signin)
         self.ob_signin_test_label = QLabel("")
+        self.ob_signin_test_label.setTextFormat(Qt.TextFormat.PlainText)
         self.ob_signin_test_label.setObjectName("muted")
         self.ob_signin_test_label.setWordWrap(True)
         self.ob_signin_test_label.setAccessibleName("Onboarding sign-in test result")
@@ -1031,6 +1033,7 @@ class PagesMixin:
         # hide the note with it (field-check fix #9 — a note
         # nobody can read is not a note).
         self._mic_note = QLabel("")
+        self._mic_note.setTextFormat(Qt.TextFormat.PlainText)
         self._mic_note.setObjectName("muted")
         self._mic_note.setWordWrap(True)
         self._mic_note.setAccessibleName("Microphone ask note")
@@ -1041,6 +1044,7 @@ class PagesMixin:
         self.ob_mic_level.setAccessibleName("Microphone level")
         layout.addWidget(self.ob_mic_level)
         self._mic_status = QLabel("Press Test microphone, then speak.")
+        self._mic_status.setTextFormat(Qt.TextFormat.PlainText)
         self._mic_status.setObjectName("muted")
         self._mic_status.setWordWrap(True)
         layout.addWidget(self._mic_status)
@@ -1058,6 +1062,7 @@ class PagesMixin:
         self._hearback_btn.clicked.connect(self._hear_yourself_back)
         layout.addWidget(self._hearback_btn)
         self._hearback_status = QLabel("")
+        self._hearback_status.setTextFormat(Qt.TextFormat.PlainText)
         self._hearback_status.setObjectName("muted")
         self._hearback_status.setWordWrap(True)
         self._hearback_status.setAccessibleName("Hear yourself back status")
@@ -1083,6 +1088,7 @@ class PagesMixin:
             self._on_ob_mic_device_changed)
         layout.addWidget(self.ob_mic_combo)
         self._mic_off_note = QLabel("")
+        self._mic_off_note.setTextFormat(Qt.TextFormat.PlainText)
         self._mic_off_note.setObjectName("muted")
         self._mic_off_note.setWordWrap(True)
         self._mic_off_note.setAccessibleName("Microphone off note")
@@ -1122,6 +1128,7 @@ class PagesMixin:
         # not a wizard page — one honest line, real numbers only,
         # refreshed whenever the mic page is shown.
         self._download_status = QLabel("")
+        self._download_status.setTextFormat(Qt.TextFormat.PlainText)
         self._download_status.setObjectName("muted")
         self._download_status.setWordWrap(True)
         self._download_status.setAccessibleName(
@@ -1441,6 +1448,7 @@ class PagesMixin:
         self._voice_sample_btn.clicked.connect(self._play_voice_sample)
         layout.addWidget(self._voice_sample_btn)
         self._voice_sample_status = QLabel("")
+        self._voice_sample_status.setTextFormat(Qt.TextFormat.PlainText)
         self._voice_sample_status.setObjectName("muted")
         self._voice_sample_status.setWordWrap(True)
         self._voice_sample_status.setAccessibleName("Voice sample status")
@@ -1583,6 +1591,7 @@ class PagesMixin:
         self._spoken_test_btn.clicked.connect(self._run_spoken_test)
         layout.addWidget(self._spoken_test_btn)
         self._spoken_test_status = QLabel("")
+        self._spoken_test_status.setTextFormat(Qt.TextFormat.PlainText)
         self._spoken_test_status.setObjectName("muted")
         self._spoken_test_status.setWordWrap(True)
         self._spoken_test_status.setAccessibleName("Spoken test result")
@@ -2174,6 +2183,7 @@ class PagesMixin:
         row.addStretch()
         layout.addLayout(row)
         confirm = QLabel("")
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
         confirm.setObjectName("muted")
         confirm.setWordWrap(True)
         confirm.setAccessibleName("Ask answer")
@@ -2248,6 +2258,12 @@ class PagesMixin:
                 confirm.setText(text)
                 confirm.setVisible(True)
 
+        if answer not in ("yes", "skip"):
+            page.ask_result = "failed"
+            _say("That answer wasn't recognised — nothing was "
+                 "switched on. Use the buttons above, or switch "
+                 "it on in Settings → Permissions.")
+            return "failed"
         if answer == "skip":
             page.ask_result = "skipped"
             if permission_id == "files":
@@ -2434,6 +2450,7 @@ class PagesMixin:
         setup_note = QLabel(
             "Downloading in the background — this is a status view, "
             "not a wait. VYUK already works while it finishes.")
+        setup_note.setTextFormat(Qt.TextFormat.PlainText)
         setup_note.setObjectName("muted")
         setup_note.setWordWrap(True)
         self.setup_note = setup_note

@@ -80,14 +80,15 @@ class ShellActivityMixin:
 
 
     def _export_chat(self):
-        """S12 (C1): save the conversation as a readable
-        Markdown file — who said what, and when."""
-        bubbles = self._chat_bubbles()
-        if not bubbles:
+        widgets_fn = getattr(self, "_chat_message_widgets", None)
+        items = widgets_fn() if widgets_fn is not None else []
+        if not items:
+            items = [(b, getattr(b, "_plain_text", ""))
+                     for b in self._chat_bubbles()]
+        if not items:
             self._notify(
                 "Nothing to export yet — the conversation is empty.")
             return
-        # P9: the export picker is an in-theme preamble now.
         path = HudDialog.pick_file(
             self, "Export conversation",
             "Choose where to save the conversation as a readable "
@@ -101,24 +102,62 @@ class ShellActivityMixin:
         replaced = Path(path).exists()
         parts = ["# Conversation with VYUK", ""]
         exported = 0
-        for b in bubbles:
-            who = b.who_lbl.text()
-            when = b.time_lbl.text()
-            head = f"**{who}**" + (f" · {when}" if when else "")
-            status_kind = getattr(b, "_status_kind", "")
-            if getattr(b, "_stream_lbl", None) is not None:
-                head += " (still streaming - partial)"
-            elif status_kind == "queued":
-                head += " (queued - not sent yet)"
-            elif status_kind == "failed":
-                head += " (failed)"
-            elif status_kind == "stopped":
-                head += " (stopped)"
-            body = b._plain_text or ""
-            if getattr(b, "_has_image", False):
-                body = (body + "\n[image]").strip()
-            if status_kind == "failed" and not body:
-                body = getattr(b, "_status_text", "") or body
+        for widget, plain in items:
+            if widget.objectName() == "resultCard":
+                title = " ".join(str(getattr(
+                    widget, "_card_title", "")).split())[:200]
+                head = f"**Result: {title}**" if title else "**Result**"
+                body_parts = []
+                answer = getattr(widget, "_card_answer", "")
+                body_text = getattr(widget, "_card_body", "")
+                if isinstance(answer, str) and answer.strip():
+                    body_parts.append(answer)
+                if isinstance(body_text, str) and body_text.strip():
+                    body_parts.append(body_text)
+                body = "\n\n".join(body_parts)
+            elif widget.objectName() == "systemLine":
+                head = "**System**"
+                body = widget.text()
+            else:
+                b = widget
+                who = " ".join(
+                    b.who_lbl.text().split()).replace("*", "")[:80]
+                when = " ".join(
+                    b.time_lbl.text().split()).replace("*", "")[:40]
+                head = f"**{who}**" + (f" · {when}" if when else "")
+                status_kind = getattr(b, "_status_kind", "")
+                if getattr(b, "_stream_lbl", None) is not None:
+                    head += " (still streaming - partial)"
+                elif status_kind == "queued":
+                    head += " (queued - not sent yet)"
+                elif status_kind == "failed":
+                    head += " (failed)"
+                elif status_kind == "stopped":
+                    head += " (stopped)"
+                if getattr(b, "_pinned", False):
+                    head += " (pinned)"
+                count = getattr(b, "_version_count", 1)
+                active = getattr(b, "_version_active", 0)
+                if isinstance(count, int) and count > 1:
+                    head += (
+                        f" (version {active + 1} of {count} - "
+                        "other versions not exported)")
+                body = b._plain_text if isinstance(
+                    getattr(b, "_plain_text", ""), str) else ""
+                quote = getattr(b, "_quote_text", "")
+                if isinstance(quote, str) and quote.strip():
+                    body = ("> " + " ".join(quote.split())[:500]
+                            + "\n\n" + body)
+                if getattr(b, "_has_image", False):
+                    body = (body + "\n[image]").strip()
+                source = getattr(b, "_source_text", "")
+                if isinstance(source, str) and source.strip():
+                    body = (body + "\nSource: "
+                            + " ".join(source.split())[:500]).strip()
+                if status_kind == "failed" and not body.strip():
+                    status_text = getattr(b, "_status_text", "")
+                    body = status_text if isinstance(
+                        status_text, str) else ""
             body = _re.sub(
                 r"(?m)^(\*\*[^*\n]+\*\*(?: · [^\n]*)?)$",
                 r"\\\1", body)
@@ -140,6 +179,11 @@ class ShellActivityMixin:
             self._notify(f"Couldn't write the file. {plain_error_text(e)}")
             return
         note = " Replaced the existing file." if replaced else ""
+        pruned = getattr(self, "_chat_pruned_count", 0)
+        if isinstance(pruned, int) and pruned > 0:
+            note += (
+                f" {pruned} older hidden messages were "
+                "not exported.")
         self._notify(
             f"Conversation saved to {Path(path).name} - "
             f"{exported} messages from the visible "

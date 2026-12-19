@@ -117,7 +117,10 @@ def headline_counts(records: list) -> dict:
     the History tab's own filter; attention is the mission log's
     rendered Failed + Partial across every record.
     """
-    live = [r for r in records if str(r.get("state", "")) in ("running", "paused")]
+    records = [r for r in (records or []) if isinstance(r, dict)]
+    live = [r for r in records
+            if str(r.get("state", "")) not in
+            ("completed", "failed", "cancelled")]
     waiting = 0
     for record in live:
         if render_task(record)["state"] in (
@@ -169,7 +172,8 @@ def headline_line(section: str, counts: dict) -> str:
         finished = int(counts.get("finished", 0))
         if not finished:
             return "Nothing finished yet"
-        latest = str(counts.get("latest_finished", "") or "")
+        latest = " ".join(
+            str(counts.get("latest_finished", "") or "").split())
         if len(latest) > 40:
             latest = latest[:39] + "…"
         line = f"Finished — {finished}"
@@ -188,6 +192,26 @@ def headline_line(section: str, counts: dict) -> str:
     raise ValueError(f"unknown headline section: {section!r}")
 
 
+def _reminder_when(reminder):
+    if not isinstance(reminder, dict):
+        return None
+    fire_at = reminder.get("fire_at")
+    if not isinstance(fire_at, str) or not fire_at.strip():
+        return None
+    try:
+        when = datetime.fromisoformat(fire_at.strip())
+    except ValueError:
+        try:
+            return datetime.combine(
+                date.fromisoformat(fire_at.strip()[:10]),
+                datetime.min.time())
+        except ValueError:
+            return None
+    if when.tzinfo is not None:
+        when = when.astimezone().replace(tzinfo=None)
+    return when
+
+
 def due_today(reminders: list, today: date) -> tuple[int, int]:
     """(due today, upcoming) from reminder dicts.
 
@@ -198,21 +222,21 @@ def due_today(reminders: list, today: date) -> tuple[int, int]:
     """
     due = 0
     upcoming = 0
-    for reminder in reminders:
-        if reminder.get("fired"):
+    for reminder in reminders or []:
+        if not isinstance(reminder, dict):
             continue
-        fire_at = str(reminder.get("fire_at", "") or "")
-        try:
-            fire_date = date.fromisoformat(fire_at[:10])
-        except ValueError:
+        if reminder.get("fired") is True:
+            continue
+        when = _reminder_when(reminder)
+        if when is None:
             continue
         upcoming += 1
-        if fire_date == today:
+        if when.date() == today:
             due += 1
     return due, upcoming
 
 
-def scheduled_line(reminders: list, today: date) -> str:
+def scheduled_line(reminders: list, today: date, now=None) -> str:
     """The one-line Scheduled headline.
 
     "2 due today · next 09:00 · 1 already spoken": the count due
@@ -221,10 +245,20 @@ def scheduled_line(reminders: list, today: date) -> str:
     explainer sentence ("VYUK will speak these out loud…")
     lives behind the "?" beside the heading, not on the page.
     """
+    reminders = [r for r in (reminders or []) if isinstance(r, dict)]
     due, _upcoming = due_today(reminders, today)
-    spoken = sum(1 for r in reminders if r.get("fired"))
+    spoken = sum(1 for r in reminders if r.get("fired") is True)
+    overdue = 0
+    for reminder in reminders:
+        if reminder.get("fired") is True:
+            continue
+        when = _reminder_when(reminder)
+        if when is not None and when.date() < today:
+            overdue += 1
     parts = [f"{due} due today" if due else "Nothing due today"]
-    nxt = _next_fire_text(reminders, today)
+    if overdue:
+        parts.append(f"{overdue} overdue")
+    nxt = _next_fire_text(reminders, today, now=now)
     if nxt:
         parts.append(f"next {nxt}")
     if spoken:
@@ -232,19 +266,26 @@ def scheduled_line(reminders: list, today: date) -> str:
     return " · ".join(parts)
 
 
-def _next_fire_text(reminders: list, today: date) -> str:
+def _next_fire_text(reminders: list, today: date, now=None) -> str:
     """"09:00" for the earliest unfired reminder (today),
     "tomorrow 08:00" for tomorrow, "17 Nov 08:00" later on —
     or "" when nothing is upcoming. An unparseable fire_at is
     never silently promoted into the next slot."""
+    floor = None
+    if isinstance(now, datetime):
+        floor = now
+        if floor.tzinfo is not None:
+            floor = floor.astimezone().replace(tzinfo=None)
     best = None
-    for reminder in reminders:
-        if reminder.get("fired"):
+    for reminder in reminders or []:
+        if not isinstance(reminder, dict):
             continue
-        fire_at = str(reminder.get("fire_at", "") or "")
-        try:
-            when = datetime.fromisoformat(fire_at)
-        except ValueError:
+        if reminder.get("fired") is True:
+            continue
+        when = _reminder_when(reminder)
+        if when is None or when.date() < today:
+            continue
+        if floor is not None and when < floor:
             continue
         if best is None or when < best:
             best = when

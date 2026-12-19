@@ -129,12 +129,18 @@ class ShellTrayMixin:
                 # v5.57 (redo): a real menu — brain choice, Doctor,
                 # and Settings, without opening the window first.
                 brain_menu = menu.addMenu("Brain")
-                act_brain_cloud = brain_menu.addAction("Gemini Live")
-                act_brain_cloud.triggered.connect(
+                self.tray_brain_cloud_action = brain_menu.addAction(
+                    "Gemini Live")
+                self.tray_brain_cloud_action.setCheckable(True)
+                self.tray_brain_cloud_action.triggered.connect(
                     lambda: self._on_engine_segment_clicked("gemini"))
-                act_brain_pc = brain_menu.addAction("On this PC")
-                act_brain_pc.triggered.connect(
+                self.tray_brain_local_action = brain_menu.addAction(
+                    "On this PC")
+                self.tray_brain_local_action.setCheckable(True)
+                self.tray_brain_local_action.triggered.connect(
                     lambda: self._on_engine_segment_clicked("local"))
+                menu.aboutToShow.connect(self._sync_tray_menu_state)
+                self._sync_tray_menu_state()
                 act_doctor = menu.addAction("Doctor")
                 act_doctor.triggered.connect(lambda: self._show_page(7))
                 act_settings = menu.addAction("Settings")
@@ -177,23 +183,80 @@ class ShellTrayMixin:
         return icon
 
 
+    def _sync_tray_menu_state(self):
+        mute_action = getattr(self, "tray_mute_action", None)
+        if mute_action is not None:
+            muted = None
+            button = getattr(self, "btn_mute", None)
+            if button is not None:
+                try:
+                    muted = button.isChecked() is True
+                except Exception:
+                    muted = None
+            if muted is None:
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        audio_manager)
+                    muted = audio_manager.is_muted is True
+                except Exception:
+                    muted = False
+            if mute_action.isChecked() != muted:
+                mute_action.setChecked(muted)
+        engine = None
+        brain_engine = getattr(self, "_brain_engine", None)
+        if callable(brain_engine):
+            try:
+                engine = brain_engine()
+            except Exception:
+                engine = None
+        for attr, wanted in (
+                ("tray_brain_cloud_action", "gemini"),
+                ("tray_brain_local_action", "local")):
+            action = getattr(self, attr, None)
+            if action is not None:
+                checked = engine == wanted
+                if action.isChecked() != checked:
+                    action.setChecked(checked)
+
     def _update_tray_state(self, upper: str):
         tray = getattr(self, "tray", None)
         if tray is None:
             return
+        tokens = []
+        if isinstance(upper, str):
+            word = ""
+            for ch in upper.upper():
+                if ch.isalpha():
+                    word += ch
+                elif word:
+                    tokens.append(word)
+                    word = ""
+            if word:
+                tokens.append(word)
+        present = set()
+        for index, token in enumerate(tokens):
+            if index and tokens[index - 1] in ("NOT", "NO", "NEVER"):
+                continue
+            present.add(token)
+        if "RECONNECTING" in present:
+            present.add("CONNECTING")
+        if "DISCONNECTING" in present:
+            present.add("DISCONNECTED")
+        precedence = ("ERROR", "DISCONNECTED", "CONNECTING",
+                      "THINKING", "SPEAKING", "LISTENING")
         color = ACCENT
         label = "Ready"
-        for key, hexv in self._TRAY_STATE_COLORS.items():
-            if key in upper:
-                color = hexv
+        for key in precedence:
+            if key in present:
+                color = self._TRAY_STATE_COLORS[key]
                 label = key.capitalize()
                 break
         tray.setIcon(self._tray_state_icon(color))
         tray.setToolTip(f"{config.assistant_name} — {label}")
         connect_action = getattr(self, "tray_connect_action", None)
         if connect_action is not None:
-            live = any(k in upper for k in
-                       ("LISTENING", "SPEAKING", "THINKING", "CONNECTING"))
+            live = label in ("Listening", "Speaking", "Thinking",
+                             "Connecting")
             connect_action.setText("Disconnect" if live else "Connect")
 
 

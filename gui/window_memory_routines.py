@@ -496,6 +496,7 @@ class MemoryRoutinesMixin:
             widget.hide()
             widget.deleteLater()
         routines = []
+        _routines_failed = False
         try:
             from voice_assistant.core.gui_facade import planner  # Phase 3 B2-remainder: planner moved to core/brain/
 
@@ -504,11 +505,15 @@ class MemoryRoutinesMixin:
                 routines = list(getter() or [])
         except Exception:  # noqa: BLE001
             routines = []
+            _routines_failed = True
         if not routines:
             for _widget in kept.values():
                 layout.addWidget(_widget)
             if not kept:
-                empty = QLabel("No routines yet — ask VYUK: “save a routine…”")
+                empty = QLabel(
+                    "Routines could not be read."
+                    if _routines_failed else
+                    "No routines yet — ask VYUK: “save a routine…”")
                 empty.setObjectName("muted")
                 empty.setWordWrap(True)
                 layout.addWidget(empty)
@@ -570,11 +575,15 @@ class MemoryRoutinesMixin:
                 widget.deleteLater()
         self._plan_resume_buttons = {}
         progresses = []
+        _plans_failed = False
+        _plans_damaged = 0
         try:
             from voice_assistant.core.gui_facade import load_event_plans
             from voice_assistant.core.gui_facade import planner  # Phase 3 B2-remainder: planner moved to core/brain/
 
             plans, _damaged = load_event_plans()
+            _plans_damaged = _damaged if isinstance(
+                _damaged, int) and not isinstance(_damaged, bool) else 0
             for plan in plans or []:
                 if isinstance(plan, dict) and plan.get("id"):
                     prog = planner.plan_progress(str(plan["id"]))
@@ -582,8 +591,18 @@ class MemoryRoutinesMixin:
                         progresses.append(prog)
         except Exception:  # noqa: BLE001 — the page still builds
             progresses = []
+            _plans_failed = True
+        if _plans_damaged:
+            _dmg = QLabel(
+                f"{_plans_damaged} damaged plan record(s) "
+                "could not be read.")
+            _dmg.setObjectName("muted")
+            _dmg.setWordWrap(True)
+            layout.addWidget(_dmg)
         if not progresses:
-            empty = QLabel("No plans yet — ask VYUK: “make a plan…”")
+            empty = QLabel(
+                "Plans could not be read." if _plans_failed else
+                "No plans yet — ask VYUK: “make a plan…”")
             empty.setObjectName("muted")
             empty.setWordWrap(True)
             layout.addWidget(empty)

@@ -42,8 +42,13 @@ class BrainVoiceMixin:
 
     def _on_voice_auto_switch_toggled(self, on: bool):
         config.voice_auto_switch = bool(on)
-        self._persist_config_setting(
-            "VOICE_AUTO_SWITCH", "true" if on else "false")
+        if self._persist_config_setting(
+                "VOICE_AUTO_SWITCH",
+                "true" if on else "false") is False:
+            self._note_settings_feedback(
+                "Voice auto-switch is " + ("on" if on else "off")
+                + " for this session, but it could not be saved "
+                "for the next launch.")
 
     def _on_session_provenance_lock_toggled(self, on: bool):
         # v5.45 (PROGRAMME SPEAKER-LOCK), renamed v5.48
@@ -53,8 +58,14 @@ class BrainVoiceMixin:
         # (_session_provenance_lock_gated), reading this config
         # field live.
         config.session_provenance_lock = bool(on)
-        self._persist_config_setting(
-            "SESSION_PROVENANCE_LOCK", "true" if on else "false")
+        if self._persist_config_setting(
+                "SESSION_PROVENANCE_LOCK",
+                "true" if on else "false") is False:
+            self._note_settings_feedback(
+                "The session provenance lock is "
+                + ("on" if on else "off")
+                + " for this session, but it could not be saved "
+                "for the next launch.")
 
     def _save_kokoro_voice(self):
         voice = self.input_kokoro_voice.text().strip()

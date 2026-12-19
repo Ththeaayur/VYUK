@@ -388,6 +388,10 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
             self._settings_searching = True
             ranked: list[str] = []
             try:
+                self._rebuild_settings_search_map()
+            except Exception:
+                pass
+            try:
                 from voice_assistant.core.gui_facade import (
                     settings_search as _ss)
 
@@ -674,6 +678,58 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                 layouts[0].addWidget(label)
             except Exception:
                 pass
+
+    def _rebuild_settings_search_map(self):
+        sections = getattr(self, "_settings_sections", None)
+        if not sections:
+            return
+        devices_page = getattr(self, "_settings_devices_page", None)
+        texts = {}
+        titles = {}
+        card_sections = {}
+        for name, _desc in _SETTINGS_SECTIONS:
+            info = sections.get(name)
+            if not info:
+                continue
+            content = info["content"]
+            for lbl in content.findChildren(QLabel, "sectionTitle"):
+                card = lbl.parentWidget()
+                if card is None:
+                    continue
+                if devices_page is not None:
+                    node = card
+                    inside = False
+                    while node is not None:
+                        if node is devices_page:
+                            inside = True
+                            break
+                        node = node.parentWidget()
+                    if inside:
+                        continue
+                parts = []
+                for widget in card.findChildren(QLabel):
+                    parts.append(widget.text())
+                for widget in card.findChildren(QPushButton):
+                    parts.append(widget.text())
+                for widget in card.findChildren(QComboBox):
+                    for i in range(widget.count()):
+                        parts.append(widget.itemText(i))
+                for widget in card.findChildren(QCheckBox):
+                    parts.append(widget.text())
+                for widget in card.findChildren(HudSwitch):
+                    parts.append(widget.text())
+                hay = " ".join(parts).lower()
+                texts[card] = hay
+                prev = titles.get(lbl.text(), "")
+                titles[lbl.text()] = (
+                    f"{prev} {hay}".strip() if prev else hay)
+                if lbl.text() not in card_sections:
+                    card_sections[lbl.text()] = name
+        if not titles:
+            return
+        self._settings_card_texts = texts
+        self._settings_card_titles = titles
+        self._settings_card_sections = card_sections
 
     def _build_settings_page(self) -> QWidget:
         # UI P6 (§4.7, §6.2): Settings is eight sections behind a
@@ -982,43 +1038,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         # _settings_card_sections is the title -> section map
         # a jump-to-card follows.
         self.settings_scroll = scroll
-        self._settings_card_texts = {}
-        self._settings_card_titles = {}
-        self._settings_card_sections = {}
-        for _name, _desc in _SETTINGS_SECTIONS:
-            _content = self._settings_sections[_name]["content"]
-            for _lbl in _content.findChildren(QLabel, "sectionTitle"):
-                _card = _lbl.parentWidget()
-                if _card is None:
-                    continue
-                _parts = []
-                for _w in _card.findChildren(QLabel):
-                    _parts.append(_w.text())
-                for _w in _card.findChildren(QPushButton):
-                    _parts.append(_w.text())
-                for _w in _card.findChildren(QComboBox):
-                    for _i in range(_w.count()):
-                        _parts.append(_w.itemText(_i))
-                for _w in _card.findChildren(QCheckBox):
-                    _parts.append(_w.text())
-                # Phase 0: Settings toggles are HudSwitches now — their
-                # label rides as text(), so the search map reads it the
-                # same way (the QCheckBox loop above stays for any
-                # checkbox a later card adds).
-                for _w in _card.findChildren(HudSwitch):
-                    _parts.append(_w.text())
-                _hay = " ".join(_parts).lower()
-                self._settings_card_texts[_card] = _hay
-                # Two cards can share a title (the Help card and
-                # the Help widget's inner card) — the title map
-                # holds the UNION of their text, so a search
-                # matches the title when either card matches (the
-                # old single-content map showed both).
-                _prev = self._settings_card_titles.get(_lbl.text(), "")
-                self._settings_card_titles[_lbl.text()] = (
-                    f"{_prev} {_hay}".strip() if _prev else _hay)
-                if _lbl.text() not in self._settings_card_sections:
-                    self._settings_card_sections[_lbl.text()] = _name
+        self._rebuild_settings_search_map()
         # Phase 0 field fix: forward unfocused wheel events on the
         # page's value controls to the page scroll area (see
         # _SettingsWheelFilter). Installed here, after every card is

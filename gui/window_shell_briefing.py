@@ -46,10 +46,59 @@ class _CalendarWorker(QThread):
 
     def run(self):
         try:
+            import datetime as _dt
+            from voice_assistant.core.gui_facade import (
+                google_services_calendar as _cal)
+            checked = getattr(_cal, "todays_schedule_data", None)
+            if callable(checked):
+                data = checked()
+                if not isinstance(data, dict) or \
+                        data.get("ok") is not True:
+                    self.done.emit([], False)
+                    return
+                report = data.get("report")
+                if isinstance(report, dict) and \
+                        report.get("complete") is False:
+                    self.done.emit([], False)
+                    return
+                raw = data.get("events")
+                if not isinstance(raw, (list, tuple)):
+                    self.done.emit([], False)
+                    return
+                events = []
+                parse = getattr(_cal, "_event_start", None)
+                for event in raw:
+                    if not isinstance(event, dict):
+                        continue
+                    start = None
+                    all_day = False
+                    if callable(parse):
+                        parsed = parse(event)
+                        if parsed is not None:
+                            kind, begin, _finish = parsed
+                            all_day = kind == "allday"
+                            if isinstance(begin, _dt.datetime):
+                                start = begin
+                            elif isinstance(begin, _dt.date):
+                                start = _dt.datetime(
+                                    begin.year, begin.month,
+                                    begin.day).astimezone()
+                    events.append({
+                        "title": event.get("summary")
+                        or event.get("title")
+                        or "(untitled event)",
+                        "start": start,
+                        "all_day": all_day,
+                    })
+                self.done.emit(events, True)
+                return
             from voice_assistant.core.gui_facade import google_services
             events = google_services.next_events(within_hours=24,
                                                  limit=20)
-            self.done.emit(events, True)
+            if not isinstance(events, (list, tuple)):
+                self.done.emit([], False)
+                return
+            self.done.emit(list(events), True)
         except Exception:  # noqa: BLE001
             self.done.emit([], False)
 
@@ -539,6 +588,8 @@ class ShellBriefingMixin:
             pass
         try:
             state = self._senses_state()
+            if not isinstance(state, dict):
+                state = {}
             pct = state.get("battery_pct")
             plugged = state.get("battery_plugged")
             if isinstance(pct, bool) or not isinstance(
@@ -553,7 +604,7 @@ class ShellBriefingMixin:
                 self.briefing_battery.setVisible(True)
                 self.briefing_battery.setText(
                     f"Battery {pct:.0f}% · "
-                    f"{'Plugged in' if plugged else 'On battery'}")
+                    f"{'Plugged in' if plugged is True else 'On battery'}")
         except Exception:  # noqa: BLE001
             try:
                 self.briefing_battery.setVisible(False)
@@ -564,8 +615,8 @@ class ShellBriefingMixin:
         except Exception:  # noqa: BLE001 — briefing never breaks
             pass
         try:
-            connected = bool(self._google_connected())
-        except Exception:  # noqa: BLE001
+            connected = self._google_connected() is True
+        except Exception:
             connected = False
         if not connected:
             self._render_briefing_schedule(None, ok=True,
@@ -577,7 +628,10 @@ class ShellBriefingMixin:
                                            connected=True)
             return
         worker = _CalendarWorker(self)
-        worker.done.connect(self._on_briefing_calendar_done)
+        worker.done.connect(
+            lambda events, ok, _worker=worker:
+            self._on_briefing_calendar_done(
+                events, ok, _worker=_worker))
         worker.finished.connect(worker.deleteLater)
         self._briefing_worker = worker
         worker.start()
@@ -616,10 +670,23 @@ class ShellBriefingMixin:
         except Exception:  # noqa: BLE001
             pass
 
-    def _on_briefing_calendar_done(self, events, ok: bool):
+    def _on_briefing_calendar_done(self, events, ok: bool,
+                                   _worker=None):
+        if _worker is not None and _worker is not getattr(
+                self, "_briefing_worker", None):
+            return
         self._briefing_worker = None
-        self._render_briefing_schedule(events if ok else None, ok=ok,
-                                       connected=True)
+        try:
+            connected = self._google_connected() is True
+        except Exception:
+            connected = False
+        if not connected:
+            self._render_briefing_schedule(
+                None, ok=True, connected=False)
+            return
+        self._render_briefing_schedule(
+            events if ok is True else None,
+            ok=ok is True, connected=True)
 
 
     def _set_connect_calendar_visible(self, visible: bool) -> None:
@@ -667,11 +734,16 @@ class ShellBriefingMixin:
         # in the not-connected branch below; every other branch
         # hides it (a failed fetch is not fixed by connecting).
         self._set_connect_calendar_visible(False)
+        ok = ok is True
+        connected = connected is True
         reminders_failed = False
         try:
-            reminders = [r for r in scheduler.get_all_reminders()
+            _raw_reminders = scheduler.get_all_reminders()
+            if not isinstance(_raw_reminders, (list, tuple)):
+                raise ValueError("reminders shape")
+            reminders = [r for r in _raw_reminders
                          if isinstance(r, dict)
-                         and not r.get("fired")]
+                         and r.get("fired") is not True]
         except Exception:  # noqa: BLE001
             reminders = []
             reminders_failed = True
@@ -701,7 +773,12 @@ class ShellBriefingMixin:
                 from voice_assistant.core.gui_facade import (
                     setup_pieces as _sp)
 
-                declined = set(_sp.declined_pieces())
+                _declined = _sp.declined_pieces()
+                declined = ({item for item in _declined
+                             if isinstance(item, str)}
+                            if isinstance(
+                                _declined, (list, tuple, set))
+                            else set())
             except Exception:
                 declined = set()
             if "calendar" in declined or "google" in declined:
@@ -736,8 +813,34 @@ class ShellBriefingMixin:
                 self._set_briefing_schedule_text(_BRIEFING_LOADING)
             return
         parts = []
-        events = [ev for ev in (events or [])
-                  if isinstance(ev, dict)] if events else events
+        if not isinstance(events, (list, tuple)):
+            self._set_briefing_schedule_text(_BRIEFING_LOAD_FAILED)
+            return
+        events = [ev for ev in events if isinstance(ev, dict)]
+        import datetime as _dt
+        _now = _dt.datetime.now().astimezone()
+        def _start_of(ev):
+            start = ev.get("start")
+            if isinstance(start, _dt.datetime):
+                return start if start.tzinfo else \
+                    start.replace(tzinfo=_now.tzinfo)
+            if isinstance(start, _dt.date):
+                return _dt.datetime(
+                    start.year, start.month, start.day,
+                    tzinfo=_now.tzinfo)
+            return None
+        events.sort(key=lambda ev: (
+            _start_of(ev) is None,
+            _start_of(ev) or _now))
+        _upcoming = [ev for ev in events
+                     if _start_of(ev) is None
+                     or _start_of(ev) >= _now
+                     or ev.get("all_day") is True
+                     and _start_of(ev).date() >= _now.date()]
+        _timed_upcoming = [ev for ev in events
+                           if _start_of(ev) is not None
+                           and _start_of(ev) >= _now
+                           and ev.get("all_day") is not True]
         if events:
             titles = []
             for ev in events[:3]:
@@ -763,8 +866,13 @@ class ShellBriefingMixin:
         if not parts:
             self._set_briefing_schedule_text(
                 "Nothing scheduled today — ask me to add something.")
+        elif events and not _upcoming and not reminders \
+                and not reminders_failed:
+            self._set_briefing_schedule_text(
+                "Nothing else scheduled today — "
+                + " · ".join(parts))
         else:
-            total = len(events or []) + len(reminders)
+            total = len(_upcoming) + len(reminders)
             if total:
                 self._set_briefing_schedule_text(
                     f"{total} thing{'s' if total != 1 else ''} "
@@ -778,11 +886,11 @@ class ShellBriefingMixin:
         try:
             if label is not None:
                 text = ""
-                if events:
+                if _timed_upcoming:
                     try:
                         from .room_home import countdown_text as _cd
                         import time as _time
-                        first = events[0].get("start")
+                        first = _timed_upcoming[0].get("start")
                         if first is not None:
                             epoch = first.timestamp() if hasattr(
                                 first, "timestamp") else float(first)

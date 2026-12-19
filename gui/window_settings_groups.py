@@ -313,9 +313,14 @@ class SettingsGroupsMixin:
         # a handler on another mixin leaves the build raising
         # AttributeError (neighbour run, loophole batch 5).
         config.private_mode = bool(on)
-        self._persist_config_setting(
+        saved = self._persist_config_setting(
             "PRIVATE_MODE", "true" if on else "false")
         self._refresh_private_mode_status()
+        if saved is False:
+            self._note_settings_feedback(
+                "Private mode is " + ("on" if on else "off")
+                + " for this session, but it could not be saved "
+                "for the next launch.")
 
     def _refresh_private_mode_status(self):
         """Loophole batch 5 (#5): the Privacy card's private-mode

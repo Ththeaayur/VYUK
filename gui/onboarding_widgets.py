@@ -186,7 +186,13 @@ class _MicSegments(QWidget):
 
     def set_level(self, level: float) -> None:
         try:
-            level = max(0.0, min(1.0, float(level)))
+            if isinstance(level, bool):
+                raise ValueError
+            level = float(level)
+            if level != level or level in (float("inf"),
+                                           float("-inf")):
+                raise ValueError
+            level = max(0.0, min(1.0, level))
         except Exception:  # noqa: BLE001 — unparseable reads as zero
             level = 0.0
         self._level = level

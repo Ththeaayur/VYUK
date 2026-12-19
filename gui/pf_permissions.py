@@ -808,6 +808,9 @@ class PermissionsWidget(QWidget):
             "Files tools may only touch these folders. "
             "Starting folders are Downloads and Documents; "
             "add more below.")
+        folders_layout.addWidget(_muted(
+            "Change this here \u2014 voice can't flip it, for "
+            "safety. Applies instantly."))
         self.folder_list = QListWidget()
         self.folder_list.setAccessibleName("Folders VYUK may use")
         folders_layout.addWidget(self.folder_list)

@@ -67,6 +67,11 @@ from voice_assistant.core.gui_facade import qsettings_contains, qsettings_get, q
 
 class SettingsAppearanceMixin:
 
+    def _note_settings_feedback(self, text: str):
+        label = getattr(self, "settings_feedback_label", None)
+        if label is not None:
+            label.setText(text)
+            label.setVisible(True)
 
     # ------------------------------------------------- shell glass
 
@@ -86,8 +91,19 @@ class SettingsAppearanceMixin:
         # Round-3 item 14: a glass choice that never persists
         # reverts at the next launch (the apply below re-reads the
         # stored value). Noted on failure, never swallowed.
-        qsettings_set_noted("appearance/glass", bool(checked), settings=self.settings)
+        saved = qsettings_set_noted(
+            "appearance/glass", bool(checked), settings=self.settings)
         self._apply_saved_glass()
+        if not saved:
+            chk = getattr(self, "chk_glass", None)
+            if chk is not None:
+                chk.blockSignals(True)
+                chk.setChecked(not checked)
+                chk.blockSignals(False)
+            note = getattr(self, "_note_settings_feedback", None)
+            if note is not None:
+                note("Translucent shell could not be saved — the "
+                     "stored choice is unchanged.")
 
     def _on_boot_toggled(self, checked: bool):
         """UI P9: the boot-screen toggle writes the one boot key
@@ -95,12 +111,25 @@ class SettingsAppearanceMixin:
         again" box writes, so the two never disagree. Takes
         effect from the next launch; the running session is
         untouched. Never raises: Settings must still work."""
+        saved = False
         try:
+            from .boot_screen import boot_enabled as _boot_on
             from .boot_screen import set_boot_enabled as _set_boot
 
             _set_boot(bool(checked))
-        except Exception:  # noqa: BLE001 — Settings must still work
-            pass
+            saved = _boot_on() is bool(checked)
+        except Exception:
+            saved = False
+        if not saved:
+            chk = getattr(self, "chk_boot_screen", None)
+            if chk is not None:
+                chk.blockSignals(True)
+                chk.setChecked(not checked)
+                chk.blockSignals(False)
+            note = getattr(self, "_note_settings_feedback", None)
+            if note is not None:
+                note("The boot screen choice could not be saved — "
+                     "the stored choice is unchanged.")
 
 
     # ------------------------------------------------- ambience
@@ -141,8 +170,15 @@ class SettingsAppearanceMixin:
         # Round-3 item 14: same as the glass toggle above — a
         # particles choice that never persists reverts at the next
         # launch. Noted on failure, never swallowed.
-        qsettings_set_noted("appearance/particles", bool(checked), settings=self.settings)
+        saved = qsettings_set_noted(
+            "appearance/particles", bool(checked),
+            settings=self.settings)
         self._apply_ambience()
+        if not saved:
+            note = getattr(self, "_note_settings_feedback", None)
+            if note is not None:
+                note("Ambient particles could not be saved — the "
+                     "stored choice is unchanged.")
 
     def _apply_saved_settings(self):
         # Conversion Wave 9: the shared settings model runs on every
@@ -182,9 +218,19 @@ class SettingsAppearanceMixin:
         if _mini is not None:
             _mini.set_orb_style(_style)
         _earcons = getattr(self, "earcons", None)
+        if _earcons is not None:
+            try:
+                _earcons.set_enabled(bool(qsettings_get(
+                    "sounds_enabled", settings=self.settings)))
+                _earcons.set_volume(float(qsettings_get(
+                    "sounds_volume", settings=self.settings)))
+            except Exception:
+                pass
         _chk_sounds = getattr(self, "chk_sounds", None)
         if _chk_sounds is not None and _earcons is not None:
+            _chk_sounds.blockSignals(True)
             _chk_sounds.setChecked(_earcons.enabled)
+            _chk_sounds.blockSignals(False)
         # v5.65 (Wave 10 — PF-24): sync the autostart box from the
         # real mechanism state (None/unavailable -> unchecked).
         # Guarded so the sync itself never fires the toggle handler.
@@ -202,7 +248,9 @@ class SettingsAppearanceMixin:
             pass
         _slider = getattr(self, "slider_volume", None)
         if _slider is not None and _earcons is not None:
+            _slider.blockSignals(True)
             _slider.setValue(int(_earcons.volume * 100))
+            _slider.blockSignals(False)
         # v5.17: earcon family + per-cue switches, pace chips.
         if _earcons is not None:
             try:

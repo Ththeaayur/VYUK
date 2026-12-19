@@ -422,6 +422,7 @@ class SettingsAdvCardsMixin:
                 _mig.setWordWrap(True)
                 _model_card.addWidget(_mig)
             self._w9_model_rows = {}
+            self._w9_model_reset_btns = {}
             for _row in _w9s.settings_schema_rows(_store):
                 if getattr(_row, "value_known", True):
                     _text = (
@@ -437,7 +438,7 @@ class SettingsAdvCardsMixin:
                 _line.setWordWrap(True)
                 _model_card.addWidget(_line)
                 self._w9_model_rows[_row.name] = _line
-                if _row.modified and _row.qsettings_key is not None:
+                if _row.qsettings_key is not None:
                     _btn = QPushButton(f"Reset {_row.label}")
                     _btn.setObjectName("chipBtn")
 
@@ -461,6 +462,20 @@ class SettingsAdvCardsMixin:
                                 _btn_ref.setVisible(False)
                             _self._apply_saved_settings()
                             _self._apply_appearance()
+                            _sync = getattr(
+                                _self, "_sync_appearance_controls", None)
+                            if callable(_sync):
+                                _sync()
+                            _open = getattr(
+                                _self, "_refresh_settings_on_open", None)
+                            if callable(_open):
+                                _open()
+                            _rows = getattr(
+                                _self, "_refresh_settings_store_rows", None)
+                            if callable(_rows):
+                                _rows()
+                            if _note:
+                                _lbl.setText(_lbl.text() + _note)
                         except Exception as _exc:
                             _lbl.setText(
                                 f"{_label}: reset failed, the "
@@ -470,9 +485,39 @@ class SettingsAdvCardsMixin:
                     _btn.clicked.connect(
                         lambda _checked=False, _b=_btn,
                         _fn=_w9_reset: _fn(_btn_ref=_b))
+                    _btn.setVisible(bool(_row.modified))
+                    self._w9_model_reset_btns[_row.name] = _btn
                     _model_card.addWidget(
                         _btn, alignment=Qt.AlignmentFlag.AlignLeft)
         except Exception:  # noqa: BLE001 — Settings must still build
+            pass
+
+    def _refresh_settings_store_rows(self):
+        rows = getattr(self, "_w9_model_rows", None)
+        if not rows:
+            return
+        try:
+            from voice_assistant.core.gui_facade import w9_wiring as _w9s
+            store = _w9s.settings_store(self.settings)
+            for row in _w9s.settings_schema_rows(store):
+                label = rows.get(row.name)
+                if label is None:
+                    continue
+                if getattr(row, "value_known", True):
+                    label.setText(
+                        f"{row.label}: {row.value!r}"
+                        + (" (changed)" if row.modified else ""))
+                else:
+                    label.setText(
+                        f"{row.label}: managed elsewhere "
+                        f"({row.owner}); default {row.default!r}")
+                btn = getattr(
+                    self, "_w9_model_reset_btns", {}).get(row.name)
+                if btn is not None:
+                    btn.setVisible(bool(
+                        row.modified
+                        and row.qsettings_key is not None))
+        except Exception:
             pass
 
     def _refresh_backup_passphrase_status(self):
@@ -1777,12 +1822,18 @@ class SettingsAdvCardsMixin:
             config.feedback_reporting_enabled = bool(on)
         except Exception:  # noqa: BLE001 — the toggle still shows
             pass
+        saved = True
         try:
-            self._persist_config_setting(
+            saved = self._persist_config_setting(
                 "FEEDBACK_REPORTING_ENABLED", "true" if on else "false")
-        except Exception:  # noqa: BLE001 — the in-memory field
-            pass  # already carries the choice
+        except Exception:
+            saved = False
         self._refresh_feedback_reporting_status()
+        if saved is False:
+            self._note_settings_feedback(
+                "Feedback recording is " + ("on" if on else "off")
+                + " for this session, but it could not be saved "
+                "for the next launch.")
 
     def _refresh_feedback_reporting_status(self):
         """Loophole batch 7 (#6): the feedback card's status line

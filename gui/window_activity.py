@@ -86,7 +86,7 @@ def _normalise_entry(entry):
     Never raises; non-dicts render as title."""
     try:
         if not isinstance(entry, dict):
-            return {"action_id": None, "title": str(entry),
+            return {"action_id": None, "title": _clean_title(entry),
                     "when": "", "undoable": False, "reversible": None}
         data = entry.get("data")
         if not isinstance(data, dict):
@@ -124,11 +124,29 @@ def _normalise_entry(entry):
         if isinstance(data.get("reversible"), bool):
             reversible = data["reversible"]
         return {"action_id": str(entry.get("id")) if entry.get("id")
-                else None, "title": title, "when": when,
+                else None, "title": _clean_title(title),
+                "when": " ".join(str(when).split())[:64],
                 "undoable": undoable, "reversible": reversible}
     except Exception:  # noqa: BLE001
-        return {"action_id": None, "title": str(entry),
+        return {"action_id": None, "title": _clean_title(entry),
                 "when": "", "undoable": False, "reversible": None}
+
+
+def _clean_limit(limit):
+    if isinstance(limit, bool):
+        return 50
+    try:
+        value = int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return 50
+    if isinstance(limit, float) and limit != value:
+        return 50
+    return max(1, min(500, value))
+
+
+def _clean_title(text):
+    flat = " ".join(str(text or "").split())
+    return flat[:300] + ("..." if len(flat) > 300 else "")
 
 
 def _read(fn_name, limit):
@@ -144,7 +162,7 @@ def _read(fn_name, limit):
         return {"available": False, "entries": [],
                 "error": f"record family has no {fn_name}()"}
     try:
-        raw = fn(int(limit))
+        raw = fn(_clean_limit(limit))
     except TypeError:
         try:
             raw = fn()
@@ -201,8 +219,9 @@ def unified_feed(limit=50, include=None):
         return {"available": False, "entries": [],
                 "error": "unified activity feed not available yet"}
     try:
-        raw = mod.read_unified(int(limit), include=include) \
-            if include is not None else mod.read_unified(int(limit))
+        raw = mod.read_unified(_clean_limit(limit), include=include) \
+            if include is not None else mod.read_unified(
+                _clean_limit(limit))
     except TypeError:
         try:
             raw = mod.read_unified()
@@ -218,18 +237,19 @@ def unified_feed(limit=50, include=None):
     entries = []
     for entry in raw:
         if not isinstance(entry, dict):
-            entries.append({"action_id": None, "title": str(entry),
+            entries.append({"action_id": None,
+                            "title": _clean_title(entry),
                             "when": "", "undoable": False,
                             "reversible": None, "source": "",
                             "store": ""})
             continue
         entries.append({
             "action_id": None,
-            "title": str(entry.get("title", "")),
-            "when": str(entry.get("ts", "")),
+            "title": _clean_title(entry.get("title", "")),
+            "when": " ".join(str(entry.get("ts", "")).split())[:64],
             "undoable": False, "reversible": None,
-            "source": str(entry.get("source", "")),
-            "store": str(entry.get("store", "")),
+            "source": _clean_title(entry.get("source", ""))[:64],
+            "store": _clean_title(entry.get("store", ""))[:64],
         })
     return {"available": True, "entries": entries, "error": None}
 
@@ -281,7 +301,14 @@ def pending_undo_ids():
             return []
         ids = fn()
         if isinstance(ids, (list, tuple)):
-            return [str(i) for i in ids]
+            out = []
+            for i in ids:
+                text = " ".join(str(i).split())[:128]
+                if text and text not in out:
+                    out.append(text)
+                if len(out) >= 50:
+                    break
+            return out
         return []
     except Exception:  # noqa: BLE001
         return []
@@ -407,12 +434,16 @@ def _build_list_dialog(parent, title, read_fn):
     def _fill():
         feed = read_fn()
         chain = chain_status()
+        _entries_now = feed.get("entries") or []
+        _count_note = (
+            f" Showing {len(_entries_now)} newest record(s)."
+            if feed.get("available") and _entries_now else "")
         if chain.get("available"):
             verdict = "verified" if chain.get("verified") \
                 else "CHAIN MISMATCH — records may be tampered with"
-            status.setText(f"Record chain: {verdict}.")
+            status.setText(f"Record chain: {verdict}.{_count_note}")
         else:
-            status.setText("Record chain: unavailable.")
+            status.setText(f"Record chain: unavailable.{_count_note}")
         view.clear()
         if not feed.get("available"):
             view.addItem(render_feed_text(feed))

@@ -100,7 +100,8 @@ class ChatStreamMixin:
         lines never arrive here (they are local, through
         on_transcript) and are checked first there."""
         try:
-            if role != "assistant" or not text:
+            if role != "assistant" or not isinstance(text, str) \
+                    or not text:
                 return
             live = getattr(self, "_live_reply", None)
             if (live is None or live.get("finalized")) \
@@ -256,6 +257,19 @@ class ChatStreamMixin:
                     self._sync_send_button()
                 return
             live["finalized"] = True
+            streamed = ""
+            try:
+                streamed = live["reveal"].full
+            except Exception:  # noqa: BLE001
+                streamed = ""
+            if not isinstance(final_text, str):
+                final_text = streamed
+            if not final_text.strip() and streamed.strip():
+                final_text = streamed
+                if status == "done":
+                    status = "stopped"
+            if status not in ("done", "stopped", "failed"):
+                status = "done"
             self._chat_set_streaming(False)
             thread = self._chat_thread()
             bubble = live.get("bubble")
@@ -298,7 +312,12 @@ class ChatStreamMixin:
             self._sync_send_button()
             self._scroll_chat_to_bottom()
         except Exception:  # noqa: BLE001 — finalising never breaks chat
-            pass
+            try:
+                self._live_reply = None
+                self._chat_set_streaming(False)
+                self._sync_send_button()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _chat_apply_status_row(self, bubble, node):
         """The stopped / failed line under a finished reply, in
@@ -504,6 +523,11 @@ class ChatStreamMixin:
             if getattr(self, "_pending_version_target", None) \
                     is not None:
                 return
+            live = getattr(self, "_live_reply", None)
+            if live is not None and not live.get("finalized"):
+                self._notify(
+                    "Wait for this reply to finish first.")
+                return
             self._pending_version_target = assistant_msg_id
             if not self._resend_parent_text(assistant_msg_id):
                 self._pending_version_target = None
@@ -531,6 +555,11 @@ class ChatStreamMixin:
                 return
             if getattr(self, "_pending_version_target", None) \
                     is not None:
+                return
+            live = getattr(self, "_live_reply", None)
+            if live is not None and not live.get("finalized"):
+                self._notify(
+                    "Wait for this reply to finish first.")
                 return
             self._pending_version_target = assistant_msg_id
             if not self._resend_parent_text(assistant_msg_id):

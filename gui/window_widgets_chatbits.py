@@ -576,13 +576,21 @@ class _ComposerEdit(QTextEdit):
         return super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source):  # noqa: N802 (Qt naming)
+        _text = source.text() if source is not None \
+            and source.hasText() else ""
+        _url_text = ""
+        if source is not None and source.hasUrls():
+            _url_text = "\n".join(
+                url.toString() for url in source.urls())
         if source is not None and (source.hasImage()
-                                   or source.hasUrls()):
+                                   or source.hasUrls()) \
+                and not (_text and _text.strip() != _url_text.strip()):
             if self.on_attach_refused is not None:
                 self.on_attach_refused()
             return
         if source is not None and source.hasText():
-            room = self._MAX_CHARS - len(self.toPlainText())
+            selected = len(self.textCursor().selectedText())
+            room = self._MAX_CHARS - len(self.toPlainText()) + selected
             text = source.text()
             if room <= 0:
                 if self.on_text_capped is not None:
@@ -609,6 +617,18 @@ class _ComposerEdit(QTextEdit):
                 cursor = self.textCursor()
                 cursor.movePosition(cursor.MoveOperation.End)
                 self.setTextCursor(cursor)
+                event.accept()
+                return
+        if event.text() and event.text().isprintable() \
+                and not (event.modifiers() & (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier)):
+            selected = len(self.textCursor().selectedText())
+            if len(self.toPlainText()) - selected \
+                    + len(event.text()) > self._MAX_CHARS:
+                if self.on_text_capped is not None:
+                    self.on_text_capped()
                 event.accept()
                 return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

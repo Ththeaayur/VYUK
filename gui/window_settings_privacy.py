@@ -357,6 +357,20 @@ class SettingsPrivacyMixin:
                     return (f"On, {start.time().toString('HH:mm')}–"
                             f"{end.time().toString('HH:mm')}")
                 return "On"
+            if title == "Quiet hours":
+                chk = getattr(self, "chk_calendar_quiet", None)
+                return ("Meeting quiet on"
+                        if chk is not None and chk.isChecked()
+                        else "Meeting quiet off") if chk is not None else None
+            if title == "Privacy & security":
+                return ("Private mode on"
+                        if bool(getattr(config, "private_mode", False))
+                        else "Private mode off")
+            if title == "Feedback & crash reports":
+                return ("Recording on this PC"
+                        if bool(getattr(
+                            config, "feedback_reporting_enabled", False))
+                        else "Off")
             if title == "Briefing voice":
                 chk = getattr(self, "chk_briefing_preset", None)
                 return ("On" if chk is not None and chk.isChecked()
@@ -365,8 +379,10 @@ class SettingsPrivacyMixin:
                 lbl = getattr(self, "lbl_input_dev", None)
                 if lbl is not None and lbl.text():
                     text = str(lbl.text())
-                    return text[len("Microphone: "):] \
+                    value = text[len("Microphone: "):] \
                         if text.startswith("Microphone: ") else text
+                    return value if value.strip() not in (
+                        "", "-", "\u2014") else None
                 return None
             if title == "Voice bridge":
                 chk = getattr(self, "chk_voice_bridge", None)
@@ -408,8 +424,9 @@ class SettingsPrivacyMixin:
                 pid = ("screen" if title == "Screen watching"
                        else "browser")
                 state = str(_pg.get_state(pid) or "")
-                return {"allowed": "On", "denied": "Off",
-                        "unset": "Not set yet"}.get(state, state or None)
+                return {"granted": "On", "allowed": "On",
+                        "denied": "Off", "unknown": "Not set yet",
+                        "unset": "Not set yet"}.get(state)
             if title == "Remembered approvals":
                 lst = getattr(self, "allowlist_list", None)
                 if lst is None:
@@ -517,3 +534,80 @@ class SettingsPrivacyMixin:
                     label.setVisible(False)
             except Exception:  # noqa: BLE001 — one card never breaks all
                 continue
+    def _refresh_settings_on_open(self):
+        def sync(widget, value):
+            if widget is None:
+                return
+            try:
+                widget.blockSignals(True)
+                widget.setChecked(bool(value))
+            except Exception:
+                pass
+            finally:
+                try:
+                    widget.blockSignals(False)
+                except Exception:
+                    pass
+        try:
+            sync(getattr(self, "chk_private_mode", None),
+                 getattr(config, "private_mode", False))
+            sync(getattr(self, "chk_feedback_reporting", None),
+                 getattr(config, "feedback_reporting_enabled", False))
+            sync(getattr(self, "chk_calendar_quiet", None),
+                 getattr(config, "calendar_quiet_enabled", True))
+            sync(getattr(self, "chk_session_provenance_lock", None),
+                 getattr(config, "session_provenance_lock", False))
+            sync(getattr(self, "chk_voice_auto_switch", None),
+                 getattr(config, "voice_auto_switch", False))
+            sync(getattr(self, "chk_browser_real_chrome", None),
+                 getattr(config, "browser_allow_real_chrome_attach", False))
+        except Exception:
+            pass
+        for attr, key in (
+                ("chk_suggestions_enabled", "suggestions/enabled"),
+                ("chk_suggestions_auto_act", "suggestions/auto_act"),
+                ("chk_briefing_preset", "voice/briefing_preset"),
+                ("chk_glass", "appearance/glass"),
+                ("chk_sounds", "sounds_enabled")):
+            try:
+                sync(getattr(self, attr, None),
+                     qsettings_get(key, settings=self.settings))
+            except Exception:
+                pass
+        try:
+            for name, widget in getattr(
+                    self, "suggestion_class_checks", {}).items():
+                sync(widget, qsettings_get(
+                    f"suggestions/auto_act_{name}",
+                    settings=self.settings))
+        except Exception:
+            pass
+        try:
+            slider = getattr(self, "slider_volume", None)
+            if slider is not None:
+                volume = float(qsettings_get(
+                    "sounds_volume", settings=self.settings))
+                slider.blockSignals(True)
+                slider.setValue(int(round(volume * 100)))
+                slider.blockSignals(False)
+                label = getattr(self, "lbl_volume", None)
+                if label is not None:
+                    label.setText(f"{int(round(volume * 100))}%")
+        except Exception:
+            pass
+        for name in ("_refresh_settings_summary",
+                     "_refresh_private_mode_status",
+                     "_refresh_feedback_reporting_status",
+                     "_refresh_calendar_quiet_status",
+                     "_refresh_voice_proof_status",
+                     "_refresh_cost_card", "_ha_refresh_card",
+                     "_refresh_backup_passphrase_status",
+                     "_refresh_allowlist",
+                     "_refresh_early_updates_checkbox",
+                     "_refresh_settings_store_rows"):
+            try:
+                fn = getattr(self, name, None)
+                if callable(fn):
+                    fn()
+            except Exception:
+                pass

@@ -782,7 +782,7 @@ class PagesViewsMixin:
             from voice_assistant.core.gui_facade import private_mode
             return bool(private_mode.private_mode_on())
         except Exception:  # noqa: BLE001 — a failed check reads
-            return False  # as off; the pages still blank nothing.
+            return True  # as on, like core: never show on doubt.
 
     def _views_can_write(self, scope: str) -> bool:
         """True when the stored sign-in provably carries a write
@@ -4252,10 +4252,30 @@ class PagesViewsMixin:
             return
         details = []
         if not creating:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    skills_admin_schedules as _sched)
+                _fresh = _sched.list_contacts()
+                if isinstance(_fresh, list):
+                    self._views_contacts = _fresh
+            except Exception:  # noqa: BLE001
+                pass
+            _found = False
             for person in (self._views_contacts or []):
                 if person.get("person") == name:
                     details = list(person.get("details") or [])
+                    _found = True
                     break
+            if not _found:
+                note = QLabel(
+                    "This contact is no longer saved — it may "
+                    "have been removed elsewhere.")
+                note.setWordWrap(True)
+                layout.addWidget(note)
+                layout.addLayout(self._views_drawer_close_row(
+                    drawer, self._views_contacts_main))
+                layout.addStretch(1)
+                return
         if creating:
             name_edit = QLineEdit()
             name_edit.setPlaceholderText("Name")
@@ -4460,12 +4480,27 @@ class PagesViewsMixin:
                 f"Details are kept to {_MAX_CONTACT_DETAIL_CHARS} characters "
                 "— shorten it and try again.")
             return
+        _existing = False
+        try:
+            _existing = any(
+                skills_admin_schedules.person_key(
+                    person.get("person"))
+                == skills_admin_schedules.person_key(name)
+                for person in
+                (skills_admin_schedules.list_contacts() or []))
+        except Exception:  # noqa: BLE001
+            _existing = False
         result = skills_admin_schedules.contact_card(action="save", person=name, detail=detail)
         if outcome_kind(result) == "failed":
             self._views_toast(
                 f"Could not save that contact ({str(result)}).")
             return
-        self._views_toast(str(result))
+        if _existing:
+            self._views_toast(
+                f"{name} already existed — the detail was "
+                f"added to that contact. {str(result)}")
+        else:
+            self._views_toast(str(result))
         self._views_close_drawer(self._views_contacts_drawer,
                                  self._views_contacts_main)
         # Land on the contact just created, not on the first
@@ -4580,9 +4615,19 @@ class PagesViewsMixin:
     def _views_contact_delete_detail(self, name: str, detail: str) -> None:
         from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import outcome_kind
+        _remaining = []
+        for person in (self._views_contacts or []):
+            if person.get("person") == name:
+                _remaining = list(person.get("details") or [])
+                break
+        _confirm_text = f"Delete this detail for {name}?\n\n{detail}"
+        if len(_remaining) <= 1:
+            _confirm_text += (
+                f"\n\nThis is the only detail, so the contact "
+                f"{name} will be removed entirely.")
         if not self._views_confirm_write(
                 "delete_contact_detail", "Delete contact detail",
-                f"Delete this detail for {name}?\n\n{detail}"):
+                _confirm_text):
             return
         result = skills_admin_schedules.delete_contact_detail(name, detail)
         if outcome_kind(result) == "failed":
@@ -4964,14 +5009,20 @@ class PagesViewsMixin:
                 # date pick showed "No calls match those filters".
                 # Compare dates the way _views_call_when parses
                 # the stamp (epoch first, ISO strings too).
+                _raw_started = row.get("started")
                 try:
+                    if isinstance(_raw_started, bool):
+                        raise TypeError("bool stamp")
                     _started = datetime.datetime.fromtimestamp(
-                        float(row.get("started")))
+                        float(_raw_started))
                 except (TypeError, ValueError, OverflowError,
                         OSError):
                     try:
                         _started = datetime.datetime.fromisoformat(
-                            str(row.get("started")))
+                            str(_raw_started))
+                        if _started.tzinfo is not None:
+                            _started = _started.astimezone().replace(
+                                tzinfo=None)
                     except (TypeError, ValueError):
                         _started = None
                 _wanted = date_filter.toPython()
@@ -4981,10 +5032,17 @@ class PagesViewsMixin:
                     continue
             shown.append(row)
         total = len(self._views_calls)
+        _filtering = bool(query) or direction != "All directions" \
+            or outcome != "All outcomes" or date_filter is not None
+        _scope = ""
+        if _filtering and total >= self._views_calls_limit:
+            _scope = (" (filters search the loaded calls only — "
+                      "Load more to search further back)")
         self._views_calls_status.setText(
             f"Showing the latest {total} call{'s' if total != 1 else ''}"
             + (f" — {len(shown)} match the filters"
-               if len(shown) != total else ""))
+               if len(shown) != total else "")
+            + _scope)
         # Hunt fix (c) item 15: hide the status at zero — the
         # EmptyState ("No calls yet.") is the one empty line, not
         # "Showing the latest 0 calls" + the empty state.
@@ -5052,7 +5110,9 @@ class PagesViewsMixin:
         top.addWidget(pill)
         layout.addLayout(top)
         when = _views_call_when(row.get("started"), row.get("ended"))
-        direction = "Outbound" if row.get("direction") == "out" else "Inbound"
+        direction = ("Outbound" if row.get("direction") == "out"
+                     else "Inbound" if row.get("direction") == "in"
+                     else "Unknown direction")
         meta = QLabel(f"{direction} · {when}" if when else direction)
         meta.setObjectName("bodySmall")
         meta.setWordWrap(True)
@@ -5120,7 +5180,9 @@ class PagesViewsMixin:
         heading = QLabel(str(row.get("number") or "Call"))
         heading.setObjectName("bodyStrong")
         layout.addWidget(heading)
-        direction = "Outbound" if row.get("direction") == "out" else "Inbound"
+        direction = ("Outbound" if row.get("direction") == "out"
+                     else "Inbound" if row.get("direction") == "in"
+                     else "Unknown direction")
         when = _views_call_when(row.get("started"), row.get("ended"))
         meta = QLabel(
             f"{direction} · {when}" if when else direction)

@@ -208,6 +208,9 @@ class CitizenshipWidget(QWidget):
             "herself only with your say-so, living in the "
             "tray properly, and leaving cleanly when you "
             "remove her.")
+        card_layout.addWidget(_muted(
+            "Settings only \u2014 voice can't touch this. "
+            "Applies instantly."))
         if on_autostart_jump is not None:
             self.autostart_jump = QPushButton(
                 "Change autostart setting…")

@@ -159,11 +159,50 @@ class MemoryWatchersMixin:
             tray = getattr(self, "tray", None)
             if tray is None:
                 return False
+            if not isinstance(message, str):
+                return False
+            text = " ".join(message.split())
+            if not text:
+                return False
+            for probe in ("supportsMessages", "isVisible"):
+                fn = getattr(tray, probe, None)
+                if callable(fn):
+                    try:
+                        if fn() is False:
+                            return False
+                    except Exception:
+                        return False
+            critical = kind == "battery_critical"
+            if not critical:
+                gate = getattr(self, "_tray_quiet_gate", None)
+                if gate is None:
+                    from voice_assistant.core.gui_facade import (
+                        w7_wiring_daily)
+                    gate = w7_wiring_daily.notify_allowed
+                allowed, _reason = gate()
+                if allowed is not True:
+                    return False
+            now = time.monotonic()
+            history = getattr(self, "_tray_notice_history", None)
+            if history is None:
+                history = self._tray_notice_history = []
+            history[:] = [(at, body) for at, body in history
+                          if now - at < 60.0]
+            if not critical and any(body == text
+                                    for _at, body in history):
+                return False
+            if not critical and len(history) >= 3:
+                return False
+            if len(text) > 300:
+                text = text[:299].rstrip() + "…"
             from PySide6.QtWidgets import QSystemTrayIcon
             icon = (QSystemTrayIcon.MessageIcon.Warning
-                    if kind == "battery_critical"
+                    if critical
                     else QSystemTrayIcon.MessageIcon.Information)
-            tray.showMessage("VYUK", str(message)[:300], icon, 8000)
+            title = str(getattr(config, "assistant_name", "")
+                        or "VYUK").strip()[:60] or "VYUK"
+            tray.showMessage(title, text, icon, 8000)
+            history.append((now, " ".join(message.split())))
             return True
         except Exception:
             return False

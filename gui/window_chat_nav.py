@@ -250,6 +250,10 @@ class ChatNavMixin:
                 self._refresh_brain_truth()
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                self._refresh_settings_on_open()
+            except Exception:
+                pass
         if index == 7:
             # v5.57 (redo): Doctor page — first visit runs the
             # checks; later visits show the last result until

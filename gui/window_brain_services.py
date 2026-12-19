@@ -40,8 +40,9 @@ class BrainServicesMixin:
             from voice_assistant.core.gui_facade import save_env_setting
 
             save_env_setting(key, value)
-        except Exception:  # noqa: BLE001
-            pass
+            return True
+        except Exception:
+            return False
 
     def _on_browser_real_chrome_toggled(self, on: bool):
         """v5.49 (programme item 33 follow-up): the real-Chrome
@@ -54,16 +55,18 @@ class BrainServicesMixin:
         turning it ON changes nothing else (no attach attempt —
         that is the Enable button's job)."""
         config.browser_allow_real_chrome_attach = bool(on)
-        self._persist_env_setting(
+        saved = self._persist_env_setting(
             "BROWSER_ALLOW_REAL_CHROME_ATTACH",
             "true" if on else "false")
         # UI settings slice: read live on every attach attempt
         # (core/browser.py getattr seam) — applies to the next
         # attach, and it had no feedback.
         self._note_settings_feedback(
-            "Real-Chrome attach on — applies to the next attach "
-            "attempt." if on else
-            "Real-Chrome attach off — applied.")
+            ("Real-Chrome attach on — applies to the next attach "
+             "attempt." if on else
+             "Real-Chrome attach off — applied.")
+            + ("" if saved else
+               " It could not be saved for the next launch."))
         if not on:
             def _detach():
                 try:

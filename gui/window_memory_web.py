@@ -141,6 +141,38 @@ class MemoryWebMixin:
         all_facts = self._mem_all_facts()
         self._mem_facts_by_id = {
             f.get("id"): f for f in all_facts if f.get("id") is not None}
+        if self._mem_private_on():
+            while self.memory_list.count():
+                _item = self.memory_list.item(0)
+                _widget = self.memory_list.itemWidget(_item)
+                self.memory_list.takeItem(0)
+                if _widget is not None:
+                    _widget.setParent(None)
+                    _widget.deleteLater()
+                del _item
+            self.memory_list.setVisible(False)
+            for _name in ("mem_empty", "mem_art", "_mem_sel_bar",
+                          "_mem_undo_bar", "mem_export_label"):
+                _w = getattr(self, _name, None)
+                if _w is not None:
+                    _w.setVisible(False)
+            for _w in getattr(self, "_mem_add_row_widgets", []):
+                if _w is not None:
+                    _w.setVisible(False)
+            _priv = getattr(self, "_mem_list_private", None)
+            if _priv is not None:
+                _priv.setVisible(True)
+            self._refresh_memory_web()
+            self._set_mem_count_label(0, total)
+            self._refresh_memory_sections(all_facts, view)
+            return
+        self.memory_list.setVisible(True)
+        _priv = getattr(self, "_mem_list_private", None)
+        if _priv is not None:
+            _priv.setVisible(False)
+        for _w in getattr(self, "_mem_add_row_widgets", []):
+            if _w is not None:
+                _w.setVisible(True)
         # The learned strip's "no date recorded" bucket (M-02):
         # list the facts with no readable date.
         if getattr(self, "_mem_undated_only", False):
@@ -197,6 +229,12 @@ class MemoryWebMixin:
                     "VYUK hasn't learned anything yet.")
             except Exception:
                 pass
+            _btn = getattr(_empty, "_button", None)
+            if _btn is not None:
+                _filtered = bool(query) or chosen != "All categories" \
+                    or getattr(self, "_mem_undated_only", False)
+                _btn.setText("Clear search" if _filtered and total
+                             else "Remember something")
         if hasattr(self, "mem_art"):
             self.mem_art.setVisible(not shown)
         # S12 (M1): the count, always visible in list view.
@@ -351,6 +389,13 @@ class MemoryWebMixin:
         k = self.input_mem_k.text().strip()
         v = self.input_mem_v.text().strip()
         if not (k and v):
+            self._notify(
+                "Both a name and a detail are needed to save a memory.")
+            return
+        if self._mem_private_on():
+            self._notify(
+                "Private mode is on — memories are not saved or "
+                "shown until it is off.")
             return
         try:
             from voice_assistant.core.gui_facade import (
@@ -364,8 +409,30 @@ class MemoryWebMixin:
             old_cat = str(old.get("category") or "general")
             old_source = str(old.get("source") or "user")
             was_pinned = bool(old.get("user_pinned"))
-            self._mem_editing_fact = None
             widgets = getattr(self, "_mem_add_row_widgets", [])
+            if k.lower() != old_key.lower():
+                _all = getattr(_store, "get_all_facts", None)
+                if callable(_all):
+                    try:
+                        _rows = _all() or []
+                    except Exception:  # noqa: BLE001
+                        _rows = []
+                    _clash = any(
+                        isinstance(r, dict)
+                        and r.get("id") != old.get("id")
+                        and str(r.get("category") or "").lower()
+                        == old_cat.lower()
+                        and str(r.get("key") or "").strip().lower()
+                        == k.lower()
+                        for r in _rows)
+                    if _clash:
+                        self._notify(
+                            f"A memory named “{k}” already exists — "
+                            "renaming onto it would replace it, so "
+                            "nothing was changed. Pick another name.")
+                        self._refresh_memories()
+                        return
+            self._mem_editing_fact = None
             if len(widgets) > 2 and widgets[2] is not None:
                 widgets[2].setText("Remember this")
             if k == old_key:
@@ -375,9 +442,12 @@ class MemoryWebMixin:
                 except Exception:  # noqa: BLE001 — refused save
                     saved = False
                 if not saved:
-                    # Refused save (e.g. credential-shaped value):
-                    # keep the edit open and the old fact intact.
                     self._mem_editing_fact = old
+                    if len(widgets) > 2 and widgets[2] is not None:
+                        widgets[2].setText("Save changes")
+                    self._notify(
+                        "Could not save that change — the memory "
+                        "was refused, so the old one is untouched.")
                     self._refresh_memories()
                     return
             else:
@@ -387,9 +457,12 @@ class MemoryWebMixin:
                 except Exception:  # noqa: BLE001 — refused save
                     saved = False
                 if not saved:
-                    # Refused save: the old fact must survive —
-                    # never delete it, keep the edit open.
                     self._mem_editing_fact = old
+                    if len(widgets) > 2 and widgets[2] is not None:
+                        widgets[2].setText("Save changes")
+                    self._notify(
+                        "Could not save that change — the memory "
+                        "was refused, so the old one is untouched.")
                     self._refresh_memories()
                     return
                 fresh = _store.get_fact(old_cat, k)
@@ -419,6 +492,11 @@ class MemoryWebMixin:
             self.input_mem_v.clear()
             self._refresh_memories()
             return
+        _existing = None
+        try:
+            _existing = _store.get_fact("general", k)
+        except Exception:  # noqa: BLE001
+            _existing = None
         try:
             saved = bool(_store.save_fact("general", k, v))
         except Exception:  # noqa: BLE001 — refused save
@@ -426,6 +504,14 @@ class MemoryWebMixin:
         if saved:
             self.input_mem_k.clear()
             self.input_mem_v.clear()
+            if isinstance(_existing, dict):
+                self._notify(
+                    f"Updated the existing memory “{k}” — its "
+                    "previous detail was replaced.")
+        else:
+            self._notify(
+                "Could not save that memory — it was refused, "
+                "so nothing was stored.")
         self._refresh_memories()
 
     # --------------------------------------- memory web (v3.1)
@@ -768,8 +854,10 @@ class MemoryWebMixin:
         self.web_detail_chip.setText(f"● {category_label(cat)}")
         self.web_detail_chip.setStyleSheet(
             f"color: {category_color(cat)}; font-weight: 600;")
+        self.web_detail_key.setTextFormat(Qt.TextFormat.PlainText)
         self.web_detail_key.setText(
             str(fact.get("key") or "").strip() or "(untitled)")
+        self.web_detail_value.setTextFormat(Qt.TextFormat.PlainText)
         self.web_detail_value.setText(str(fact.get("value") or ""))
         raw = str(fact.get("updated_at") or "").strip()
         date_text = ""
@@ -783,6 +871,7 @@ class MemoryWebMixin:
         else:
             date_text = "No date recorded"
         self.web_detail_date.setText(date_text)
+        self.web_detail_source.setTextFormat(Qt.TextFormat.PlainText)
         self.web_detail_source.setText(
             f"Source: {fact.get('source') or 'unknown'}")
         # Cross-links: who this fact is woven to, and over which

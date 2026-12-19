@@ -1711,23 +1711,32 @@ class ShellAssistantMixin:
         staged = getattr(self, "_attached_files", None)
         if staged is None:
             staged = self._attached_files = []
-        if path in staged:
+        key = _os.path.normcase(_os.path.normpath(path))
+        if any(_os.path.normcase(_os.path.normpath(item)) == key
+               for item in staged if isinstance(item, str)):
             return
         if len(staged) >= 10:
             self._notify(
                 "Ten files are already attached - send or "
                 "remove one first.")
             return
-        staged.append(path)
         token = f"[file: {path}]"
         cur = self.input_cmd.toPlainText()
         if token not in cur:
             joined = (cur + (" " if cur and not cur.endswith(" ")
                              else "") + token)
-            self.input_cmd.setPlainText(joined)
+            if len(joined) > 100000:
+                self._notify(
+                    "That file could not be attached - the "
+                    "composer is full.")
+                return
+            staged.append(path)
+            self.input_cmd.setText(joined)
             cursor = self.input_cmd.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End)
             self.input_cmd.setTextCursor(cursor)
+        else:
+            staged.append(path)
         self._refresh_attach_row()
 
     def _chat_unstage_file(self, path):

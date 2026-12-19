@@ -81,6 +81,36 @@ def _cap_activity_list(lst, rows):
         pass
 
 
+def _activity_stamp(record):
+    raw = record.get("updated_at") if isinstance(record, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        stamp = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+    return stamp
+
+
+def _activity_stamp_key(record):
+    stamp = _activity_stamp(record)
+    if stamp is None:
+        return (0, 0.0)
+    return (1, stamp.timestamp())
+
+
+def _stamp_in_window(record, cutoff):
+    stamp = _activity_stamp(record)
+    if stamp is None:
+        return True
+    return stamp >= cutoff
+
+
 # Phase 1: the inline approval card's 60 s silence window.
 _COUNTDOWN_TOTAL_S = 60
 
@@ -444,20 +474,20 @@ class MemoryActivityMixin:
                 _item.setSizeHint(list_item_size_hint(_widget))
                 _ml_unavail.setItemWidget(_item, _widget)
             return
+        records = [r for r in records if isinstance(r, dict)]
         live = [r for r in records
-                if str(r.get("state", "")) in ("running", "paused",
-                                               "verifying")]
+                if str(r.get("state", "")) not in
+                ("completed", "failed", "cancelled")]
         done = [r for r in records
                 if str(r.get("state", "")) in ("completed", "failed",
                                                 "cancelled")]
-        live.sort(key=lambda r: str(r.get("updated_at", "")), reverse=True)
-        done.sort(key=lambda r: str(r.get("updated_at", "")), reverse=True)
+        live.sort(key=_activity_stamp_key, reverse=True)
+        done.sort(key=_activity_stamp_key, reverse=True)
         # Screen 3 Activity: the headline lines, from the same
         # ledger read — one line per section, no second read.
         # The counts need newest-first order for the latest
         # finished title, so they read the sorted combined list.
-        _ordered = sorted(records,
-                          key=lambda r: str(r.get("updated_at", "")),
+        _ordered = sorted(records, key=_activity_stamp_key,
                           reverse=True)
         _counts = headline_counts(_ordered)
         for _section in ("in_progress", "history", "mission_log"):
@@ -791,6 +821,9 @@ class MemoryActivityMixin:
         _hist_buckets = {"All": 0, "Done": 0, "Failed": 0,
                          "Partial": 0, "Cancelled": 0}
         for _r in done:
+            if _hist_cutoff is not None and not _stamp_in_window(
+                    _r, _hist_cutoff):
+                continue
             _hist_buckets["All"] += 1
             _bucket = self._history_bucket(
                 _r, render_task(_r))
@@ -815,17 +848,9 @@ class MemoryActivityMixin:
             if (_hist_state != "All"
                     and self._history_bucket(r, rendered) != _hist_state):
                 continue
-            if _hist_cutoff is not None:
-                try:
-                    _stamp = datetime.datetime.fromisoformat(
-                        str(r.get("updated_at", "")))
-                    if _stamp.tzinfo is None:
-                        _stamp = _stamp.replace(
-                            tzinfo=datetime.timezone.utc)
-                    if _stamp < _hist_cutoff:
-                        continue
-                except Exception:  # noqa: BLE001 — include
-                    pass  # unparseable stamps, never hidden.
+            if _hist_cutoff is not None and not _stamp_in_window(
+                    r, _hist_cutoff):
+                continue
             self._add_history_row(history, r, rendered, _journal_rows)
             _shown_history += 1
         if not _shown_history and done:
@@ -841,7 +866,7 @@ class MemoryActivityMixin:
             _item = QListWidgetItem()
             history.addItem(_item)
             _empty = EmptyState(
-                sentence="No finished tasks yet.")
+                sentence="No finished tasks match this filter.")
             _item.setSizeHint(list_item_size_hint(_empty))
             history.setItemWidget(_item, _empty)
         # Mission Log (restore 2026-11-01): the same records
@@ -868,28 +893,22 @@ class MemoryActivityMixin:
                 cutoff = (datetime.datetime.now(datetime.timezone.utc)
                           - datetime.timedelta(days=days))
             shown = 0
-            ordered = sorted(records,
-                             key=lambda r: str(r.get("updated_at", "")),
+            ordered = sorted(records, key=_activity_stamp_key,
                              reverse=True)
             for r in ordered:
                 rendered = render_task(r)
                 state = rendered.get("state") or "Unknown"
                 if state_filter == "Running":
-                    if state not in ("Running", "Needs approval"):
+                    if state not in ("Running", "Needs approval",
+                                     "Needs an answer",
+                                     "Needs a decision",
+                                     "Verifying", "Queued"):
                         continue
                 elif state_filter != "All" and state != state_filter:
                     continue
-                if cutoff is not None:
-                    try:
-                        stamp = datetime.datetime.fromisoformat(
-                            str(r.get("updated_at", "")))
-                        if stamp.tzinfo is None:
-                            stamp = stamp.replace(
-                                tzinfo=datetime.timezone.utc)
-                        if stamp < cutoff:
-                            continue
-                    except Exception:  # noqa: BLE001 — include
-                        pass
+                if cutoff is not None and not _stamp_in_window(
+                        r, cutoff):
+                    continue
                 add_task_row(mission_log, rendered, parent=mission_log)
                 item = mission_log.item(mission_log.count() - 1)
                 if item is not None:
@@ -938,14 +957,25 @@ class MemoryActivityMixin:
                         break
                 if _found is not None:
                     mission_log.setCurrentRow(_found)
+                    self._on_mission_log_selected(
+                        mission_log.item(_found), None)
                 else:
                     _detail = getattr(self, "_mission_log_detail", None)
                     _trace = getattr(self, "_mission_log_trace", None)
                     if _trace is not None:
                         _trace.clear()
                     if _detail is not None:
-                        _detail.setPlainText(
-                            "This mission finished — see History")
+                        _still = [r for r in records
+                                  if str(r.get("task_id") or "")
+                                  == str(_prev_log_task)]
+                        if _still:
+                            _detail.setPlainText(
+                                "This mission is outside the "
+                                "current filter.")
+                        elif _prev_log_task:
+                            _detail.setPlainText(
+                                "This mission is no longer in "
+                                "the log — see History.")
         # Screen 3 Activity: the Scheduled headline reads the
         # reminder store, not the ledger — refresh it on every
         # Activity show so the line is never stale. The ledger
@@ -1189,8 +1219,11 @@ class MemoryActivityMixin:
         for jrow in journal_rows or []:
             if (isinstance(jrow, dict) and jrow.get("handle_id")
                     and str(jrow.get("handle_id")) in handles):
-                matched = jrow
-                break
+                if matched is None:
+                    matched = jrow
+                if jrow.get("compensations"):
+                    matched = jrow
+                    break
         if (matched is not None
                 and (matched.get("compensations") or [])):
             undo_btn = QPushButton("Undo")

@@ -374,7 +374,11 @@ class ChatBubble(QFrame):
         self.setObjectName("chatBubble")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._is_user = is_user
-        self._plain_text = text or ""
+        self._plain_text = text if isinstance(text, str) else ""
+        self._source_text = source if isinstance(source, str) else ""
+        self._quote_text = ""
+        self._version_count = 1
+        self._version_active = 0
         self._stream_lbl = None
         self._stream_html = ""
         self._caret_timer = None
@@ -476,12 +480,13 @@ class ChatBubble(QFrame):
         # face (see QLabel#bubbleWho) — the name, not a sentence.
         # The "· spoken" qualifier stays as-is; it is a note, not
         # the name. The accessible name below keeps the plain word.
+        _who = " ".join(str(who or "").split())[:80] or "VYUK"
         self.who_lbl = QLabel(
-            who.upper() + (" · spoken" if spoken else ""))
+            _who.upper() + (" · spoken" if spoken else ""))
         self.who_lbl.setObjectName("bubbleWho")
         self._content_layout.addWidget(self.who_lbl)
 
-        self._build_body_widgets(_split_segments_full(text))
+        self._build_body_widgets(_split_segments_full(self._plain_text))
 
         self.image_lbl = None
         self.caption_lbl = None
@@ -514,7 +519,8 @@ class ChatBubble(QFrame):
                 self.caption_lbl.setObjectName("bubbleCaption")
                 self.caption_lbl.setWordWrap(True)
                 self._content_layout.addWidget(self.caption_lbl)
-                self._plain_text = self._plain_text + "\n" + caption
+                self._plain_text = (
+                    self._plain_text + "\n" + str(caption))
             if source:
                 shown_source = str(source)
                 if len(shown_source) > 300:
@@ -529,14 +535,15 @@ class ChatBubble(QFrame):
         # Timestamp: mono 10.5px, bottom-right, shown only on the
         # group tail AND on hover/focus (P3 §4.2).
         self.time_lbl = QLabel(
-            time_str if time_str is not None
+            " ".join(time_str.split())[:40]
+            if isinstance(time_str, str) and time_str.strip()
             else datetime.datetime.now().strftime("%H:%M")
         )
         self.time_lbl.setObjectName("chatMsgTime")
         self.time_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         self._content_layout.addWidget(self.time_lbl)
 
-        self.setAccessibleName(f"Message from {who}")
+        self.setAccessibleName(f"Message from {_who}")
         self._sync_accessible_description()
         self.setMaximumWidth(_BUBBLE_MAX_W)
         self._refit_width()
@@ -701,9 +708,10 @@ class ChatBubble(QFrame):
 
     def set_text(self, new_text):
         """Replace the message body (edit / regenerate) and refit."""
-        self._plain_text = new_text or ""
+        self._plain_text = new_text if isinstance(new_text, str) else ""
         self._sync_accessible_description()
-        self._build_body_widgets(_split_segments_full(new_text))
+        self._build_body_widgets(
+            _split_segments_full(self._plain_text))
         self._refit_width()
 
     def highlight_match(self, query):
@@ -731,6 +739,8 @@ class ChatBubble(QFrame):
         plus a gentle opacity shimmer on the in-progress line."""
         for w in self._body_widgets:
             w.setVisible(False)
+        self._plain_text = ""
+        self._sync_accessible_description()
         if self._stream_lbl is None:
             self._stream_lbl = QLabel()
             self._stream_lbl.setWordWrap(True)
@@ -781,6 +791,10 @@ class ChatBubble(QFrame):
     def update_stream(self, html, plain_text):
         if self._stream_lbl is None:
             self.start_streaming()
+        if not isinstance(html, str):
+            html = ""
+        if not isinstance(plain_text, str):
+            plain_text = ""
         self._plain_text = plain_text
         self._stream_html = html
         # P3: the last-word cyan tint is deleted — the in-progress
@@ -900,8 +914,10 @@ class ChatBubble(QFrame):
         A flat button, so it is keyboard-focusable; tapping it
         jumps back to the quoted message."""
         try:
-            if not (quote_text or "").strip():
+            if not isinstance(quote_text, str) \
+                    or not quote_text.strip():
                 return
+            self._quote_text = quote_text
             if self._quote_btn is None:
                 btn = QPushButton()
                 btn.setFlat(True)
@@ -936,13 +952,15 @@ class ChatBubble(QFrame):
         bubbleStatusFailed (inline danger) so the sheet styles
         it; other kinds keep the plain muted line."""
         try:
-            if not text:
+            if not isinstance(text, str) or not text.strip():
                 self._status_kind = ""
                 self._status_text = ""
                 if self._status_row is not None:
                     self._status_row.setVisible(False)
                 return
-            self._status_kind = kind or ""
+            text = " ".join(text.split())[:500]
+            self._status_kind = kind if kind in (
+                "stopped", "failed", "queued") else ""
             self._status_text = text
             if self._status_row is None:
                 self._status_row = self._foot_row()
@@ -982,6 +1000,14 @@ class ChatBubble(QFrame):
         active version is not the original. Hidden when there
         is only one version — nothing to flip between."""
         try:
+            if not isinstance(count, int) or isinstance(count, bool) \
+                    or not isinstance(active, int) \
+                    or isinstance(active, bool):
+                return
+            count = max(1, min(count, 100000))
+            active = max(0, min(active, count - 1))
+            self._version_count = count
+            self._version_active = active
             if count <= 1:
                 if self._version_row is not None:
                     self._version_row.setVisible(False)
@@ -1032,14 +1058,41 @@ class ChatBubble(QFrame):
             self._content_layout.count() - 1, row)
         return row
 
+    def _copy_payload(self, plain):
+        body = self._plain_text if isinstance(
+            self._plain_text, str) else ""
+        if plain and body.strip():
+            body = strip_markdown_plain(body)
+        parts = []
+        quote = getattr(self, "_quote_text", "")
+        if isinstance(quote, str) and quote.strip():
+            parts.append("> " + " ".join(quote.split())[:500])
+        if body.strip():
+            parts.append(body)
+        if self._has_image:
+            parts.append("[image]")
+        source = getattr(self, "_source_text", "")
+        if isinstance(source, str) and source.strip():
+            parts.append(
+                "Source: " + " ".join(source.split())[:500])
+        kind = getattr(self, "_status_kind", "")
+        status = getattr(self, "_status_text", "")
+        if kind == "stopped":
+            parts.append("[stopped - partial reply]")
+        elif kind == "queued":
+            parts.append("[queued - not sent yet]")
+        elif kind == "failed":
+            parts.append("[failed] " + (
+                status if isinstance(status, str) else ""))
+        return "\n".join(parts).strip()
+
     def _copy_text(self):
         if self._stream_lbl is not None:
             self._emit_action("copy_partial")
             return
-        if self._plain_text:
-            QGuiApplication.clipboard().setText(self._plain_text)
-        elif self._has_image:
-            QGuiApplication.clipboard().setText("[image]")
+        payload = self._copy_payload(False)
+        if payload:
+            QGuiApplication.clipboard().setText(payload)
         else:
             self._emit_action("copy_empty")
 
@@ -1047,11 +1100,9 @@ class ChatBubble(QFrame):
         if self._stream_lbl is not None:
             self._emit_action("copy_partial")
             return
-        if self._plain_text:
-            QGuiApplication.clipboard().setText(
-                strip_markdown_plain(self._plain_text))
-        elif self._has_image:
-            QGuiApplication.clipboard().setText("[image]")
+        payload = self._copy_payload(True)
+        if payload:
+            QGuiApplication.clipboard().setText(payload)
         else:
             self._emit_action("copy_empty")
 

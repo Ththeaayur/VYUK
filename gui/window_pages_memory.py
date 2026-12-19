@@ -149,6 +149,7 @@ class MemoryFactCard(QWidget):
         self.when.setFont(when_font)
         meta_layout.addWidget(self.when)
         source_lbl = QLabel(str(self.fact.get("source") or "unknown"))
+        source_lbl.setTextFormat(Qt.TextFormat.PlainText)
         source_lbl.setObjectName("muted")
         meta_layout.addWidget(source_lbl)
         layout.addWidget(meta)
@@ -199,10 +200,12 @@ class MemoryFactCard(QWidget):
         text stays plain — no escaping, no stray markup — unless
         the term actually matches."""
         if not query:
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setText(text)
             return
         idx = text.lower().find(query.lower())
         if idx < 0:
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setText(text)
             return
         label.setTextFormat(Qt.TextFormat.RichText)
@@ -275,6 +278,14 @@ class MemoryFactCard(QWidget):
 
 
 class PagesMemoryMixin:
+    def _mem_private_on(self) -> bool:
+        try:
+            from voice_assistant.core.gui_facade import (
+                private_mode as _private_mode)
+            return bool(_private_mode.private_mode_on())
+        except Exception:
+            return True
+
     def _build_memory_page(self) -> QWidget:
         # L-31 (loophole batch 8): the subtitle lives in
         # core/privacy_copy.py (MEMORY_PAGE_SUBTITLE). "Stored only
@@ -567,7 +578,7 @@ class PagesMemoryMixin:
             suggested_task="Try: “VYUK, remember I prefer tea in the morning.”",
             action_label="Remember something")
         self.mem_empty.action_requested.connect(
-            lambda: self.input_mem_k.setFocus())
+            self._on_mem_empty_action)
         c_layout.addWidget(self.mem_empty)
         self._mem_list_private = QLabel("Private mode is on")
         self._mem_list_private.setObjectName("muted")
@@ -747,6 +758,17 @@ class PagesMemoryMixin:
 
     def _refresh_documents(self) -> None:
         """Re-list the indexed documents + the semantic state."""
+        if self._mem_private_on():
+            self._doc_count_label.setText(
+                "Private mode is on — documents are hidden.")
+            self._doc_list.clear()
+            self._doc_results = []
+            self._doc_selected_source = None
+            self._doc_forget_btn.setEnabled(False)
+            self._doc_detail.setText(
+                "Private mode is on — document titles and "
+                "passages are hidden until it is off.")
+            return
         try:
             from voice_assistant.core.gui_facade import (
                 document_memory as _dm)
@@ -796,6 +818,8 @@ class PagesMemoryMixin:
     def _on_doc_search(self) -> None:
         """Semantic-first document search (FTS fallback, honest
         when the model is absent). An empty query re-lists."""
+        if self._mem_private_on():
+            return
         query = self._doc_search.text().strip()
         if not query:
             self._refresh_documents()
@@ -835,6 +859,8 @@ class PagesMemoryMixin:
     def _on_doc_selected(self, item) -> None:
         """Show one document: its passages, in order, capped so
         a huge file cannot flood the panel."""
+        if self._mem_private_on():
+            return
         row = self._doc_list.row(item)
         if row < 0 or row >= len(self._doc_results):
             return
@@ -869,6 +895,8 @@ class PagesMemoryMixin:
 
     def _on_doc_add_folder(self) -> None:
         """Pick a folder to index into document memory."""
+        if self._mem_private_on():
+            return
         folder = HudDialog.pick_folder(
             self, "Index a folder into document memory",
             "Choose a folder to index into VYUK's document memory. "
@@ -888,6 +916,9 @@ class PagesMemoryMixin:
 
     def _on_doc_refresh(self) -> None:
         """Re-index the remembered folders, then re-list."""
+        if self._mem_private_on():
+            self._refresh_documents()
+            return
         try:
             from voice_assistant.core.gui_facade import (
                 document_memory as _dm)
@@ -900,6 +931,8 @@ class PagesMemoryMixin:
 
     def _on_doc_forget(self) -> None:
         """Forget the selected document (confirm first)."""
+        if self._mem_private_on():
+            return
         source = self._doc_selected_source
         if not source:
             return
@@ -929,16 +962,12 @@ class PagesMemoryMixin:
     # ------------------------------------------------- Phase 1 sections
 
     def _mem_saved_section(self) -> int:
-        """The persisted active tab (memory/section), clamped.
-
-        Read straight from QSettings: memory/section is not in
-        the config_spec table (only memory/view is), so the spec
-        facade would raise KeyError on it."""
         try:
-            value = int(self.settings.value("memory/section", 0))
-        except Exception:  # noqa: BLE001
+            value = qsettings_get(
+                "memory/section", settings=self.settings)
+        except Exception:
             return 0
-        return max(0, min(5, value))
+        return max(0, min(5, int(value)))
 
     def _mem_section_widget(self, index: int):
         """The section widget a tab scrolls into view."""
@@ -963,8 +992,9 @@ class PagesMemoryMixin:
         leg, which needs a card's Pin visible while the Projects
         tab is active."""
         try:
-            self.settings.setValue("memory/section", int(index))
-        except Exception:  # noqa: BLE001
+            qsettings_set("memory/section", int(index),
+                          settings=self.settings)
+        except Exception:
             pass
         self._mem_view = "web" if index == 4 else "list"
         if index == 4:
@@ -1020,6 +1050,25 @@ class PagesMemoryMixin:
             return
         self._refresh_memories()
 
+    def _on_mem_empty_action(self):
+        query = self.mem_search.text().strip() \
+            if getattr(self, "mem_search", None) is not None else ""
+        combo = getattr(self, "mem_cat_filter", None)
+        chosen = combo.currentText() if combo is not None else ""
+        if query or chosen not in ("", "All categories") \
+                or getattr(self, "_mem_undated_only", False):
+            if getattr(self, "mem_search", None) is not None:
+                self.mem_search.clear()
+            if combo is not None:
+                combo.setCurrentText("All categories")
+            self._mem_undated_only = False
+            undated = getattr(self, "_mem_learned_undated", None)
+            if undated is not None:
+                undated.setChecked(False)
+            self._refresh_memories()
+            return
+        self.input_mem_k.setFocus()
+
     def _on_mem_undated_toggled(self, checked: bool):
         """The learned strip's undated bucket: clicking it lists
         the facts with no date recorded (M-02)."""
@@ -1061,10 +1110,14 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            _store.set_user_pinned(
+            ok = _store.set_user_pinned(
                 fact["id"], not bool(fact.get("user_pinned")))
         except Exception:  # noqa: BLE001
-            return
+            ok = False
+        if ok is False:
+            self._notify(
+                "Could not change that pin — the memory may "
+                "already be gone.")
         self._refresh_memories()
 
     def _mem_scroll_to(self, widget):

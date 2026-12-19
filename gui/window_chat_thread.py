@@ -161,6 +161,11 @@ class ChatThreadMixin:
         swapping one bubble's text and leaving its branch
         behind."""
         try:
+            live = getattr(self, "_live_reply", None)
+            if live is not None and not live.get("finalized"):
+                self._notify(
+                    "Wait for this reply to finish first.")
+                return
             thread = self._chat_thread()
             node = thread.get(msg_id)
             if node is None or node.version_count <= 1:
@@ -183,8 +188,22 @@ class ChatThreadMixin:
         try:
             thread = self._chat_thread()
             node = thread.get(msg_id)
-            if node is None or node.role != "user":
+            if node is None or node.role != "user" or node.deleted:
                 return
+            if len(node.text or "") > 100000:
+                self._notify(
+                    "That message is too long to edit here.")
+                return
+            if getattr(self, "_editing_msg_id", None) is None:
+                self._pre_edit_draft = self.input_cmd.text()
+                self._pre_edit_staged = list(
+                    getattr(self, "_attached_files", []) or [])
+                if self._pre_edit_staged:
+                    self._attached_files = []
+                    refresh = getattr(
+                        self, "_refresh_attach_row", None)
+                    if refresh is not None:
+                        refresh()
             self._editing_msg_id = msg_id
             self._quoting_msg_id = None
             self.input_cmd.setText(node.text)
@@ -204,6 +223,11 @@ class ChatThreadMixin:
             msg_id = getattr(self, "_editing_msg_id", None)
             if msg_id is None:
                 return False
+            if self._chat_is_mid_reply():
+                self._notify(
+                    "Wait for this reply to finish before "
+                    "saving the edit.")
+                return True
             text = (self.input_cmd.text() or "").strip()
             if not text:
                 # An empty edit is a cancelled edit.
@@ -224,8 +248,10 @@ class ChatThreadMixin:
             self._render_visible_thread(scroll_to_msg_id=msg_id)
             self._suppress_user_echo(text)
             self._note_self_sent(text)
+            _sent = False
             if self.worker is not None and self.worker.loop is not None \
                     and live_session.is_connected:
+                _sent = True
                 _fut = asyncio.run_coroutine_threadsafe(
                     live_session.send_text(text), self.worker.loop)
                 self._typed_send_future = _fut
@@ -242,6 +268,10 @@ class ChatThreadMixin:
             # clear (a failed commit above leaves the text in
             # place, so Enter can try again instead of losing it).
             self._cancel_composer_context()
+            if not _sent:
+                self._add_system(
+                    "Edited. You're not connected, so no new "
+                    "answer was asked for yet.")
             return True
         except Exception:  # noqa: BLE001 — an edit never breaks chat
             return False
@@ -305,6 +335,12 @@ class ChatThreadMixin:
         in the tree, so undo is a flag clear, not a
         reconstruction."""
         try:
+            live = getattr(self, "_live_reply", None)
+            if live is not None and not live.get("finalized") \
+                    and live.get("msg_id") == msg_id:
+                self._notify(
+                    "Stop this reply before deleting it.")
+                return
             thread = self._chat_thread()
             node = thread.get(msg_id)
             if node is None:
@@ -562,7 +598,20 @@ class ChatThreadMixin:
         try:
             self._editing_msg_id = None
             self._quoting_msg_id = None
-            self.input_cmd.clear()
+            draft = getattr(self, "_pre_edit_draft", None)
+            staged = getattr(self, "_pre_edit_staged", None)
+            self._pre_edit_draft = None
+            self._pre_edit_staged = None
+            if draft is None:
+                self.input_cmd.clear()
+            else:
+                self.input_cmd.setText(draft)
+                if staged is not None:
+                    self._attached_files = list(staged)
+                    refresh = getattr(
+                        self, "_refresh_attach_row", None)
+                    if refresh is not None:
+                        refresh()
             row = getattr(self, "_composer_context_row", None)
             if row is not None:
                 row.setVisible(False)
@@ -596,8 +645,12 @@ class ChatThreadMixin:
                     "The queue is full — your message is still "
                     "in the composer. It will send when she's done.")
                 return False
+            bubble = self._add_bubble_queued(text)
             queue.append(text)
-            self._add_bubble_queued(text)
+            ids = getattr(self, "_chat_queue_ids", None)
+            if ids is None:
+                ids = self._chat_queue_ids = []
+            ids.append(getattr(bubble, "_chat_msg_id", None))
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -652,8 +705,21 @@ class ChatThreadMixin:
                     and live_session.is_connected):
                 return
             text = queue.pop(0)
+            ids = getattr(self, "_chat_queue_ids", None) or []
+            msg_id = ids.pop(0) if ids else None
+            self._chat_queue_ids = ids
+            if msg_id is not None:
+                node = self._chat_thread().get(msg_id)
+                if node is None or node.deleted \
+                        or node.text != text:
+                    self._chat_queue_flush()
+                    return
             bubble = None
             for b in self._chat_bubbles():
+                if msg_id is not None and getattr(
+                        b, "_chat_msg_id", None) == msg_id:
+                    bubble = b
+                    break
                 if getattr(b, "_chat_queued_text", None) == text:
                     bubble = b
                     break
@@ -838,8 +904,26 @@ class ChatThreadMixin:
         try:
             draft = qsettings_get("chat/composer_draft",
                                   settings=self.settings) or ""
+            if not isinstance(draft, str):
+                draft = ""
             if draft and not (self.input_cmd.text() or "").strip():
                 self.input_cmd.setText(draft)
+                import os as _os
+                import re as _re
+                staged = []
+                for path in _re.findall(
+                        r"\[file: ([^\]\n]+)\]", draft):
+                    if len(staged) >= 10:
+                        break
+                    if _os.path.isfile(path) \
+                            and path not in staged:
+                        staged.append(path)
+                if staged:
+                    self._attached_files = staged
+                    refresh = getattr(
+                        self, "_refresh_attach_row", None)
+                    if refresh is not None:
+                        refresh()
                 self._sync_send_button()
         except Exception:  # noqa: BLE001
             pass

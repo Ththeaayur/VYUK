@@ -179,7 +179,7 @@ class SettingsVoiceMixin:
         self.chk_briefing_preset.setChecked(
             bool(qsettings_get("voice/briefing_preset", settings=self.settings)))
         self.chk_briefing_preset.toggled.connect(
-            lambda on: qsettings_set("voice/briefing_preset", bool(on), settings=self.settings))
+            self._on_briefing_preset_toggled)
         briefing.addWidget(toggle_row(self.chk_briefing_preset))
         self.slider_briefing_speed, _ = self._slider_row(
             briefing, "Briefing pace", 80, 120,
@@ -811,6 +811,20 @@ class SettingsVoiceMixin:
         if label is not None:
             label.setText(text)
 
+    def _on_briefing_preset_toggled(self, on: bool):
+        if qsettings_set_noted(
+                "voice/briefing_preset", bool(on),
+                settings=self.settings):
+            return
+        chk = getattr(self, "chk_briefing_preset", None)
+        if chk is not None:
+            chk.blockSignals(True)
+            chk.setChecked(not on)
+            chk.blockSignals(False)
+        self._note_settings_feedback(
+            "The briefing voice preset could not be saved — "
+            "the stored choice is unchanged.")
+
     def _on_calendar_quiet_toggled(self, on: bool):
         """Stage 0 features batch 6, item 14: the calendar-quiet
         toggle. Writes BOTH stores the voice path writes (the
@@ -825,24 +839,28 @@ class SettingsVoiceMixin:
             config.calendar_quiet_enabled = bool(on)
         except Exception:  # noqa: BLE001 — the toggle still shows
             pass
+        saved = True
         try:
-            self._persist_config_setting(
-                "VYUK_CALENDAR_QUIET_ENABLED",
-                "true" if on else "false")
-        except Exception:  # noqa: BLE001 — in-session value
-            pass  # already carries the choice
+            if self._persist_config_setting(
+                    "VYUK_CALENDAR_QUIET_ENABLED",
+                    "true" if on else "false") is False:
+                saved = False
+        except Exception:
+            saved = False
         try:
             qsettings_set("quiet/calendar_quiet_enabled", bool(on),
                           settings=self.settings)
-        except Exception:  # noqa: BLE001 — the config field
-            pass  # already carries the choice
+        except Exception:
+            saved = False
         self._refresh_calendar_quiet_status()
         try:
             self._note_settings_feedback(
-                "Calendar quiet on — she'll go quiet while a "
-                "meeting runs." if on else
-                "Calendar quiet off — meetings no longer silence "
-                "her; the fixed quiet window still applies.")
+                ("Calendar quiet on — she'll go quiet while a "
+                 "meeting runs." if on else
+                 "Calendar quiet off — meetings no longer silence "
+                 "her; the fixed quiet window still applies.")
+                + ("" if saved else
+                   " It could not be saved for the next launch."))
         except Exception:  # noqa: BLE001 — feedback is cosmetic
             pass
 
@@ -971,21 +989,27 @@ class SettingsVoiceMixin:
             }
             now_iso = datetime.now().isoformat(timespec="seconds")
             updated = _fos.apply_choice(stored, bool(enabled), now_iso)
+            saved = True
             for key, value in updated.items():
                 # Round-3 item 14: the user's first-open choice
                 # must persist — a write that never lands asks
                 # them again at the next launch. Noted on failure;
                 # the surrounding try still guards the rest.
-                qsettings_set_noted(key, value, settings=self.settings)
+                if not qsettings_set_noted(
+                        key, value, settings=self.settings):
+                    saved = False
             # UI settings slice: the choice had no visible
             # feedback. The wording must not claim capture
             # starts — this only changes the gate (see the
             # handler docstring: "Nothing here starts capture").
             self._note_settings_feedback(
-                "Continuous display allowed — the gate is open, "
-                "but nothing starts capturing on its own."
-                if enabled else
-                "Continuous display off — saved.")
+                ("Continuous display allowed — the gate is open, "
+                 "but nothing starts capturing on its own."
+                 if enabled else
+                 "Continuous display off — saved.")
+                if saved else
+                "Continuous display could not be saved — the "
+                "stored choice is unchanged.")
         except Exception:  # noqa: BLE001 — never break the page
             pass
 

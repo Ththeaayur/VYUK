@@ -95,8 +95,9 @@ class _TypedConfirmDialog(HudDialog):
             "window layout and device picks stored with the "
             "settings. Your memories, milestones and licence "
             "file are kept. Your .env is NOT touched, so keys, "
-            "voice, language and brain choices stay as they "
-            "are. VYUK will re-onboard on next launch; until "
+            "voice, language, brain, calendar-quiet, home-city "
+            "and HUD-profile choices stay as they are. VYUK "
+            "will re-onboard on next launch; until "
             "you restart, this session keeps running as it "
             "was.\n\n"
             "Type Reset to confirm.")
@@ -421,6 +422,8 @@ class PagesSystemMixin:
             _d_hint.setWordWrap(True)
             _d_layout.addWidget(_d_hint)
             self._w10_doctor_status = QLabel("")
+            self._w10_doctor_status.setTextFormat(
+                Qt.TextFormat.PlainText)
             self._w10_doctor_status.setWordWrap(True)
             _d_layout.addWidget(self._w10_doctor_status)
             _drow = QHBoxLayout()
@@ -495,26 +498,38 @@ class PagesSystemMixin:
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from voice_assistant.core.gui_facade import w10_wiring as _w10
             _lic = _w10.licence_status(str(_cfg_mod.DATA_DIR))
+            if not isinstance(_lic, dict):
+                _lic = {}
             _bak = _w10.backup_status(str(_cfg_mod.DATA_DIR))
+            if not isinstance(_bak, dict):
+                _bak = {}
+            _failure = _bak.get("last_failure")
+            if not isinstance(_failure, dict):
+                _failure = {}
+
+            def _flat(value, cap=200):
+                return " ".join(str(value or "").split())[:cap]
             _safe = ("SAFE MODE active - local brain, builtin "
                      "backend, watchers and telemetry off. "
                      "Exit safe mode below, then restart.") \
                 if _w10.is_safe_mode_active(
-                    data_dir=str(_cfg_mod.DATA_DIR)) else ""
+                    data_dir=str(_cfg_mod.DATA_DIR)) is True else ""
             self._w10_doctor_status.setText(
-                f"Licence: {_lic['message']} "
-                f"Backup: {_bak.get('last_status', 'never')}"
-                + (f" (last: {_bak.get('last_bundle') or '—'})"
+                f"Licence: {_flat(_lic.get('message')) or 'unknown'} "
+                f"Backup: {_flat(_bak.get('last_status')) or 'never'}"
+                + (f" (last: {_flat(_bak.get('last_bundle'))})"
                    if _bak.get('last_bundle') else "")
-                # Fix round (O-2, 2026-11-26): the failure reason
-                # reads after an em dash — "Backup: failed no
-                # backup passphrase is set" was missing its
-                # separator.
-                + (f" — {_bak.get('last_failure', {}).get('error', '')}"
-                   if _bak.get('last_status') == 'failed' else "")
+                + (f" — {_flat(_failure.get('error'))}"
+                   if _bak.get('last_status') == 'failed'
+                   and _failure.get('error') else "")
                 + (f" {_safe}" if _safe else ""))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                self._w10_doctor_status.setText(
+                    "Licence and backup status could not be "
+                    f"read. {plain_error_text(exc)}")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _w10_doctor_exit_safe_mode(self):
         try:
@@ -522,7 +537,13 @@ class PagesSystemMixin:
             from voice_assistant.core.gui_facade import w10_wiring as _w10
             result = _w10.exit_safe_mode(
                 data_dir=str(_cfg_mod.DATA_DIR))
-            self._w10_doctor_status.setText(str(result.get("message") or ""))
+            _msg = ""
+            if isinstance(result, dict):
+                _msg = " ".join(
+                    str(result.get("message") or "").split())[:300]
+            self._w10_doctor_status.setText(
+                _msg or "Exit safe mode returned no result — "
+                        "safe mode may still be active.")
         except Exception as exc:
             self._w10_doctor_status.setText(
                 f"Exit safe mode failed. {plain_error_text(exc)}")
@@ -553,22 +574,42 @@ class PagesSystemMixin:
     def _on_doctor_verify_result(self, result):
         """GUI-thread landing for the install verify."""
         self._w10_doctor_busy = False
-        if "error" in result:
+        if not isinstance(result, dict) or "error" in result:
+            _err = (result.get("error")
+                    if isinstance(result, dict) else None)
             self._w10_doctor_status.setText(
-                f"Install verify failed: {result['error']}")
+                "Install verify failed"
+                + (f". {plain_error_text(_err)}" if _err
+                   else ": no result came back."))
             return
         _mismatches = result.get("mismatches") or []
-        if not _mismatches:
+        if not isinstance(_mismatches, list):
+            _mismatches = [str(_mismatches)]
+        _mismatches = [" ".join(str(m).split())[:120]
+                       for m in _mismatches]
+
+        def _n(value):
+            if isinstance(value, bool) or not isinstance(value, int):
+                return 0
+            return max(0, value)
+        _ok = _n(result.get("ok"))
+        _checked = _n(result.get("checked"))
+        if not _checked:
             self._w10_doctor_status.setText(
-                f"Install verified: {result.get('ok', 0)}/"
-                f"{result.get('checked', 0)} files match "
+                "Install verify inconclusive: the manifest "
+                "listed no files to check.")
+        elif not _mismatches and _ok >= _checked:
+            self._w10_doctor_status.setText(
+                f"Install verified: {_ok}/"
+                f"{_checked} files match "
                 "the signed manifest.")
         else:
             _names = ", ".join(_mismatches[:5])
             self._w10_doctor_status.setText(
-                f"Install check: {result.get('ok', 0)}/"
-                f"{result.get('checked', 0)} match; "
-                f"{len(_mismatches)} mismatch(es): {_names}"
+                f"Install check: {_ok}/"
+                f"{_checked} match; "
+                f"{len(_mismatches)} mismatch(es)"
+                + (f": {_names}" if _names else "")
                 + ("…" if len(_mismatches) > 5 else "")
                 + ". Use 'Repair from pristine…' to restore them.")
 
@@ -614,19 +655,38 @@ class PagesSystemMixin:
     def _on_doctor_repair_result(self, result):
         """GUI-thread landing for the install repair."""
         self._w10_doctor_busy = False
-        if "error" in result:
+        if not isinstance(result, dict) or "error" in result:
+            _err = (result.get("error")
+                    if isinstance(result, dict) else None)
             self._w10_doctor_status.setText(
-                f"Repair failed: {result['error']}")
+                "Repair failed"
+                + (f". {plain_error_text(_err)}" if _err
+                   else ": no result came back."))
             return
         _repaired = result.get("repaired") or []
+        if not isinstance(_repaired, list):
+            _repaired = []
         _unrep = result.get("unrepairable") or []
+        if not isinstance(_unrep, list):
+            _unrep = []
+        _pairs = []
+        for _entry in _unrep:
+            if isinstance(_entry, (list, tuple)) and len(_entry) >= 2:
+                _pairs.append((
+                    " ".join(str(_entry[0]).split())[:120],
+                    " ".join(str(_entry[1]).split())[:120]))
+            else:
+                _pairs.append((
+                    " ".join(str(_entry).split())[:120],
+                    "unknown reason"))
         _unrep_text = "; ".join(
-            f"{f} ({r})" for f, r in _unrep[:5])
+            f"{f} ({r})" for f, r in _pairs[:5])
         self._w10_doctor_status.setText(
             f"Repaired {len(_repaired)} file(s); "
-            f"{len(_unrep)} unrepairable"
-            + (f": {_unrep_text}" if _unrep_text else "."))
-        self._w10_doctor_refresh_status()
+            f"{len(_pairs)} unrepairable"
+            + (f": {_unrep_text}" if _unrep_text else ".")
+            + (f" (+{len(_pairs) - 5} more)"
+               if len(_pairs) > 5 else ""))
 
     def _w10_doctor_machine(self):
         """v5.65 (Wave 10 — A8): machine health — conservative
@@ -639,21 +699,41 @@ class PagesSystemMixin:
             else:
                 _readers = None
             _rep = _w10.machine_report(_readers)
+            if not isinstance(_rep, dict):
+                _rep = {}
             _warns = _rep.get("warnings", []) or []
+            if not isinstance(_warns, list):
+                _warns = []
+            _warns = [w for w in _warns if isinstance(w, dict)]
             _batt = _rep.get("battery", {})
+            if not isinstance(_batt, dict):
+                _batt = {}
             _disk = _rep.get("disk", {})
+            if not isinstance(_disk, dict):
+                _disk = {}
+            _gpu_list = _rep.get("gpus", [])
+            if not isinstance(_gpu_list, list):
+                _gpu_list = []
+
+            def _flat(value, cap=120):
+                return " ".join(str(value or "").split())[:cap]
             _gpus = ", ".join(
-                f"{g.get('name', '?')} "
-                f"({g.get('driver_version') or 'unknown driver'})"
-                for g in _rep.get("gpus", [])) or "no GPU data"
+                f"{_flat(g.get('name')) or '?'} "
+                f"({_flat(g.get('driver_version')) or 'unknown driver'})"
+                for g in _gpu_list
+                if isinstance(g, dict)) or "no GPU data"
+            _wear = _batt.get("wear_pct")
+            _wear_ok = (isinstance(_wear, (int, float))
+                        and not isinstance(_wear, bool)
+                        and _wear == _wear
+                        and abs(_wear) != float("inf"))
             self._w10_doctor_status.setText(
-                f"Machine: battery {_batt.get('status', 'unknown')}"
-                + (f" (wear {_batt.get('wear_pct'):.1f}%)"
-                   if _batt.get('wear_pct') is not None else "")
-                + f"; disk {_disk.get('status', 'unknown')}"
+                f"Machine: battery {_flat(_batt.get('status')) or 'unknown'}"
+                + (f" (wear {_wear:.1f}%)" if _wear_ok else "")
+                + f"; disk {_flat(_disk.get('status')) or 'unknown'}"
                 + f"; GPUs: {_gpus}"
                 + (f"; warnings: " + "; ".join(
-                    w.get("message", "") for w in _warns)
+                    _flat(w.get("message"), 200) for w in _warns)
                    if _warns else "; no warnings."))
         except Exception as exc:  # noqa: BLE001
             self._w10_doctor_status.setText(
@@ -671,17 +751,30 @@ class PagesSystemMixin:
                 return
             self.settings.clear()
             self.settings.sync()
-            if self.settings.allKeys():
+            _status = None
+            try:
+                _status = self.settings.status()
+            except Exception:  # noqa: BLE001
+                _status = None
+            if _status is not None and str(_status) not in (
+                    "0", "Status.NoError", "NoError"):
                 raise RuntimeError(
-                    "some settings are still stored after clearing")
+                    "the settings store could not be written, "
+                    "so the reset may not survive a restart")
+            _left = self.settings.allKeys()
+            if _left:
+                raise RuntimeError(
+                    f"{len(_left)} setting(s) are still stored "
+                    "after clearing")
             self._w10_doctor_status.setText(
                 "App settings reset to defaults, including "
                 "consent choices, drafts, history, layout and "
                 "device picks. Restart VYUK to re-onboard; "
                 "until then this session keeps running as it "
                 "was. Memories, milestones and .env kept, so "
-                "keys, voice, language and brain choices stay "
-                "as they are.")
+                "keys, voice, language, brain, calendar-quiet, "
+                "home-city and HUD-profile choices stay as "
+                "they are.")
         except Exception as exc:  # noqa: BLE001
             try:
                 self._w10_doctor_status.setText(

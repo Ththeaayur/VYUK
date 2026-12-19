@@ -57,7 +57,7 @@ Name: "{autodesktop}\VYUK"; Filename: "{app}\vyuk.exe"; Tasks: desktopicon
 Name: "{usersendto}\VYUK"; Filename: "{app}\vyuk.exe"
 
 [Run]
-Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhidden skipifsilent
+Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhidden
 Filename: "{app}\vyuk.exe"; Parameters: "--voice-setup"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -152,6 +152,7 @@ begin
   if FreeSpace >= (3 * 1024 * 1024 * 1024) then
     Exit;
   Result := False;
+  Log('VYUK setup stopped: less than 3 GB free on ' + Drive + '.');
   if WizardSilent() then
     Exit;
   NeedGB := '3 GB';
@@ -218,7 +219,7 @@ begin
       'Windows Settings and in your browser.',
       True, False);
     UninstallDataPage.Add(
-      'Keep my data (recommended) - ' + SizeText + ' in ' + LargestDir);
+      'Keep my data (recommended) - ' + SizeText + ' total, largest in ' + LargestDir);
     UninstallDataPage.Add(
       'Delete my data - history, settings, voices, logs, downloaded models');
     UninstallDataPage.SelectedValueIndex := 0;
@@ -251,11 +252,21 @@ begin
   if not UninstallDeleteData then
     Exit;
 
-  DelTree(ExpandConstant('{app}\data'), True, True, True);
-  DelTree(ExpandConstant('{app}\_internal\data'), True, True, True);
-  DelTree(ExpandConstant('{localappdata}\VYUK'), True, True, True);
+  if not DelTree(ExpandConstant('{app}\data'), True, True, True) then
+    Log('VYUK uninstall could not fully delete ' + ExpandConstant('{app}\data'));
+  if not DelTree(ExpandConstant('{app}\_internal\data'), True, True, True) then
+    Log('VYUK uninstall could not fully delete ' + ExpandConstant('{app}\_internal\data'));
+  if not DelTree(ExpandConstant('{localappdata}\VYUK'), True, True, True) then
+    Log('VYUK uninstall could not fully delete ' + ExpandConstant('{localappdata}\VYUK'));
   DeleteFile(ExpandConstant('{app}\.env'));
   DeleteFile(ExpandConstant('{app}\_internal\.env'));
+  if DirExists(ExpandConstant('{app}\data')) or
+     DirExists(ExpandConstant('{app}\_internal\data')) or
+     DirExists(ExpandConstant('{localappdata}\VYUK')) then
+    MsgBox('Some VYUK data could not be deleted and is still on ' +
+      'this PC. Close VYUK if it is running, then delete the ' +
+      'VYUK data folders named in the uninstall log by hand.',
+      mbError, MB_OK);
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\NovaAI');
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\VYUK');
 end;

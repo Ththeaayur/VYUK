@@ -346,13 +346,19 @@ class NotesPage(QWidget):
                     _close_drawer(self._win, self._drawer, self._main)
             except Exception:  # noqa: BLE001 — refresh never breaks
                 pass
+        self._load_failed = False
         try:
             entries, broken = self._load()
-        except Exception:  # noqa: BLE001 — a failed read reads empty
+        except Exception:  # noqa: BLE001
             entries, broken = [], 0
+            self._load_failed = True
         self._entries = list(entries or [])
         self._broken = int(broken or 0)
         self._render_list()
+        if (self._open_key and not self._drawer.isHidden()
+                and not _is_private()
+                and getattr(self, "_drawer_mode", "detail") == "detail"):
+            self._open_detail(self._open_key)
 
     def _visible_entries(self):
         query = self._search.text().strip().lower()
@@ -399,7 +405,11 @@ class NotesPage(QWidget):
             else:
                 self._count_label.setText(
                     f"{total} note{'s' if total != 1 else ''}")
-            if not ordered:
+            if getattr(self, "_load_failed", False):
+                self._empty.setVisible(False)
+                self._notes_list.setVisible(False)
+                self._count_label.setVisible(False)
+            elif not ordered:
                 self._empty.set_sentence("No notes yet.")
                 self._empty.setVisible(True)
                 self._notes_list.setVisible(False)
@@ -411,7 +421,14 @@ class NotesPage(QWidget):
                     f"No notes match '{query}'.")
             else:
                 self._empty.set_sentence("No notes yet.")
-        if self._broken:
+        if private:
+            self._broken_label.setVisible(False)
+        elif getattr(self, "_load_failed", False):
+            self._broken_label.setText(
+                "Notes couldn't be read just now — nothing was "
+                "changed. Try Refresh in a moment.")
+            self._broken_label.setVisible(True)
+        elif self._broken:
             self._broken_label.setText(
                 f"{self._broken} stored note"
                 f"{'s' if self._broken != 1 else ''} couldn't be "
@@ -446,6 +463,7 @@ class NotesPage(QWidget):
         entry = next((e for e in (entries or [])
                       if e.get("key") == key), None)
         self._open_key = key
+        self._drawer_mode = "detail"
         layout = self._drawer_body()
         self._drawer.set_title("Note")
         if entry is None:
@@ -492,6 +510,8 @@ class NotesPage(QWidget):
         _open_drawer(self._win, self._drawer, self._main)
 
     def _on_pin_toggled(self, key):
+        if _is_private():
+            return
         try:
             entries, _b = self._load()
         except Exception:  # noqa: BLE001
@@ -517,6 +537,7 @@ class NotesPage(QWidget):
             entries = []
         entry = next((e for e in (entries or [])
                       if e.get("key") == key), None)
+        self._drawer_mode = "edit"
         layout = self._drawer_body()
         self._drawer.set_title("Edit note")
         if entry is None:
@@ -527,7 +548,8 @@ class NotesPage(QWidget):
             return
         title_edit = QLineEdit(entry.get("title") or "")
         title_edit.setPlaceholderText("Title (optional)")
-        title_edit.setMaxLength(100)
+        title_edit.setMaxLength(
+            max(100, len(entry.get("title") or "")))
         layout.addWidget(title_edit)
         body_edit = QPlainTextEdit(entry.get("text") or "")
         body_edit.setAccessibleName("Note text")
@@ -588,6 +610,7 @@ class NotesPage(QWidget):
         path; the list re-reads before the save is claimed."""
         if _is_private():
             return
+        self._drawer_mode = "add"
         layout = self._drawer_body()
         self._drawer.set_title("Take a note")
         title_edit = QLineEdit()
@@ -649,6 +672,8 @@ class NotesPage(QWidget):
         """Inline approval card naming the title, saying the
         remove is permanent. No Undo afterwards (delete is
         UNDO_FORBIDDEN). Operates by KEY, never by number."""
+        if _is_private():
+            return
         try:
             entries, _b = self._load()
         except Exception:  # noqa: BLE001

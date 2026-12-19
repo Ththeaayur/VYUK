@@ -118,6 +118,9 @@ class PrivacyDashboardWidget(QWidget):
             "database, the result says so plainly — that "
             "row is rollback material and is not deleted "
             "here.")
+        card_layout.addWidget(_muted(
+            "Settings only \u2014 voice can't touch this. "
+            "Applies instantly."))
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("Category:"))
         self.category_box = QComboBox()

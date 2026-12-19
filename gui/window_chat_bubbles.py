@@ -152,6 +152,38 @@ class ChatBubblesMixin:
 
         _walk(self.chat_layout)
         return out
+    def _chat_message_widgets(self) -> list:
+        out = []
+        layout = getattr(self, "chat_layout", None)
+        if layout is None:
+            return out
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            if item is None:
+                continue
+            widgets = []
+            if item.widget() is not None:
+                widgets.append(item.widget())
+            sub = item.layout()
+            if sub is not None:
+                for j in range(sub.count()):
+                    widget = sub.itemAt(j).widget()
+                    if widget is not None:
+                        widgets.append(widget)
+            for widget in widgets:
+                if isinstance(widget, ChatBubble):
+                    out.append((widget, getattr(
+                        widget, "_plain_text", "") or ""))
+                elif widget.objectName() == "resultCard":
+                    text = "\n".join(str(part) for part in (
+                        getattr(widget, "_card_title", ""),
+                        getattr(widget, "_card_answer", ""),
+                        getattr(widget, "_card_body", ""))
+                        if part)
+                    out.append((widget, text))
+                elif widget.objectName() == "systemLine":
+                    out.append((widget, widget.text()))
+        return out
     def _chat_find_reset(self, text: str):
         """Find across the whole history, not just the loaded
         bubbles (chat UI, 2026-11-16): the loaded bubbles are
@@ -162,7 +194,8 @@ class ChatBubblesMixin:
         only in the store. Walking order is time order: the
         older stored matches first, then the loaded bubbles in
         view order."""
-        query = (text or "").strip().lower()
+        query = text.strip().lower() \
+            if isinstance(text, str) else ""
         self._find_matches = []
         self._find_index = -1
         self._find_store_total = 0
@@ -176,20 +209,27 @@ class ChatBubblesMixin:
             _thread_get = getattr(self, "_chat_thread", None)
             _thread = (_thread_get()
                        if _thread_get is not None else None)
-            for bubble in self._chat_bubbles():
-                plain = getattr(bubble, "_plain_text", "") or ""
+            for widget, plain in self._chat_message_widgets():
+                if not isinstance(plain, str):
+                    plain = ""
                 if query in plain.lower():
-                    self._find_matches.append(("bubble", bubble))
+                    self._find_matches.append(("bubble", widget))
                     if _thread is None:
                         continue
                     _node = _thread.get(
-                        getattr(bubble, "_chat_msg_id", None) or -1)
+                        getattr(widget, "_chat_msg_id", None) or -1)
                     if _node is not None and _node.store_id is not None:
                         _loaded_ids.add(_node.store_id)
             try:
                 _stored = memory_store.search_history(query, 51) or []
             except Exception:  # noqa: BLE001 — find never breaks on the store
                 _stored = []
+            if not isinstance(_stored, (list, tuple)):
+                _stored = []
+            _stored = [r for r in _stored
+                       if isinstance(r, dict)
+                       and isinstance(r.get("id"), int)
+                       and not isinstance(r.get("id"), bool)]
             self._find_capped = len(_stored) > 50
             _stored = _stored[:50]
             _older = [r for r in _stored
@@ -216,16 +256,27 @@ class ChatBubblesMixin:
             self._chat_find_step(1)
 
     def _chat_find_step(self, delta: int):
-        if not self._find_matches:
+        if not getattr(self, "_find_matches", None):
             return
+        if not isinstance(delta, int) or isinstance(delta, bool) \
+                or delta == 0:
+            delta = 1
         self._find_index = (
             (self._find_index + delta) % len(self._find_matches))
         kind, target = self._find_matches[self._find_index]
         self.find_count.setText(
             f"{self._find_index + 1} of {len(self._find_matches)}")
         if kind == "bubble":
-            self.chat_scroll.ensureWidgetVisible(target, 0, 40)
-            self._glow_bubble(target)
+            try:
+                self.chat_scroll.ensureWidgetVisible(target, 0, 40)
+                self._glow_bubble(target)
+            except RuntimeError:
+                self._find_matches.pop(self._find_index)
+                self._find_index -= 1
+                if self._find_matches:
+                    self._chat_find_step(1)
+                else:
+                    self.find_count.setText("No matches")
             return
         # A stored match: load its surroundings as a history
         # window and glow the match there. The find state is
@@ -834,30 +885,48 @@ class ChatBubblesMixin:
         try:
             if getattr(self, "_chat_bulk_loading", False):
                 return
-            if self.chat_layout.count() <= self._CHAT_RENDER_CAP + 20:
-                return
-            bubbles = self._chat_bubbles()
-            excess = len(bubbles) - self._CHAT_RENDER_CAP
+            messages = self._chat_message_widgets()
+            excess = len(messages) - self._CHAT_RENDER_CAP
             if excess <= 0:
                 return
-            doomed = set(id(b) for b in bubbles[:excess])
+            live = getattr(self, "_live_reply", None)
+            protected = set()
+            if live is not None and not live.get("finalized"):
+                bubble = live.get("bubble")
+                if bubble is not None:
+                    protected.add(id(bubble))
+            for widget, _text in messages:
+                if getattr(widget, "_status_kind", "") == "queued":
+                    protected.add(id(widget))
+            doomed = set()
+            for widget, _text in messages:
+                if len(doomed) >= excess:
+                    break
+                if id(widget) not in protected:
+                    doomed.add(id(widget))
             removed = 0
             i = 0
-            while removed < excess and i < self.chat_layout.count():
+            while removed < len(doomed) \
+                    and i < self.chat_layout.count():
                 item = self.chat_layout.itemAt(i)
+                widgets = []
+                if item is not None and item.widget() is not None:
+                    widgets.append(item.widget())
                 row = item.layout() if item is not None else None
-                hit = False
                 if row is not None:
                     for j in range(row.count()):
                         w = row.itemAt(j).widget()
-                        if w is not None and id(w) in doomed:
-                            hit = True
-                            break
-                if not hit:
+                        if w is not None:
+                            widgets.append(w)
+                if not any(id(w) in doomed for w in widgets):
                     i += 1
                     continue
                 taken = self.chat_layout.takeAt(i)
-                if taken is not None and taken.layout() is not None:
+                if taken is not None and taken.widget() is not None:
+                    taken.widget().setParent(None)
+                    taken.widget().deleteLater()
+                elif taken is not None \
+                        and taken.layout() is not None:
                     delete_items = getattr(
                         self, "_delete_layout_items", None)
                     if delete_items is not None:
@@ -876,7 +945,15 @@ class ChatBubblesMixin:
             total = getattr(self, "_chat_pruned_count", 0) + removed
             self._chat_pruned_count = total
             lbl = getattr(self, "_chat_pruned_lbl", None)
-            if lbl is None:
+            present = False
+            if lbl is not None:
+                try:
+                    present = any(
+                        self.chat_layout.itemAt(k).widget() is lbl
+                        for k in range(self.chat_layout.count()))
+                except RuntimeError:
+                    present = False
+            if not present:
                 lbl = QLabel()
                 lbl.setObjectName("chatDivider")
                 lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -997,6 +1074,13 @@ class ChatBubblesMixin:
                                     answer=answer)
             msg_id = _msg.id
         card._chat_msg_id = msg_id
+        card._card_title = title if isinstance(title, str) else ""
+        card._card_body = body if isinstance(body, str) else ""
+        card._card_answer = answer if isinstance(answer, str) else ""
+        card._card_tool = tool_name if isinstance(tool_name, str) else ""
+        title = card._card_title
+        body = card._card_body
+        answer = card._card_answer or None
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(14, 12, 14, 12)
         c_layout.setSpacing(2)
@@ -1093,8 +1177,12 @@ class ChatBubblesMixin:
         self.chat_layout.addLayout(row)
         self._fade_in(card)
         self._scroll_chat_to_bottom()
+        self._prune_chat_scrollback()
+        return card
     def _add_system(self, text: str, msg_id: int | None = None,
                     record: bool = True):
+        if not isinstance(text, str):
+            text = ""
         self._group_break = True
         # Chat UI (2026-11-16): a system line is a leaf on the
         # transcript tree like a bubble, so a branch switch
@@ -1119,6 +1207,8 @@ class ChatBubblesMixin:
         row.addWidget(lbl)
         self.chat_layout.addLayout(row)
         self._scroll_chat_to_bottom()
+        self._prune_chat_scrollback()
+        return lbl
     def _notify(self, text: str):
         """Friendly inline notice — replaces popup dialogs."""
         self._show_page(0)
@@ -1128,10 +1218,12 @@ class ChatBubblesMixin:
     def show_toast(self, text: str, attention: bool = False):
         from .plain_error import plain_display_text
 
+        if not isinstance(text, str):
+            return False
         text = " ".join(plain_display_text(text).split())
         if not text:
             return False
-        attention = bool(attention)
+        attention = attention is True
         queue = getattr(self, "_toast_queue", None)
         if queue is None:
             queue = self._toast_queue = []
@@ -1192,42 +1284,75 @@ class ChatBubblesMixin:
             animate = bool(self._animate_enabled())
         except Exception:
             animate = True
-        toast = HudToast(self, text, attention=attention,
-                         animate=animate)
+        try:
+            toast = HudToast(self, text, attention=attention,
+                             animate=animate)
+        except Exception:
+            return False
         self._active_toast = toast
         _resolved = getattr(self, "_resolved_theme", None)
         if _resolved:
             toast.set_theme(_resolved)
-        toast.on_dismiss = self._toast_dismissed
-        if not toast.show_at_parent_corner():
+        try:
+            shown = toast.show_at_parent_corner()
+        except Exception:
+            shown = False
+            try:
+                toast.dismiss()
+            except Exception:
+                pass
+        if not shown:
+            if getattr(self, "_active_toast", None) is toast:
+                self._active_toast = None
+            if getattr(self, "_toast_queue", None) and not getattr(
+                    self, "_toast_draining", False):
+                self._toast_dismissed(toast)
             return False
+        toast.on_dismiss = self._toast_dismissed
         return True
 
     def _toast_dismissed(self, toast):
         if getattr(self, "_active_toast", None) is toast:
             self._active_toast = None
         queue = getattr(self, "_toast_queue", None) or []
-        while queue:
-            entry = queue.pop(0)
-            text, attention = entry[0], entry[1]
-            queued_at = entry[2] if len(entry) > 2 else None
-            if queued_at is not None and \
-                    _time.monotonic() - queued_at > 120:
+        self._toast_draining = True
+        try:
+            while queue:
+                entry = queue.pop(0)
+                if not isinstance(entry, (tuple, list)) or \
+                        len(entry) < 2 or \
+                        not isinstance(entry[0], str):
+                    self._toast_dropped = getattr(
+                        self, "_toast_dropped", 0) + 1
+                    continue
+                text, attention = entry[0], entry[1] is True
+                queued_at = entry[2] if len(entry) > 2 else None
+                if isinstance(queued_at, bool) or not isinstance(
+                        queued_at, (int, float)):
+                    queued_at = None
+                if queued_at is not None and \
+                        _time.monotonic() - queued_at > 120:
+                    self._toast_dropped = getattr(
+                        self, "_toast_dropped", 0) + 1
+                    continue
+                if self._show_toast_now(text, attention):
+                    return
                 self._toast_dropped = getattr(
                     self, "_toast_dropped", 0) + 1
-                continue
-            if self._show_toast_now(text, attention):
-                return
-            self._toast_dropped = getattr(self, "_toast_dropped", 0) + 1
+        finally:
+            self._toast_draining = False
         dropped = getattr(self, "_toast_dropped", 0)
         reported = getattr(self, "_toast_dropped_reported", 0)
         if dropped > reported:
-            self._toast_dropped_reported = dropped
             add_system = getattr(self, "_add_system", None)
             if add_system is not None:
                 count = dropped - reported
-                add_system(
-                    f"{count} notification"
-                    f"{'s were' if count != 1 else ' was'} "
-                    "not shown (too many at once, or held too "
-                    "long).")
+                try:
+                    add_system(
+                        f"{count} notification"
+                        f"{'s were' if count != 1 else ' was'} "
+                        "not shown (too many at once, or held too "
+                        "long).")
+                except Exception:
+                    return
+            self._toast_dropped_reported = dropped

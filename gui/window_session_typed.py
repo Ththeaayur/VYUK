@@ -282,12 +282,36 @@ class SessionTypedMixin:
         except Exception:  # noqa: BLE001 — hook never breaks send
             pass
         self._recall_idx = None
+        _attach_problems = []
+        try:
+            import os as _os
+            for _path in list(
+                    getattr(self, "_attached_files", []) or []):
+                if not isinstance(_path, str):
+                    continue
+                _name = _path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+                _name = " ".join(_name.split())[:80]
+                if f"[file: {_path}]" not in text:
+                    _attach_problems.append(
+                        f"{_name} was not attached - its "
+                        "file token was removed from the message")
+                elif not _os.path.isfile(_path):
+                    _attach_problems.append(
+                        f"{_name} could not be attached - "
+                        "the file is no longer there")
+        except Exception:  # noqa: BLE001
+            _attach_problems = []
         self.input_cmd.clear()
         _clear_staged = getattr(
             self, "_chat_clear_staged_files", None)
         if _clear_staged is not None:
             try:
                 _clear_staged()
+            except Exception:  # noqa: BLE001
+                pass
+        for _problem in _attach_problems:
+            try:
+                self._add_system(_problem + ".")
             except Exception:  # noqa: BLE001
                 pass
         # v5.51 (E-1/X-3): the typed path acks at SUBMIT — inline,
