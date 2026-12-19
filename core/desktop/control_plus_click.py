@@ -4,6 +4,72 @@ from .control_plus_helpers import _input_blocked  # INTENTIONAL (B26: cross-part
 from .control_plus_helpers import _note_input_pressed  # INTENTIONAL (B26: cross-part bare name; defined in control_plus_helpers)
 from .control_plus_helpers import _note_input_released  # INTENTIONAL (B26: cross-part bare name; defined in control_plus_helpers)
 
+
+def _match_word(raw):
+    text = str(raw or "").strip().lower()
+    start, end = 0, len(text)
+    while start < end and not text[start].isalnum():
+        start += 1
+    while end > start and not text[end - 1].isalnum():
+        end -= 1
+    return text[start:end]
+
+
+def _phrase_centres(word_list, target_words, min_conf=30.0):
+    targets = [_match_word(w) for w in target_words]
+    if not targets or not all(targets):
+        return []
+    usable = []
+    for word in word_list or []:
+        if not isinstance(word, dict):
+            continue
+        conf = word.get("conf")
+        if conf is not None:
+            try:
+                conf_value = float(conf)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if isinstance(conf, bool) or conf_value != conf_value \
+                    or conf_value in (float("inf"), float("-inf")) \
+                    or conf_value < min_conf:
+                continue
+        try:
+            left = float(word["left"])
+            top = float(word["top"])
+            right = float(word["right"])
+            bottom = float(word["bottom"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if right <= left or bottom <= top:
+            continue
+        usable.append((_match_word(word.get("text")),
+                       left, top, right, bottom))
+    n = len(targets)
+    found = []
+    for i in range(len(usable) - n + 1):
+        span = usable[i:i + n]
+        if [w[0] for w in span] != targets:
+            continue
+        adjacent = True
+        for first, second in zip(span, span[1:]):
+            overlap = min(first[4], second[4]) - max(first[2], second[2])
+            height = max(first[4] - first[2], second[4] - second[2])
+            gap = second[1] - first[3]
+            if overlap < height / 2 or gap < -height \
+                    or gap > max(4 * height, 80):
+                adjacent = False
+                break
+        if not adjacent:
+            continue
+        left = min(w[1] for w in span)
+        top = min(w[2] for w in span)
+        right = max(w[3] for w in span)
+        bottom = max(w[4] for w in span)
+        centre = (round((left + right) / 2), round((top + bottom) / 2))
+        if centre not in found:
+            found.append(centre)
+    return found
+
 def click_text(text: str) -> str:
     """OCR the screen and click the visible word/phrase matching `text`.
 
@@ -43,20 +109,12 @@ def click_text(text: str) -> str:
     from . import control as _control  # Phase 3 D4a: control hub now in core/desktop/; D2b interim closed
 
     target_words = target.split()
-    n = len(target_words)
+    text = " ".join(str(text).split())[:120]
+    min_conf = getattr(_control, "OCR_CLICK_MIN_CONF", 30.0)
 
     def _centres(word_list) -> list[tuple[int, int]]:
-        found = []
-        for i in range(len(word_list) - n + 1):
-            span = word_list[i:i + n]
-            if [w["text"] for w in span] != target_words:
-                continue
-            left = min(w["left"] for w in span)
-            top = min(w["top"] for w in span)
-            right = max(w["right"] for w in span)
-            bottom = max(w["bottom"] for w in span)
-            found.append(((left + right) // 2, (top + bottom) // 2))
-        return found
+        return _phrase_centres(word_list, target_words,
+                               min_conf=min_conf)
 
     # Phase 10a (D7/I8): the E7 fallback is narrowed — it runs
     # only when the crop might have been the wrong window.
@@ -99,6 +157,10 @@ def click_text(text: str) -> str:
     if not words:
         return "OCR ran, but no readable words were found on screen."
     if not centres:
+        if _phrase_centres(words, target_words, min_conf=0.0):
+            return (f"OCR only read '{text}' with low "
+                    "confidence, so I won't click on that guess. "
+                    "Zoom in or name the control another way.")
         return f"Could not find '{text}' anywhere on screen (OCR saw {len(words)} word(s))."
     if len(centres) > 1:
         shown = centres[:10]

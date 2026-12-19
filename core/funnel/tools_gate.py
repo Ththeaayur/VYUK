@@ -1064,15 +1064,50 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
         from ..privacy_copy import message_with_disclosure
         view = {"action": str(args.get("action") or ""),
                 "platform": str(args.get("platform") or "whatsapp")}
-        if str(args.get("recipient") or "").strip():
-            view["recipient"] = str(args.get("recipient"))
+        if view["action"] in ("prepare", "read") and str(
+                args.get("recipient") or "").strip():
+            try:
+                from .. import social_send as _social
+                _name, _number = _social.resolve_recipient(
+                    str(args.get("recipient")))
+            except Exception:
+                _name, _number = None, None
+            if _name is None:
+                view["recipient"] = " ".join(
+                    str(args.get("recipient")).split())
+                view["number"] = ("could not be resolved - the "
+                                  "call will refuse")
+            else:
+                view["recipient"] = " ".join(str(_name).split())
+                view["number"] = str(_number)
+        elif str(args.get("recipient") or "").strip():
+            view["recipient"] = " ".join(
+                str(args.get("recipient")).split())
+        if view["action"] in ("open", "send", "verify"):
+            try:
+                from .. import social_send as _social
+                _state = _social._load_state()
+            except Exception:
+                _state = {}
+            if (_state and str(args.get("draft_id") or "").strip()
+                    == str(_state.get("draft_id") or "")
+                    and _social._state_shape_ok(_state)):
+                view["recipient"] = " ".join(
+                    str(_state.get("recipient")).split())
+                view["number"] = str(_state.get("number"))
+                view["platform"] = str(
+                    _state.get("platform") or "whatsapp")
+            else:
+                view["recipient"] = ("no matching pending draft - "
+                                     "the call will refuse")
         if str(args.get("text") or "").strip():
             shown = str(args.get("text"))
             if view["action"] == "prepare":
                 shown = message_with_disclosure(shown)
             view["text"] = shown
         if str(args.get("draft_id") or "").strip():
-            view["draft_id"] = str(args.get("draft_id"))
+            view["draft_id"] = " ".join(
+                str(args.get("draft_id")).split())
         return view
     if name == "restore_deleted_file":
         # Phase 16 (16f): a restore confirms the FILE — the human

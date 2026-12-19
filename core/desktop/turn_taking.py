@@ -211,6 +211,7 @@ DEPENDENCY (proposed — parent rules)
   honest engine_unavailable, nothing else.
 """
 
+import math
 import time
 
 __all__ = [
@@ -389,13 +390,15 @@ class TurnPredictor:
         if isinstance(min_silence_s, bool) or not isinstance(
                 min_silence_s, (int, float)):
             raise ValueError("min_silence_s must be a number")
-        if float(min_silence_s) < 0.0:
-            raise ValueError("min_silence_s must be >= 0")
+        if not math.isfinite(float(min_silence_s)) \
+                or float(min_silence_s) < 0.0:
+            raise ValueError("min_silence_s must be finite and >= 0")
         if isinstance(max_turn_s, bool) or not isinstance(
                 max_turn_s, (int, float)):
             raise ValueError("max_turn_s must be a number")
-        if float(max_turn_s) <= 0.0:
-            raise ValueError("max_turn_s must be > 0")
+        if not math.isfinite(float(max_turn_s)) \
+                or float(max_turn_s) <= 0.0:
+            raise ValueError("max_turn_s must be finite and > 0")
         self._backend = backend  # None -> build the real one lazily
         self._weights = weights
         self.threshold = float(threshold)
@@ -478,17 +481,26 @@ class TurnPredictor:
         """
         # 1. Timestamp: plain check, no engine needed.
         if timestamp is None:
-            timestamp = self._now_fn()
+            try:
+                timestamp = self._now_fn()
+            except Exception:
+                return self._report(
+                    False, self._state, None,
+                    reason="timestamp clock failed")
+        if isinstance(timestamp, bool):
+            return self._report(
+                False, self._state, None,
+                reason="timestamp must be a number (monotonic seconds)")
         try:
             timestamp = float(timestamp)
         except (TypeError, ValueError):
             return self._report(
                 False, self._state, None,
                 reason="timestamp must be a number (monotonic seconds)")
-        if timestamp != timestamp:  # NaN
+        if not math.isfinite(timestamp):
             return self._report(
                 False, self._state, None,
-                reason="timestamp must not be NaN")
+                reason="timestamp must be finite")
 
         # 2. Validation: transcript, VAD state, silence, rate, audio.
         #    None of this touches the machine.
@@ -510,7 +522,7 @@ class TurnPredictor:
                 False, self._state, None,
                 reason="trailing_silence_s must be a number")
         trailing_silence_s = float(trailing_silence_s)
-        if trailing_silence_s != trailing_silence_s or \
+        if not math.isfinite(trailing_silence_s) or \
                 trailing_silence_s < 0.0:
             return self._report(
                 False, self._state, None,
@@ -598,10 +610,35 @@ class TurnPredictor:
                 reset_on_error=True,
                 timestamp=timestamp,
             )
+        if not isinstance(result, dict):
+            self._reset_machine()
+            return self._report(
+                False, "listening", self._backend_name(backend),
+                reason="the turn-taking engine returned no decision",
+                reset_on_error=True,
+                timestamp=timestamp,
+            )
         decision = result.get("decision")
         probability = result.get("probability")
+        if isinstance(probability, bool) \
+                or not isinstance(probability, (int, float)) \
+                or not math.isfinite(float(probability)) \
+                or not 0.0 <= float(probability) <= 1.0:
+            probability = None
+        else:
+            probability = float(probability)
         ran_backend = result.get("backend") or self._backend_name(backend)
+        if not isinstance(ran_backend, str):
+            ran_backend = self._backend_name(backend)
         model_reason = result.get("reason") or ""
+        if not isinstance(model_reason, str):
+            model_reason = str(model_reason)[:500]
+        if decision == "endpoint" and probability is not None \
+                and probability < self.threshold:
+            decision = "hold"
+            model_reason = (
+                "model endpoint below the turn threshold "
+                f"({probability:.2f} < {self.threshold:.2f})")
         age = self._turn_age(timestamp)
 
         # 7. The AND rule: a turn completes only when the model

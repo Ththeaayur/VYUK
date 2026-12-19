@@ -462,18 +462,20 @@ class _PlatformBackend:
             displays = None
         if displays:
             out = []
-            for i, d in enumerate(displays):
+            for d in displays:
                 try:
                     out.append({
-                        "index": int(d.get("index", i)),
                         "x": int(d["left"]), "y": int(d["top"]),
                         "width": int(d["width"]),
                         "height": int(d["height"]),
-                        "primary": bool(d.get("primary")),
+                        "primary": d.get("primary") is True,
                     })
-                except (KeyError, TypeError, ValueError):
+                except (KeyError, TypeError, ValueError, AttributeError):
                     continue
             if out:
+                out.sort(key=lambda o: not o["primary"])
+                for i, item in enumerate(out):
+                    item["index"] = i + 1
                 return out
         bounds = None
         try:
@@ -989,7 +991,7 @@ def _sanitize_outputs(outputs):
         y = _whole_number(entry.get("y"))
         width = _whole_number(entry.get("width"))
         height = _whole_number(entry.get("height"))
-        if (index is None or x is None or y is None
+        if (index is None or index < 1 or x is None or y is None
                 or width is None or height is None
                 or width <= 0 or height <= 0):
             return None, ("Could not read the monitor list: "
@@ -1002,7 +1004,7 @@ def _sanitize_outputs(outputs):
         item = dict(entry)
         item.update({"index": index, "x": x, "y": y,
                      "width": width, "height": height,
-                     "primary": bool(entry.get("primary", False))})
+                     "primary": entry.get("primary") is True})
         clean.append(item)
     return clean, None
 
@@ -1029,6 +1031,37 @@ def _rects_overlap(a, b) -> bool:
     """True when rectangles a and b (left, top, right, bottom)
     share at least one pixel."""
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _bbox_covered(outputs: list, bbox) -> bool:
+    """True when every pixel of bbox lies on some monitor.
+    A rectangle spanning the dead gap between displays has
+    no pixels there; the engine would pad it black and the
+    frame would present invented pixels as the screen."""
+    remaining = [tuple(bbox)]
+    for out in outputs:
+        rect = (int(out["x"]), int(out["y"]),
+                int(out["x"]) + int(out["width"]),
+                int(out["y"]) + int(out["height"]))
+        nxt = []
+        for box in remaining:
+            if not _rects_overlap(box, rect):
+                nxt.append(box)
+                continue
+            if box[0] < rect[0]:
+                nxt.append((box[0], box[1], rect[0], box[3]))
+            if rect[2] < box[2]:
+                nxt.append((rect[2], box[1], box[2], box[3]))
+            mid_l = max(box[0], rect[0])
+            mid_r = min(box[2], rect[2])
+            if box[1] < rect[1]:
+                nxt.append((mid_l, box[1], mid_r, rect[1]))
+            if rect[3] < box[3]:
+                nxt.append((mid_l, rect[3], mid_r, box[3]))
+        remaining = nxt
+        if not remaining:
+            return True
+    return not remaining
 
 
 def _validate_virtual_bbox(outputs: list, bbox):
@@ -1094,8 +1127,10 @@ def _capture_block_reason(bbox=None, full_screen=False) -> str | None:
 
         blocked = foreground_capture_block(
             full_screen=full_screen, bbox=bbox)
-    except Exception:  # noqa: BLE001 — a broken guard never blocks
-        blocked = None
+    except Exception:  # noqa: BLE001 — an unreadable denylist
+        return ("capture refused - VYUK could not check the "
+                "sensitive-window denylist, so it will not "
+                "capture until that check works again.")
     if blocked is not None:
         return blocked
     try:
@@ -1104,8 +1139,10 @@ def _capture_block_reason(bbox=None, full_screen=False) -> str | None:
 
         proc, title = foreground_probe()
         return user_exclusion_block(proc, title, bbox)
-    except Exception:  # noqa: BLE001 — probe failure is not a block
-        return None
+    except Exception:  # noqa: BLE001 — an unreadable exclusion
+        return ("capture refused - VYUK could not check your "
+                "capture exclusion list, so it will not "
+                "capture until that check works again.")
 
 
 def _check_frame(frame, what: str):
@@ -1128,6 +1165,11 @@ def _check_frame(frame, what: str):
             "expected (height, width, 3) RGB")
     if arr.shape[0] <= 0 or arr.shape[1] <= 0:
         return None, f"{what} returned an empty frame {arr.shape}"
+    if arr.dtype != np.uint8:
+        return None, (
+            f"{what} returned a frame with dtype {arr.dtype} - "
+            "expected uint8 RGB; converting it would wrap "
+            "out-of-range values into wrong pixels")
     return arr, None
 
 
@@ -1232,11 +1274,15 @@ def list_monitors(backend=None) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "monitors": [],
                 "reason": f"Could not read the monitor list: {e}"}
+    if not outputs:
+        return {"ok": False, "monitors": [],
+                "reason": "Could not read the monitor list: "
+                          "no monitors reported."}
     monitors = [{
         "index": int(o["index"]), "x": int(o["x"]),
         "y": int(o["y"]), "width": int(o["width"]),
         "height": int(o["height"]),
-        "primary": bool(o.get("primary", False)),
+        "primary": o.get("primary") is True,
     } for o in outputs]
     return {"ok": True, "monitors": monitors, "reason": ""}
 
@@ -1356,11 +1402,12 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
            if _rects_overlap(vbox, (int(o["x"]), int(o["y"]),
                                     int(o["x"]) + int(o["width"]),
                                     int(o["y"]) + int(o["height"])))]
-    if bbox is not None and not hit:
+    if bbox is not None and not _bbox_covered(outputs, vbox):
         return _fail(
-            f"Region {vbox} is not on any monitor - it sits in "
-            "the gap between displays, so there are no pixels "
-            "to capture there.",
+            f"Region {vbox} is not fully on a monitor - part "
+            "of it sits in the gap between displays, where "
+            "there are no pixels to capture, so it is "
+            "refused rather than padded with invented pixels.",
             backend=name, region=vbox)
     contained = len(hit) == 1 and (
         int(hit[0]["x"]) <= vbox[0]
@@ -1494,14 +1541,13 @@ def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
                 "region": _LOOP["region"], "target_fps": None,
                 "reason": "a capture loop is already running — "
                           "stop it first"}
-    if isinstance(target_fps, bool) or not isinstance(target_fps, int):
-        try:
-            target_fps = int(target_fps)
-        except (TypeError, ValueError):
-            return {"ok": False, "monitor": None, "region": None,
-                    "target_fps": None,
-                    "reason": "Target FPS must be a whole number "
-                              f"(got {target_fps!r})."}
+    parsed_fps = _whole_number(target_fps)
+    if parsed_fps is None:
+        return {"ok": False, "monitor": None, "region": None,
+                "target_fps": None,
+                "reason": "Target FPS must be a whole number "
+                          f"(got {target_fps!r})."}
+    target_fps = parsed_fps
     if not MIN_TARGET_FPS <= target_fps <= MAX_TARGET_FPS:
         return {"ok": False, "monitor": None, "region": None,
                 "target_fps": None,
@@ -1617,7 +1663,18 @@ def latest_frame(backend=None, clock=None) -> dict:
     if got is None:
         return _fail("the capture loop has no frame buffered yet",
                      backend=getattr(be, "backend_name", "injected"))
-    frame, stamp = got
+    try:
+        frame, stamp = got
+    except (TypeError, ValueError):
+        return _fail("the capture loop returned an unreadable "
+                     "buffered frame",
+                     backend=getattr(be, "backend_name", "injected"))
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) \
+            or stamp != stamp or stamp in (float("inf"), float("-inf")):
+        return _fail("the capture loop returned a frame with an "
+                     "unreadable timestamp, so its freshness "
+                     "cannot be trusted",
+                     backend=getattr(be, "backend_name", "injected"))
     arr, err = _check_frame(frame, "latest_frame")
     if err:
         return _fail(err,
@@ -1680,20 +1737,37 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
     — duration is 0.1..3600 s, target_fps 1..240, max_frames
     1..10000, all refused outside their range, never clamped."""
     now = _clock_or_real(clock)
+    if isinstance(duration_s, bool) \
+            or not isinstance(duration_s, (int, float)) \
+            or duration_s != duration_s \
+            or duration_s in (float("inf"), float("-inf")):
+        return {"ok": False, "frames": [], "count": 0,
+                "duration_s": 0.0,
+                "reason": f"duration_s must be a number "
+                          f"(got {duration_s!r})."}
+    if not 0.1 <= duration_s <= MAX_COLLECT_SECONDS:
+        return {"ok": False, "frames": [], "count": 0,
+                "duration_s": 0.0,
+                "reason": f"duration_s must be between 0.1 and "
+                          f"{MAX_COLLECT_SECONDS} (got {duration_s})."}
     for name, value, lo, hi in (
-            ("duration_s", duration_s, 0.1, MAX_COLLECT_SECONDS),
             ("target_fps", target_fps, MIN_TARGET_FPS, MAX_TARGET_FPS),
             ("max_frames", max_frames, 1, MAX_COLLECT_FRAMES)):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        parsed = _whole_number(value)
+        if parsed is None:
             return {"ok": False, "frames": [], "count": 0,
                     "duration_s": 0.0,
-                    "reason": f"{name} must be a number "
+                    "reason": f"{name} must be a whole number "
                               f"(got {value!r})."}
-        if not lo <= value <= hi:
+        if not lo <= parsed <= hi:
             return {"ok": False, "frames": [], "count": 0,
                     "duration_s": 0.0,
                     "reason": f"{name} must be between {lo} and "
                               f"{hi} (got {value})."}
+        if name == "target_fps":
+            target_fps = parsed
+        else:
+            max_frames = parsed
     started = start_capture(monitor=monitor, region=region,
                             target_fps=int(target_fps),
                             backend=backend, clock=clock)
@@ -1701,14 +1775,15 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
         return {"ok": False, "frames": [], "count": 0,
                 "duration_s": 0.0, "reason": started["reason"]}
     frames = []
+    last_failure = ""
     # Tier 5 B-L02: the ImageGrab loop backend serves the same
     # buffered frame for ~3 polls (a GDI grab takes ~100 ms), so
     # append a frame only when its timestamp is NEWER than the
     # last appended frame's — duplicate buffered frames no longer
     # inflate `count`.
     last_ts = None
+    begin = now.monotonic()
     try:
-        begin = now.monotonic()
         while (len(frames) < int(max_frames)
                and now.monotonic() - begin < float(duration_s)):
             got = latest_frame(clock=clock)
@@ -1717,8 +1792,19 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
                 if last_ts is None or (ts is not None and ts > last_ts):
                     frames.append(got)
                     last_ts = ts
+            elif got.get("reason"):
+                last_failure = str(got["reason"])
+                if "no capture loop is running" in last_failure \
+                        or "capture refused" in last_failure:
+                    break
             now.sleep(1.0 / int(target_fps))
     finally:
         stop_capture()
+    elapsed = now.monotonic() - begin
+    if not frames:
+        return {"ok": False, "frames": [], "count": 0,
+                "duration_s": elapsed,
+                "reason": last_failure or
+                "the capture loop produced no frames"}
     return {"ok": True, "frames": frames, "count": len(frames),
-            "duration_s": float(duration_s), "reason": ""}
+            "duration_s": elapsed, "reason": last_failure}

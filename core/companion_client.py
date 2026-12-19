@@ -98,11 +98,14 @@ class CompanionClient:
     """A paired session with one companion server."""
 
     def __init__(self, host, port=None, transport=None):
-        self.host = str(host or "").strip()
-        try:
-            parsed_port = int(port) if port else _DEFAULT_PORT
-        except (TypeError, ValueError):
+        self.host = host.strip() if isinstance(host, str) else ""
+        if isinstance(port, bool) or (
+                port is not None and not isinstance(port, int)):
             parsed_port = 0
+        elif port is None or port == 0:
+            parsed_port = _DEFAULT_PORT
+        else:
+            parsed_port = port
         self.port = parsed_port if 1 <= parsed_port <= 65535 else 0
         self._transport = transport or _urllib_transport
         self._token = None
@@ -212,7 +215,10 @@ class CompanionClient:
     def pair(self, pin):
         """Exchange the target's fresh 6-digit PIN for a session
         token (in memory only). (True, '') or (False, reason)."""
-        pin = str(pin or "").strip()
+        if not isinstance(pin, str):
+            return False, ("Give the PIN as the 6 digits shown "
+                           "on the other PC's companion screen.")
+        pin = pin.strip()
         if not pin:
             return False, ("No PIN given — read the 6-digit PIN off "
                            "the other PC's companion screen.")
@@ -228,10 +234,15 @@ class CompanionClient:
         if status == 401:
             return False, ("Wrong PIN — check the 6 digits on the "
                            "other PC's screen and try again.")
-        if status != 200 or not (payload or {}).get("paired"):
+        if status != 200 or (payload or {}).get("paired") is not True:
             return False, str((payload or {}).get("error") or
                               "Pairing failed (HTTP %d)." % status)
-        cookie = SimpleCookie(headers.get("Set-Cookie") or "")
+        cookie_header = ""
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "set-cookie":
+                cookie_header = value or ""
+                break
+        cookie = SimpleCookie(cookie_header)
         morsel = cookie.get(_COOKIE_NAME)
         if morsel is None or not morsel.value:
             return False, ("The other PC paired but sent no session "
@@ -259,11 +270,16 @@ class CompanionClient:
         ok, result = self._request("GET", "/screen.jpg")
         if not ok:
             return False, result
-        status, _headers, raw = result
+        status, headers, raw = result
         if status != 200:
             payload = self._json(raw) or {}
             return False, str(payload.get("error") or
                               "Screen unavailable (HTTP %d)." % status)
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "content-type" and \
+                    "image/" not in str(value or "").lower():
+                return False, ("The other PC sent something that "
+                               "is not a screen image.")
         return True, raw
 
     def clipboard_get(self):
@@ -277,7 +293,9 @@ class CompanionClient:
         """(True, {"path", "parent", "entries"}) or (False, reason)."""
         from urllib.parse import quote
 
-        query = "?path=%s" % quote(str(path or "")) if path else ""
+        if not isinstance(path, str):
+            return False, "Give the folder path as text."
+        query = "?path=%s" % quote(path) if path else ""
         return self._call("GET", "/api/files" + query)
 
     def download_file(self, path):
@@ -285,8 +303,10 @@ class CompanionClient:
         Download-only; the 50 MB cap is enforced by the server."""
         from urllib.parse import quote
 
+        if not isinstance(path, str) or not path:
+            return False, "Give the file path as text."
         ok, result = self._request(
-            "GET", "/api/files/download?path=%s" % quote(str(path)))
+            "GET", "/api/files/download?path=%s" % quote(path))
         if not ok:
             return False, result
         status, headers, raw = result
@@ -294,12 +314,26 @@ class CompanionClient:
             payload = self._json(raw) or {}
             return False, str(payload.get("error") or
                               "Download failed (HTTP %d)." % status)
-        disposition = headers.get("Content-Disposition") or ""
+        content_type = ""
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "content-type":
+                content_type = str(value or "").lower()
+                break
+        if "application/json" in content_type:
+            payload = self._json(raw) or {}
+            return False, str(payload.get("error") or
+                              "Download failed (HTTP %d)." % status)
+        disposition = ""
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "content-disposition":
+                disposition = str(value or "")
+                break
         filename = ""
         if 'filename="' in disposition:
             filename = disposition.split('filename="', 1)[1].split(
                 '"', 1)[0]
-        return True, (filename or str(path).rsplit("/", 1)[-1], raw)
+        filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+        return True, (filename or path.rsplit("/", 1)[-1], raw)
 
     # -- actions ------------------------------------------------------
     def touch(self, action, dx=None, dy=None, fx=None, fy=None,
@@ -310,7 +344,9 @@ class CompanionClient:
         cursor position for click-family actions."""
         import math
 
-        act = str(action or "").strip().lower()
+        if not isinstance(action, str):
+            return False, "Give the touch action as text."
+        act = action.strip().lower()
         if act not in ("move", "click", "double_click",
                        "right_click", "scroll", "drag"):
             return False, f"Unknown touch action: {action!r}."
@@ -324,9 +360,22 @@ class CompanionClient:
             if isinstance(value, bool) or not isinstance(
                     value, (int, float)) or not math.isfinite(value):
                 return False, f"{name} must be a finite number."
+            if whole and float(value) != int(value):
+                return False, f"{name} must be a whole number."
             body[name] = int(value) if whole else float(value)
         if ("fx" in body) != ("fy" in body):
             return False, "fx and fy must be given together."
+        if ("dx" in body or "dy" in body) and "fx" in body:
+            return False, "Give either dx/dy or fx/fy, not both."
+        if act == "scroll" and ("dx" in body or "dy" in body):
+            return False, "Scroll takes an amount, not dx/dy."
+        if body.get("amount") == 0:
+            return False, "Scroll amount must not be 0."
+        for name in ("dx", "dy"):
+            if name in body and not -10000 <= body[name] <= 10000:
+                return False, f"{name} must be from -10000 to 10000."
+        if "amount" in body and not -20 <= body["amount"] <= 20:
+            return False, "Scroll amount must be from -20 to 20."
         if "fx" in body and not (0.0 <= body["fx"] <= 1.0
                                  and 0.0 <= body["fy"] <= 1.0):
             return False, "fx/fy must be numbers 0..1."
@@ -336,15 +385,19 @@ class CompanionClient:
         return True, str(payload.get("result") or "Done.")
 
     def type_text(self, text):
+        if not isinstance(text, str):
+            return False, "Give that as text."
         ok, payload = self._call(
-            "POST", "/api/type", {"text": str(text or "")})
+            "POST", "/api/type", {"text": text})
         if not ok:
             return False, payload
         return True, str(payload.get("result") or "Typed.")
 
     def press_key(self, keys):
+        if not isinstance(keys, str):
+            return False, "Give that as text."
         ok, payload = self._call(
-            "POST", "/api/key", {"keys": str(keys or "")})
+            "POST", "/api/key", {"keys": keys})
         if not ok:
             return False, payload
         return True, str(payload.get("result") or "Pressed.")
@@ -354,12 +407,10 @@ class CompanionClient:
             return False, "Give one media action or one volume percent."
         body = {}
         if percent is not None:
-            if isinstance(percent, bool):
+            if isinstance(percent, bool) or not isinstance(
+                    percent, (int, float)):
                 return False, "percent must be a whole number 0..100."
-            try:
-                as_float = float(percent)
-            except (TypeError, ValueError):
-                return False, "percent must be a whole number 0..100."
+            as_float = float(percent)
             if as_float != as_float or as_float in (
                     float("inf"), float("-inf")) \
                     or as_float != int(as_float) \
@@ -367,7 +418,9 @@ class CompanionClient:
                 return False, "percent must be a whole number 0..100."
             body["percent"] = int(as_float)
         else:
-            action = str(action).strip().lower()
+            if not isinstance(action, str):
+                return False, "Give the media action as text."
+            action = action.strip().lower()
             if action not in ("play_pause", "next", "previous", "stop"):
                 return False, f"Unknown media action: {action!r}."
             body["action"] = action
@@ -377,8 +430,10 @@ class CompanionClient:
         return True, str(payload.get("result") or "Done.")
 
     def clipboard_set(self, text):
+        if not isinstance(text, str):
+            return False, "Give that as text."
         ok, payload = self._call(
-            "POST", "/api/clipboard", {"text": str(text or "")})
+            "POST", "/api/clipboard", {"text": text})
         if not ok:
             return False, payload
         return True, str(payload.get("result") or "Clipboard set.")
@@ -387,8 +442,10 @@ class CompanionClient:
         """Set the banner the target's companion shows (its status
         payload / phone page): the target owner can see a remote
         session is active. (True, '') or (False, reason)."""
+        if not isinstance(text, str):
+            return False, "Give the banner text as text."
         ok, payload = self._call(
-            "POST", "/api/notify", {"text": str(text or "")})
+            "POST", "/api/notify", {"text": text})
         if not ok:
             return False, payload
         return True, ""
@@ -398,9 +455,11 @@ class CompanionClient:
         need confirm=True — the first call without it is refused
         by the server, and the target's funnel still pops its own
         desktop confirmation."""
-        body = {"action": str(action or "").lower()}
+        if not isinstance(action, str):
+            return False, "Give the power action as text."
+        body = {"action": action.strip().lower()}
         if body["action"] in ("shutdown", "restart"):
-            body["confirm"] = bool(confirm)
+            body["confirm"] = confirm is True
         ok, payload = self._call("POST", "/api/power", body)
         if not ok:
             return False, payload

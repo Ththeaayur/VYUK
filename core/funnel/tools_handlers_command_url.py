@@ -1287,12 +1287,13 @@ def write_clipboard_core(text: str,
             result + " (I couldn't read the clipboard back to "
             "confirm it stayed.)", evidence)
 
+    append = append is True
     if not append:
-        return _as_outcome(control.write_clipboard(text),
-                           "" if text is None else str(text))
-    if text is None:
+        return _as_outcome(
+            control.write_clipboard(text),
+            text if isinstance(text, str) else "")
+    if not isinstance(text, str):
         return _as_outcome(control.write_clipboard(text), "")
-    text = str(text)
     if not text:
         return ("Nothing to copy: the text is empty, so your "
                 "clipboard was left unchanged.")
@@ -1351,11 +1352,13 @@ def write_clipboard_core(text: str,
     secret_shaped = False
     try:
         from ..confirm_gate import _looks_like_secret
-        from ..distribution_hardening import _scrub_text
+        from ..distribution_hardening import (
+            _contains_secret_shaped, _scrub_text)
 
         scrubbed = _scrub_text(collapsed)
         secret_shaped = bool(
-            _looks_like_secret(combined[:400])) or scrubbed != collapsed
+            _looks_like_secret(combined)) \
+            or _contains_secret_shaped(combined)
         collapsed = "" if secret_shaped else scrubbed
     except Exception:
         pass

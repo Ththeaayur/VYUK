@@ -52,8 +52,28 @@ def _clean(values):
                    or len(item) > _MAX_FIELD_CHARS
                    for item in attachments):
         return None
-    clean["attachments"] = list(attachments)
-    clean["mode"] = _slot(values.get("mode"))
+    clean["attachments"] = list(dict.fromkeys(attachments))
+    mode = values.get("mode")
+    if mode is None:
+        mode = "compose"
+    if mode not in _SLOT_FILES:
+        return None
+    clean["mode"] = mode
+    if mode == "reply" and not clean["reply_key"].strip() \
+            and _has_content(clean):
+        return None
+    if mode == "compose":
+        clean["reply_key"] = ""
+    for field in ("to", "subject", "reply_key"):
+        if any(ord(ch) < 32 or ord(ch) == 127
+               for ch in clean[field]):
+            return None
+    if any(ord(ch) < 32 or ord(ch) == 127
+           for item in clean["attachments"] for ch in item):
+        return None
+    if any((ord(ch) < 32 and ch not in "\n\t") or ord(ch) == 127
+           for ch in clean["body"]):
+        return None
     return clean
 
 

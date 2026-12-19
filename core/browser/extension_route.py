@@ -49,6 +49,7 @@ _PROBE_LOCK = threading.Lock()
 # None until the first observation pins one; the extension then
 # falls back to the active tab, exactly as before.
 _PINNED_TAB_ID = None
+_PINNED_TAB_ORIGIN = None
 _PINNED_TAB_LOCK = threading.Lock()
 _SESSION_END_REGISTERED = False
 
@@ -156,9 +157,11 @@ def reset_for_tests():
     """Drop the channel singleton + probe flag (tests only).
     The channel itself is stopped by the test that started it."""
     global _CHANNEL, _PROBE_REGISTERED, _PINNED_TAB_ID
+    global _PINNED_TAB_ORIGIN
     with _CHANNEL_LOCK:
         _CHANNEL = None
         _PINNED_TAB_ID = None
+        _PINNED_TAB_ORIGIN = None
     with _PROBE_LOCK:
         _PROBE_REGISTERED = False
 
@@ -169,13 +172,37 @@ def get_pinned_tab_id():
         return _PINNED_TAB_ID
 
 
-def set_pinned_tab_id(tab_id):
-    """Pin the tab acts must land on (Tier 5 C-M4)."""
-    global _PINNED_TAB_ID
+def set_pinned_tab_id(tab_id, origin=None):
+    global _PINNED_TAB_ID, _PINNED_TAB_ORIGIN
     valid = isinstance(tab_id, int) and not isinstance(tab_id, bool) \
         and tab_id > 0
     with _PINNED_TAB_LOCK:
         _PINNED_TAB_ID = tab_id if valid else None
+        _PINNED_TAB_ORIGIN = origin if (
+            valid and isinstance(origin, str) and origin) else None
+
+
+def get_pinned_tab_origin():
+    with _PINNED_TAB_LOCK:
+        return _PINNED_TAB_ORIGIN
+
+
+def _denied_origins():
+    from .denylist import load_denylist
+    return list(load_denylist())
+
+
+def _origin_of_url(url):
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return "%s://%s" % (parsed.scheme, parsed.netloc)
 
 
 def get_channel():
@@ -247,6 +274,12 @@ def extension_probe():
         return False, (
             "the browser add-on has not connected yet — add the "
             "VYUK add-on in your browser and tap 'Connect to VYUK'")
+    link_live = getattr(channel, "link_live", None)
+    if callable(link_live) and not link_live():
+        return False, (
+            "the browser add-on link has gone quiet - the "
+            "add-on or its host may have closed; tap 'Connect "
+            "to VYUK' in the add-on again")
     return True, ""
 
 
@@ -304,6 +337,8 @@ def begin_browser_goal(goal=None):
     concurrent begins record one goal and one goal-start, and
     a begin never records a goal on a channel a session end
     just stopped."""
+    if goal is not None and not isinstance(goal, dict):
+        return None
     for _attempt in range(2):
         channel, ok, _message = ensure_channel()
         if not ok:
@@ -401,9 +436,16 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
             or timeout in (float("inf"), float("-inf")) \
             or timeout <= 0:
         return None, "the observe timeout was not usable - nothing was observed"
+    try:
+        denied = _denied_origins()
+    except Exception:
+        return None, (
+            "the browser denylist could not be read - nothing "
+            "was observed")
     pass_id = "obs-%d-%s" % (int(time.time() * 1000), secrets.token_hex(4))
     command = {"v": 1, "kind": "observe",
-               "observation_pass_id": pass_id}
+               "observation_pass_id": pass_id,
+               "denied_origins": denied}
     pinned = get_pinned_tab_id()
     if pinned is not None:
         command["target"] = {"tabId": pinned}
@@ -434,10 +476,18 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
             f"closed; nothing was observed")
     if observation.get("error"):
         set_pinned_tab_id(None)
-        return None, str(observation["error"])
+        error = str(observation["error"])
+        if observation.get("tab_closed"):
+            error += " - ask again to look at the current tab"
+        return None, error
     tab_id = observation.get("tabId")
     if tab_id is not None:
-        set_pinned_tab_id(tab_id)
+        origin = None
+        records = observation.get("observations")
+        if isinstance(records, list) and records and isinstance(
+                records[0], dict):
+            origin = _origin_of_url(records[0].get("url"))
+        set_pinned_tab_id(tab_id, origin)
     return observation, None
 
 
@@ -500,7 +550,24 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
             or timeout <= 0:
         return {"ok": False,
                 "error": "the act timeout was not usable - nothing was done"}
-    cmd = dict(command or {})
+    if not isinstance(command, dict):
+        return {"ok": False,
+                "error": "the browser command was not usable - nothing was done"}
+    cmd = dict(command)
+    if cmd.get("target") is not None and not isinstance(
+            cmd.get("target"), (dict, str)):
+        return {"ok": False,
+                "error": "the browser command target was not usable - nothing was done"}
+    try:
+        cmd.setdefault("denied_origins", _denied_origins())
+    except Exception:
+        return {"ok": False,
+                "error": ("the browser denylist could not be read - "
+                          "nothing was done")}
+    action = str(cmd.get("action") or "").strip().lower()
+    pinned_origin = get_pinned_tab_origin()
+    if pinned_origin and action not in ("navigate", "request-permission"):
+        cmd.setdefault("expected_origin", pinned_origin)
     cmd.setdefault("v", 1)
     cmd["kind"] = "act"
     pinned = get_pinned_tab_id()
@@ -553,7 +620,7 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
     if not isinstance(result, dict):
         return {"ok": False,
                 "error": f"the browser add-on answered oddly ({result!r})"}
-    if result.get("tab_closed"):
+    if result.get("tab_closed") or result.get("tab_changed"):
         set_pinned_tab_id(None)
     return result
 
@@ -665,6 +732,13 @@ def request_site_grant(host_or_url):
              "command_id": secrets.token_hex(8)},
             timeout=10.0)
         confirmed = bool(isinstance(result, dict) and result.get("ok"))
+        if confirmed:
+            reported = result.get("origin")
+            if reported is not None and _origin_of_url(
+                    reported) is not None:
+                from urllib.parse import urlparse
+                if (urlparse(reported).hostname or "").lower() != host:
+                    confirmed = False
     except Exception:  # noqa: BLE001 — unreachable: not granted
         confirmed = False
     if not confirmed:

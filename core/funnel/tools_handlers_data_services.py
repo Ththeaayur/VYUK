@@ -421,6 +421,11 @@ class ToolHandlersDataServicesMixin:
                             "it could not be read back \u2014 another "
                             "app may be holding the clipboard.")
                 head = text[:2000]
+                if not any(c.isspace() for c in head.strip()):
+                    return ("Clipboard holds a secret-looking "
+                            f"value ({total_chars:,} characters, "
+                            "masked): a single long token with "
+                            "no spaces, not shown.")
                 scrubbed = _scrub_text(head)
                 shown = scrubbed[:600]
                 masked = "a secret-shaped part masked, " \

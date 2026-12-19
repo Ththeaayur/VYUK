@@ -1,5 +1,7 @@
 """browser_click concern extracted from core/browser.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/browser."""
 
+import re
+
 from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _read_snapshot, _NO_ACTIVE_PAGE, _dialog_count, _dialogs_since, _page_closed)  # GAPS-18: narrowed to the 7 used names
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result, _element_kind, _file_input_verdict)
 from .browser_read import (_FIELDS_JS, _LINKS_JS, _EXTRACT_LIMITS_NOTE, _page_text_usage, _page_text, _fields_payload, _field_lines, _impl_read_text, _impl_read_find, _impl_read_links, _impl_read_fields, _impl_read_elements)
@@ -135,6 +137,9 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             name = str(download.suggested_filename or "")
         except Exception:  # noqa: BLE001
             name = ""
+        name = re.sub(
+            r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]",
+            "", name)
         downloads.append(" ".join(name.split())[:120])
 
     listening = False
@@ -181,15 +186,20 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             pass
     side_note = ""
     if downloads:
-        named = downloads[0]
+        shown_names = [n for n in downloads[:5] if n]
         side_note += (
-            " A download started"
-            + (f" ('{named}')" if named else "")
+            (" A download started" if len(downloads) == 1
+             else f" {len(downloads)} downloads started")
+            + ((" (" + ", ".join(
+                f"'{n}'" for n in shown_names) + ")")
+               if shown_names else "")
+            + (" and more" if len(downloads) > 5 else "")
             + " — I can't see Chrome's download shelf, so I "
-            "can't confirm it finished; check the downloads "
-            "list in Chrome.")
-        if len(downloads) > 1:
-            side_note += f" ({len(downloads)} downloads started.)"
+            + ("can't confirm it finished; check the "
+               "downloads list in Chrome."
+               if len(downloads) == 1 else
+               "can't confirm any of them finished; check "
+               "the downloads list in Chrome."))
     if pages_before is not None:
         try:
             pages_after = len(page.context.pages)
@@ -204,7 +214,8 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
     dialog_note = ""
     if new_dialogs:
         first = new_dialogs[0]
-        message = str(first.get("message") or "").strip()
+        message = " ".join(
+            str(first.get("message") or "").split())
         shown = f" ('{message[:80]}')" if message else ""
         dialog_note = (
             f" A browser {first.get('type') or 'dialog'} dialog"
@@ -214,7 +225,8 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
     ident = identity.strip()
     if (ident and ident.lower() != ask.strip().lower()
             and ask.strip().lower() not in ident.lower()):
-        echo = f" (the element reads: {ident[:80]})"
+        echo = (" (the element reads: "
+                + " ".join(ident.split())[:80] + ")")
     change = _change_sentence(page, before, after)
     if kind in ("click", "double") and not new_dialogs and not side_note and change == "The page looks unchanged.":
         # Conversion pass, Phase 0 (browser-click field fix):
@@ -269,11 +281,24 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
 
 def _impl_click(target: str, by: str, confirm: bool,
                 click: str = "click") -> str:
+    if click is not None and not isinstance(click, str):
+        return "browser_click click needs to be click, double, right or hover."
     kind = (click or "click").strip().lower()
     if kind not in _CLICK_VERBS:
-        kind = "click"
+        return ("browser_click click needs to be click, double, "
+                "right or hover - nothing was clicked.")
     if (msg := _need_connection()) is not None:
         return msg
+    if target is not None and not isinstance(target, str):
+        return "browser_click needs a target as text."
+    if by is not None and not isinstance(by, str):
+        return "browser_click by needs to be text, role_button, label, selector, ref or point."
+    if (by or "text").strip().lower() not in (
+            "text", "role_button", "label", "placeholder",
+            "selector", "css", "ref", "point"):
+        return ("browser_click by needs to be text, "
+                "role_button, label, selector, ref or point - "
+                "nothing was clicked.")
     t = (target or "").strip()
     if not t:
         return "browser_click needs a target (the text, label or selector to click)."

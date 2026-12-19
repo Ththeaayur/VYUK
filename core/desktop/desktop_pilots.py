@@ -116,6 +116,10 @@ def _parse_desktop_target(spec, desktops):
             return None, ("A desktop target must be a number or a "
                           "name — nothing was switched or moved.")
     raw = str(spec or "").strip()
+    if len(raw) > 200:
+        return None, ("That desktop target is too long to be a "
+                      "number or a name - nothing was switched "
+                      "or moved.")
     if not raw:
         return None, "No desktop was named — give a desktop number (1, 2, …) or part of its name."
     try:
@@ -261,7 +265,13 @@ def virtual_desktop_switch(spec) -> str:
                     f"{_desk_label(desk)}, but the current desktop "
                     "could not be read back to confirm it — the "
                     "switch is unverified, not confirmed.")
-        if target_number is not None and current != target_number:
+        if target_number is None:
+            return (f"Sent switch to virtual desktop "
+                    f"{_desk_label(desk)}, but that desktop's "
+                    "number could not be read back to confirm "
+                    "the switch landed there - unverified, not "
+                    "confirmed.")
+        if current != target_number:
             return (f"Sent switch to virtual desktop "
                     f"{_desk_label(desk)}, but the current desktop "
                     f"is still {current} — the switch did not take.")
@@ -270,8 +280,16 @@ def virtual_desktop_switch(spec) -> str:
         return f"Could not switch virtual desktops: {e}"
 
 
+def _valid_hwnd(hwnd):
+    return isinstance(hwnd, int) and not isinstance(hwnd, bool) \
+        and hwnd > 0
+
+
 def virtual_desktop_move(hwnd, spec) -> str:
     """Move one window (by hwnd) to a virtual desktop."""
+    if not _valid_hwnd(hwnd):
+        return ("That window handle is not a whole number - "
+                "nothing was moved.")
     mod = _pyvda()
     if mod is None:
         return _pyvda_unavailable()
@@ -327,8 +345,13 @@ def virtual_desktop_move(hwnd, spec) -> str:
                 target_number = int(desk.number)
             except Exception:  # noqa: BLE001
                 target_number = None
-            if (moved_number is not None and target_number is not None
-                    and moved_number != target_number):
+            if moved_number is None or target_number is None:
+                return (f"Sent the window to virtual desktop "
+                        f"{_desk_label(desk)}, but the window's "
+                        "desktop could not be read back to "
+                        "confirm it landed there - unverified, "
+                        "not confirmed.")
+            if moved_number != target_number:
                 return (f"Sent the window to virtual desktop "
                         f"{_desk_label(desk)}, but it is still on "
                         f"desktop {moved_number} — the move did not "
@@ -346,6 +369,12 @@ def virtual_desktop_move(hwnd, spec) -> str:
 
 def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
     """Pin (show on all desktops) or unpin one window (by hwnd)."""
+    if pin is not True and pin is not False:
+        return ("Pinning needs a plain yes or no - nothing "
+                "was changed.")
+    if not _valid_hwnd(hwnd):
+        return ("That window handle is not a whole number - "
+                "nothing was changed.")
     mod = _pyvda()
     if mod is None:
         return _pyvda_unavailable()
@@ -355,7 +384,7 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
             already = bool(view.is_pinned())
         except Exception:
             already = None
-        if already is not None and already == bool(pin):
+        if already is not None and already == pin:
             if pin:
                 return ("The window is already pinned so it shows "
                         "on all virtual desktops.")
@@ -375,7 +404,7 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
             return (f"Sent {'pin' if pin else 'unpin'} for the "
                     "window, but the pinned state could not be read "
                     "back to confirm it — unverified, not confirmed.")
-        if pinned_now != bool(pin):
+        if pinned_now != pin:
             return (f"Sent {'pin' if pin else 'unpin'} for the "
                     "window, but it is still "
                     f"{'pinned' if pinned_now else 'unpinned'} — the "
@@ -432,11 +461,18 @@ def _match_window(windows, needle):
     needle = (needle or "").strip().lower()
     if not needle:
         return None, None, "A window title is needed to match a window."
-    exact = [(h, t) for h, t in windows if t.lower() == needle]
-    partial = [(h, t) for h, t in windows if needle in t.lower()]
+    pairs = []
+    for entry in windows or []:
+        try:
+            h, t = entry
+        except Exception:
+            continue
+        pairs.append((h, str(t or "")))
+    exact = [(h, t) for h, t in pairs if t.strip().lower() == needle]
+    partial = [(h, t) for h, t in pairs if needle in t.lower()]
     candidates = exact if exact else partial
     if not candidates:
-        return None, None, f"No window found with title containing '{needle}'."
+        return None, None, f"No window found with title containing '{_clean_text(needle)}'."
     if len(candidates) > 1:
         lines = [f"{i}. {_clean_text(t)}"
                  for i, (_h, t) in enumerate(candidates[:20], 1)]
@@ -452,7 +488,7 @@ def _match_window(windows, needle):
             advice = ("\nAsk again with the exact full title of "
                       "the right window.")
         return None, None, (
-            f"{len(candidates)} windows match '{needle}' ({kind}) — "
+            f"{len(candidates)} windows match '{_clean_text(needle)}' ({kind}) — "
             "I won't guess which one to act on.\n" + "\n".join(lines)
             + advice)
     hwnd, title = candidates[0]
@@ -465,7 +501,15 @@ def desktop_action(action: str, title_substring: str = "",
     desktop_list, desktop_switch, desktop_move, desktop_pin,
     desktop_unpin. `windows` is the [(hwnd, title)] enumeration
     (control._enum_windows in production). Never raises."""
-    act = (action or "").strip().lower()
+    if not isinstance(action, str):
+        return ("Unknown desktop action. Use desktop_list, "
+                "desktop_switch, desktop_move, desktop_pin or "
+                "desktop_unpin.")
+    if title_substring is not None and not isinstance(
+            title_substring, str):
+        return ("That needs part of a window's title as text - "
+                "nothing was changed.")
+    act = action.strip().lower()
     if act == "desktop_list":
         return virtual_desktop_list()
     if act == "desktop_switch":
@@ -473,7 +517,7 @@ def desktop_action(action: str, title_substring: str = "",
         # a desktop name) because the schema has no desktop field.
         return virtual_desktop_switch(title_substring)
     if act not in ("desktop_move", "desktop_pin", "desktop_unpin"):
-        return (f"Unknown desktop action: '{action}'. Use desktop_list, "
+        return (f"Unknown desktop action: '{_clean_text(action)}'. Use desktop_list, "
                 "desktop_switch, desktop_move, desktop_pin or "
                 "desktop_unpin.")
     if windows is None:

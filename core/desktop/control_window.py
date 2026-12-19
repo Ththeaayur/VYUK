@@ -231,7 +231,8 @@ def window_control(action: str, title_substring: str = "",
              "desktop_list", "desktop_switch", "desktop_move",
              "desktop_pin", "desktop_unpin")
     if action not in valid:
-        return f"Unknown window action: '{action}'. Use one of: {', '.join(valid)}."
+        return (f"Unknown window action: '{_clean_title(action)}'. "
+                f"Use one of: {', '.join(valid)}.")
     if action.startswith("desktop_"):
         # HA-5 branch: desktop_list is a read (no failsafe gate,
         # like list); the acting desktop verbs stop when the
@@ -276,7 +277,9 @@ def window_control(action: str, title_substring: str = "",
             header = f"Open windows ({len(windows)}):"
             if len(windows) > 50:
                 header = f"Open windows ({len(windows)}, showing first 50):"
-            return header + "\n" + "\n".join(lines)
+            return (header + "\n" + "\n".join(lines)
+                    + "\n(Windows on other virtual desktops "
+                      "are not listed.)")
 
         # Acting actions stop when the failsafe has tripped (H12) —
         # the same rule the input hands in this module follow.
@@ -285,6 +288,7 @@ def window_control(action: str, title_substring: str = "",
             return blocked
 
         needle = (title_substring or "").strip().lower()
+        needle_echo = _clean_title(title_substring)
         if not needle:
             return f"Window '{action}' needs a title_substring to match a window."
         # user32 is fetched defensively: move/resize go through
@@ -309,7 +313,7 @@ def window_control(action: str, title_substring: str = "",
         partial = [(h, t) for h, t in windows if needle in t.lower()]
         candidates = exact if exact else partial
         if not candidates:
-            return f"No window found with title containing '{title_substring}'."
+            return f"No window found with title containing '{needle_echo}'."
         if len(candidates) > 1:
             lines = []
             for i, (h, t) in enumerate(candidates[:20], 1):
@@ -336,7 +340,7 @@ def window_control(action: str, title_substring: str = "",
                 advice = ("\nAsk again with the exact full title of "
                           "the right window.")
             return (
-                f"{len(candidates)} windows match '{title_substring}' ({kind}) — "
+                f"{len(candidates)} windows match '{needle_echo}' ({kind}) — "
                 "I won't guess which one to act on. The rule: I act only on a "
                 "unique match or a single exact-title match.\n"
                 + "\n".join(lines)
@@ -349,10 +353,10 @@ def window_control(action: str, title_substring: str = "",
             if len(partial) > 1:
                 match_note += (
                     f"; {len(partial) - 1} other window(s) also contain "
-                    f"'{title_substring}' and were left alone"
+                    f"'{needle_echo}' and were left alone"
                 )
         else:
-            match_note = f" (only match for '{title_substring}')"
+            match_note = f" (only match for '{needle_echo}')"
         if action in ("move", "resize"):
             # Phase 9a: routed to the existing wrapper, which
             # reads the geometry back — the receipt is the

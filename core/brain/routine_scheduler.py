@@ -226,6 +226,7 @@ class RoutineScheduler:
         """
         now = self._now_fn()
         fired: list[str] = []
+        to_fire: list[tuple[str, dict]] = []
         try:
             with _STATE_LOCK:
                 try:
@@ -276,11 +277,14 @@ class RoutineScheduler:
                                 continue
                         else:
                             last_run = None
+                        disabled = routine.get("enabled") is False
+                        probe = dict(routine)
+                        probe["enabled"] = True
                         if schedule.get("kind") == "interval":
                             anchor = last_run if last_run is not None else self.started_at
-                            due = planner.next_run(routine, now, anchor)
+                            due = planner.next_run(probe, now, anchor)
                         else:
-                            due = planner.next_run(routine, now, last_run)
+                            due = planner.next_run(probe, now, last_run)
                         if due is None:
                             continue
                         moment = now
@@ -301,6 +305,8 @@ class RoutineScheduler:
                             else now.astimezone()
                         state[key] = stamp.isoformat(timespec="seconds")
                         _save_state(state)
+                        if disabled:
+                            continue
                         fired.append(name)
                         payload = dict(routine)
                         payload["_due_at"] = due.isoformat(
@@ -309,12 +315,14 @@ class RoutineScheduler:
                             timespec="seconds")
                         payload["_late_seconds"] = max(
                             0, int((moment - due).total_seconds()))
-                        try:
-                            self._on_fire(payload)
-                        except Exception as e:  # noqa: BLE001
-                            print(f"[RoutineScheduler] on_fire for routine '{name}' failed: {e}")
+                        to_fire.append((name, payload))
         except (OSError, RoutineStateError) as e:
             print(f"[RoutineScheduler] routine state unavailable; no further routines fired: {e}")
+        for fire_name, payload in to_fire:
+            try:
+                self._on_fire(payload)
+            except Exception as e:  # noqa: BLE001
+                print(f"[RoutineScheduler] on_fire for routine '{fire_name}' failed: {e}")
         # Conversion pass (Wave 7, PF-22): the daily-alarm tick
         # rides this live scheduler tick. The first tick in a
         # process runs the missed start-up pass (missed alarms

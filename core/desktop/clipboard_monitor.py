@@ -59,7 +59,11 @@ def clipboard_notice(text: str) -> str:
     if not isinstance(text, str):
         text = ""
     n = len(text)
-    if _looks_like_secret(text[:4096]):
+    prefixes = ("sk-", "sk-proj-", "ghp_", "gho_", "ghu_",
+                "github_pat_", "AIza", "xoxb-", "xoxp-",
+                "xoxs-", "AKIA", "-----BEGIN")
+    if _looks_like_secret(text[:4096]) or any(
+            marker in text for marker in prefixes):
         return (
             f"Copied {n} characters to the clipboard "
             "(content hidden — it looks like a secret)."
@@ -203,8 +207,8 @@ class ClipboardMonitor:
                     known_chars = clipboard_text_chars()
                 except Exception:
                     known_chars = None
-                if known_chars is not None and known_chars > 1048576 \
-                        and known_chars == self._last_huge_chars:
+                if known_chars is not None and known_chars > 1048576:
+                    self._last_huge_chars = known_chars
                     time.sleep(self.debounce_seconds)
                     continue
                 text = pyperclip.paste()
@@ -226,6 +230,7 @@ class ClipboardMonitor:
                 if (
                     text
                     and isinstance(text, str)
+                    and len(text) <= 1048576
                     and digest != self._last_digest
                     and stripped_len >= self.min_length
                 ):

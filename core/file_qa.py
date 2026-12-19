@@ -51,7 +51,9 @@ drags in Qt, pypdf, or the embedding model.
 
 from __future__ import annotations
 
+import math
 import os
+import unicodedata
 import re
 
 __all__ = [
@@ -117,11 +119,31 @@ def set_current_files(paths) -> dict:
     but the ledger says so. Never executes anything."""
     global _CURRENT_FILES
     accepted, refused = [], []
-    for raw in paths or []:
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, (list, tuple)):
+        return {"accepted": [], "refused": [
+            {"path": "", "reason": "no file paths were given"}]}
+    seen = set()
+    for raw in paths:
         path = str(raw or "").strip()
-        if not path or not os.path.isfile(path):
+        if not path or not os.path.exists(path):
             refused.append({"path": path,
                             "reason": "that file does not exist"})
+            continue
+        if not os.path.isfile(path):
+            refused.append({"path": path,
+                            "reason": "that is a folder, not a file"})
+            continue
+        key = os.path.normpath(path).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if len(accepted) >= _MAX_CURRENT_FILES:
+            refused.append({"path": path,
+                            "reason": "too many files handed over "
+                                      "at once; only the first "
+                                      f"{_MAX_CURRENT_FILES} are kept"})
             continue
         ext = os.path.splitext(path)[1].lower().lstrip(".")
         if ext in _EXECUTABLE_EXTS:
@@ -157,7 +179,10 @@ def describe_current_files() -> str:
     get the honest HELD refusal, naming what IS available."""
     if not _CURRENT_FILES:
         return "No file is set as the current one — hand me a file, or name one."
-    names = ", ".join(e["name"] for e in _CURRENT_FILES)
+    shown = [_flat(e["name"], 120) for e in _CURRENT_FILES[:5]]
+    names = ", ".join(shown)
+    if len(_CURRENT_FILES) > 5:
+        names += f", and {len(_CURRENT_FILES) - 5} more"
     if all(e["image_held"] for e in _CURRENT_FILES):
         from .document_memory import OCR_HELD_REASON
 
@@ -194,7 +219,7 @@ def _send_to_entries(raw, now):
                 ts = float(item.get("ts"))
             except (TypeError, ValueError):
                 continue
-            if now - ts <= _SEND_TO_TTL_SECONDS:
+            if -60.0 <= now - ts <= _SEND_TO_TTL_SECONDS:
                 entries.append({"path": item["path"], "ts": ts})
     return entries[-_SEND_TO_CAP:]
 
@@ -227,8 +252,13 @@ def deliver_to_running_instance(paths) -> dict:
             except Exception:
                 store_base.quarantine_file(inbox)
                 existing = []
+        if isinstance(paths, str):
+            paths = [paths]
+        if not isinstance(paths, (list, tuple)):
+            return {"delivered": False,
+                    "reason": "no file paths were given"}
         merged = existing + [
-            {"path": str(p), "ts": now} for p in paths or [] if p]
+            {"path": str(p), "ts": now} for p in paths if p]
         merged = merged[-_SEND_TO_CAP:]
         store_base.atomic_write(inbox, json.dumps(merged))
         return {"delivered": True, "reason": ""}
@@ -321,6 +351,12 @@ _IMAGE_EXTS = frozenset({
 _MAX_PASSAGES_SHOWN = 5
 _MAX_PASSAGE_CHARS = 400
 _MAX_SUMMARY_SENTENCES = 5
+_MAX_CURRENT_FILES = 20
+_MAX_SEARCH_RESULTS = 200
+_MAX_SCORE_CHARS = 20000
+_MAX_DIRECT_CHARS = 2 * 1024 * 1024
+_MAX_SUMMARY_INPUT_CHARS = 200000
+_MAX_QUESTION_CHARS = 10000
 
 # How to index a folder — the existing mechanism, named, never
 # invented: the voice tool is "remember this folder"
@@ -346,7 +382,18 @@ def _split_summarise(question: str) -> tuple[bool, str]:
 
 
 def _normalise(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not isinstance(text, str):
+        return ""
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _flat(value, cap: int = 300) -> str:
+    text = str(value or "")
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap - 3].rstrip() + "..."
+    return text
 
 
 def matches_file_question(text: str) -> str | None:
@@ -710,7 +757,7 @@ def forget_photos(confirm=False, *, count_fn=None, forget_fn=None):
         status = count_fn()
     except Exception:  # noqa: BLE001
         status = ""
-    if not confirm:
+    if confirm is not True:
         return ("You have %s Say 'yes, forget them' to drop the whole "
                 "photo index — your photos stay where they are, only "
                 "the index goes." % (status or "photos indexed."))
@@ -728,7 +775,19 @@ def forget_photos(confirm=False, *, count_fn=None, forget_fn=None):
 # ------------------------------------------------------------------
 
 def _tokens(text: str) -> set[str]:
-    words = re.findall(r"[a-z0-9][a-z0-9'_-]*", (text or "").lower())
+    if not isinstance(text, str):
+        return set()
+    words = []
+    current = []
+    for ch in text[:_MAX_QUESTION_CHARS].lower():
+        if ch.isalnum() or unicodedata.category(ch)[0] == "M" \
+                or (current and ch in "'_-"):
+            current.append(ch)
+        elif current:
+            words.append("".join(current).strip("'_-"))
+            current = []
+    if current:
+        words.append("".join(current).strip("'_-"))
     return {w for w in words if w not in _STOPWORDS and len(w) >= 2}
 
 
@@ -739,9 +798,11 @@ def _score(question_tokens: set[str], passage: str,
     keyword match."""
     if not question_tokens:
         return 0
-    overlap = len(question_tokens & _tokens(passage))
+    overlap = len(question_tokens & _tokens(passage[:_MAX_SCORE_CHARS]))
     score = float(overlap * 2)
-    if semantic_score is not None:
+    if isinstance(semantic_score, (int, float)) \
+            and not isinstance(semantic_score, bool) \
+            and math.isfinite(semantic_score) and semantic_score > 0:
         score += 1
     return score
 
@@ -759,21 +820,30 @@ def _location(item: dict, fallback_index: int) -> str:
     match = re.match(r"^disk:[0-9a-f]+:(\d+)$", doc_id)
     if match:
         return f"passage {int(match.group(1)) + 1}"
-    for key in ("page", "chunk", "passage_no", "passage"):
+    for key in ("page", "chunk", "passage_no"):
         value = item.get(key)
-        if isinstance(value, int):
-            return f"{key} {value + 1}" if key != "page" else f"page {value}"
-        if isinstance(value, str) and value.strip():
-            return f"{key} {value}"
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int) and value >= 0:
+            if key == "page":
+                return f"page {value}" if value >= 1 else \
+                    f"passage {fallback_index + 1}"
+            return f"{key} {value + 1}"
+        if isinstance(value, str) and value.strip().isdigit():
+            number = int(value.strip())
+            if key == "page" and number >= 1:
+                return f"page {number}"
+            if key != "page":
+                return f"{key} {number + 1}"
     return f"passage {fallback_index + 1}"
 
 
 def _display_name(item: dict) -> str:
-    title = str(item.get("title") or "").strip()
+    title = _flat(item.get("title"), 160)
     source = str(item.get("source") or "").strip()
     if title and title != os.path.basename(source):
         return title
-    return os.path.basename(source) or source or "untitled"
+    return _flat(os.path.basename(source) or source, 160) or "untitled"
 
 
 def _is_image_path(ref: str) -> bool:
@@ -787,8 +857,12 @@ def _extract_file_ref(question: str) -> str | None:
     a file."""
     text = (question or "").strip()
     quoted = re.search(r'"([^"]+)"', text)
-    if quoted and "." in quoted.group(1):
-        return quoted.group(1).strip()
+    if quoted:
+        candidate = quoted.group(1).strip()
+        ext = os.path.splitext(candidate)[1].lower().lstrip(".")
+        if ext in _FILE_EXTS or (
+                ext and ("/" in candidate or "\\" in candidate)):
+            return candidate
     # A path (drive letter, slash, or backslash) ending in a
     # known extension.
     path_match = re.search(
@@ -881,6 +955,9 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
     ("" or the extractive summary), ``summarise`` (bool).
     Never raises.
     """
+    if not isinstance(question, str):
+        question = ""
+    question = question[:_MAX_QUESTION_CHARS]
     summarise_flag, question = _split_summarise(question)
     evidence: dict = {
         "question": (question or "").strip(),
@@ -902,6 +979,7 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
         "photo_results": [],
         "photo_note": "",
         "photo_search": {},
+        "named_file_missing": "",
     }
     question = evidence["question"]
     roots_fn = roots or _default_roots
@@ -911,7 +989,10 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
         got_roots = []
     if isinstance(got_roots, str):
         got_roots = [got_roots]
-    evidence["roots"] = [str(r) for r in (got_roots or []) if str(r).strip()]
+    if not isinstance(got_roots, (list, tuple)):
+        got_roots = []
+    evidence["roots"] = [_flat(r, 300) for r in got_roots
+                         if isinstance(r, str) and r.strip()][:50]
 
     # Phase 15 (15.4): the photo-metadata provider runs alongside
     # the text provider, FIRST — so a photo answer survives the
@@ -924,8 +1005,12 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
     except Exception:  # noqa: BLE001 — a broken photo provider is no photo provider
         photo = {"photo_results": [], "photo_note": "",
                  "photo_search": {}}
-    evidence["photo_results"] = photo.get("photo_results") or []
-    evidence["photo_note"] = photo.get("photo_note") or ""
+    raw_photos = photo.get("photo_results") or []
+    evidence["photo_results"] = [
+        item for item in raw_photos if isinstance(item, dict)
+    ][:_MAX_SEARCH_RESULTS] if isinstance(
+        raw_photos, (list, tuple)) else []
+    evidence["photo_note"] = _flat(photo.get("photo_note"), 1000)
     evidence["photo_search"] = photo.get("photo_search") or {}
 
     # A named folder that is not indexed: name it, do not search
@@ -963,14 +1048,31 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
             return evidence
         read_fn = read_file or _default_read_file
         try:
-            text, reason = read_fn(file_ref)
-        except Exception as exc:  # noqa: BLE001 — unreadable
-            evidence["direct_error"] = (
-                f"That file couldn't be read ({exc}).")
+            got = read_fn(file_ref)
+            text, reason = got
+        except Exception as exc:
+            evidence["direct_error"] = _flat(
+                f"That file couldn't be read ({exc}).", 500)
             return evidence
         if text is None:
-            evidence["direct_error"] = str(reason or
-                                           "that file could not be read")
+            evidence["direct_error"] = _flat(
+                reason or "that file could not be read", 500)
+            return evidence
+        if not isinstance(text, str):
+            evidence["direct_error"] = (
+                "That file couldn't be read as text.")
+            return evidence
+        if not text.strip():
+            evidence["direct_error"] = (
+                f"{_flat(file_ref, 200)} has no extractable text: "
+                "it is empty or whitespace only, so there is "
+                "nothing in it to answer from.")
+            return evidence
+        if len(text) > _MAX_DIRECT_CHARS:
+            evidence["direct_error"] = (
+                f"{_flat(file_ref, 200)} extracted to more than "
+                "2 MB of characters; it was not read in part or "
+                "presented as complete.")
             return evidence
         evidence["direct_text"] = text
         return evidence
@@ -991,18 +1093,27 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
             "returned nothing usable.")
         return evidence
     if record.get("available") is False:
+        reason = _flat(record.get("reason"), 300)
         evidence["search_error"] = (
             "File search isn't available right now"
-            + (f": {record.get('reason')}" if record.get("reason")
-               else "."))
+            + (f": {reason}" if reason else "."))
         return evidence
-    evidence["lanes"] = [str(l) for l in (record.get("lanes") or [])]
+    lanes = record.get("lanes") or []
+    evidence["lanes"] = [_flat(lane, 60) for lane in lanes
+                         if isinstance(lane, str)][:10] \
+        if isinstance(lanes, (list, tuple)) else []
     if record.get("semantic_available") is False and record.get("reason"):
         evidence["semantic_note"] = (
             "Semantic search isn't available — "
-            f"{record.get('reason')}; this answer is from "
-            "keyword search, not meaning.")
+            f"{_flat(record.get('reason'), 300)}; this answer is "
+            "from keyword search, not meaning.")
     raw = record.get("results") or []
+    if not isinstance(raw, (list, tuple)):
+        evidence["search_error"] = (
+            "File search isn't available right now — the search "
+            "returned nothing usable.")
+        return evidence
+    raw = list(raw[:_MAX_SEARCH_RESULTS])
     question_tokens = _tokens(question)
     scored = []
     for index, item in enumerate(raw):
@@ -1015,9 +1126,28 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
                        item.get("semantic_score"))
         scored.append((score, index, item))
     scored.sort(key=lambda entry: (-entry[0], entry[1]))
-    evidence["results"] = [
-        item for score, _index, item in scored if score > 0
-    ]
+    results = []
+    seen_passages = set()
+    for score, _index, item in scored:
+        if score <= 0:
+            continue
+        key = (str(item.get("source") or "").casefold(),
+               " ".join(str(item.get("passage") or "").split())
+               .casefold())
+        if key in seen_passages:
+            continue
+        seen_passages.add(key)
+        results.append(item)
+    if file_ref and "/" not in file_ref and "\\" not in file_ref:
+        wanted = os.path.basename(file_ref).casefold()
+        named = [item for item in results
+                 if os.path.basename(
+                     str(item.get("source") or "")).casefold()
+                 == wanted]
+        if not named:
+            evidence["named_file_missing"] = file_ref
+        results = named
+    evidence["results"] = results
     return evidence
 
 
@@ -1034,7 +1164,9 @@ def answer_file_question(question: str, *, search=None, roots=None,
     and says plainly when nothing matches — it never invents
     an answer. Never raises.
     """
-    question = (question or "").strip()
+    if not isinstance(question, str):
+        question = ""
+    question = question.strip()[:_MAX_QUESTION_CHARS]
     summarise_flag, question = _split_summarise(question)
     if not question:
         return ("Tell me what to look for in your files — for "
@@ -1052,7 +1184,7 @@ def answer_file_question(question: str, *, search=None, roots=None,
     if evidence["held_reason"]:
         return evidence["held_reason"]
     if evidence["unindexed_folder"]:
-        folder = evidence["unindexed_folder"]
+        folder = _flat(evidence["unindexed_folder"], 300)
         return (f"That folder isn't indexed: {folder}. "
                 f"{_HOW_TO_INDEX}")
     if not evidence["roots"] and not evidence["direct_text"] \
@@ -1064,7 +1196,7 @@ def answer_file_question(question: str, *, search=None, roots=None,
         return ("Nothing is indexed yet — no folder has been "
                 "chosen for VYUK to search. " + _HOW_TO_INDEX)
     if evidence["direct_error"]:
-        return evidence["direct_error"]
+        return _flat(evidence["direct_error"], 600)
     if evidence["search_error"] and not (
             evidence.get("photo_results") or evidence.get("photo_note")):
         return evidence["search_error"]
@@ -1073,29 +1205,32 @@ def answer_file_question(question: str, *, search=None, roots=None,
     # the question, or summarise it when asked.
     if evidence["direct_text"]:
         text = evidence["direct_text"]
-        ref = evidence["direct_ref"]
+        ref = _flat(evidence["direct_ref"], 300)
         if _summarise_intent(question, evidence.get("summarise")):
             summary_fn = summarise or _default_summarise
             try:
-                record = summary_fn(text)
+                record = summary_fn(text[:_MAX_SUMMARY_INPUT_CHARS])
             except Exception:  # noqa: BLE001 — summariser
                 record = None  # failure falls back to quoting
             if isinstance(record, dict) and record.get("summary"):
                 out = [f"Summary of {ref}:"]
-                out.append(str(record["summary"]).strip())
+                out.append(_flat(record["summary"], 4000))
                 out.append(f"From: {ref}")
                 return "\n".join(out)
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        numbered = [(number, ln.strip()) for number, ln in
+                    enumerate(text.splitlines(), start=1) if ln.strip()]
+        lines = [ln for _number, ln in numbered]
         question_tokens = _tokens(question)
         # The file name itself is not a question word: drop the
         # file reference's tokens so a "what does X say" turn
         # does not rank on the filename alone.
         question_tokens -= _tokens(evidence["direct_ref"])
         ranked = sorted(
-            ((_score(question_tokens, ln), i, ln)
-             for i, ln in enumerate(lines)),
+            ((_score(question_tokens, ln), number, ln)
+             for number, ln in numbered),
             key=lambda item: (-item[0], item[1]))
-        hits = [(score, i, ln) for score, i, ln in ranked if score > 0]
+        hits = [(score, number, ln)
+                for score, number, ln in ranked if score > 0]
         if not hits:
             # No grounded line: say what the file holds, in
             # order, capped — never a guessed answer.
@@ -1107,8 +1242,8 @@ def answer_file_question(question: str, *, search=None, roots=None,
                            "more lines.)")
             return "\n".join(out)
         out = [f"From {ref}:"]
-        for _score_value, i, ln in hits[:_MAX_PASSAGES_SHOWN]:
-            out.append(f"• {_truncate(ln)} (line {i + 1})")
+        for _score_value, number, ln in hits[:_MAX_PASSAGES_SHOWN]:
+            out.append(f"• {_truncate(ln)} (line {number})")
         return "\n".join(out)
 
     results = evidence["results"] or []
@@ -1127,17 +1262,24 @@ def answer_file_question(question: str, *, search=None, roots=None,
                 try:
                     taken_text = taken.strftime("%d %B %Y at %H:%M")
                 except Exception:  # noqa: BLE001
-                    taken_text = str(taken)
+                    taken_text = _flat(taken, 80)
             else:
                 taken_text = "unknown date"
-            out.append(f"{index + 1}. {photo.get('name')} — taken {taken_text}")
-            out.append(f"   Why it matched: {photo.get('why_it_matched') or 'metadata'}")
+            out.append(f"{index + 1}. {_flat(photo.get('name'), 160)}"
+                       f" — taken {taken_text}")
+            out.append("   Why it matched: "
+                       f"{_flat(photo.get('why_it_matched'), 200) or 'metadata'}")
         if len(photo_results) > _MAX_PASSAGES_SHOWN:
             out.append(f"(…and {len(photo_results) - _MAX_PASSAGES_SHOWN} more.)")
         out.append("Say 'the first one' (or a number) to open it.")
         return "\n".join(out)
     if photo_note and not results:
-        return photo_note
+        return _flat(photo_note, 1000)
+    if evidence.get("named_file_missing") and not results:
+        missing = _flat(evidence["named_file_missing"], 200)
+        return (f"I couldn't find {missing} in your indexed "
+                "files, so I did not answer from a different "
+                "file. Check the name, or hand me the file.")
     if not results:
         out = ["I couldn't find that in your indexed files."]
         if evidence["roots"]:
@@ -1150,17 +1292,18 @@ def answer_file_question(question: str, *, search=None, roots=None,
         summary_fn = summarise or _default_summarise
         try:
             joined = "\n\n".join(
-                str(item.get("passage") or "")
-                for item in results[:_MAX_PASSAGES_SHOWN])
+                str(item.get("passage") or "")[:_MAX_SCORE_CHARS]
+                for item in results[:_MAX_PASSAGES_SHOWN]
+            )[:_MAX_SUMMARY_INPUT_CHARS]
             record = summary_fn(joined)
         except Exception:  # noqa: BLE001 — summariser failure
             record = None  # falls back to quoting below
         if isinstance(record, dict) and record.get("summary"):
             out = ["From your files:"]
-            out.append(str(record["summary"]).strip())
+            out.append(_flat(record["summary"], 4000))
             for index, item in enumerate(results[:_MAX_PASSAGES_SHOWN]):
                 out.append(f"• {_display_name(item)} — "
-                           f"{item.get('source', '')} "
+                           f"{_flat(item.get('source'), 300)} "
                            f"({_location(item, index)})")
             if evidence["semantic_note"]:
                 out.append(evidence["semantic_note"])
@@ -1171,7 +1314,7 @@ def answer_file_question(question: str, *, search=None, roots=None,
         passage = _truncate(str(item.get("passage") or ""))
         out.append(f"• “{passage}”")
         out.append(f"  — {_display_name(item)} "
-                   f"({item.get('source', '')}, "
+                   f"({_flat(item.get('source'), 300)}, "
                    f"{_location(item, index)})")
     if len(results) > _MAX_PASSAGES_SHOWN:
         out.append(f"(…and {len(results) - _MAX_PASSAGES_SHOWN} "

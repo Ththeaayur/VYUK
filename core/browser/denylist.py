@@ -62,7 +62,7 @@ def _normalise_domain(value: str) -> str:
     (``https://www.bank.example.com/login``) or a bare host with a port.
     Returns ``""`` when nothing usable remains.
     """
-    raw = (value or "").strip().lower()
+    raw = value.strip().lower() if isinstance(value, str) else ""
     if not raw:
         return ""
     if "://" in raw:
@@ -74,12 +74,22 @@ def _normalise_domain(value: str) -> str:
         return ""
     if ":" in raw:  # host:port — keep only the host
         raw = raw.split(":", 1)[0]
-    return raw.rstrip(".")
+    raw = raw.rstrip(".").lstrip(".")
+    if raw.startswith("*."):
+        raw = raw[2:]
+    if not raw:
+        return ""
+    try:
+        return ".".join(
+            label.encode("idna").decode("ascii")
+            for label in raw.split("."))
+    except (UnicodeError, ValueError):
+        return ""
 
 
 def _host_of(value: str) -> str:
     """Host part of a URL or origin, lower-cased, or ``""``."""
-    raw = (value or "").strip().lower()
+    raw = value.strip().lower() if isinstance(value, str) else ""
     if not raw:
         return ""
     if "://" not in raw:
@@ -88,7 +98,7 @@ def _host_of(value: str) -> str:
         host = urlparse(raw).hostname or ""
     except ValueError:
         return ""
-    return host.rstrip(".")
+    return _normalise_domain(host)
 
 
 def _read_file() -> dict:
@@ -97,17 +107,22 @@ def _read_file() -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"version": _VERSION, "domains": []}
-    except (OSError, ValueError):
-        # Corrupt file: fail closed to an empty list rather than
-        # guessing at content. The file is rewritten on the next add.
-        return {"version": _VERSION, "domains": []}
-    if isinstance(data, list):  # tolerate a bare-list legacy shape
-        return {"version": _VERSION, "domains": data}
-    if not isinstance(data, dict):
-        return {"version": _VERSION, "domains": []}
-    domains = data.get("domains", [])
-    if not isinstance(domains, list):
-        domains = []
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError(
+            "the browser denylist file is unreadable - refusing "
+            "to treat it as empty") from exc
+    if isinstance(data, list):
+        domains = data
+    elif isinstance(data, dict):
+        domains = data.get("domains", [])
+        if not isinstance(domains, list):
+            raise ValueError(
+                "the browser denylist file is unreadable - "
+                "refusing to treat it as empty")
+    else:
+        raise ValueError(
+            "the browser denylist file is unreadable - refusing "
+            "to treat it as empty")
     clean = []
     for item in domains:
         norm = _normalise_domain(str(item))
@@ -151,7 +166,13 @@ def _add_domain_impl(domain: str) -> list:
     Raises :class:`ValueError` on an empty/unusable domain.
     """
     norm = _normalise_domain(domain)
-    if not norm:
+    labels = norm.split(".") if norm else []
+    if not norm or not all(
+            label and len(label) <= 63
+            and not label.startswith("-") and not label.endswith("-")
+            and all(ch.isascii() and (ch.isalnum() or ch == "-")
+                    for ch in label)
+            for label in labels):
         raise ValueError(f"Not a usable domain: {domain!r}")
     domains = load_denylist()
     if norm not in domains:

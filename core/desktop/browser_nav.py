@@ -2,6 +2,7 @@
 
 import re
 import time
+from urllib.parse import urlparse
 from pathlib import Path
 from .browser_session import (_GOTO_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _tracked_page, _set_active_page, _context_pages, _new_context_page, _focused_live_page, _page_live, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed + state accessors
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result)
@@ -45,20 +46,52 @@ def _goto_target(clean: str) -> tuple[str | None, str | None]:
     historical behaviour of defaulting to https://, as does a
     bare host with no colon at all.
     """
+    if any(ord(ch) < 33 or ord(ch) == 127 for ch in clean) \
+            or "\\" in clean:
+        return None, (
+            "Refused: that address contains spaces, control "
+            "characters or backslashes, which browsers quietly "
+            "reinterpret - nothing was opened. Give the plain "
+            "https:// address instead.")
+    if clean.startswith("//"):
+        clean = "https:" + clean
     match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", clean,
                      re.DOTALL)
     scheme = None
     if match and not match.group(2)[:1].isdigit():
         scheme = match.group(1).lower()
     if scheme is None:
-        return "https://" + clean, None
-    if scheme not in ("http", "https"):
+        clean = "https://" + clean
+        scheme = "https"
+    elif scheme not in ("http", "https"):
         return None, (
             "Refused: VYUK's browser only opens http:// and "
             "https:// pages. Local files are read with the file "
             "tools instead, which enforce the protected-path "
             "rules — nothing was opened."
         )
+    else:
+        rest = match.group(2)
+        if rest.startswith("//"):
+            clean = scheme + ":" + rest
+        elif rest.startswith("/"):
+            return None, (
+                "Refused: that address has no site name in it - "
+                "nothing was opened.")
+        else:
+            clean = scheme + "://" + rest
+    authority = clean.split("://", 1)[1].split("/", 1)[0] \
+        .split("?", 1)[0].split("#", 1)[0]
+    if "@" in authority:
+        return None, (
+            "Refused: that address carries a username or "
+            "password inside it, which would end up in page "
+            "reports - nothing was opened. Open the site "
+            "without them and sign in there.")
+    if not authority or authority.startswith(":"):
+        return None, (
+            "Refused: that address has no site name in it - "
+            "nothing was opened.")
     return clean, None
 
 
@@ -122,9 +155,16 @@ def _impl_goto(url: str) -> str:
         # pages (YouTube-class) used to ride `load` all the way
         # to the 20 s cap and report a working navigation as
         # "didn't work". The 4 s settle below still applies.
-        page.goto(clean, timeout=_GOTO_TIMEOUT_MS,
-                  wait_until="domcontentloaded")
+        response = page.goto(clean, timeout=_GOTO_TIMEOUT_MS,
+                             wait_until="domcontentloaded")
     except Exception as e:  # noqa: BLE001
+        if "download is starting" in str(e).lower():
+            return (
+                f"That address started a download instead of "
+                f"opening a page ({clean}) - I can't see "
+                "Chrome's download shelf, so I can't confirm "
+                "it finished; check the downloads list in "
+                "Chrome.")
         if _looks_like_timeout(e):
             # The budget expired with the navigation still
             # under way — Playwright does not cancel it, the
@@ -163,9 +203,28 @@ def _impl_goto(url: str) -> str:
     # v5.66 (MN-6): local-hash scam consult, warn-only, default-off
     # (no data/scam_hashes.txt -> byte-identical result).
     _scam_note = _scam_hash_warning(clean)
+    verify_note = ""
+    try:
+        status = getattr(response, "status", None)
+    except Exception:
+        status = None
+    if isinstance(status, int) and not isinstance(status, bool) \
+            and status >= 400:
+        verify_note += (
+            f" The site answered HTTP {status}, so this may "
+            "be an error page rather than the page asked for.")
+    try:
+        want_host = (urlparse(clean).hostname or "").lower()
+        got_host = (urlparse(page.url or "").hostname or "").lower()
+    except Exception:
+        want_host = got_host = ""
+    if want_host and got_host and want_host != got_host:
+        verify_note += (
+            f" It redirected from {want_host} to {got_host}.")
     if _scam_note:
-        return f"Opened {_page_label(page)}. {_scam_note}{still_loading}"
-    return f"Opened {_page_label(page)}.{still_loading}"
+        return (f"Opened {_page_label(page)}. {_scam_note}"
+                f"{verify_note}{still_loading}")
+    return f"Opened {_page_label(page)}.{verify_note}{still_loading}"
 
 
 def _impl_history(action: str) -> str:
@@ -247,7 +306,8 @@ def _impl_new_tab(url: str) -> str:
         return f"Browser action failed: couldn't open a new tab ({_short(e)})."
     if (url or "").strip():
         result = _impl_goto(url)
-        if result.startswith(("Refused:", "Browser action failed")):
+        if result.startswith(("Refused:", "Browser action failed",
+                              "Couldn't reach", "No tab is open")):
             try:
                 page.close()
             except Exception:  # noqa: BLE001
@@ -332,7 +392,12 @@ def _impl_switch_tab(tab_index) -> str:
         # the FRESH list; anything else is an identity match.
         digits = label.lstrip("+-")
         is_index = digits.isascii() and digits.isdigit()
-        index = int(label) if is_index else -1
+        index = int(label) if is_index and len(digits) <= 9 else -1
+        if is_index and len(digits) > 9:
+            return (
+                f"There's no tab {label[:20]} - {len(pages)} "
+                "tab(s) are open. Use action 'list_tabs' to "
+                "see them.")
         if is_index:
             if index < 0 or index >= len(pages):
                 return (
@@ -342,9 +407,20 @@ def _impl_switch_tab(tab_index) -> str:
             page = pages[index]
         else:
             needle = label.lower()
+            def _haystack(p):
+                try:
+                    title = str(p.title() or "")
+                except Exception:
+                    title = ""
+                try:
+                    url = str(p.url or "")
+                except Exception:
+                    url = ""
+                return (title + " " + url).lower()
+
             matches = [
                 (i, p) for i, p in enumerate(pages)
-                if needle in _page_label(p).lower()
+                if needle in _haystack(p)
             ]
             shown_label = " ".join(label.split())[:80]
             if not matches:

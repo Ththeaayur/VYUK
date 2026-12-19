@@ -20,7 +20,7 @@ from .toolbox_embeddings import ranking_scores
 from .toolbox_tokens import core_tool_names
 
 
-def _resident_names() -> set[str]:
+def _resident_names(registry: Any = None) -> set[str]:
     """The active profile's resident tool names, for _find
     labelling. Desktop residents are directly callable in the
     default session even though they are not assistant-core;
@@ -32,7 +32,16 @@ def _resident_names() -> set[str]:
         from .tool_profiles import (current_profile_name,
                                     resident_names_for_profile)
 
-        names = resident_names_for_profile(current_profile_name())
+        profile = current_profile_name()
+        if profile == "assistant":
+            from .toolbox_declarations import resident_tool_names
+
+            known = None
+            if registry is not None:
+                known = [d["name"]
+                         for d in registry.get_declarations()]
+            return set(resident_tool_names(known_names=known))
+        names = resident_names_for_profile(profile)
         if names:
             return set(names)
     except Exception:
@@ -60,13 +69,10 @@ def _find(registry: Any, query: str) -> str:
         scores = {**scores, **_mcp_scores(query, _bus)}
     except Exception:  # noqa: BLE001 — MCP never breaks find
         mcp_decls = {}
-    if not scores:
-        return (f"No tool matches '{query}'. Try different "
-                "words — a verb and the thing it acts on.")
     order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
-    hits = sorted(scores,
+    hits = sorted((n for n in scores if scores[n] > 0),
                   key=lambda n: (-scores[n], order.get(n, 0)))[:8]
-    core = _resident_names()
+    core = _resident_names(registry)
     # Audit fix Batch 2 (ROUTE-01): the ranking mode is stated,
     # never left to look embedding-backed. ranking_scores()
     # above already probed the embedder, so the flags below
@@ -82,11 +88,15 @@ def _find(registry: Any, query: str) -> str:
     # list inviting the model to call the least-bad tool — but
     # only when no tool may be inlined for it (an exact-name
     # query for a real tool is never an abstention).
-    if hits[0] not in mcp_decls and not find_may_inline(query, scores, hits[0]):
+    if not hits or (hits[0] not in mcp_decls
+                    and not find_may_inline(query, scores, hits[0])):
         _unsupported = _unsupported_task_message(query)
         if _unsupported is not None:
             return (f"No suitable tool for '{query}' ({_mode}): "
                     f"{_unsupported}")
+    if not hits:
+        return (f"No tool matches '{query}'. Try different "
+                "words — a verb and the thing it acts on.")
     lines = [f"Tools matching '{query}' (best first, {_mode}):"]
     for name in hits:
         if name in core:

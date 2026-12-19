@@ -169,7 +169,7 @@ def find_may_inline(query: str, scores: dict[str, float],
     top = scores[top_name]
     if top != ordered[0]:
         return False
-    q = (query or "").strip().lower()
+    q = query.strip().lower() if isinstance(query, str) else ""
     if q and q == top_name and scores.get(q) == top:
         return True
     if not find_is_confident(query, scores):
@@ -194,7 +194,7 @@ def find_is_confident(query: str, scores: dict[str, float]) -> bool:
         return False
     ordered = sorted(scores.values(), reverse=True)
     top = ordered[0]
-    q = (query or "").strip().lower()
+    q = query.strip().lower() if isinstance(query, str) else ""
     if q and scores.get(q) == top:
         return True  # the query names the top-scoring tool exactly
     if top < FIND_SCHEMA_MIN_SCORE:
@@ -265,7 +265,9 @@ def gemini_decl_for_names(registry: Any, names: Any,
             hash(tuple(
                 (name,
                  (tools_map.get(name) or {}).get("description", ""),
-                 id((tools_map.get(name) or {}).get("parameters")))
+                 json.dumps(
+                     (tools_map.get(name) or {}).get("parameters"),
+                     sort_keys=True, default=str))
                 for name in names)),
         )
         cached = _GEMINI_DECL_CACHE.get(cache_key)
@@ -493,13 +495,13 @@ def compute_resident_tool_names(
     (highest count first). Empty/None counts return exactly
     CORE_TOOL_PRIORITY. See the section header for the rules."""
     counts: dict[str, int] = {}
-    for key, value in (usage_counts or {}).items():
-        try:
-            n = int(value)
-        except (TypeError, ValueError):
+    if not isinstance(usage_counts, dict):
+        usage_counts = {}
+    for key, value in usage_counts.items():
+        if isinstance(value, bool) or not isinstance(value, int):
             continue
-        if n > 0:
-            counts[str(key)] = n
+        if value > 0 and isinstance(key, str):
+            counts[key] = value
     core = list(CORE_TOOL_PRIORITY)
     # v5.49 (programme item 34): gimmick tools are never promoted
     # into the resident set (and, defensively, never survive in it).
@@ -603,16 +605,21 @@ def resident_declarations(registry: Any,
         return out
 
     budget = int(getattr(registry, "_GEMINI_DECL_BUDGET", 240_000))
+    try:
+        from .tool_profiles import HEADROOM_ALARM_BYTES as _alarm
+    except Exception:
+        _alarm = 10_000
+    ceiling = budget - _alarm
     size_of = getattr(registry, "gemini_payload_size", None)
     if not callable(size_of):
         size_of = lambda decls: len(json.dumps(decls))  # noqa: E731
     resident = list(names)
     decls = _build(resident)
-    while promotions and size_of(decls) > budget:
+    while promotions and size_of(decls) > ceiling:
         dropped = promotions.pop()  # lowest-ranked promotion
         resident.remove(dropped)
         decls = _build(resident)
-    if size_of(decls) > budget:
+    if size_of(decls) > ceiling:
         # Even the unpromoted shape busts the budget on this
         # registry — today's set is the honest floor.
         return router_declarations(registry)
@@ -672,13 +679,13 @@ def _mcp_scores(query: str, bus: Any) -> dict[str, float]:
     q_raw = _tokens(query)
     if not q_raw:
         return {}
-    core = query_stems(query)
+    core = query_stems(query) if isinstance(query, str) else set()
     expanded = (_expand(core) - core) - STOPWORD_STEMS
     scores: dict[str, float] = {}
     for entry in bus.list_tools():
         composed = entry["composed"]
         score = 0
-        if (query or "").strip().lower() == composed:
+        if isinstance(query, str) and query.strip().lower() == composed:
             score += 100
         name_stems = _stemmed(entry["tool"].replace("_", " ")) \
             - STOPWORD_STEMS

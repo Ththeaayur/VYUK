@@ -207,7 +207,7 @@ class ChoiceRecord:
     form: str = WATCHES_TEXT
 
     def __post_init__(self):
-        object.__setattr__(self, "allowed", bool(self.allowed))
+        object.__setattr__(self, "allowed", self.allowed is True)
         for name in ("chooser", "scope", "timestamp",
                      "retention_rule", "deletion_rule", "form"):
             object.__setattr__(self, name,
@@ -258,7 +258,7 @@ def build_choice_record(allowed=False, chooser="", scope="",
         if len(value) > MAX_FIELD_CHARS:
             raise ValueError(f"{name} exceeds {MAX_FIELD_CHARS} chars")
     return ChoiceRecord(
-        allowed=bool(allowed), chooser=chooser, scope=scope,
+        allowed=allowed is True, chooser=chooser, scope=scope,
         timestamp=timestamp, retention_rule=retention_rule,
         deletion_rule=deletion_rule,
         form=form or WATCHES_TEXT)

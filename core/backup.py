@@ -102,6 +102,8 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
+import unicodedata
 import zipfile
 
 from . import store_base
@@ -216,6 +218,81 @@ _BACKUP_LOCK = threading.RLock()
 _SECRET_SETTING_KEY = re.compile(
     r"(^|_)(api_?key|secret|password|passphrase|access_token|"
     r"refresh_token|auth_token|private_key)($|_)", re.IGNORECASE)
+_SECRET_KEY_SEGMENTS = frozenset({
+    "secret", "password", "passphrase", "credential", "credentials",
+    "bearer", "webhook", "pin", "otp", "seed", "auth", "key",
+})
+_SECRET_KEY_JOINED = (
+    "apikey", "accesstoken", "refreshtoken", "authtoken",
+    "clientsecret", "privatekey",
+)
+_RESERVED_ENTRY_BASES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {"com%d" % n for n in range(1, 10)}
+    | {"lpt%d" % n for n in range(1, 10)})
+
+
+def _secret_shaped_setting_key(key) -> bool:
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key))
+    segments = [s for s in re.split(r"[^a-z0-9]+", text.lower()) if s]
+    joined = "".join(segments)
+    if any(marker in joined for marker in _SECRET_KEY_JOINED):
+        return True
+    for index, segment in enumerate(segments):
+        if segment in _SECRET_KEY_SEGMENTS:
+            return True
+        if segment == "token" and not (
+                index + 1 < len(segments)
+                and segments[index + 1] == "budget"):
+            return True
+        if segment == "private" and index + 1 < len(segments):
+            return True
+    return False
+
+
+def _secret_setting_keys(settings) -> list[str]:
+    found: list[str] = []
+    seen: set[int] = set()
+    stack = [(settings, "")]
+    while stack:
+        value, prefix = stack.pop()
+        if isinstance(value, dict):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            for key, item in value.items():
+                path = "%s.%s" % (prefix, key) if prefix else str(key)
+                if _secret_shaped_setting_key(key):
+                    found.append(path)
+                stack.append((item, path))
+        elif isinstance(value, (list, tuple)):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            for index, item in enumerate(value):
+                stack.append((item, "%s[%d]" % (prefix, index)))
+    return sorted(found)
+
+
+def _unsafe_entry_name(name) -> bool:
+    if not isinstance(name, str) or not name:
+        return True
+    if "\\" in name or ":" in name or name.startswith("/"):
+        return True
+    if any(ord(ch) < 32 for ch in name):
+        return True
+    for segment in name.split("/"):
+        if segment in ("", ".", ".."):
+            return True
+        if segment != segment.rstrip(". "):
+            return True
+        if segment.split(".")[0].casefold() in _RESERVED_ENTRY_BASES:
+            return True
+    return False
+
+
+def _valid_passphrase(passphrase) -> bool:
+    return isinstance(passphrase, str) and bool(passphrase.strip())
 
 
 def _utcnow() -> str:
@@ -250,12 +327,18 @@ def _backup_keystream(key: bytes, nonce: bytes, length: int) -> bytes:
     return bytes(out[:length])
 
 
+def _normalize_passphrase(passphrase) -> str:
+    if not isinstance(passphrase, str):
+        raise ValueError("a backup passphrase must be text")
+    return unicodedata.normalize("NFC", passphrase)
+
+
 def _derive_backup_key(passphrase: str, salt: bytes) -> bytes:
     """PBKDF2-HMAC-SHA256, 200,000 iterations, 32-byte key —
     the same derivation strength as core/secrets_store."""
     return hashlib.pbkdf2_hmac(
-        "sha256", passphrase.encode("utf-8"), salt,
-        _BACKUP_KDF_ITERATIONS, dklen=32)
+        "sha256", _normalize_passphrase(passphrase).encode("utf-8"),
+        salt, _BACKUP_KDF_ITERATIONS, dklen=32)
 
 
 def encrypt_backup_blob(plaintext: bytes, passphrase: str) -> bytes:
@@ -292,9 +375,17 @@ def decrypt_backup_blob(blob: bytes, passphrase: str) -> bytes:
     key = _derive_backup_key(passphrase, salt)
     expected = hmac.new(key, b"tag" + nonce + ct, hashlib.sha256).digest()
     if not hmac.compare_digest(tag, expected):
-        raise ValueError(
-            "backup integrity check failed — wrong passphrase "
-            "or tampered backup")
+        raw_key = hashlib.pbkdf2_hmac(
+            "sha256", passphrase.encode("utf-8"), salt,
+            _BACKUP_KDF_ITERATIONS, dklen=32)
+        raw_expected = hmac.new(
+            raw_key, b"tag" + nonce + ct, hashlib.sha256).digest()
+        if hmac.compare_digest(tag, raw_expected):
+            key = raw_key
+        else:
+            raise ValueError(
+                "backup integrity check failed — wrong passphrase "
+                "or tampered backup")
     stream = _backup_keystream(key, nonce, len(ct))
     return bytes(b ^ s for b, s in zip(ct, stream))
 
@@ -334,7 +425,10 @@ def set_backup_passphrase(data_dir: str, passphrase: str) -> str:
     path written. An empty passphrase clears it instead."""
     from .secrets_store import protect_bytes
 
-    if passphrase and not str(passphrase).strip():
+    if passphrase is None:
+        passphrase = ""
+    passphrase = _normalize_passphrase(passphrase)
+    if passphrase and not passphrase.strip():
         raise ValueError(
             "a passphrase of only spaces is not a passphrase - "
             "type a real one, or clear it instead")
@@ -348,8 +442,16 @@ def set_backup_passphrase(data_dir: str, passphrase: str) -> str:
             envelope = None
         try:
             os.unlink(path)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as exc:
+            raise ValueError(
+                "the stored backup passphrase could not be "
+                "cleared: %s" % plain_error_text(exc)) from exc
+        if os.path.lexists(path):
+            raise ValueError(
+                "the stored backup passphrase could not be "
+                "cleared - it is still on disk")
         try:
             from .secrets_store import delete_protected
 
@@ -364,11 +466,11 @@ def set_backup_passphrase(data_dir: str, passphrase: str) -> str:
     blob = protect_bytes(
         passphrase.encode("utf-8"),
         key_id="backup-passphrase:" + os.path.abspath(data_dir))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    store_base.atomic_write(path, blob)
     try:
-        os.write(fd, blob)
-    finally:
-        os.close(fd)
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
     return path
 
 
@@ -420,10 +522,22 @@ def _collect_memories(data_dir: str):
         unreadable.append("memories (not a folder)")
         return out, unreadable, skipped
     if not os.path.isdir(memories_dir):
+        if not os.path.isdir(str(data_dir)):
+            unreadable.append("memories (data folder missing)")
         return out, unreadable, skipped
+    candidates: dict[str, str] = {}
     for root, dirs, files in os.walk(memories_dir):
-        dirs[:] = [d for d in dirs
-                   if not os.path.islink(os.path.join(root, d))]
+        kept_dirs = []
+        for dirname in sorted(dirs):
+            full_dir = os.path.join(root, dirname)
+            if os.path.islink(full_dir):
+                rel_dir = _safe_relpath(memories_dir, full_dir)
+                unreadable.append(
+                    "%s (a link, not followed)"
+                    % rel_dir.replace(os.sep, "/"))
+            else:
+                kept_dirs.append(dirname)
+        dirs[:] = kept_dirs
         for name in sorted(files):
             full = os.path.join(root, name)
             rel = _safe_relpath(memories_dir, full)
@@ -433,14 +547,28 @@ def _collect_memories(data_dir: str):
             if not name.lower().endswith(".md"):
                 skipped.append(rel)
                 continue
-            if os.path.islink(full):
+            if os.path.islink(full) or not os.path.isfile(full):
                 unreadable.append(rel)
                 continue
-            try:
-                with open(full, "rb") as fh:
-                    out[MEMORIES_PREFIX + rel] = fh.read()
-            except OSError:
-                unreadable.append(rel)
+            if _unsafe_entry_name(MEMORIES_PREFIX + rel):
+                unreadable.append(
+                    "%s (name is not safe on Windows)" % rel)
+                continue
+            candidates[rel] = full
+    by_fold: dict[str, list[str]] = {}
+    for rel in candidates:
+        by_fold.setdefault(rel.casefold(), []).append(rel)
+    for rel in sorted(candidates):
+        if len(by_fold[rel.casefold()]) > 1:
+            unreadable.append(
+                "%s (name collides with another memory file "
+                "on Windows)" % rel)
+            continue
+        try:
+            with open(candidates[rel], "rb") as fh:
+                out[MEMORIES_PREFIX + rel] = fh.read()
+        except OSError:
+            unreadable.append(rel)
     return out, unreadable, skipped
 
 
@@ -455,11 +583,16 @@ def _collect_milestones(data_dir: str) -> tuple[bytes, int, str | None]:
     good: list[str] = []
     skipped = 0
     try:
-        fh = open(path, "r", encoding="utf-8", errors="replace")
+        fh = open(path, "rb")
     except OSError as exc:
         return b"", 0, plain_error_text(exc)
     with fh:
-        for line in fh:
+        for raw_line in fh:
+            try:
+                line = raw_line.decode("utf-8")
+            except UnicodeDecodeError:
+                skipped += 1
+                continue
             stripped = line.strip()
             if not stripped:
                 continue
@@ -651,8 +784,22 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
     user-asked export (voice or Settings). The default stays
     "scheduled" so the existing scheduled caller is unchanged.
     """
-    if not passphrase:
+    if not _valid_passphrase(passphrase):
         raise ValueError(_NO_PASSPHRASE_MSG)
+    if not isinstance(settings, dict) or not all(
+            isinstance(k, str) for k in settings):
+        raise ValueError(
+            "settings must be an object with text keys - "
+            "nothing was written")
+    if not isinstance(backup_kind, str) or not backup_kind.strip() \
+            or any(ord(c) < 32 for c in backup_kind):
+        raise ValueError(
+            "backup kind must be a plain one-line name - "
+            "nothing was written")
+    if os.path.isdir(str(out_path)):
+        raise ValueError(
+            "Export refused: %s is a folder - name a bundle file "
+            "to write instead." % out_path)
     _data_abs = os.path.realpath(str(data_dir))
     _out_parent = os.path.realpath(
         os.path.dirname(os.path.abspath(str(out_path))))
@@ -666,9 +813,7 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
             "Export refused: the bundle cannot overwrite your live "
             "data folder - choose a destination outside it, or in "
             "its backups folder.")
-    _secret_keys = sorted(
-        str(k) for k in settings
-        if _SECRET_SETTING_KEY.search(str(k)))
+    _secret_keys = _secret_setting_keys(settings)
     if _secret_keys:
         raise ValueError(
             "settings carry secret-shaped keys (%s) - a bundle "
@@ -676,8 +821,9 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
             % ", ".join(_secret_keys))
     try:
         settings_blob = json.dumps(
-            settings, indent=2, sort_keys=True).encode("utf-8")
-    except (TypeError, ValueError) as exc:
+            settings, indent=2, sort_keys=True,
+            allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError(
             f"settings are not JSON-serialisable: {exc}") from exc
     milestones_blob, milestones_skipped, milestones_error = (
@@ -716,6 +862,17 @@ def _create_backup(data_dir: str, settings: dict, out_path: str,
             coverage_files.append(entry_name)
         except Exception:
             coverage_unreadable.append(entry_name)
+    _folded: dict[str, str] = {}
+    for _name in sorted(entries):
+        _key = _name.casefold()
+        if _key in _folded:
+            raise ValueError(
+                "two files in your data differ only by letter "
+                "case (%s and %s), which would overwrite each "
+                "other on Windows - rename one of them, then "
+                "back up again; nothing was written"
+                % (_folded[_key], _name))
+        _folded[_key] = _name
     manifest = {
         "format": BUNDLE_FORMAT_ENCRYPTED,
         "created_at": _utcnow(),
@@ -838,9 +995,14 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
         hashes = manifest.get("hashes") or {}
         if not isinstance(hashes, dict) or not all(
                 isinstance(k, str) and isinstance(v, str)
+                and re.fullmatch(r"[0-9a-f]{64}", v)
                 for k, v in hashes.items()):
             result["failed"] = ["manifest-hashes-not-a-mapping"]
             return result
+        for name in sorted(names | set(hashes)):
+            if name != MANIFEST_NAME and _unsafe_entry_name(name):
+                result["failed"].append(
+                    "%s: entry name is not safe on Windows" % name)
         if not hashes or SETTINGS_NAME not in hashes:
             result["failed"].append(
                 "manifest-incomplete: the bundle lists no settings "
@@ -874,10 +1036,16 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 "the %d byte restore limit"
                 % (uncompressed, _MAX_BUNDLE_UNCOMPRESSED_BYTES))
             return result
+        _known = {SETTINGS_NAME, MILESTONES_NAME, ASSISTANT_DB_NAME}
+        _known.update(entry for entry, _rel in COVERAGE_FILES)
         for name in sorted(names):
             if name == MANIFEST_NAME:
                 continue
             if name not in hashes:
+                result["extra"].append(name)
+            elif name not in _known and not (
+                    name.startswith(MEMORIES_PREFIX)
+                    and name.lower().endswith(".md")):
                 result["extra"].append(name)
         for name in sorted(hashes):
             if name not in names:
@@ -906,6 +1074,22 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 result["failed"].append(
                     "manifest-settings_keys-mismatch: the manifest "
                     "does not list the settings the bundle holds")
+            if isinstance(_settings, dict):
+                _secret_keys = _secret_setting_keys(_settings)
+                if _secret_keys:
+                    result["failed"].append(
+                        "settings carry secret-shaped keys (%s) - "
+                        "a bundle never holds keys or tokens"
+                        % ", ".join(_secret_keys))
+        if not result["failed"]:
+            _claimed_memories = manifest.get("memory_files")
+            if _claimed_memories is not None and _claimed_memories != sorted(
+                    n for n in hashes
+                    if n.startswith(MEMORIES_PREFIX)):
+                result["failed"].append(
+                    "manifest-memory_files-mismatch: the manifest "
+                    "does not list the memory files the bundle "
+                    "holds")
         if not result["failed"] and MILESTONES_NAME in names:
             _claimed_lines = manifest.get("milestone_lines")
             if isinstance(_claimed_lines, int) and not isinstance(
@@ -1028,6 +1212,7 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
                     "assistant_db_backup": None,
                     "coverage_restored": [],
                     "coverage_backups": {},
+                    "symlinks_replaced": [],
                     "rolled_back": False}
     check = verify_bundle(bundle_path, passphrase=passphrase)
     manifest = check["manifest"]
@@ -1061,7 +1246,8 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
             if not isinstance(settings, dict):
                 raise ValueError("settings.json is not a JSON object")
         except (ValueError, UnicodeDecodeError) as exc:
-            report["failed"].append(f"{SETTINGS_NAME}: {exc}")
+            report["failed"].append(
+                f"{SETTINGS_NAME}: {plain_error_text(exc)}")
             return report
         report["settings"] = settings
     elif SETTINGS_NAME not in report["missing"]:
@@ -1079,6 +1265,8 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
         if not name.startswith(MEMORIES_PREFIX):
             continue
         rel = name[len(MEMORIES_PREFIX):]
+        if not rel.lower().endswith(".md"):
+            continue
         if not rel or rel.startswith("/") or ".." in rel.split("/"):
             report["failed"].append(f"{name}: unsafe path, not applied")
             continue
@@ -1153,6 +1341,13 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
                     settings_store.setValue(key, prior)
             except Exception:
                 pass
+        if not isinstance(settings_store, dict):
+            sync = getattr(settings_store, "sync", None)
+            if callable(sync):
+                try:
+                    sync()
+                except Exception:
+                    pass
 
     try:
         if settings is not None and settings_store is not None:
@@ -1181,6 +1376,24 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
         for index, (name, dest, kind) in enumerate(plan):
             current_name = name
             undo_path = None
+            link_target = None
+            if os.path.islink(dest):
+                try:
+                    link_target = os.readlink(dest)
+                except OSError:
+                    link_target = None
+                report["symlinks_replaced"].append(name)
+            sidecars = []
+            if dest.endswith((".sqlite3", ".db")):
+                for suffix in ("-wal", "-shm"):
+                    side_path = dest + suffix
+                    side_undo = None
+                    if os.path.isfile(side_path) and not os.path.islink(
+                            side_path):
+                        side_undo = os.path.join(
+                            undo_dir, "%d%s" % (index, suffix))
+                        _atomic_copy(side_path, side_undo)
+                    sidecars.append((suffix, side_undo))
             if os.path.isfile(dest):
                 undo_path = os.path.join(undo_dir, str(index))
                 _atomic_copy(dest, undo_path)
@@ -1193,7 +1406,7 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
                         report["assistant_db_backup"] = backup
                     else:
                         report["coverage_backups"][name] = backup
-            journal.append((dest, undo_path))
+            journal.append((dest, undo_path, link_target, sidecars))
             store_base.atomic_write(dest, blobs[name])
             if _file_sha256(dest) != _sha256(blobs[name]):
                 raise OSError(
@@ -1212,14 +1425,23 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
                 report["coverage_restored"].append(name)
     except Exception as exc:
         rollback_errors = []
-        for dest, undo_path in reversed(journal):
+        for dest, undo_path, link_target, sidecars in reversed(journal):
             try:
-                if undo_path is not None:
+                if link_target is not None:
+                    if os.path.isfile(dest) or os.path.islink(dest):
+                        os.unlink(dest)
+                    os.symlink(link_target, dest)
+                elif undo_path is not None:
                     _atomic_copy(undo_path, dest)
                 elif os.path.isfile(dest) or os.path.islink(dest):
                     os.unlink(dest)
-                if dest.endswith((".sqlite3", ".db")):
-                    _drop_sqlite_sidecars(dest)
+                for suffix, side_undo in sidecars:
+                    side_path = dest + suffix
+                    if side_undo is not None:
+                        _atomic_copy(side_undo, side_path)
+                    elif os.path.isfile(side_path) or os.path.islink(
+                            side_path):
+                        os.unlink(side_path)
             except OSError as rb_exc:
                 rollback_errors.append(f"{dest}: {rb_exc}")
         revert_settings()
@@ -1243,6 +1465,8 @@ def _restore_bundle(bundle_path: str, target_data_dir: str,
         report["memory_files"] = 0
         report["milestone_lines"] = 0
         report["coverage_restored"] = []
+        if report["rolled_back"]:
+            report["symlinks_replaced"] = []
         report["milestones_skipped_malformed"] = manifest.get(
             "milestones_skipped_malformed", 0)
         return report
@@ -1345,13 +1569,12 @@ def _newest_bundle(data_dir: str) -> str | None:
     backup is a valid bundle too (same format, same contents plus
     assistant.db) — the default import restores the latest backup,
     whatever made it. The reply always names the file used."""
-    import glob
-
     backups_dir = os.path.join(str(data_dir), "backups")
-    cands = glob.glob(os.path.join(backups_dir, "*.vyukbak"))
-    if not cands:
+    bundles = [item for item in list_backups(backups_dir)
+               if not item["legacy"]]
+    if not bundles:
         return None
-    return max(cands, key=lambda p: os.path.getmtime(p))
+    return bundles[0]["path"]
 
 
 def _verify_failure_reason(check: dict) -> str:
@@ -1481,8 +1704,10 @@ def export_my_data(destination=None, *, data_dir=None,
         "Exported your data to %s — %d settings, %d memory files, "
         "%d milestone lines, %d data files (routines, reminders, "
         "grants, people, profiles and the rest). It does not "
-        "include your Google sign-in, your keys, or which skills "
-        "and plugins you trust — you sign in again on a new PC."
+        "include your Google sign-in or your keys — you sign in "
+        "again on a new PC. It does include your permission "
+        "grants and always-allow choices, so importing it "
+        "restores those too."
         % (os.path.basename(out_path), report["settings_keys"],
            report["memory_files"], report["milestone_lines"],
            len(report.get("coverage_files") or [])))
@@ -1993,6 +2218,11 @@ def schedule_tick(record: dict, now: datetime, backup_fn) -> dict:
     stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         report = backup_fn()
+        if not isinstance(report, dict) or not isinstance(
+                report.get("bundle"), str) or not report["bundle"]:
+            raise ValueError(
+                "the backup run returned no bundle, so it is "
+                "recorded as failed, not ok")
     except Exception as exc:  # noqa: BLE001 — failure is the record
         record["last_status"] = "failed"
         record["last_failure"] = {"at": stamp, "error": str(exc)}
@@ -2036,6 +2266,11 @@ def get_status(data_dir: str) -> dict:
 # Phase 16 (16f) — voice status, loss check, Recycle Bin restore.
 # ----------------------------------------------------------------------
 
+def _flat(value, cap: int = 200) -> str:
+    text = " ".join(str(value).split())
+    return text[:cap]
+
+
 def backup_status_sentence(data_dir: str | None = None) -> str:
     """The spoken answer to "did my backup run?" — one
     get_status() read, no bundle touched. Quiet on success is the
@@ -2056,8 +2291,8 @@ def backup_status_sentence(data_dir: str | None = None) -> str:
         if status.get("last_status") == "failed" and failure:
             return (
                 "No backup has succeeded yet — the last run "
-                "failed: %s. " % failure.get(
-                    "error", "unknown reason")
+                "failed: %s. " % _flat(failure.get(
+                    "error", "unknown reason"))
                 + RETENTION_NOTE)
         return (
             "No backup has run yet — set a backup passphrase in "
@@ -2074,15 +2309,15 @@ def backup_status_sentence(data_dir: str | None = None) -> str:
             size = None
         if size is not None:
             parts.append("bundle %s (%s)"
-                         % (os.path.basename(bundle),
+                         % (_flat(os.path.basename(bundle)),
                             _human_backup_size(size)))
         else:
             parts.append("bundle %s (no longer on disk)"
-                         % os.path.basename(bundle))
+                         % _flat(os.path.basename(bundle)))
     failure = status.get("last_failure") or {}
     if status.get("last_status") == "failed" and failure:
         parts.append("but the last run failed — %s"
-                     % failure.get("error", "unknown reason"))
+                     % _flat(failure.get("error", "unknown reason")))
     return (". ".join(parts) + ". " + RETENTION_NOTE)
 
 
@@ -2116,13 +2351,24 @@ def loss_check(data_dir: str | None = None) -> dict:
         report["bundle_failure"] = "status unreadable: %s" % exc
     report["last_run"] = status.get("last_run")
     for entry_name, label in _LOSS_CHECK_STORES:
-        if entry_name.endswith("/"):
-            path = os.path.join(data_dir, entry_name)
-            present = os.path.isdir(path) and bool(os.listdir(path))
-        else:
-            present = os.path.isfile(os.path.join(data_dir, entry_name))
+        try:
+            if entry_name.endswith("/"):
+                path = os.path.join(data_dir, entry_name)
+                present = os.path.isdir(path) and bool(
+                    os.listdir(path))
+            else:
+                path = os.path.join(data_dir, entry_name)
+                present = os.path.isfile(path)
+                if present and entry_name.endswith(
+                        (".sqlite3", ".db")):
+                    present = os.path.getsize(path) > 0
+        except OSError:
+            present = False
         (report["present"] if present else report["missing"]).append(label)
-    newest = _newest_bundle(data_dir)
+    try:
+        newest = _newest_bundle(data_dir)
+    except OSError:
+        newest = None
     report["bundle"] = newest
     if newest is None:
         report["bundle_failure"] = "no bundle in the backups folder"
@@ -2366,20 +2612,38 @@ def list_backups(backup_dir: str) -> list[dict]:
     ``encrypted: True``."""
     if not os.path.isdir(backup_dir):
         return []
+    try:
+        names = sorted(os.listdir(backup_dir))
+    except OSError:
+        return []
     out = []
-    for name in sorted(os.listdir(backup_dir)):
-        if not (name.endswith(BUNDLE_SUFFIX)
-                or name.endswith(LEGACY_SUFFIX)):
+    for name in names:
+        lowered = name.lower()
+        if not (lowered.endswith(BUNDLE_SUFFIX)
+                or lowered.endswith(LEGACY_SUFFIX)):
             continue
         path = os.path.join(backup_dir, name)
         if not os.path.isfile(path):
             continue
-        legacy = name.endswith(LEGACY_SUFFIX)
+        legacy = lowered.endswith(LEGACY_SUFFIX)
+        try:
+            size = os.path.getsize(path)
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
         out.append({"path": path, "name": name,
-                    "size_bytes": os.path.getsize(path),
-                    "mtime": os.path.getmtime(path),
+                    "size_bytes": size,
+                    "mtime": mtime,
                     "legacy": legacy, "encrypted": not legacy})
-    out.sort(key=lambda item: (item["mtime"], item["name"]), reverse=True)
+    now = time.time()
+
+    def _order(item):
+        stamp = item["mtime"]
+        if stamp > now + 86400:
+            stamp = 0
+        return (stamp, item["name"])
+
+    out.sort(key=_order, reverse=True)
     return out
 
 
@@ -2392,18 +2656,37 @@ def prune_backups(backup_dir: str, max_count: int, max_bytes: int) -> dict:
     ``max_count`` < 1 is treated as 1 (the newest survives);
     ``max_bytes`` < 0 is treated as 0 (still keeps the newest).
     """
+    for bound in (max_count, max_bytes):
+        if isinstance(bound, bool) or not isinstance(bound, int):
+            raise ValueError(
+                "retention bounds must be whole numbers")
     bundles = list_backups(backup_dir)
     if not bundles:
         return {"pruned": [], "kept": [], "kept_bytes": 0}
-    max_count = max(1, int(max_count))
-    max_bytes = max(0, int(max_bytes))
-    kept = bundles[:]  # newest first
+    max_count = max(1, max_count)
+    max_bytes = max(0, max_bytes)
+    kept = bundles[:]
     pruned: list[str] = []
-    while len(kept) > max_count and len(kept) > 1:
-        pruned.append(kept.pop()["path"])
+
+    def _victim_index():
+        encrypted = [i for i, item in enumerate(kept)
+                     if not item["legacy"]]
+        protected = encrypted[0] if encrypted else 0
+        for index in range(len(kept) - 1, -1, -1):
+            if kept[index]["legacy"]:
+                return index
+        for index in range(len(kept) - 1, -1, -1):
+            if index != protected:
+                return index
+        return None
+
     total = sum(item["size_bytes"] for item in kept)
-    while total > max_bytes and len(kept) > 1:
-        victim = kept.pop()
+    while len(kept) > 1 and (len(kept) > max_count
+                             or total > max_bytes):
+        index = _victim_index()
+        if index is None:
+            break
+        victim = kept.pop(index)
         total -= victim["size_bytes"]
         pruned.append(victim["path"])
     for path in pruned:

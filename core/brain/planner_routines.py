@@ -35,6 +35,7 @@ from .planner_plans import (
     _runtime_on_fail,
     _runtime_when,
     _verify_sync,
+    check_error,
     check_result,
     nested_dispatch_reason,
 )
@@ -71,6 +72,9 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
         tool = item.get("tool")
         if not tool or not isinstance(tool, str):
             return [], f"Action {i + 1} has no 'tool' name."
+        if any(ch.isspace() for ch in tool.strip()):
+            return [], (f"Action {i + 1} has an invalid 'tool' name "
+                        f"{tool!r} — tool names contain no spaces.")
         args = item.get("args", {})
         if args is None:
             args = {}
@@ -94,6 +98,9 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
         if depth > 20:
             return [], f"Action {i + 1} ('{tool}') has args nested deeper than 20 levels."
         action = {"tool": tool.strip(), "args": args}
+        check_err = check_error(item)
+        if check_err:
+            return [], f"Action {i + 1}: {check_err}"
         check = _normalise_check(item)
         if check:
             action["check"] = check
@@ -122,6 +129,10 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
                         f"but the routine has only {len(parsed)} action(s).")
     return parsed, None
 
+
+
+def _clean_label(value) -> str:
+    return " ".join(str(value or "").split())
 
 
 def _find_routine(routines: list, name) -> dict | None:
@@ -283,19 +294,53 @@ def parse_schedule(text) -> dict | None:
 
 
 
-def _schedule_suffix(routine: dict) -> str:
-    """' — runs daily at 07:30' style suffix for list_routines()."""
-    sched = routine.get("schedule") or {}
+def _schedule_readable(sched) -> bool:
+    if not isinstance(sched, dict):
+        return False
     kind = sched.get("kind")
     if kind == "daily":
-        return f" — runs daily at {sched.get('time')}"
+        try:
+            hour, minute = (int(part) for part in
+                            str(sched.get("time", "")).split(":"))
+        except (TypeError, ValueError):
+            return False
+        return 0 <= hour <= 23 and 0 <= minute <= 59
     if kind == "interval":
-        minutes = sched.get("minutes", 0)
-        every = f"{minutes // 60}h" if minutes and minutes % 60 == 0 else f"{minutes}m"
-        return f" — runs every {every}"
+        minutes = sched.get("minutes")
+        return isinstance(minutes, int) and not isinstance(minutes, bool) \
+            and minutes > 0
     if kind == "once":
-        return f" — runs once at {sched.get('at')}"
-    return ""
+        return _parse_once_at(sched.get("at")) is not None
+    return False
+
+
+def _parse_once_at(value):
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.datetime.strptime(str(value), fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _schedule_suffix(routine: dict) -> str:
+    sched = routine.get("schedule") or {}
+    suffix = ""
+    if sched:
+        if not _schedule_readable(sched):
+            suffix = " — schedule unreadable (will not run)"
+        elif sched.get("kind") == "daily":
+            suffix = f" — runs daily at {sched.get('time')}"
+        elif sched.get("kind") == "interval":
+            minutes = sched.get("minutes", 0)
+            every = (f"{minutes // 60}h"
+                     if minutes and minutes % 60 == 0 else f"{minutes}m")
+            suffix = f" — runs every {every}"
+        elif sched.get("kind") == "once":
+            suffix = f" — runs once at {sched.get('at')}"
+    if routine.get("enabled") is False:
+        suffix += " — disabled (schedule will not fire)"
+    return suffix
 
 
 
@@ -347,6 +392,8 @@ def next_run(routine: dict, now: datetime.datetime,
 
     A routine with no (or an unparseable) schedule returns None.
     """
+    if isinstance(routine, dict) and routine.get("enabled") is False:
+        return None
     sched = (routine or {}).get("schedule") if isinstance(routine, dict) else None
     if not isinstance(sched, dict):
         return None
@@ -355,6 +402,8 @@ def next_run(routine: dict, now: datetime.datetime,
         now = now.astimezone()
     if last_run is not None:
         last_run = _same_frame(last_run, now)
+        if last_run > now + datetime.timedelta(days=1):
+            last_run = None
     kind = sched.get("kind")
     if kind == "daily":
         try:
@@ -366,11 +415,9 @@ def next_run(routine: dict, now: datetime.datetime,
             return slot + datetime.timedelta(days=1)
         return slot
     if kind == "interval":
-        try:
-            minutes = int(sched.get("minutes", 0))
-        except (TypeError, ValueError):
-            return None
-        if minutes <= 0:
+        minutes = sched.get("minutes")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) \
+                or minutes <= 0:
             return None
         anchor = last_run if last_run is not None else now
         try:
@@ -381,12 +428,10 @@ def next_run(routine: dict, now: datetime.datetime,
             # of crashing the scheduler tick.
             return None
     if kind == "once":
-        try:
-            moment = _same_frame(
-                datetime.datetime.strptime(
-                    str(sched.get("at", "")), "%Y-%m-%d %H:%M"), now)
-        except ValueError:
+        parsed = _parse_once_at(sched.get("at"))
+        if parsed is None:
             return None
+        moment = _same_frame(parsed, now)
         if last_run is not None and last_run >= moment:
             return None
         return moment
@@ -480,6 +525,9 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
     name = str(name or "").strip()
     if not name:
         return "Cannot save a routine without a name."
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        return ("Cannot save a routine whose name contains line "
+                "breaks or control characters.")
     if len(name) > MAX_ROUTINE_NAME_CHARS:
         return (f"Cannot save a routine with a name over "
                 f"{MAX_ROUTINE_NAME_CHARS} characters.")
@@ -503,15 +551,15 @@ def _save_routine_locked(name, parsed, schedule, schedule_dict) -> str:
     # (see _save_provenance) — additive key, old files unaffected.
     record = {"name": name, "created_at": _now(), "actions": parsed,
               "provenance": _save_provenance()}
+    if existing is not None:
+        if existing.get("verified_replays"):
+            record["verified_replays"] = existing.get("verified_replays")
+        if isinstance(existing.get("enabled"), bool):
+            record["enabled"] = existing["enabled"]
     if schedule_dict is not None:
         record["schedule"] = schedule_dict
         record["schedule_text"] = str(schedule).strip()
     elif existing is not None:
-        # 10e (R5): a re-save preserves the verified-replay streak
-        # (like the schedule below) — re-saving a routine must not
-        # silently un-graduate it or reset its progress to 2.
-        if existing.get("verified_replays"):
-            record["verified_replays"] = existing.get("verified_replays")
         if existing.get("schedule"):
             record["schedule"] = existing["schedule"]
         if existing.get("schedule_text"):
@@ -563,7 +611,7 @@ def list_routines() -> str:
         return f"{base}\n" + "\n".join(notes) if notes else base
     lines = [f"{len(routines)} routine(s):"]
     for r in routines:
-        lines.append(f"  {r.get('name')}: {len(r.get('actions', []))} action(s){_schedule_suffix(r)}")
+        lines.append(f"  {_clean_label(r.get('name'))}: {len(r.get('actions', []))} action(s){_schedule_suffix(r)}")
     if damaged:
         lines.append(_damaged_note(damaged))
     if cnote:
@@ -755,8 +803,11 @@ def _run_routine_as_task_claimed(name: str, verify_expect=None) -> str:
     if receipt is None:
         return (f"Routine '{name}' did not run: "
                 f"{result.get('error') or 'no receipt'}.")
-    lines = [f"Running routine '{routine.get('name')}' "
+    lines = [f"Running routine '{_clean_label(routine.get('name'))}' "
              f"({len(actions)} action(s)) as a task:"]
+    if routine.get("enabled") is False:
+        lines.append("Note: this routine is disabled, so its schedule "
+                     "will not fire; this manual run still runs.")
     lines.append(format_receipt(receipt))
     # 10e (R5): the graduation announcement belongs to THIS run,
     # not to every later replay. The receipt path already counted
@@ -1003,7 +1054,10 @@ def _run_routine_claimed(name: str, verify_expect=None,
             lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
         return "\n".join(lines)
 
-    lines = [f"Running routine '{routine.get('name')}' ({len(actions)} action(s)):"]
+    lines = [f"Running routine '{_clean_label(routine.get('name'))}' ({len(actions)} action(s)):"]
+    if routine.get("enabled") is False:
+        lines.append("Note: this routine is disabled, so its schedule "
+                     "will not fire; this manual run still runs.")
     jumps = 0
     max_jumps = len(actions) * 3 + 10
     i = 0
@@ -1026,7 +1080,7 @@ def _run_routine_claimed(name: str, verify_expect=None,
         action = actions[i]
         tool = action.get("tool", "")
         args = action.get("args", {}) or {}
-        label = f"Step {i + 1}/{len(actions)}: {tool}"
+        label = f"Step {i + 1}/{len(actions)}: {_clean_label(tool)}"
         if tool == "run_routine":
             lines.append(f"  ✗ {label} — halted: routines cannot run other routines.")
             lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")

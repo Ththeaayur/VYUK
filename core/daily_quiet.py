@@ -10,6 +10,52 @@ from .daily_helpers import _load_json, _save_json_atomic, _parse_time
 # PF-20 — quiet hours
 # ===========================================================================
 
+def _strict_time(value):
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) not in (2, 3):
+        return None
+    hour, minute = parts[0], parts[1]
+    if not (hour.isdigit() and minute.isdigit()):
+        return None
+    if len(hour) > 2 or len(minute) > 2:
+        return None
+    if len(parts) == 3 and not (
+            parts[2].isdigit() and len(parts[2]) <= 2
+            and int(parts[2]) < 60):
+        return None
+    try:
+        return datetime.time(int(hour), int(minute))
+    except ValueError:
+        return None
+
+
+def _local_moment(now) -> datetime.time:
+    if isinstance(now, datetime.datetime):
+        if now.tzinfo is not None:
+            return now.astimezone().time()
+        return now.time()
+    if isinstance(now, datetime.time):
+        if now.tzinfo is not None:
+            today = datetime.datetime.now().astimezone()
+            aware = datetime.datetime.combine(
+                today.date(), now.replace(tzinfo=None),
+                tzinfo=now.tzinfo)
+            return aware.astimezone().time()
+        return now
+    return datetime.datetime.now().time()
+
+
+def _valid_ttl(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return _CALENDAR_QUIET_TTL_S
+    ttl = float(value)
+    if ttl != ttl or ttl in (float("inf"), float("-inf")):
+        return _CALENDAR_QUIET_TTL_S
+    return min(max(ttl, 5.0), 3600.0)
+
+
 class QuietHours:
     """User-settable quiet hours, persisted in the caller's store.
 
@@ -42,7 +88,8 @@ class QuietHours:
         self._calendar_quiet_enabled = calendar_quiet_enabled
 
     def _read(self) -> dict:
-        return _load_json(self.store_path).get("quiet_hours") or {}
+        data = _load_json(self.store_path).get("quiet_hours")
+        return data if isinstance(data, dict) else {}
 
     def _write(self, window: dict) -> None:
         with self._lock:
@@ -54,8 +101,8 @@ class QuietHours:
         """Persist a quiet window. Raises ValueError on bad times.
         The stored pair is normalized to HH:MM so what surfaces
         display is exactly what the gate enforces."""
-        parsed_start = _parse_time(start)
-        parsed_end = _parse_time(end)
+        parsed_start = _strict_time(start)
+        parsed_end = _strict_time(end)
         if parsed_start is None or parsed_end is None:
             raise ValueError(f"quiet hours need HH:MM times, got {start!r} / {end!r}")
         window = {"start": parsed_start.strftime("%H:%M"),
@@ -71,11 +118,12 @@ class QuietHours:
 
     def window(self) -> dict | None:
         data = self._read()
-        if _parse_time(data.get("start", "")) is None:
+        start = _parse_time(data.get("start", ""))
+        end = _parse_time(data.get("end", ""))
+        if start is None or end is None:
             return None
-        if _parse_time(data.get("end", "")) is None:
-            return None
-        return {"start": data["start"], "end": data["end"]}
+        return {"start": start.strftime("%H:%M"),
+                "end": end.strftime("%H:%M")}
 
     def is_quiet(self, now: datetime.datetime | datetime.time | None = None) -> bool:
         """True when `now` falls inside the persisted window.
@@ -85,11 +133,7 @@ class QuietHours:
         window = self.window()
         if window is None:
             return False
-        if now is None:
-            now = datetime.datetime.now()
-        if isinstance(now, datetime.datetime) and now.tzinfo is not None:
-            now = now.astimezone().replace(tzinfo=None)
-        moment = now.time() if isinstance(now, datetime.datetime) else now
+        moment = _local_moment(now)
         start = _parse_time(window["start"])
         end = _parse_time(window["end"])
         if start == end:
@@ -102,7 +146,7 @@ class QuietHours:
         """The calendar-quiet toggle: the instance override when
         set, else the live config value (default ON)."""
         if self._calendar_quiet_enabled is not None:
-            return bool(self._calendar_quiet_enabled)
+            return self._calendar_quiet_enabled is True
         return calendar_quiet_enabled()
 
     def is_calendar_quiet(self, now: datetime.datetime | datetime.time | None = None) -> bool:
@@ -163,9 +207,13 @@ def _meeting_refusal(quiet, now, *, speak: bool) -> str:
     title = ""
     until = ""
     if isinstance(meeting, dict):
-        title = str(meeting.get("title") or "").strip()
+        raw_title = meeting.get("title")
+        if isinstance(raw_title, str):
+            title = " ".join(raw_title.split())[:80].rstrip()
         end = meeting.get("end")
         if isinstance(end, datetime.datetime):
+            if end.tzinfo is not None:
+                end = end.astimezone().replace(tzinfo=None)
             until = end.strftime("%H:%M")
     named = f" — you're in a meeting" + (
         f" ({title!r}" + (f", until {until}" if until else "")
@@ -182,7 +230,7 @@ def can_speak(quiet: QuietHours, now=None, *, is_alarm: bool = False) -> bool:
     """Speak gate: alarms speak even in quiet hours; else quiet
     blocks — the fixed window OR an in-progress timed meeting
     (calendar-aware quiet, Stage 0 features batch 6)."""
-    if is_alarm:
+    if is_alarm is True:
         return True
     if quiet.is_quiet(now):
         return False
@@ -192,7 +240,7 @@ def can_speak(quiet: QuietHours, now=None, *, is_alarm: bool = False) -> bool:
 def can_notify(quiet: QuietHours, now=None, *, is_alarm: bool = False) -> bool:
     """Notify gate: same rule as speak — alarms exempt, else
     quiet blocks (fixed window or in-progress meeting)."""
-    if is_alarm:
+    if is_alarm is True:
         return True
     if quiet.is_quiet(now):
         return False
@@ -242,8 +290,8 @@ def calendar_quiet_enabled() -> bool:
     try:
         from .config import config as _app_config
 
-        return bool(getattr(_app_config, "calendar_quiet_enabled",
-                            True))
+        return getattr(_app_config, "calendar_quiet_enabled",
+                       True) is True
     except Exception:  # noqa: BLE001 — unreadable config: the
         return False  # feature stays off
 
@@ -324,7 +372,7 @@ class CalendarQuietCache:
     """
 
     def __init__(self, ttl_seconds: float = _CALENDAR_QUIET_TTL_S):
-        self._ttl = float(ttl_seconds)
+        self._ttl = _valid_ttl(ttl_seconds)
         self._lock = threading.Lock()
         self._events: list = []
         self._fetched_at = None  # monotonic seconds, None = never
@@ -340,8 +388,10 @@ class CalendarQuietCache:
     def set_events(self, events) -> None:
         """Test seam: inject events directly; counts as a fresh
         fetch (no background refresh until the TTL passes)."""
+        if not isinstance(events, (list, tuple)):
+            return
         with self._lock:
-            self._events = [dict(e) for e in (events or [])
+            self._events = [dict(e) for e in events
                             if isinstance(e, dict)]
             self._fetched_at = time.monotonic()
 
@@ -353,6 +403,10 @@ class CalendarQuietCache:
             events = fn() or []
         except Exception:  # noqa: BLE001 — a failed fetch is
             events = []  # "no calendar", never a raise
+        if not isinstance(events, (list, tuple)):
+            with self._lock:
+                self._refreshing = False
+            return
         with self._lock:
             self._events = [dict(e) for e in events
                             if isinstance(e, dict)]
@@ -398,7 +452,7 @@ class CalendarQuietCache:
         for event in events:
             if not isinstance(event, dict):
                 continue
-            if event.get("all_day"):
+            if event.get("all_day") is True:
                 continue
             start = _as_local_aware(event.get("start"))
             end = _as_local_aware(event.get("end"))

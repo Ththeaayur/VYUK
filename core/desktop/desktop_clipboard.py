@@ -61,10 +61,15 @@ def set_clipboard_backend(backend) -> None:
 class ClipboardSnapshot:
     """An in-memory copy of the clipboard's byte-copyable formats."""
 
-    def __init__(self, formats=None, skipped=0, total_bytes=0):
+    def __init__(self, formats=None, skipped=0, total_bytes=0,
+                 format_names=None, history_excluded=None):
         self.formats = dict(formats or {})
         self.skipped = skipped
         self.total_bytes = total_bytes
+        self.format_names = (dict(format_names)
+                             if isinstance(format_names, dict)
+                             else None)
+        self.history_excluded = history_excluded
 
     def clear(self) -> None:
         """Drop the saved bytes — retention ends here, always."""
@@ -103,7 +108,8 @@ def save_clipboard() -> ClipboardSnapshot | None:
             total = 0
             for fmt, blob in list(raw.items())[:_CLIPBOARD_MAX_FORMATS]:
                 if isinstance(fmt, bool) or not isinstance(fmt, int) \
-                        or fmt <= 0 or not isinstance(
+                        or fmt <= 0 or fmt in _HANDLE_FORMATS \
+                        or not isinstance(
                             blob, (bytes, bytearray, memoryview)):
                     skipped += 1
                     continue
@@ -116,7 +122,13 @@ def save_clipboard() -> ClipboardSnapshot | None:
                 total += size
             if len(raw) > _CLIPBOARD_MAX_FORMATS:
                 skipped += len(raw) - _CLIPBOARD_MAX_FORMATS
-            return ClipboardSnapshot(formats, skipped, total)
+            names = _clipboard_backend.get("format_names")
+            excluded = _clipboard_backend.get("history_excluded")
+            return ClipboardSnapshot(
+                formats, skipped, total,
+                format_names=names if isinstance(names, dict) else None,
+                history_excluded=excluded if isinstance(
+                    excluded, bool) else None)
         except Exception:  # noqa: BLE001
             return None
     user32 = _win32_clipboard()
@@ -186,6 +198,16 @@ def _restore_snapshot(snapshot: ClipboardSnapshot) -> bool:
     if _clipboard_backend is not None:
         try:
             _clipboard_backend["formats"] = dict(snapshot.formats)
+            if snapshot.format_names is None:
+                _clipboard_backend.pop("format_names", None)
+            else:
+                _clipboard_backend["format_names"] = dict(
+                    snapshot.format_names)
+            if snapshot.history_excluded is None:
+                _clipboard_backend.pop("history_excluded", None)
+            else:
+                _clipboard_backend["history_excluded"] = (
+                    snapshot.history_excluded)
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -205,7 +227,8 @@ def _restore_snapshot(snapshot: ClipboardSnapshot) -> bool:
             ok = True
             for fmt, blob in snapshot.formats.items():
                 if isinstance(fmt, bool) or not isinstance(fmt, int) \
-                        or fmt <= 0 or not isinstance(
+                        or fmt <= 0 or fmt in _HANDLE_FORMATS \
+                        or not isinstance(
                             blob, (bytes, bytearray, memoryview)):
                     ok = False
                     continue
@@ -243,11 +266,14 @@ def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
     when the flag placement failed, so callers claimed
     "history-excluded" for text that may be in Win+V history).
     Never raises."""
+    if not isinstance(text, str):
+        return False, False
     if _clipboard_backend is not None:
         try:
             _clipboard_backend["formats"] = {
                 _CF_UNICODETEXT: text.encode("utf-16-le") + b"\x00\x00"}
             _clipboard_backend["history_excluded"] = True
+            _clipboard_backend.pop("format_names", None)
             return True, True
         except Exception:  # noqa: BLE001
             return False, False
@@ -325,7 +351,35 @@ def clipboard_backend_active() -> bool:
 
 
 def place_text_excluding_history(text: str) -> tuple[bool, bool]:
-    return _set_text_excluding_history(str(text))
+    if not isinstance(text, str):
+        return False, False
+    return _set_text_excluding_history(text)
+
+
+def _utf16_units(blob):
+    from array import array
+    import sys
+
+    raw = bytes(blob[:len(blob) - (len(blob) % 2)])
+    units = array("H")
+    units.frombytes(raw)
+    if sys.byteorder == "big":
+        units.byteswap()
+    return units
+
+
+def _utf16_char_count(blob) -> int:
+    count = 0
+    pending_high = False
+    for unit in _utf16_units(blob):
+        if unit == 0:
+            break
+        if 0xDC00 <= unit <= 0xDFFF and pending_high:
+            pending_high = False
+            continue
+        count += 1
+        pending_high = 0xD800 <= unit <= 0xDBFF
+    return count
 
 
 def clipboard_text_chars():
@@ -335,10 +389,7 @@ def clipboard_text_chars():
                 _CF_UNICODETEXT)
             if not isinstance(blob, (bytes, bytearray, memoryview)):
                 return None
-            chars = len(blob) // 2
-            if bytes(blob[-2:]) == b"\x00\x00" and chars:
-                chars -= 1
-            return max(0, chars)
+            return _utf16_char_count(blob)
         except Exception:
             return None
     user32 = _win32_clipboard()
@@ -355,9 +406,37 @@ def clipboard_text_chars():
             if not handle:
                 return None
             size = kernel32.GlobalSize(handle)
-            if not size or size < 2:
+            if size is None or size < 0:
                 return None
-            return max(0, size // 2 - 1)
+            if size < 2:
+                return 0
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return None
+            try:
+                count = 0
+                pending_high = False
+                offset = 0
+                while offset + 1 < size:
+                    take = min(2 * 1024 * 1024, size - offset)
+                    take -= take % 2
+                    chunk = ctypes.string_at(ptr + offset, take)
+                    stopped = False
+                    for unit in _utf16_units(chunk):
+                        if unit == 0:
+                            stopped = True
+                            break
+                        if 0xDC00 <= unit <= 0xDFFF and pending_high:
+                            pending_high = False
+                            continue
+                        count += 1
+                        pending_high = 0xD800 <= unit <= 0xDBFF
+                    if stopped:
+                        break
+                    offset += take
+                return count
+            finally:
+                kernel32.GlobalUnlock(handle)
         finally:
             user32.CloseClipboard()
     except Exception:
@@ -365,19 +444,20 @@ def clipboard_text_chars():
 
 
 def read_clipboard_text_prefix(max_chars: int):
-    try:
-        cap = max(0, int(max_chars))
-    except (TypeError, ValueError):
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) \
+            or max_chars < 0:
         return None
+    cap = max_chars
     if _clipboard_backend is not None:
         try:
             blob = (_clipboard_backend.get("formats") or {}).get(
                 _CF_UNICODETEXT)
             if not isinstance(blob, (bytes, bytearray, memoryview)):
                 return None
-            raw = bytes(blob[:cap * 2])
+            raw = bytes(blob[:cap * 4])
+            raw = raw[:len(raw) - (len(raw) % 2)]
             return raw.decode("utf-16-le", errors="replace").split(
-                "\x00", 1)[0]
+                "\x00", 1)[0][:cap]
         except Exception:
             return None
     user32 = _win32_clipboard()
@@ -394,14 +474,17 @@ def read_clipboard_text_prefix(max_chars: int):
             if not handle:
                 return None
             size = kernel32.GlobalSize(handle)
-            if not size or size < 2:
+            if size is None or size < 0:
                 return None
+            if size < 2:
+                return ""
             ptr = kernel32.GlobalLock(handle)
             if not ptr:
                 return None
             try:
                 return ctypes.wstring_at(
-                    ptr, min(cap, size // 2)).split("\x00", 1)[0]
+                    ptr, min(cap * 2, size // 2)).split(
+                        "\x00", 1)[0][:cap]
             finally:
                 kernel32.GlobalUnlock(handle)
         finally:
@@ -417,6 +500,10 @@ def clipboard_format_kinds():
         try:
             formats = _clipboard_backend.get("formats") or {}
             names = _clipboard_backend.get("format_names") or {}
+            if not isinstance(formats, dict):
+                return None
+            if not isinstance(names, dict):
+                names = {}
             ids = list(formats)
         except Exception:
             return None
@@ -451,15 +538,23 @@ def clipboard_format_kinds():
     if not ids:
         return {"empty"}
     for fmt in ids:
-        name = str(names.get(fmt) or "").lower()
+        if isinstance(fmt, bool) or not isinstance(fmt, int) \
+                or fmt <= 0:
+            kinds.add("other")
+            continue
+        raw_name = names.get(fmt)
+        name = raw_name.lower() if isinstance(raw_name, str) else ""
         if fmt in (1, 7, 13):
             kinds.add("text")
-        elif fmt == 15 or name in ("filenamew", "filename"):
+        elif fmt == 15 or name in (
+                "filenamew", "filename", "filegroupdescriptorw",
+                "filegroupdescriptor", "filecontents"):
             kinds.add("files")
-        elif fmt in (2, 8, 17) or name in (
-                "png", "jfif", "gif", "image/png", "image/jpeg"):
+        elif fmt in (2, 6, 8, 17) or name in (
+                "png", "jfif", "gif", "tiff") \
+                or name.startswith("image/"):
             kinds.add("image")
-        elif name == "html format":
+        elif name in ("html format", "text/html"):
             kinds.add("html")
         elif name in ("rich text format", "rich text format without objects"):
             kinds.add("rtf")
@@ -476,6 +571,8 @@ def clear_clipboard_formats() -> bool:
     if _clipboard_backend is not None:
         try:
             _clipboard_backend["formats"] = {}
+            _clipboard_backend.pop("format_names", None)
+            _clipboard_backend.pop("history_excluded", None)
             return True
         except Exception:
             return False
@@ -506,9 +603,14 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
     and says plainly when restore failed (the user's old
     clipboard is then NOT back — that is reported, never hidden).
     The text itself is never in the note. Never raises."""
-    if text is None:
-        text = ""
-    text = str(text)
+    if not isinstance(text, str) or not text:
+        return False, ("clipboard paste refused: no text was "
+                       "given, so nothing was pasted and your "
+                       "clipboard is unchanged.")
+    if not callable(paste_fn):
+        return False, ("clipboard paste refused: no paste action "
+                       "was given, so nothing was pasted and your "
+                       "clipboard is unchanged.")
     if len(text) > _CLIPBOARD_PASTE_MAX_CHARS:
         return False, (
             f"clipboard paste refused: {len(text)} characters is "
@@ -538,8 +640,12 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
             return False, ("clipboard paste failed: the text could not "
                            "be placed on the clipboard.")
         try:
-            paste_fn()
-            pasted = True
+            outcome = paste_fn()
+            pasted = outcome is not False and not (
+                isinstance(outcome, str) and (
+                    outcome.startswith(("Could not", "Failed"))))
+            if not pasted:
+                raise RuntimeError("paste action reported failure")
         except Exception:  # noqa: BLE001 — paste keystroke failed
             pasted = False
     finally:

@@ -547,14 +547,14 @@ def _current(key: str) -> str:
     if key == "suggestions":
         return "on" if bool(_qs_get("suggestions/enabled")) else "off"
     if key == "tts_loudness":
-        return "on" if bool(getattr(config, "tts_loudness_enabled",
-                                    True)) else "off"
+        return "on" if getattr(
+            config, "tts_loudness_enabled", True) is True else "off"
     if key == "voice_auto_switch":
-        return "on" if bool(getattr(config, "voice_auto_switch",
-                                    True)) else "off"
+        return "on" if getattr(
+            config, "voice_auto_switch", True) is True else "off"
     if key == "calendar_quiet":
-        return "on" if bool(
-            _qs_get("quiet/calendar_quiet_enabled")) else "off"
+        return "on" if getattr(
+            config, "calendar_quiet_enabled", True) is True else "off"
     if key == "briefing_enabled":
         # Wave 4b (W-54): the presence key — the same QSettings
         # key the fire path reads live.
@@ -569,8 +569,8 @@ def _current(key: str) -> str:
     if key == "private_mode":
         # Wave 4f (W-57): the config field — the live read for
         # the per-turn store gate (core/private_mode.py).
-        return "on" if bool(getattr(config, "private_mode", False)) \
-            else "off"
+        return "on" if getattr(
+            config, "private_mode", False) is True else "off"
     if key in CAP_KEYS:
         # Wave 3c (W-15): the cap reads from the config field
         # (the GUI's read) — the env var is only the fallback
@@ -589,6 +589,8 @@ def _current(key: str) -> str:
 
 def get_settings(setting: str = "") -> str:
     """action=get: one setting, or the whole panel."""
+    if setting is not None and not isinstance(setting, str):
+        return _unknown_setting(repr(setting))
     raw = (setting or "").strip()
     if raw:
         if _is_excluded(raw):
@@ -605,6 +607,7 @@ def get_settings(setting: str = "") -> str:
 
 
 def _exclusion_refusal(raw: str) -> str:
+    raw = " ".join(str(raw).split())[:120]
     return (
         f"'{raw}' is not changeable from chat — security-shaped "
         "settings (confirmation policy, the failsafe, injection "
@@ -615,6 +618,7 @@ def _exclusion_refusal(raw: str) -> str:
 
 
 def _unknown_setting(raw: str) -> str:
+    raw = " ".join(str(raw).split())[:120]
     names = ", ".join(SETTINGS.keys())
     return (f"I don't have a chat-settable setting called "
             f"'{raw}'. The ones I can get or set are: {names}. "
@@ -774,6 +778,11 @@ def set_setting(setting: str, value: str) -> str:
     """action=set: validate against the allowlist, write
     through the GUI's own store, and answer with the verified
     apply semantics. Ambiguity lists the choices — no guess."""
+    if setting is not None and not isinstance(setting, str):
+        return _unknown_setting(repr(setting))
+    if value is not None and not isinstance(value, str):
+        return ("That value is not text, so nothing was changed. "
+                "Tell me the new value in words.")
     raw = (setting or "").strip()
     if not raw:
         return ("Set which setting? The chat-settable ones are: "
@@ -1076,6 +1085,10 @@ def _set_language(value: str, label: str, note: str) -> str:
 def app_settings(action: str, setting: str = "",
                  value: str = "") -> str:
     """The tool handler: get/set over the allowlist above."""
+    if action is not None and not isinstance(action, str):
+        return (f"Unknown app_settings action: '{action}'. Use "
+                "'get' (one setting, or all when setting is empty) "
+                "or 'set' with a setting and a value.")
     act = (action or "").strip().lower()
     if act == "get":
         return get_settings(setting)

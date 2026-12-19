@@ -366,28 +366,29 @@ def _browser_controller(wanted: str):
 
 
 def _clipboard_secret_shown(text: str):
-    """The masked form of the clipboard text when the WHOLE
-    text is one secret-looking token, else None (#32).
-    Conservative on purpose: a single whitespace-free token
-    of 12–200 chars mixing letters with digits (or carrying
-    a known key prefix) — ordinary words, sentences and
-    pasted paragraphs never match."""
-    if len(text) > 200:
+    if not isinstance(text, str):
+        return None
+    if len(text) > 100000:
+        head = text.strip()[:100000]
+        if head and not any(c.isspace() for c in head):
+            return (f"{head[:2]}\u2026 (masked \u2014 "
+                    f"{len(text)} characters)")
         return None
     t = text.strip()
-    if t != text or any(c.isspace() for c in t):
+    if not t or any(c.isspace() for c in t):
         return None
-    if not 12 <= len(t) <= 200:
+    if len(t) < 12:
         return None
     mixed = (any(c.isdigit() for c in t)
              and any(c.isalpha() for c in t))
     prefixed = t.startswith(
-        ("sk-", "ghp_", "gho_", "AIza", "xoxb-", "xoxp-"))
-    if not (mixed or prefixed):
+        ("sk-", "sk-proj-", "ghp_", "gho_", "ghu_",
+         "github_pat_", "AIza", "xoxb-", "xoxp-", "xoxs-",
+         "AKIA", "eyJ"))
+    digit_only = t.isdigit() and len(t) >= 12
+    if not (mixed or prefixed or digit_only):
         return None
-    return f"{t[:2]}…{t[-2:]} (masked — {len(t)} characters)"
-
-
+    return f"{t[:2]}\u2026{t[-2:]} (masked \u2014 {len(t)} characters)"
 
 
 # ------------------------------------------------------------------

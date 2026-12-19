@@ -1,6 +1,7 @@
 """browser_session concern extracted from core/browser.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/browser."""
 
 import datetime
+import re
 import logging
 import queue
 import sys
@@ -546,7 +547,14 @@ def _page_label(page) -> str:
     except Exception:  # noqa: BLE001
         url = "?"
     title = " ".join(str(title or "?").split())[:120] or "?"
-    url = " ".join(str(url or "?").split())[:200] or "?"
+    url = " ".join(str(url or "?").split()) or "?"
+    url = re.sub(r"(://)[^/@\s]+@", r"\1", url, count=1)
+    url = re.sub(
+        r"([?&#](?:[^=&#]*(?:token|password|passwd|secret|auth|"
+        r"session|api[-_]?key|access[-_]?key|signature|credential)"
+        r"[^=&#]*)=)[^&#\s]*",
+        r"\1redacted", url, flags=re.IGNORECASE)
+    url = url[:200] or "?"
     return f"'{title}' — {url}"
 
 

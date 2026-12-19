@@ -159,10 +159,11 @@ def accepts_confirmation(utterance: str, action_kind: str) -> bool:
       the point: the user must say what they are agreeing to.
     """
     try:
-        text = str(utterance or "").strip().lower()
+        text = str(utterance or "").strip().lower().replace(
+            "’", "'").replace("‘", "'")
     except Exception:  # noqa: BLE001
         return False
-    if not text:
+    if not text or text.endswith(("?", "？")):
         return False
     try:
         from ..languages import utterance_negates

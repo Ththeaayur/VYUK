@@ -177,7 +177,7 @@ def browser_click(target: str, by: str = "text", confirm: bool = False,
     click picks the kind: click, double, right or hover."""
     return _with_bootstrap(
         lambda: _submit(
-            lambda: _impl_click(target, by, bool(confirm), click)))
+            lambda: _impl_click(target, by, confirm is True, click)))
 
 
 def browser_type(target: str, text: str, by: str = "label",
@@ -193,8 +193,8 @@ def browser_type(target: str, text: str, by: str = "label",
     payment/destructive page is refused outright."""
     return _with_bootstrap(
         lambda: _submit(
-            lambda: _impl_type(target, text, by, bool(submit),
-                               bool(confirm))))
+            lambda: _impl_type(target, text, by, submit is True,
+                               confirm is True)))
 
 
 def browser_select(target: str, value: str, by: str = "label") -> str:
@@ -214,7 +214,7 @@ def browser_press(key: str, confirm: bool = False) -> str:
     no-handler fallback; with a handler registered the human
     decides in the popup. Other keys are unaffected."""
     return _with_bootstrap(
-        lambda: _submit(lambda: _impl_press(key, bool(confirm))))
+        lambda: _submit(lambda: _impl_press(key, confirm is True)))
 
 
 # ---------------------------------------------------------------------------

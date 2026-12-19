@@ -153,18 +153,35 @@ def _word_rect(word):
     shape. None when the word carries no usable box."""
     if not isinstance(word, dict):
         return None
+    conf = word.get("conf")
+    if conf is not None:
+        if isinstance(conf, bool) \
+                or not isinstance(conf, (int, float)) \
+                or conf != conf or conf in (float("inf"),
+                                            float("-inf")) \
+                or conf < 30 or conf > 100:
+            return None
     rect = word.get("rect")
     if rect is not None:
-        try:
-            vals = tuple(int(v) for v in rect)
-            return vals if len(vals) == 4 else None
-        except (TypeError, ValueError):
-            return None
+        raw = rect
+    else:
+        raw = [word.get(k) for k in
+               ("left", "top", "right", "bottom")]
     try:
-        return (int(word["left"]), int(word["top"]),
-                int(word["right"]), int(word["bottom"]))
-    except (KeyError, TypeError, ValueError):
+        values = list(raw)
+    except TypeError:
         return None
+    if len(values) != 4:
+        return None
+    vals = []
+    for value in values:
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or value != value \
+                or value in (float("inf"), float("-inf")):
+            return None
+        vals.append(round(value))
+    return tuple(vals)
 
 
 def merge_ocr_marks(marks, ocr_words, cap: int = _MARKS_CAP):

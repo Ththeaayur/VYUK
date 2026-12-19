@@ -69,6 +69,51 @@ def _normalise_check(item: dict) -> dict | None:
     return check or None
 
 
+_CHECK_STATUSES = {"success", "error", "failure", "refused",
+                   "cancelled", "timeout", "unknown"}
+
+
+def check_error(item: dict) -> str | None:
+    for key in ("check", "expect"):
+        raw = item.get(key)
+        if isinstance(raw, dict):
+            unknown = sorted(set(raw) - {"contains", "expect_contains",
+                                          "substring", "status",
+                                          "expect_status"})
+            if unknown:
+                return (f"invalid 'check' — unknown field(s) "
+                        f"{', '.join(repr(k) for k in unknown)}; use "
+                        "contains or status")
+            for field in ("contains", "expect_contains", "substring"):
+                value = raw.get(field)
+                if value is not None and value != "" \
+                        and not isinstance(value, str):
+                    return "invalid 'check' — 'contains' must be text"
+            for field in ("status", "expect_status"):
+                value = raw.get(field)
+                if value is not None and value != "" and (
+                        not isinstance(value, str)
+                        or value.strip().lower() not in _CHECK_STATUSES):
+                    return ("invalid 'check' — 'status' must be success, "
+                            "error, failure, refused, cancelled, timeout "
+                            "or unknown")
+            break
+    for field in ("expect_contains",):
+        value = item.get(field)
+        if value is not None and value != "" \
+                and not isinstance(value, str):
+            return "invalid 'expect_contains' — it must be text"
+    for field in ("expect_status",):
+        value = item.get(field)
+        if value is not None and value != "" and (
+                not isinstance(value, str)
+                or value.strip().lower() not in _CHECK_STATUSES):
+            return ("invalid 'expect_status' — it must be success, "
+                    "error, failure, refused, cancelled, timeout or "
+                    "unknown")
+    return None
+
+
 
 def check_result(check: dict | None, result) -> tuple[bool, str]:
     """Evaluates a B12 result check against one tools.execute()
@@ -511,6 +556,9 @@ def _parse_steps(steps) -> tuple[list[dict], str | None]:
                 "args": args if isinstance(args, dict) else _json_args(args),
                 "status": "pending",
             }
+            check_err = check_error(item)
+            if check_err:
+                return [], f"Step {i + 1}: {check_err}"
             check = _normalise_check(item)
             if check:
                 step["check"] = check

@@ -51,7 +51,9 @@ ROUTER_PROMPT = (
 
 
 def _tokens(text: str) -> set[str]:
-    return set(_TOKEN.findall((text or "").lower()))
+    if not isinstance(text, str):
+        return set()
+    return set(_TOKEN.findall(text.lower()))
 
 
 @lru_cache(maxsize=65536)
@@ -159,6 +161,8 @@ WORD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "internet": ("network", "wifi", "connection"),
     "network": ("wifi", "internet", "connection"),
     "weather": ("forecast", "temperature", "rain"),
+    "sunny": ("weather", "forecast"),
+    "sunshine": ("weather", "forecast"),
     "forecast": ("weather",),
     "rain": ("weather", "forecast"),
     "time": ("clock", "date"),
@@ -609,7 +613,7 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     'empty_recycle_bin': ('empty the recycle bin', 'empty the trash'),
     'set_wallpaper': ('change the wallpaper', 'set a wallpaper', 'backdrop picture'),
     'make_wallpaper': ('make a wallpaper', 'generate a wallpaper'),
-    'toggle_dark_mode': ('dark mode', 'switch to dark', 'light mode'),
+    'toggle_dark_mode': ('dark mode', 'switch to dark', 'light mode', 'light theme', 'dark theme', 'turn on the light theme'),
     'keep_awake': ('keep the pc awake', 'stop the screen sleeping', 'prevent sleep'),
     'set_focus_assist': ('focus assist', 'silence notifications', 'do not disturb'),
     'read_selection_aloud': ('read the selection aloud', 'read selected text'),
@@ -848,7 +852,9 @@ _NEGATORS = frozenset({
 
 
 def _ordered_tokens(query: str) -> list[str]:
-    return _TOKEN.findall((query or "").lower())
+    if not isinstance(query, str):
+        return []
+    return _TOKEN.findall(query.lower())
 
 
 def _negated_indices(tokens: list[str]) -> set[int]:
@@ -938,7 +944,7 @@ def keyword_scores(registry: Any, query: str) -> dict[str, float]:
     if not q_raw:
         return {}
     core, refused, first_clause = _query_polarity(query)
-    exact_name = (query or "").strip().lower()
+    exact_name = query.strip().lower() if isinstance(query, str) else ""
     if not core and not exact_name:
         return {}
     expanded = (_expand(core) - core - refused) - STOPWORD_STEMS
@@ -1040,15 +1046,25 @@ def core_tool_names() -> tuple[str, ...]:
     return CORE_TOOL_PRIORITY
 
 
+def valid_rank_limit(limit: Any) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        return 8
+    return max(0, limit)
+
+
 def rank_tools_keyword(registry: Any, query: str, limit: int = 8) -> list[str]:
     """B6(a)-only ranking: stemmed, synonym-expanded token
-    overlap. Deterministic; ties keep registry order."""
-    scores = keyword_scores(registry, query)
+    overlap. Deterministic; ties keep registry order.
+    Non-positive scores never rank: a negative-pair-forbidden
+    tool is pushed below zero precisely so it cannot be
+    offered as a match."""
+    scores = {n: v for n, v in keyword_scores(registry, query).items()
+              if v > 0}
     if not scores:
         return []
     order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
     ranked = sorted(scores, key=lambda n: (-scores[n], order.get(n, 0)))
-    return ranked[:limit]
+    return ranked[:valid_rank_limit(limit)]
 
 
 #: Penalty applied to a negative-pair tool's keyword score.
@@ -1094,6 +1110,10 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                       "roman_convert", "epoch_convert", "color_convert",
                       "oven_temp_convert", "hourly_rate_convert",
                       "file_control"),
+        "exclude_groups": (("image", "photo", "picture", "png",
+                            "jpg", "jpeg"),),
+        "phrases": ("pdf to word", "word to pdf", "pdf into",
+                    "docx to pdf", "pdf to docx"),
         "reason": ("unit/base/case conversion — and generic file "
                    "control — is not document conversion"),
         "unsupported": ("No single tool converts document formats "
@@ -1118,7 +1138,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "screen-recording-vs-screenshot",
-        "groups": (("record",), ("screen", "video", "display")),
+        "groups": (("record", "film"), ("screen", "video", "display")),
         "forbidden": ("take_screenshot", "screenshot_region",
                       "capture_window", "ocr_screen"),
         "exclude_groups": (("audio", "voice", "microphone", "mic"),),
@@ -1196,6 +1216,8 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "groups": (("turn", "switch", "light"),
                     ("light", "lamp", "bedroom")),
         "forbidden": ("power_control",),
+        "exclude_phrases": ("light mode", "light theme",
+                            "dark mode", "dark theme"),
         "reason": "this computer's power is not a room light",
         "unsupported": ("home_control switches lights once a Home "
                         "Assistant hub is set up in Settings; no "
@@ -1342,7 +1364,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
     {
         "id": "wake-me-vs-wake-word",
         "groups": (("wake",), ("me",)),
-        "forbidden": ("train_custom_wake_word",
+        "forbidden": ("wake_on_lan", "train_custom_wake_word",
                       "enable_custom_wake_model",
                       "list_custom_wake_models",
                       "custom_wake_model_status"),
@@ -1401,12 +1423,24 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "reason": "number base conversion is not unit conversion",
         "unsupported": None,
     },
+    {
+        "id": "chess-vs-music",
+        "groups": (("play", "start"), ("chess",)),
+        "forbidden": ("play_music", "media_control",
+                      "compose_song", "play_game",
+                      "reflex_game"),
+        "reason": "playing chess is not playing music",
+        "unsupported": ("No built-in chess game tool exists "
+                        "in the catalogue. The on-screen game "
+                        "tools cover Minesweeper, 2048 and "
+                        "Solitaire only."),
+    },
 )
 
 
 def negative_entry_fires(entry: dict[str, Any], query: str) -> bool:
-    return _negative_entry_fires(
-        entry, (query or "").lower(), _positive_words(query))
+    raw = query.lower() if isinstance(query, str) else ""
+    return _negative_entry_fires(entry, raw, _positive_words(query))
 
 
 def _negative_entry_fires(entry: dict[str, Any], raw: str,
@@ -1442,7 +1476,7 @@ def _negative_forbidden(query: str) -> tuple[set[str], list[str]]:
     """
     forbidden: set[str] = set()
     reasons: list[str] = []
-    raw = (query or "").lower()
+    raw = query.lower() if isinstance(query, str) else ""
     words = _positive_words(query)
     for entry in NEGATIVE_PAIRS:
         if _negative_entry_fires(entry, raw, words):

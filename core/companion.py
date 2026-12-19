@@ -168,11 +168,14 @@ _CLIENT_NETWORKS = _BIND_NETWORKS + (
 _MAX_CONNECTIONS = 32
 _MAX_TOKEN_IP_CHANGES = 8
 _LIST_ENTRIES_MAX = 2000
+_LIST_SCAN_MAX = 20000
+_KEYS_MAX_CHARS = 100
+_CLOCK_SKEW_S = 5
 _SCREEN_MIN_INTERVAL_S = 0.5
 _MAX_BODY_BYTES = 64 * 1024
 _TYPE_MAX_CHARS = 2000
 _CLIPBOARD_READ_MAX = 4000
-_CLIPBOARD_WRITE_MAX = 100_000
+_CLIPBOARD_WRITE_MAX = 60_000
 _FILE_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 # Phase 19 item 11 (R-19-11b): the upload cap matches the download
 # cap — 50 MB, same root, same audit, POST instead of GET.
@@ -597,6 +600,7 @@ class _CompanionSession:
         # only; it expires after _NOTIFY_TTL_S so a stale banner
         # never lingers on the phone.
         self._notify: dict | None = None
+        self._notify_seq = 0
 
     # -- network ------------------------------------------------------
     @staticmethod
@@ -658,16 +662,23 @@ class _CompanionSession:
     def pin_expired(self) -> bool:
         if self.pin is None or self.pin_minted_at is None:
             return True
-        return time.time() - self.pin_minted_at > _PIN_TTL_S
+        age = time.time() - self.pin_minted_at
+        return age < -_CLOCK_SKEW_S or age > _PIN_TTL_S
 
     def _pin_locked(self, ip: str) -> bool:
-        return self.locked_until.get(ip, 0.0) > time.time()
+        until = self.locked_until.get(ip, 0.0)
+        now = time.time()
+        if until - now > _PIN_LOCKOUT_S + _CLOCK_SKEW_S:
+            self.locked_until.pop(ip, None)
+            return False
+        return until > now
 
     def _record_pin_failure(self, ip: str) -> bool:
         with self._lock:
             now = time.time()
             for old_ip in [k for k, v in self.locked_until.items()
-                           if v <= now]:
+                           if v <= now
+                           or v - now > _PIN_LOCKOUT_S + _CLOCK_SKEW_S]:
                 del self.locked_until[old_ip]
             for old_ip in [k for k, v in self.pin_failures.items()
                            if not v or now - max(v) >= _PIN_WINDOW_S]:
@@ -679,7 +690,7 @@ class _CompanionSession:
                     key=lambda k: max(self.pin_failures[k]))
                 del self.pin_failures[oldest_ip]
             failures = [t for t in self.pin_failures.get(ip, [])
-                        if now - t < _PIN_WINDOW_S]
+                        if -_CLOCK_SKEW_S <= now - t < _PIN_WINDOW_S]
             failures.append(now)
             self.pin_failures[ip] = failures
             if len(failures) >= _PIN_LOCKOUT_AFTER:
@@ -698,8 +709,10 @@ class _CompanionSession:
     def _prune_expired_tokens(self) -> None:
         now = time.time()
         for tok in [t for t, e in self.tokens.items()
-                    if now - float(e.get("created") or 0)
-                    > _SESSION_TTL_S]:
+                    if not isinstance(e.get("created"), (int, float))
+                    or isinstance(e.get("created"), bool)
+                    or now - float(e["created"]) < -_CLOCK_SKEW_S
+                    or now - float(e["created"]) > _SESSION_TTL_S]:
             del self.tokens[tok]
 
     def issue_token(self, ip: str) -> str:
@@ -743,6 +756,8 @@ class _CompanionSession:
                                              self.qr_path)
                 return "wrong", None, ()
             token = self.issue_token(ip)
+            self.pin_failures.pop(ip, None)
+            self.locked_until.pop(ip, None)
             self._mint_pin()
             return "paired", token, (self.url, self.pin, self.qr_path)
 
@@ -755,7 +770,11 @@ class _CompanionSession:
             if entry is None:
                 return False
             now = time.time()
-            if now - entry["created"] > _SESSION_TTL_S:
+            created = entry.get("created")
+            if not isinstance(created, (int, float)) \
+                    or isinstance(created, bool) \
+                    or now - float(created) < -_CLOCK_SKEW_S \
+                    or now - float(created) > _SESSION_TTL_S:
                 del self.tokens[token]
                 return False
             if ip and entry.get("ip") and entry["ip"] != ip:
@@ -781,8 +800,10 @@ class _CompanionSession:
         with self._lock:
             self._prune_expired_tokens()
             seen = [e.get("last_seen") for e in self.tokens.values()
-                    if e.get("last_seen")]
-            return max(seen) if seen else None
+                    if isinstance(e.get("last_seen"), (int, float))
+                    and not isinstance(e.get("last_seen"), bool)
+                    and e.get("last_seen")]
+            return min(max(seen), time.time()) if seen else None
 
     def notify(self, text: str) -> tuple[bool, str]:
         """Phase 16 (16e) Route B: set the banner the phone page
@@ -805,8 +826,11 @@ class _CompanionSession:
                 return False, ("The companion is not running — start "
                                "it first, pair the phone, and the "
                                "banner will show on its page.")
-            self._notify = {"id": "%d" % int(time.time() * 1000),
-                            "text": text, "at": time.time()}
+            self._notify_seq += 1
+            self._notify = {
+                "id": "%d-%d" % (int(time.time() * 1000),
+                                 self._notify_seq),
+                "text": text, "at": time.time()}
             return True, text
 
     def pending_notify(self) -> dict | None:
@@ -818,7 +842,8 @@ class _CompanionSession:
             note = self._notify
             if note is None:
                 return None
-            if time.time() - float(note.get("at") or 0) > _NOTIFY_TTL_S:
+            age = time.time() - float(note.get("at") or 0)
+            if age < -_CLOCK_SKEW_S or age > _NOTIFY_TTL_S:
                 self._notify = None
                 return None
             return dict(note)
@@ -871,7 +896,7 @@ class _CompanionSession:
                     "another service is using them. Free one and try again.")
             root: Path | None = None
             if str(files_root or "").strip():
-                root = Path(str(files_root)).expanduser()
+                root = Path(str(files_root)).expanduser().resolve()
                 if not root.is_dir():
                     return False, (
                         f"files_root {str(files_root)!r} is not a folder "
@@ -955,6 +980,7 @@ class _CompanionSession:
             self.frame_size = None
             self.frame_rect = None
             self.screen_logged = False
+            self._notify = None
             self._generation += 1
             thread.start()
             from . import record_family as _rf
@@ -1034,6 +1060,7 @@ class _CompanionSession:
             self.screen_reason = ""
             self.files_root = None
             self.tokens = {}
+            self._notify = None
             self.last_frame = None
             self.frame_size = None
             self.frame_rect = None
@@ -1089,7 +1116,7 @@ class _CompanionSession:
                 "running": True,
                 "url": self.url,
                 "port": self.port,
-                "uptime_s": round(time.time() - (self.started_at or time.time())),
+                "uptime_s": max(0, round(time.time() - (self.started_at or time.time()))),
                 "screen_on": self.screen_on,
                 "screen_reason": self.screen_reason,
                 "files_on": self.files_root is not None,
@@ -1259,14 +1286,9 @@ def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     return {"error": message}, 400
 
 
-def _parse_multipart_file(body: bytes, boundary: str):
-    """Pull (filename, bytes) out of a multipart/form-data body.
-
-    Pure and testable: splits on the boundary, takes the first part
-    whose Content-Disposition names a file part (name="file" with a
-    filename). Returns (None, None) when no file part is present.
-    The caller enforces the size cap and the rooted path."""
+def _parse_multipart_files(body: bytes, boundary: str):
     marker = ("--" + boundary).encode()
+    found = []
     for part in body.split(marker):
         if not part or part in (b"--", b"--\r\n", b"\r\n"):
             continue
@@ -1274,15 +1296,41 @@ def _parse_multipart_file(body: bytes, boundary: str):
         if not sep:
             continue
         headers = head.decode("utf-8", "replace")
-        if 'name="file"' not in headers:
+        disposition = ""
+        for line in headers.splitlines():
+            if line.lower().startswith("content-disposition:"):
+                disposition = line
+                break
+        if 'name="file"' not in disposition:
             continue
         import re as _re
-        match = _re.search(r'filename="([^"]*)"', headers)
-        filename = match.group(1) if match else None
+        match = _re.search(r'filename="([^"]*)"', disposition)
+        if match is None:
+            continue
         if data.endswith(b"\r\n"):
             data = data[:-2]
-        return filename, data
-    return None, None
+        found.append((match.group(1), data))
+    return found
+
+
+def _parse_multipart_file(body: bytes, boundary: str):
+    found = _parse_multipart_files(body, boundary)
+    if len(found) != 1:
+        return None, None
+    return found[0]
+
+
+def _flat_echo(value, cap: int = 40) -> str:
+    text = "".join(
+        ch if ch.isprintable() else " " for ch in str(value))
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap] + "..."
+    return text
+
+
+class _BodyTooLarge(Exception):
+    pass
 
 
 def _is_protected(path) -> bool:
@@ -1468,12 +1516,15 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             return None
         if length < 0 or length > _MAX_BODY_BYTES:
             self.close_connection = True
-            return None
+            raise _BodyTooLarge()
         if length == 0:
             return None
         self._body_consumed = True
         try:
             raw = self.rfile.read(length)
+            if len(raw) < length:
+                self.close_connection = True
+                return None
             parsed = json.loads(raw.decode("utf-8"))
         except Exception:  # noqa: BLE001
             return None
@@ -1512,20 +1563,29 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 return
             if int(self.headers.get("Content-Length") or 0) > 0:
                 self.close_connection = True
-            if self.path == "/":
+            route = self.path.split("?", 1)[0]
+            if route == "/":
                 self._send_text(_PHONE_HTML, 200, "text/html")
-            elif self.path.startswith("/screen.jpg"):
+            elif route == "/screen.jpg":
                 self._get_screen()
-            elif self.path.startswith("/api/status"):
+            elif route == "/api/status":
                 self._get_status()
-            elif self.path.startswith("/api/clipboard"):
+            elif route == "/api/clipboard":
                 self._get_clipboard()
-            elif self.path.startswith("/api/files/download"):
+            elif route == "/api/files/download":
                 self._download_file()
-            elif self.path.startswith("/api/files"):
+            elif route == "/api/files":
                 self._list_files()
             else:
                 self._send_json({"error": "Unknown path."}, 404)
+        except _BodyTooLarge:
+            self.close_connection = True
+            try:
+                self._send_json(
+                    {"error": "That request is too large - "
+                              "nothing was done."}, 413)
+            except Exception:
+                pass
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # noqa: BLE001 — never leak a stack
@@ -1547,28 +1607,37 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._send_json({"error": refusal}, 403)
                 return
-            if self.path.startswith("/api/pair"):
+            route = self.path.split("?", 1)[0]
+            if route == "/api/pair":
                 self._post_pair()
-            elif self.path.startswith("/api/unpair"):
+            elif route == "/api/unpair":
                 self._post_unpair()
-            elif self.path.startswith("/api/touch"):
+            elif route == "/api/touch":
                 self._post_touch()
-            elif self.path.startswith("/api/type"):
+            elif route == "/api/type":
                 self._post_type()
-            elif self.path.startswith("/api/key"):
+            elif route == "/api/key":
                 self._post_key()
-            elif self.path.startswith("/api/media"):
+            elif route == "/api/media":
                 self._post_media()
-            elif self.path.startswith("/api/files/upload"):
+            elif route == "/api/files/upload":
                 self._upload_file()
-            elif self.path.startswith("/api/clipboard"):
+            elif route == "/api/clipboard":
                 self._post_clipboard()
-            elif self.path.startswith("/api/notify"):
+            elif route == "/api/notify":
                 self._post_notify()
-            elif self.path.startswith("/api/power"):
+            elif route == "/api/power":
                 self._post_power()
             else:
                 self._send_json({"error": "Unknown path."}, 404)
+        except _BodyTooLarge:
+            self.close_connection = True
+            try:
+                self._send_json(
+                    {"error": "That request is too large - "
+                              "nothing was done."}, 413)
+            except Exception:
+                pass
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # noqa: BLE001
@@ -1719,7 +1788,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         if action not in ("move", "click", "double_click",
                           "right_click", "scroll", "drag"):
             self._send_json(
-                {"error": f"Unknown touch action: {action!r}."}, 400)
+                {"error": f"Unknown touch action: {_flat_echo(action)!r}."}, 400)
             return
         has_rel = "dx" in body or "dy" in body
         has_abs = "fx" in body or "fy" in body
@@ -1742,8 +1811,14 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"error": "dx/dy must be whole numbers."}, 400)
                 return
-            dx = max(-10000, min(int(raw_dx), 10000))
-            dy = max(-10000, min(int(raw_dy), 10000))
+            if not -10000 <= raw_dx <= 10000 \
+                    or not -10000 <= raw_dy <= 10000:
+                self._send_json(
+                    {"error": "dx/dy must be whole numbers "
+                              "from -10000 to 10000."}, 400)
+                return
+            dx = int(raw_dx)
+            dy = int(raw_dy)
         fx = fy = None
         if has_abs:
             fx = _finite_number(body.get("fx"))
@@ -1767,7 +1842,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                               "from -20 to 20, not 0 (positive "
                               "scrolls up)."}, 400)
                 return
-            amount = max(-20, min(int(raw_amount), 20))
+            if not -20 <= raw_amount <= 20:
+                self._send_json(
+                    {"error": "Scroll amount must be a whole number "
+                              "from -20 to 20, not 0 (positive "
+                              "scrolls up)."}, 400)
+                return
+            amount = int(raw_amount)
             args = {"action": "scroll", "amount": amount}
             if has_abs:
                 rect = self._frame_rect()
@@ -1851,6 +1932,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         if not keys:
             self._send_json({"error": "No keys given."}, 400)
             return
+        if len(keys) > _KEYS_MAX_CHARS or any(
+                ord(ch) < 32 for ch in keys):
+            self._send_json(
+                {"error": "Keys must be one short combination, "
+                          "like 'ctrl+c'."}, 400)
+            return
         payload, status = _funnel_call("press_hotkey", {"keys": keys})
         self._send_json(payload, status)
 
@@ -1883,7 +1970,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         raw_action = _string_field(body, "action")
         action = (raw_action or "").strip().lower()
         if action not in ("play_pause", "next", "previous", "stop"):
-            self._send_json({"error": f"Unknown media action: {action!r}."}, 400)
+            self._send_json({"error": f"Unknown media action: {_flat_echo(action)!r}."}, 400)
             return
         payload, status = _funnel_call("media_control", {"action": action})
         self._send_json(payload, status)
@@ -1928,7 +2015,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         root = self.session.files_root
         if root is None:
             return None, "File sharing is off — start_companion was given no files_root."
-        rel = str(rel or "").strip().lstrip("/").lstrip("\\")
+        rel = str(rel or "").lstrip("/").lstrip("\\")
         if not rel:
             return root, None
         try:
@@ -1960,7 +2047,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         entries = []
         truncated = False
         try:
-            for child in sorted(path.iterdir(), key=lambda p: p.name.lower()):
+            children = []
+            for child in path.iterdir():
+                children.append(child)
+                if len(children) > _LIST_SCAN_MAX:
+                    truncated = True
+                    break
+            for child in sorted(children, key=lambda p: p.name.lower()):
                 try:
                     if child.is_symlink():
                         continue
@@ -1975,7 +2068,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                         "name": child.name,
                         "kind": "dir" if child.is_dir() else "file",
                         "size": child.stat().st_size if child.is_file() else 0,
-                        "path": str(child.relative_to(root.resolve())),
+                        "path": str(resolved_child.relative_to(root.resolve())),
                     })
                 except (OSError, ValueError):
                     continue
@@ -1987,12 +2080,17 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         parent = None
         resolved_root = root.resolve()
         if path.resolve() != resolved_root:
-            parent = str(path.parent.relative_to(resolved_root))
+            try:
+                parent = str(path.resolve().parent.relative_to(
+                    resolved_root))
+            except ValueError:
+                parent = "" 
         # No funnel tool serves a local file to a phone, so the trail
         # for it is one activity-log line per listing, under the
         # owner's explicit per-start files_root grant.
         _audit("companion_files",
-               f"listed {rel or '/'} ({len(entries)} entries)")
+               f"listed {_flat_echo(rel or '/', 120)} "
+               f"({len(entries)} entries)")
         self._send_json({"path": rel, "parent": parent,
                          "entries": entries, "truncated": truncated})
 
@@ -2055,8 +2153,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             f'attachment; filename="{safe_name}"; '
             f"filename*=UTF-8''{_quote(path.name, safe='')}")
         self.end_headers()
-        self.wfile.write(data)
-        _audit("companion_files", f"downloaded {rel} ({size} bytes)")
+        written = self.wfile.write(data)
+        if written is not None and written < len(data):
+            self.close_connection = True
+            return
+        _audit("companion_files",
+               f"downloaded {_flat_echo(rel, 120)} ({size} bytes)")
 
     def _upload_file(self) -> None:
         """Phase 19 item 11 (D3): POST /api/files/upload — the mirror
@@ -2070,7 +2172,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         if token is None:
             return
         content_type = self.headers.get("Content-Type") or ""
-        if "multipart/form-data" not in content_type:
+        if content_type.split(";", 1)[0].strip().lower() \
+                != "multipart/form-data":
             self._send_json(
                 {"error": "Upload needs multipart/form-data with a "
                           "file part."}, 400)
@@ -2097,11 +2200,24 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             return
         self._body_consumed = True
         body = self.rfile.read(length)
-        filename, data = _parse_multipart_file(body, boundary)
-        if filename is None or data is None:
+        if len(body) < length:
+            self.close_connection = True
+            self._send_json(
+                {"error": "That upload arrived incomplete - "
+                          "nothing was saved. Try again."}, 400)
+            return
+        parts = _parse_multipart_files(body, boundary)
+        if not parts:
             self._send_json({"error": "No file part found in the "
                                       "upload."}, 400)
             return
+        if len(parts) > 1:
+            self._send_json(
+                {"error": f"That upload carried {len(parts)} "
+                          "files - send one at a time; nothing "
+                          "was saved."}, 400)
+            return
+        filename, data = parts[0]
         if len(data) > _FILE_UPLOAD_MAX_BYTES:
             self._send_json(
                 {"error": f"That file is over the "
@@ -2115,10 +2231,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         # Basename only: no traversal, ever — a filename carrying a
         # path is reduced to its last component, then resolved under
         # the root by _resolve_file like every other file path.
-        filename = Path(filename.replace("\\", "/")).name.strip()
+        filename = Path(filename.replace("\\", "/")).name
         stem = filename.split(".", 1)[0].upper()
         if (not filename or len(filename) > 200
+                or len(filename.encode("utf-8")) > 255
                 or filename in (".", "..")
+                or filename != filename.strip()
                 or filename != filename.rstrip(". ")
                 or any(ch in filename for ch in ':*?"<>|')
                 or any(ord(ch) < 32 for ch in filename)
@@ -2133,7 +2251,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             self._send_json({"error": error or "No shared folder."},
                             403)
             return
-        if path.is_dir():
+        try:
+            is_dir = path.is_dir()
+        except OSError:
+            self._send_json({"error": "That filename is not usable."},
+                            400)
+            return
+        if is_dir:
             self._send_json(
                 {"error": "A folder with that name is already in "
                           "the shared folder - rename the file on "
@@ -2149,8 +2273,13 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                           "phone and upload again."}, 409)
             return
         except OSError as exc:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
             self._send_json(
-                {"error": "Could not save the file. "
+                {"error": "Could not save the file, and the "
+                          "partial copy was removed. "
                           + plain_error_text(exc)}, 500)
             return
         _audit("companion_files",
@@ -2185,7 +2314,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         raw_action = _string_field(body, "action")
         action = (raw_action or "").strip().lower()
         if action not in ("lock", "sleep", "shutdown", "restart"):
-            self._send_json({"error": f"Unknown power action: {action!r}."}, 400)
+            self._send_json({"error": f"Unknown power action: {_flat_echo(action)!r}."}, 400)
+            return
+        if "confirm" in body and body.get("confirm") is not True:
+            self._send_json(
+                {"error": f"{action} was not confirmed - nothing "
+                          "was done."}, 400)
             return
         if action == "lock":
             payload, status = _funnel_call("lock_screen", {})
@@ -2285,6 +2419,11 @@ def _tool_notify_my_phone(text: str = "") -> str:
     ok, result = get_session().notify(text)
     if not ok:
         return result
+    if not get_session().status().get("paired_devices"):
+        return ("No phone is paired yet, so nothing has seen "
+                "it - the banner \"%s\" will show on the "
+                "companion page if a phone pairs and checks in "
+                "within 5 minutes." % result)
     return ("Sent to your phone — it will show \"%s\" on the "
             "companion page the next time it checks in." % result)
 

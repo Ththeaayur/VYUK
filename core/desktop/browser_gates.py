@@ -80,6 +80,7 @@ _SENSITIVE_AUTOCOMPLETE = frozenset({
 _SENSITIVE_NAME_RE = re.compile(
     r"(^|[^a-z0-9])(otp|one[-_ ]?time[-_ ]?(code|password|pin)|"
     r"verification[-_ ]?code|security[-_ ]?code|passcode|"
+    r"password|passwd|pwd|"
     r"cvv|cvc|card[-_ ]?(number|no)|cc[-_ ]?(number|num|csc)|"
     r"pin)([^a-z0-9]|$)",
     re.IGNORECASE,
@@ -103,7 +104,8 @@ def _sensitive_field_kind(attrs) -> str | None:
         squashed = re.sub(r"[^a-z0-9]", "", value.lower())
         if any(tok in squashed for tok in (
                 "onetimecode", "onetimepassword", "verificationcode",
-                "securitycode", "cardnumber", "ccnumber", "otpcode")):
+                "securitycode", "cardnumber", "ccnumber", "otpcode",
+                "password", "passwd")):
             return "one-time code, PIN or payment field"
     return None
 
@@ -123,7 +125,7 @@ _SENSITIVE_JS_FN = (
     ".filter(Boolean).join(' '); "
     "const re = new RegExp('(^|[^a-z0-9])(otp|one[-_ ]?time"
     "[-_ ]?(code|password|pin)|verification[-_ ]?code|"
-    "security[-_ ]?code|passcode|cvv|cvc|card[-_ ]?(number|no)|"
+    "security[-_ ]?code|passcode|password|passwd|pwd|cvv|cvc|card[-_ ]?(number|no)|"
     "cc[-_ ]?(number|num|csc)|pin)([^a-z0-9]|$)', 'i'); "
     "if (re.test(hay)) return 'one-time code, PIN or payment field'; "
     "const squash = hay.toLowerCase().replace(/[^a-z0-9]/g, ''); "

@@ -113,7 +113,8 @@ def should_show_prompt(stored) -> bool:
     is the GUI call site's job (it runs only at the end of
     a full first-run onboarding) — this helper never claims
     a launch is a first open by itself."""
-    return not prompt_seen(stored)
+    return not prompt_seen(stored) \
+        and choice_from_stored(stored) is None
 
 
 def choice_record_dict(allowed, now_iso) -> dict:
@@ -126,7 +127,7 @@ def choice_record_dict(allowed, now_iso) -> dict:
     are exactly the rules the prompt states — the same
     rules a future continuous feature must honour."""
     record = optin_mod.build_choice_record(
-        allowed=bool(allowed),
+        allowed=allowed is True,
         chooser=_GUI_CHOOSER,
         scope=optin_mod.CONTINUOUS_DISPLAY_SCOPE,
         timestamp=str(now_iso or ""),

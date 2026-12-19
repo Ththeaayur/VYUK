@@ -143,7 +143,8 @@ KNOWN_ENV_KEYS = (
     frozenset(FIELD_FOR_ENV_KEY)
     | frozenset(ENV_ALIAS)
     | {CONFIG_VERSION_KEY, "VYUK_SAFE_MODE", "NOVA_START_MINIMIZED",
-       "CHANNELS", "CHUNK_SIZE"}
+       "CHANNELS", "CHUNK_SIZE", "HOME_ASSISTANT_HOST",
+       "HOME_ASSISTANT_ALLOWLIST"}
 )
 
 
@@ -396,11 +397,26 @@ def _validate_env_pair(key: str, value: str) -> None:
     Reject loudly instead of silently stripping: a mangled key
     that quietly stops working is worse than an error the user
     can see and fix."""
+    if not isinstance(key, str) or not re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_]*", key or ""):
+        raise ValueError(
+            f"key {key!r} is not a valid .env setting name")
+    if not isinstance(value, str):
+        raise ValueError(
+            f"value for {key!r} is not text; .env values must "
+            "be single-line text")
     for label, text in (("key", key), ("value", value)):
         if "\n" in text or "\r" in text:
             raise ValueError(
                 f"{label} {key!r} contains a newline; "
                 ".env values must be single-line")
+    if value != value.strip() or (
+            len(value) >= 2 and value[0] == value[-1]
+            and value[0] in "\"'"):
+        raise ValueError(
+            f"value for {key!r} would not read back as written "
+            "(leading/trailing space or surrounding quotes are "
+            "stripped on load); save the plain value instead")
 
 
 def _replace_with_lock_retry(source, target) -> None:

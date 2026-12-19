@@ -101,7 +101,8 @@ def classify_utterance(text: str) -> str:
     is "other" — a new task, a question, conversation — and the
     hook stays out of its way."""
     try:
-        low = _normalise(text).strip(" .,!?।。¡¿")
+        raw = _normalise(text).strip(" .,!?।。¡¿")
+        low = " ".join(raw.replace(",", " ").split())
         if not low:
             return "other"
         try:
@@ -111,24 +112,34 @@ def classify_utterance(text: str) -> str:
         except Exception:  # noqa: BLE001
             stop_phrases = frozenset(_STOP)
         bare = low
-        for prefix in ("hey vyuk ", "vyuk "):
-            if bare.startswith(prefix):
-                bare = bare[len(prefix):]
-                break
+        changed = True
+        while changed:
+            changed = False
+            for prefix in ("hey vyuk, ", "hey vyuk ", "vyuk, ", "vyuk ",
+                           "please, ", "please ", "okay, ", "okay ",
+                           "ok, ", "ok ", "no, ", "no "):
+                if bare.startswith(prefix):
+                    bare = bare[len(prefix):].strip()
+                    changed = True
+                    break
+        bare_words = bare.split()
         if bare in _STOP or bare in stop_phrases or bare.startswith(
-                ("stop ", "cancel ")):
+                ("stop ", "cancel ")) or (
+                len(bare_words) > 1
+                and len(set(bare_words)) == 1
+                and bare_words[0] in stop_phrases):
             return "stop"
-        if any(low.startswith(r) or low == r for r in _RETRACT):
+        if any(raw.startswith(r) or raw == r for r in _RETRACT):
             return "retract"
-        if low.startswith(_CORRECTION_OPENERS):
+        if raw.startswith(_CORRECTION_OPENERS):
             return "correction"
-        if any(p in f" {low} " for p in _CORRECTION_PIVOTS):
+        if any(p in f" {raw} " for p in _CORRECTION_PIVOTS):
             # A bare "not" inside a longer sentence is not a
             # correction ("I do not want a reminder") — the pivot
             # only counts when the utterance also names a
             # replacement (", not Y" / "X instead of Y" shape).
-            if ", not " in f" {low} " or " instead of " in low \
-                    or " rather than " in low:
+            if ", not " in f" {raw} " or " instead of " in raw \
+                    or " rather than " in raw:
                 return "correction"
         return "other"
     except Exception:  # noqa: BLE001 — classification never breaks a turn

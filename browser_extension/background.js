@@ -293,6 +293,13 @@ function onHostMessage(message) {
   if (message.kind === 'observe' || message.kind === 'command' ||
       message.kind === 'act') {
     dispatch(message);
+    return;
+  }
+  if (message.command_id) {
+    actResultError(message.command_id,
+      'the browser add-on does not know that command - nothing was done');
+  } else {
+    log('unknown host message kind:', message.kind);
   }
 }
 
@@ -325,6 +332,35 @@ function originOf(url) {
   }
 }
 
+function permissionPattern(origin) {
+  try {
+    const parsed = new URL(origin || '');
+    if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname) {
+      return null;
+    }
+    return parsed.protocol + '//' + parsed.hostname + '/*';
+  } catch (err) {
+    return null;
+  }
+}
+
+function originDenied(origin, deniedOrigins) {
+  let host = '';
+  try {
+    host = new URL(origin || '').hostname.toLowerCase();
+  } catch (err) {
+    return false;
+  }
+  if (!host || !Array.isArray(deniedOrigins)) {
+    return false;
+  }
+  return deniedOrigins.some((entry) => {
+    const domain = String(entry || '').toLowerCase().replace(/\.$/, '');
+    return !!domain && (host === domain
+      || host.slice(-(domain.length + 1)) === '.' + domain);
+  });
+}
+
 // Per-site permission gate (Phase 3, optional_host_permissions):
 // a page act needs the origin granted — activeTab alone covers
 // the tab in front of the user at invocation, not a background
@@ -347,7 +383,10 @@ async function ensureSitePermission(tab) {
   if (!origin || !/^https?:$/.test(protocol)) {
     return { ok: false, error: 'that page is not a web page VYUK can work on' };
   }
-  const pattern = origin + '/*';
+  const pattern = permissionPattern(origin);
+  if (!pattern) {
+    return { ok: false, error: 'that page is not a web page VYUK can work on' };
+  }
   let has = false;
   try {
     has = await chrome.permissions.contains({ origins: [pattern] });
@@ -414,6 +453,11 @@ async function dispatchAct(command) {
         actResultError(commandId, 'a navigate needs a URL to go to');
         return;
       }
+      if (originDenied(originOf(url), command.denied_origins)) {
+        actResultError(commandId,
+          'that site is on your browser denylist - nothing was done');
+        return;
+      }
       const gate = await ensureSitePermission({ url: url });
       if (!gate.ok) {
         actResultError(commandId, gate.error,
@@ -422,7 +466,8 @@ async function dispatchAct(command) {
       }
       await chrome.tabs.update(tab.id, { url: url });
       postActResult(commandId,
-        { ok: true, status: 'navigated', report: 'Opened ' + url + '.' });
+        { ok: true, status: 'navigated',
+          report: 'Opening ' + url + ' - it may still be loading.' });
       return;
     }
     if (action === 'request-permission') {
@@ -431,21 +476,41 @@ async function dispatchAct(command) {
         actResultError(commandId, 'that site could not be read');
         return;
       }
+      if (originDenied(origin, command.denied_origins)) {
+        actResultError(commandId,
+          'that site is on your browser denylist - nothing was done');
+        return;
+      }
+      const pattern = permissionPattern(origin);
       let granted = false;
       try {
-        granted = await chrome.permissions.request(
-          { origins: [origin + '/*'] });
+        granted = !!pattern && await chrome.permissions.request(
+          { origins: [pattern] });
       } catch (err) {
         granted = false;
       }
       postActResult(commandId, granted
-        ? { ok: true, status: 'read', report: 'Allowed on ' + origin + '.' }
+        ? { ok: true, status: 'read', origin: origin,
+            report: 'Allowed on ' + origin + '.' }
         : { ok: false, error: 'site permission needed', needs_permission: origin });
       return;
     }
     // Page acts (click / type / read / press / scroll): the
     // permission gate runs first, then act.js resolves the
     // element in the page itself.
+    if (originDenied(originOf(tab.url), command.denied_origins)) {
+      actResultError(commandId,
+        'that site is on your browser denylist - nothing was done');
+      return;
+    }
+    if (command.expected_origin
+        && originOf(tab.url) !== command.expected_origin) {
+      actResultError(commandId,
+        'the tab has moved to a different site since it was '
+        + 'observed - nothing was done',
+        { tab_changed: true });
+      return;
+    }
     const gate = await ensureSitePermission(tab);
     if (!gate.ok) {
       actResultError(commandId, gate.error,

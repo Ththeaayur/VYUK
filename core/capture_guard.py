@@ -541,14 +541,12 @@ def foreground_capture_block(full_screen: bool = False,
         return None
     windows = visible_windows_rects_info()
     if windows is None:
-        if proc_raw is None and title_raw is None:
-            return (
-                "capture refused — VYUK could not tell which "
-                "windows are open, so it cannot check the "
-                "sensitive-window denylist before this "
-                "capture. Bring the window you want captured to "
-                "the front and try again.")
-        return None
+        return (
+            "capture refused — VYUK could not tell which "
+            "windows are open, so it cannot check the "
+            "sensitive-window denylist before this "
+            "capture. Bring the window you want captured to "
+            "the front and try again.")
     for proc, title, rect in windows:
         if not full_screen and bbox is not None \
                 and rect is not None:

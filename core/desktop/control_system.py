@@ -2,6 +2,7 @@
 
 import ctypes
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -417,7 +418,10 @@ def power_control(action: str, confirm: bool = False) -> str:
 def write_clipboard(text: str, exclude_history: bool = False) -> str:
     if text is None:
         return "Nothing to copy: no text was given."
-    text = str(text)
+    if not isinstance(text, str):
+        return ("Nothing to copy: the text must be given as "
+                "text, so your clipboard was left unchanged.")
+    exclude_history = exclude_history is True
     if not text:
         return ("Nothing to copy: the text is empty, so your "
                 "clipboard was left unchanged.")
@@ -428,11 +432,12 @@ def write_clipboard(text: str, exclude_history: bool = False) -> str:
     collapsed = " ".join(text[:400].split())
     try:
         from ..confirm_gate import _looks_like_secret
-        from ..distribution_hardening import _scrub_text
+        from ..distribution_hardening import (
+            _contains_secret_shaped, _scrub_text)
 
         scrubbed = _scrub_text(collapsed)
         secret_shaped = bool(
-            _looks_like_secret(text[:400])) or scrubbed != collapsed
+            _looks_like_secret(text)) or _contains_secret_shaped(text)
         collapsed = scrubbed
     except Exception:
         secret_shaped = False
@@ -1016,6 +1021,8 @@ def diagnose_input_blocked(pid, *, system=None, own_pid=None) -> dict:
 
 OCR_UPSCALE = 2
 
+OCR_CLICK_MIN_CONF = 30.0
+
 
 _OCR_BINARISE_THRESHOLD = 160
 
@@ -1169,18 +1176,32 @@ def _ocr_image_words(image, meta, pytesseract, Output):
     prepared, scale = _prepare_ocr_image(image)
     data = pytesseract.image_to_data(
         prepared, lang=lang, config=config, output_type=Output.DICT)
-    origin_x = int((meta or {}).get("crop_left") or 0)
-    origin_y = int((meta or {}).get("crop_top") or 0)
+    try:
+        origin_x = int((meta or {}).get("crop_left") or 0)
+        origin_y = int((meta or {}).get("crop_top") or 0)
+    except (TypeError, ValueError, OverflowError):
+        origin_x, origin_y = 0, 0
+    try:
+        image_w, image_h = int(image.width), int(image.height)
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        image_w, image_h = 0, 0
     words = []
     for i, raw in enumerate(data.get("text", [])):
-        word = (raw or "").strip()
+        word = (raw or "").strip() if isinstance(raw, str) else ""
         if not word:
             continue
+        raw_conf = None
         try:
-            conf = float(data["conf"][i])
-        except (TypeError, ValueError, KeyError, IndexError):
-            conf = -1
-        if conf < 0:
+            raw_conf = data["conf"][i]
+        except (TypeError, KeyError, IndexError):
+            raw_conf = None
+        if isinstance(raw_conf, bool):
+            continue
+        try:
+            conf = float(raw_conf)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(conf) or conf < 0 or conf > 100:
             continue
         try:
             left_f = float(data["left"][i]) / scale
@@ -1189,15 +1210,30 @@ def _ocr_image_words(image, meta, pytesseract, Output):
                        + float(data["width"][i])) / scale
             bottom_f = (float(data["top"][i])
                         + float(data["height"][i])) / scale
-        except (TypeError, ValueError, KeyError, IndexError):
+        except (TypeError, ValueError, KeyError, IndexError,
+                OverflowError):
+            continue
+        if not all(math.isfinite(v) for v in
+                   (left_f, top_f, right_f, bottom_f)):
+            continue
+        if right_f <= left_f or bottom_f <= top_f:
+            continue
+        centre_x = (left_f + right_f) / 2
+        centre_y = (top_f + bottom_f) / 2
+        if image_w > 0 and not 0 <= centre_x < image_w:
+            continue
+        if image_h > 0 and not 0 <= centre_y < image_h:
             continue
         left, top = origin_x + round(left_f), origin_y + round(top_f)
         right = origin_x + round(right_f)
         bottom = origin_y + round(bottom_f)
+        if right <= left or bottom <= top:
+            continue
         words.append({
             "text": word.lower(), "left": left, "top": top,
             "right": right, "bottom": bottom,
             "width": right - left, "height": bottom - top,
+            "conf": conf,
         })
     _cache_store(_OCR_WORDS_CACHE, key,
                  [dict(w) for w in words])

@@ -78,6 +78,7 @@ import datetime
 import logging
 import math
 import os
+import re
 import time
 import typing
 from dataclasses import dataclass, field, fields
@@ -1012,6 +1013,7 @@ QSETTINGS_FIELDS: tuple[tuple[str, str, type, Any], ...] = (
     ("geometry", "geometry", object, None),
     # Memory / skills views.
     ("memory_view", "memory/view", str, "list"),
+    ("memory_section", "memory/section", int, 0),
     ("skills_view", "skills/view", str, "list"),
     ("skills_pinned", "skills/pinned", list, []),
     # UI Phase 2 — capabilities centre (D-P2-06): palette
@@ -1130,6 +1132,7 @@ _QSETTINGS_RANGES: dict[str, tuple] = {
     "audio/output_device": (0, 10000),
     "chat/last_seen_id": (0, 2 ** 53),
     "chat/last_seen_store_id": (0, 2 ** 53),
+    "memory/section": (0, 5),
 }
 
 
@@ -1151,9 +1154,13 @@ def _qsettings_coerce(raw, typ, default, key=None):
     if typ is bool:
         if isinstance(raw, bool):
             return raw
-        if not isinstance(raw, (int, float, str)):
+        if isinstance(raw, (int, float)):
+            if raw in (0, 1):
+                return bool(raw)
             return default
-        return _env_bool_value(str(raw)[:64], default)
+        if not isinstance(raw, str):
+            return default
+        return _env_bool_value(raw[:64], default)
     if typ is int:
         if isinstance(raw, bool):
             return int(raw)
@@ -1166,6 +1173,9 @@ def _qsettings_coerce(raw, typ, default, key=None):
                 return default
             bounds = _QSETTINGS_RANGES.get(key)
             return value if _in_range(value, bounds) else default
+        if isinstance(raw, float) and (
+                not math.isfinite(raw) or raw != int(raw)):
+            return default
         try:
             value = int(raw)
         except (TypeError, ValueError, OverflowError):
@@ -1175,6 +1185,8 @@ def _qsettings_coerce(raw, typ, default, key=None):
         bounds = _QSETTINGS_RANGES.get(key)
         return value if _in_range(value, bounds) else default
     if typ is float:
+        if isinstance(raw, bool):
+            return default
         if isinstance(raw, str) and len(raw) > 64:
             return default
         try:
@@ -1188,7 +1200,11 @@ def _qsettings_coerce(raw, typ, default, key=None):
     if typ is str:
         if isinstance(raw, str):
             return raw
-        if isinstance(raw, (bool, int, float)):
+        if isinstance(raw, bool):
+            return "true" if raw else "false"
+        if isinstance(raw, int):
+            return str(raw)
+        if isinstance(raw, float) and math.isfinite(raw):
             return str(raw)
         return default
     if typ is list:
@@ -1204,45 +1220,91 @@ def _qsettings_coerce(raw, typ, default, key=None):
 
 
 def _qsettings_coerce_for_write(value, typ, key):
-    """Coerce a value to the table type before storing it.
-
-    bool/int/float: the read coercion, but unparseable input
-    raises ValueError naming the key (a write that cannot be
-    read back is a bug, not a silent default). str: str().
-    list / object: stored as-is. A None value never reaches
-    here — qsettings_set turns it into a remove."""
     if typ is bool:
         if isinstance(value, bool):
             return value
-        if isinstance(value, (int, float)):
+        if isinstance(value, (int, float)) and value in (0, 1):
             return bool(value)
-        text = str(value).strip().lower()
-        if text in ("1", "true", "yes", "on"):
-            return True
-        if text in ("0", "false", "no", "off"):
-            return False
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("1", "true", "yes", "on"):
+                return True
+            if text in ("0", "false", "no", "off"):
+                return False
         raise ValueError(
             f"cannot store {value!r} for QSettings key {key!r}: not a bool")
     if typ is int:
         if isinstance(value, bool):
-            return int(value)
-        try:
-            return int(value.strip()) if isinstance(value, str) else int(value)
-        except (TypeError, ValueError, OverflowError):
+            number = int(value)
+        elif isinstance(value, float):
+            if not math.isfinite(value) or value != int(value):
+                raise ValueError(
+                    f"cannot store {value!r} for QSettings key {key!r}: "
+                    "not an int")
+            number = int(value)
+        elif isinstance(value, str):
+            text = value.strip()
+            if not re.fullmatch(r"[+-]?\d+", text):
+                raise ValueError(
+                    f"cannot store {value!r} for QSettings key {key!r}: "
+                    "not an int")
+            number = int(text)
+        elif isinstance(value, int):
+            number = value
+        else:
             raise ValueError(
-                f"cannot store {value!r} for QSettings key {key!r}: not an int")
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not an int")
+        if abs(number) > 2 ** 53:
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "outside the readable range")
+        bounds = _QSETTINGS_RANGES.get(key)
+        if not _in_range(number, bounds):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                f"outside the allowed range {bounds}")
+        return number
     if typ is float:
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str)):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not a float")
+        if isinstance(value, str) and not re.fullmatch(
+                r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?",
+                value.strip()):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not a float")
         try:
             number = float(value)
         except (TypeError, ValueError, OverflowError):
             raise ValueError(
-                f"cannot store {value!r} for QSettings key {key!r}: not a float")
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not a float")
         if not math.isfinite(number):
             raise ValueError(
-                f"cannot store {value!r} for QSettings key {key!r}: not a float")
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not a float")
+        bounds = _QSETTINGS_RANGES.get(key)
+        if not _in_range(number, bounds):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                f"outside the allowed range {bounds}")
         return number
     if typ is str:
-        return str(value)
+        if not isinstance(value, str):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not text")
+        return value
+    if typ is list:
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(
+                f"cannot store {value!r} for QSettings key {key!r}: "
+                "not a list")
+        return list(value)
     return value
 
 

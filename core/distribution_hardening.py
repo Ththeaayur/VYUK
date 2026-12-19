@@ -279,6 +279,22 @@ def _scrub_text(text: str) -> str:
     return text
 
 
+def _contains_secret_shaped(text: str) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    step = 8192
+    overlap = 1024
+    start = 0
+    while start < len(text):
+        chunk = text[start:start + step + overlap]
+        if _scrub_text(chunk) != chunk:
+            return True
+        if start + step >= len(text):
+            break
+        start += step
+    return False
+
+
 def _long_token_replacement(match) -> str:
     token = match.group(0)
     segments = [seg for seg in re.split(r"[-_]+", token) if seg]

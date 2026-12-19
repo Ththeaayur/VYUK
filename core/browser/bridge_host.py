@@ -219,7 +219,12 @@ def read_message(stream):
             f"message over the 1 MB browser->host cap ({length} bytes) "
             "— discarded, refused as an observation, host stays up")
     payload = _read_exact(stream, length)
-    data = json.loads(payload.decode("utf-8", "replace"))
+    try:
+        data = json.loads(payload.decode("utf-8", "replace"))
+    except RecursionError:
+        raise ValueError(
+            "native message is nested too deeply - refused, "
+            "host stays up") from None
     if not isinstance(data, dict):
         raise ValueError("native message must be a JSON object")
     return data
@@ -266,7 +271,9 @@ class ChannelClient:
             data = resp.read()
             try:
                 payload = json.loads(data.decode("utf-8", "replace")) if data else {}
-            except ValueError:
+            except (ValueError, RecursionError):
+                payload = {}
+            if not isinstance(payload, dict):
                 payload = {}
             return resp.status, payload
         finally:
@@ -373,7 +380,7 @@ class BridgeHost:
             client = ChannelClient(rendezvous)
             status, payload = client.handshake(
                 self.host_id, self.extension_id, self.dpi_awareness)
-        except (ConnectionError, OSError):
+        except (ConnectionError, OSError, ValueError):
             return {"rotated": False, "reason": "VYUK restarted — re-handshaking"}
         if status != 200:
             # A DPI refusal is not a rotation: the new process refuses
@@ -400,8 +407,13 @@ class BridgeHost:
         Returns ``{"ok": True, "result": ...}`` or ``{"ok": False,
         "reason": ...}``."""
         obs_id = cmd.get("observation_pass_id")
-        latest = cmd.get("latest_pass_id", self.latest_pass_id)
-        if obs_id != latest:
+        if not isinstance(obs_id, str) or not obs_id:
+            return {"ok": False, "reason": "observation superseded — re-observe"}
+        if self.latest_pass_id is not None \
+                and obs_id != self.latest_pass_id:
+            return {"ok": False, "reason": "observation superseded — re-observe"}
+        claimed = cmd.get("latest_pass_id")
+        if claimed is not None and claimed != obs_id:
             return {"ok": False, "reason": "observation superseded — re-observe"}
         try:
             from . import viewport_convert as _vc  # noqa: PLC0415 — owned by another Batch 1 piece
@@ -426,16 +438,22 @@ class BridgeHost:
     # -- native messages from the extension ------------------------------
     @staticmethod
     def _truncate_observation(obs):
-        """Enforce the observation budget on the host side (Tier 5
-        C-M9): per-element text is capped at ELEMENT_TEXT_CAP and
-        a frame's element list at _OBSERVATION_ELEMENT_CAP, with
-        flags. Returns the (mutated) observation dict. The
-        extension caps first (observe.js); this is the second
-        line, so a hostile or buggy page cannot kill the route
-        with an oversized observation."""
-        def _truncate_frame(frame):
+        if not isinstance(obs, dict):
+            return obs
+        stack = []
+        for record in (obs.get("observations") or []):
+            if not isinstance(record, dict):
+                continue
+            for frame in (record.get("frames") or []):
+                stack.append((frame, 0))
+        while stack:
+            frame, depth = stack.pop()
             if not isinstance(frame, dict):
-                return
+                continue
+            if depth > 32:
+                frame["frames"] = []
+                frame["frames_truncated"] = True
+                continue
             elements = frame.get("elements")
             if isinstance(elements, list):
                 if len(elements) > _OBSERVATION_ELEMENT_CAP:
@@ -444,12 +462,11 @@ class BridgeHost:
                 for el in frame["elements"]:
                     if not isinstance(el, dict):
                         continue
-                    for key in ("name",):
-                        if isinstance(el.get(key), str):
-                            text, truncated = truncate_element_text(el[key])
-                            el[key] = text
-                            if truncated:
-                                el["name_truncated"] = True
+                    if isinstance(el.get("name"), str):
+                        text, truncated = truncate_element_text(el["name"])
+                        el["name"] = text
+                        if truncated:
+                            el["name_truncated"] = True
                     for box in (el.get("text_boxes") or []):
                         if isinstance(box, dict) and isinstance(
                                 box.get("text"), str):
@@ -459,15 +476,7 @@ class BridgeHost:
                             if truncated:
                                 box["truncated"] = True
             for sub in (frame.get("frames") or []):
-                _truncate_frame(sub)
-
-        if not isinstance(obs, dict):
-            return obs
-        for record in (obs.get("observations") or []):
-            if not isinstance(record, dict):
-                continue
-            for frame in (record.get("frames") or []):
-                _truncate_frame(frame)
+                stack.append((sub, depth + 1))
         return obs
 
     def handle_native_message(self, message: dict):
@@ -477,9 +486,18 @@ class BridgeHost:
         channel."""
         kind = message.get("kind")
         client = self.client
-        if message.get("v") != 1:
+        if type(message.get("v")) is not int or message.get("v") != 1:
             return {"v": 1, "kind": "error", "error": "message v must be 1"}
+        if not isinstance(kind, str):
+            return {"v": 1, "kind": "error",
+                    "error": "native message kind must be text"}
         if kind == "observation":
+            pass_id = message.get("observation_pass_id")
+            if pass_id is not None and (
+                    not isinstance(pass_id, str) or not pass_id
+                    or len(pass_id) > 128):
+                return {"v": 1, "kind": "error",
+                        "error": "observation_pass_id must be short text"}
             if client is None:
                 return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
             obs = self._truncate_observation(dict(message))
@@ -504,6 +522,15 @@ class BridgeHost:
             # command_id is holding. A failed forward is a
             # rotation (the channel moved) or an honest error —
             # never a silent drop.
+            command_id = message.get("command_id")
+            if not isinstance(command_id, str) or not command_id \
+                    or len(command_id) > 128:
+                return {"v": 1, "kind": "error",
+                        "error": "act-result needs a command_id"}
+            if message.get("result") is not None and not isinstance(
+                    message.get("result"), dict):
+                return {"v": 1, "kind": "error",
+                        "error": "act-result result must be an object"}
             if client is None:
                 return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
             try:
@@ -593,7 +620,7 @@ class BridgeHost:
                 while not self._stop.is_set():
                     try:
                         message = read_message(stdin)
-                    except ValueError as exc:
+                    except (ValueError, RecursionError) as exc:
                         print(f"bridge_host: refused a native message "
                               f"({exc})", file=sys.stderr, flush=True)
                         continue
@@ -607,39 +634,45 @@ class BridgeHost:
 
         def _events_poller():
             # Holds GET /events (30 s long-poll); re-issues immediately
-            # on empty timeout, per the plan.
-            while not self._stop.is_set():
-                client = self.client
-                if client is None:
-                    events_q.put(("error",
-                                  {"ok": False, "reason": "not connected"},
-                                  None))
-                    return
-                try:
-                    status, payload = client.get_events()
-                except (ConnectionError, OSError, http.client.HTTPException) as exc:
-                    if self._is_rotation_trigger(exc):
-                        events_q.put(("rotation",
-                                      self.rotate(expected=client),
+            try:
+                # on empty timeout, per the plan.
+                while not self._stop.is_set():
+                    client = self.client
+                    if client is None:
+                        events_q.put(("error",
+                                      {"ok": False, "reason": "not connected"},
+                                      None))
+                        return
+                    try:
+                        status, payload = client.get_events()
+                    except (ConnectionError, OSError, http.client.HTTPException) as exc:
+                        if self._is_rotation_trigger(exc):
+                            events_q.put(("rotation",
+                                          self.rotate(expected=client),
+                                          client))
+                            return
+                        events_q.put(("error",
+                                      {"ok": False, "reason": str(exc)},
                                       client))
                         return
-                    events_q.put(("error",
-                                  {"ok": False, "reason": str(exc)},
-                                  client))
-                    return
-                if status == 403:
-                    events_q.put(("rotation",
-                                  self.rotate(expected=client), client))
-                    return
-                if status != 200:
-                    events_q.put(("error", {"ok": False,
-                                            "reason": f"GET /events failed ({status})"},
-                                  client))
-                    return
-                cmd = payload.get("command")
-                if cmd is not None:
-                    events_q.put(("command", cmd, client))
-                # else: empty timeout — re-issue immediately.
+                    if status == 403:
+                        events_q.put(("rotation",
+                                      self.rotate(expected=client), client))
+                        return
+                    if status != 200:
+                        events_q.put(("error", {"ok": False,
+                                                "reason": f"GET /events failed ({status})"},
+                                      client))
+                        return
+                    cmd = payload.get("command")
+                    if cmd is not None:
+                        events_q.put(("command", cmd, client))
+
+            except Exception as exc:
+                events_q.put(("error",
+                              {"ok": False, "reason": str(exc)},
+                              self.client))
+                return
 
         threading.Thread(target=_stdin_reader, name="vyuk-host-stdin", daemon=True).start()
         threading.Thread(target=_events_poller, name="vyuk-host-events", daemon=True).start()
@@ -805,8 +838,14 @@ def main(argv=None):
     its own."""
     argv = list(sys.argv[1:] if argv is None else argv)
     origin = argv[0] if argv else None
-    if origin:
+    if origin and isinstance(origin, str) and origin.startswith(
+            ("chrome-extension://", "moz-extension://")) \
+            and all(ch.isalnum() or ch in "-_./:" for ch in origin) \
+            and len(origin) <= 128:
         print(f"bridge_host: chrome origin {origin}", file=sys.stderr, flush=True)
+    elif origin:
+        print("bridge_host: unrecognised origin argument ignored",
+              file=sys.stderr, flush=True)
     host = BridgeHost()
     status = host.run()
     if status.get("rotated") is True:

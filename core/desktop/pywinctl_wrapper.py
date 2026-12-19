@@ -285,6 +285,8 @@ def _window_info(win, monitors):
     ``monitors`` is the normalised monitor list (for the monitor
     index); None when monitors are unknown."""
     def _coord(value):
+        if isinstance(value, bool):
+            raise ValueError("boolean window geometry")
         number = float(value)
         if number != number or number in (float("inf"),
                                            float("-inf")):
@@ -295,9 +297,13 @@ def _window_info(win, monitors):
     top = _coord(win.top)
     width = _coord(win.width)
     height = _coord(win.height)
+    if width < 0 or height < 0:
+        raise ValueError("negative window size")
     info = {
         "handle": win.getHandle(),
-        "title": str(win.title or ""),
+        "title": " ".join(
+            "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+                    for ch in str(win.title or "")).split())[:200],
         "left": left,
         "top": top,
         "width": width,
@@ -340,8 +346,11 @@ def _monitor_dict(mon, index: int) -> dict:
         work_bottom = int(work.top) + int(work.height)
     return {
         "index": index,
-        "name": getattr(mon, "name", None),
-        "primary": bool(getattr(mon, "isPrimary", index == 1)),
+        "name": (" ".join(
+            "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+                    for ch in str(getattr(mon, "name", "") or "")
+                    ).split())[:200] or None),
+        "primary": getattr(mon, "isPrimary", index == 1) is True,
         "left": int(box.left),
         "top": int(box.top),
         "width": width,
@@ -389,24 +398,39 @@ def _list_monitors(backend) -> list:
         raw = list(backend.monitors())
     except Exception:  # noqa: BLE001 — monitor read is best-effort
         return []
-    ordered = sorted(
-        raw,
-        key=lambda m: (
-            not bool(getattr(m, "isPrimary", False)),
-            int(m.box.left),
-            int(m.box.top),
-        ),
-    )
-    return [_monitor_dict(m, i)
-            for i, m in enumerate(ordered, start=1)]
+    def _sort_key(m):
+        try:
+            return (getattr(m, "isPrimary", False) is not True,
+                    int(m.box.left), int(m.box.top))
+        except Exception:
+            return (True, 0, 0)
+
+    ordered = sorted(raw, key=_sort_key)
+    monitors = []
+    for m in ordered:
+        try:
+            entry = _monitor_dict(m, len(monitors) + 1)
+        except Exception:
+            continue
+        if (entry["width"] <= 0 or entry["height"] <= 0
+                or entry["work_right"] <= entry["work_left"]
+                or entry["work_bottom"] <= entry["work_top"]):
+            continue
+        monitors.append(entry)
+    return monitors
 
 
 def _find_window(backend, handle):
     """The live window object with this handle, or None when it
     no longer exists (disappeared between list and action)."""
+    if handle is None or isinstance(handle, bool):
+        return None
     for win in backend.list_windows():
-        if win.getHandle() == handle:
-            return win
+        try:
+            if win.getHandle() == handle:
+                return win
+        except Exception:
+            continue
     return None
 
 
@@ -536,7 +560,8 @@ def resolve(title: str, backend=None) -> dict:
             "say which one (e.g. by its app or position)",
             handle=None, title=None,
             candidates=[{"handle": w["handle"], "title": w["title"]}
-                        for w in exact])
+                        for w in exact[:20]],
+            candidates_total=len(exact))
     lowered = query.lower()
     sub = [w for w in listed["windows"]
            if lowered in (w["title"] or "").lower()]
@@ -550,7 +575,8 @@ def resolve(title: str, backend=None) -> dict:
             "be more specific",
             handle=None, title=None,
             candidates=[{"handle": w["handle"], "title": w["title"]}
-                        for w in sub])
+                        for w in sub[:20]],
+            candidates_total=len(sub))
     return _fail(f"no_match: no window titled {query!r}",
                  handle=None, title=None, candidates=[])
 
@@ -563,7 +589,10 @@ def _read_back(backend, handle):
     if win is None:
         return None
     monitors = _list_monitors(backend)
-    return _window_info(win, monitors)
+    try:
+        return _window_info(win, monitors)
+    except Exception:
+        return None
 
 
 def _ensure_movable(backend, handle):
@@ -705,7 +734,11 @@ def focus(handle, backend=None) -> dict:
     if win is None:
         return _fail("window_disappeared: the window no longer exists",
                      geometry=None)
+    restored = False
     try:
+        if win.isMinimized():
+            win.restore()
+            restored = True
         win.activate()
     except Exception as e:  # noqa: BLE001
         return _fail(f"focus_failed: {type(e).__name__}: {e}",
@@ -719,12 +752,29 @@ def focus(handle, backend=None) -> dict:
     if actual is None:
         return _fail("window_disappeared: the window no longer exists",
                      geometry=None)
-    if active is None or active.getHandle() != handle:
+    try:
+        active_handle = active.getHandle() if active is not None else None
+    except Exception:
+        active_handle = None
+    if active_handle != handle:
         return _fail(
             "focus_failed: the window did not become active "
             "(Windows refused the activation)",
             geometry=actual)
-    return {"ok": True, "geometry": actual, "reason": None}
+    try:
+        still_minimised = bool(
+            _find_window(backend, handle).isMinimized())
+    except Exception:
+        still_minimised = None
+    if still_minimised is not False:
+        return _fail(
+            "focus_failed: the window is still minimised, so it "
+            "is not in front of you" if still_minimised else
+            "focus_unverified: the minimised state could not be "
+            "read back",
+            geometry=actual)
+    return {"ok": True, "geometry": actual, "reason": None,
+            "restored": restored}
 
 
 def _set_state(handle, action: str, backend=None) -> dict:
@@ -752,10 +802,20 @@ def _set_state(handle, action: str, backend=None) -> dict:
         return _fail("window_disappeared: the window no longer exists",
                      geometry=None, state=None)
     win = _find_window(backend, handle)
-    state = ("minimised" if win.isMinimized()
-             else "maximised" if win.isMaximized() else "normal")
+    if win is None:
+        return _fail("window_disappeared: the window no longer exists",
+                     geometry=None, state=None)
+    try:
+        state = ("minimised" if win.isMinimized()
+                 else "maximised" if win.isMaximized() else "normal")
+    except Exception as e:  # noqa: BLE001
+        return _fail(f"{action}_unverified: {type(e).__name__}: {e}",
+                     geometry=actual, state=None)
     want = {"minimise": "minimised", "maximise": "maximised",
             "restore": "normal"}[action]
+    if action == "restore" and state == "maximised":
+        return {"ok": True, "geometry": actual, "reason": None,
+                "state": state}
     if state != want:
         return _fail(
             f"{action}_did_not_land: window is {state}",
@@ -797,9 +857,9 @@ def _snap_rect(position: str, work: dict) -> dict:
         "center-third": (wl + third_w, wt, third_w, wh),
         "right-third": (wl + 2 * third_w, wt, ww - 2 * third_w, wh),
         "top-left": (wl, wt, half_w, half_h),
-        "top-right": (wl + half_w, wt, half_w, half_h),
+        "top-right": (wl + half_w, wt, ww - half_w, half_h),
         "bottom-left": (wl, wt + half_h, half_w, wh - half_h),
-        "bottom-right": (wl + half_w, wt + half_h, half_w,
+        "bottom-right": (wl + half_w, wt + half_h, ww - half_w,
                          wh - half_h),
     }
     left, top, width, height = table[position]
@@ -831,7 +891,12 @@ def snap(handle, position: str, backend=None) -> dict:
     if not monitors:
         return _fail("monitors_failed: no monitors reported",
                      geometry=None, position=position, monitor=None)
-    current = _window_info(win, monitors)
+    try:
+        current = _window_info(win, monitors)
+    except Exception as e:  # noqa: BLE001
+        return _fail(
+            f"geometry_unreadable: {type(e).__name__}: {e}",
+            geometry=None, position=position, monitor=None)
     monitor = next((m for m in monitors
                     if m["index"] == current["monitor"]),
                    monitors[0])
@@ -855,6 +920,13 @@ def snap(handle, position: str, backend=None) -> dict:
 # core/skills_window_control.py, beside window_snap)
 # ----------------------------------------------------------------
 
+def _clean_place_text(value) -> str:
+    text = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        for ch in str(value or ""))
+    return " ".join(text.split())[:200]
+
+
 def window_place(title: str, position: str | None = None,
                  left: int | None = None, top: int | None = None,
                  width: int | None = None,
@@ -870,27 +942,28 @@ def window_place(title: str, position: str | None = None,
     if not isinstance(title, str) or not title.strip():
         return "Could not place the window: give its title as text."
     if position is not None and position not in SNAP_POSITIONS:
-        return (f"Could not place {title!r}: {position!r} is not a "
+        return (f"Could not place {_clean_place_text(title)!r}: "
+                f"{_clean_place_text(position)!r} is not a "
                 f"snap position — use one of "
                 f"{', '.join(SNAP_POSITIONS)}.")
     has_geometry = (left is not None or top is not None
                     or width is not None or height is not None)
     if position is None and not has_geometry:
-        return (f"Could not place {title!r}: give a snap position "
+        return (f"Could not place {_clean_place_text(title)!r}: give a snap position "
                 "or a geometry (left/top and/or width/height).")
     if position is not None and has_geometry:
-        return (f"Could not place {title!r}: give either a snap "
+        return (f"Could not place {_clean_place_text(title)!r}: give either a snap "
                 "position or explicit geometry, not both.")
     if has_geometry and ((left is None) != (top is None)
                          or (width is None) != (height is None)):
-        return (f"Could not place {title!r}: a move needs both "
+        return (f"Could not place {_clean_place_text(title)!r}: a move needs both "
                 "left and top, a resize needs both width and "
                 "height.")
     resolved = resolve(title, backend=backend)
     if not resolved["ok"]:
-        return f"Could not place {title!r}: {resolved['reason']}."
+        return f"Could not place {_clean_place_text(title)!r}: {resolved['reason']}."
     handle = resolved["handle"]
-    name = resolved["title"]
+    name = _clean_place_text(resolved["title"])
     if position is not None:
         result = snap(handle, position, backend=backend)
         if not result["ok"]:

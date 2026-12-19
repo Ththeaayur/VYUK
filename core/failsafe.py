@@ -717,16 +717,60 @@ def _cancel_all_forms() -> frozenset:
         f"hey vyuk {phrase}" for phrase in base}
 
 
+_CANCEL_ALL_EXTRA = frozenset({
+    "cancel", "cancel that", "stop that", "halt",
+})
+_CANCEL_ALL_POLITE = (
+    "please", "por favor", "per favore", "s'il te plaît",
+    "s'il te plait", "s'il vous plaît", "s'il vous plait",
+)
+_CANCEL_ALL_PREFIXES = (
+    "hey vyuk", "vyuk", "please", "okay", "ok", "no",
+    "por favor", "per favore",
+)
+
+
 def is_cancel_all_utterance(text) -> bool:
     """True when `text` is ONLY a bare cancel-all phrase (see above)."""
     try:
-        normalized = " ".join(str(text or "").lower().split())
+        normalized = " ".join(str(text or "").lower()
+                              .replace("’", "'").split())
     except Exception:  # noqa: BLE001 — a predicate must never raise
         return False
     normalized = normalized.strip(" .,!?।。¡¿")
     normalized = normalized.replace(",", " ").replace("、", " ")
     normalized = " ".join(normalized.split()).strip(" .,!?।。¡¿")
-    return normalized in _cancel_all_forms()
+    forms = _cancel_all_forms() | _CANCEL_ALL_EXTRA
+    bare = normalized
+    changed = True
+    while changed:
+        changed = False
+        for prefix in _CANCEL_ALL_PREFIXES:
+            if bare.startswith(prefix + " "):
+                bare = bare[len(prefix):].strip()
+                changed = True
+                break
+        for polite in _CANCEL_ALL_POLITE:
+            if bare.endswith(" " + polite):
+                bare = bare[: -len(polite)].strip()
+                changed = True
+                break
+    if bare in forms or normalized in forms:
+        return True
+    for phrase in forms:
+        if not phrase:
+            continue
+        repeats = bare.split(" " + phrase + " ")
+        if len(repeats) > 1 and all(
+                part == phrase for part in
+                [repeats[0]] + repeats[1:]):
+            return True
+        words = bare.split()
+        phrase_words = phrase.split()
+        if (len(phrase_words) == 1 and len(words) > 1
+                and all(word == phrase for word in words)):
+            return True
+    return False
 
 
 def _monitor_loop(gen=None) -> None:

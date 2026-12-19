@@ -405,6 +405,12 @@ def _normalise_when(raw) -> tuple[dict | None, str | None]:
         return None, ("invalid 'when' — it must be an object like "
                       "{\"tool\": \"...\", \"args\": {...}, "
                       "\"expect_contains\": \"...\"}")
+    unknown = sorted(set(raw) - {"tool", "args", "expect_contains",
+                                  "contains", "expect_status", "status"})
+    if unknown:
+        return None, (f"invalid 'when' — unknown field(s) "
+                      f"{', '.join(repr(k) for k in unknown)}; use tool, "
+                      "args, expect_contains or expect_status")
     tool = raw.get("tool")
     if not tool or not isinstance(tool, str):
         return None, "invalid 'when' — it needs a 'tool' name"
@@ -455,9 +461,19 @@ def _conditional_fields_valid(item: dict, total: int | None = None) -> bool:
     if check is not None:
         if not isinstance(check, dict):
             return False
-        for key in ("contains", "status"):
-            if check.get(key) is not None and not isinstance(check.get(key), str):
-                return False
+        if set(check) - {"contains", "status"}:
+            return False
+        contains = check.get("contains")
+        if contains is not None and not (isinstance(contains, str)
+                                         and contains):
+            return False
+        status = check.get("status")
+        if status is not None and (not isinstance(status, str)
+                                   or status.strip().lower() not in {
+                                       "success", "error", "failure",
+                                       "refused", "cancelled", "timeout",
+                                       "unknown"}):
+            return False
     return True
 
 

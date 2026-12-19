@@ -16,7 +16,7 @@ from typing import Any
 # B37 INTENTIONAL: embeddings blends the keyword ranking, so it imports
 # keyword_scores + tool_search_text from the tokens module (same objects).
 from .. import store_base
-from .toolbox_tokens import keyword_scores, tool_search_text
+from .toolbox_tokens import keyword_scores, tool_search_text, valid_rank_limit
 
 
 # ---------------------------------------------------------------------------
@@ -473,7 +473,7 @@ def semantic_scores(registry: Any, query: str, embedder=None) -> dict[str, float
     available (the degrade path — callers must treat {} as
     'semantic ranking unavailable', never as an error)."""
     embedder = embedder if embedder is not None else get_embedder()
-    if embedder is None or not (query or "").strip():
+    if embedder is None or not isinstance(query, str) or not query.strip():
         return {}
     try:
         vectors = _tool_embedding_vectors(registry, embedder)
@@ -495,7 +495,7 @@ def rank_tools_semantic(registry: Any, query: str, limit: int = 8,
     kw = keyword_scores(registry, query)
     order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
     ranked = sorted(cos, key=lambda n: (-cos[n], -kw.get(n, 0), order.get(n, 0)))
-    return ranked[:limit]
+    return ranked[:valid_rank_limit(limit)]
 
 
 def rank_tools(registry: Any, query: str, limit: int = 8) -> list[str]:
@@ -512,12 +512,13 @@ def rank_tools(registry: Any, query: str, limit: int = 8) -> list[str]:
     Any embedding failure degrades to the keyword ranking
     alone, silently. Ties keep registry order, so the ranking
     stays stable and testable. use_toolbox never ranks."""
-    combined = ranking_scores(registry, query)
+    combined = {n: v for n, v in ranking_scores(registry, query).items()
+                if v > 0}
     if not combined:
         return []
     order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
     ranked = sorted(combined, key=lambda n: (-combined[n], order.get(n, 0)))
-    return ranked[:limit]
+    return ranked[:valid_rank_limit(limit)]
 
 
 def ranking_scores(registry: Any, query: str) -> dict[str, float]:

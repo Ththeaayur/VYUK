@@ -60,6 +60,8 @@ CHUNK_CHARS = 2000
 # applies to text (its _readable_text enforces it for text; the
 # Office/PDF legs enforce it here).
 MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_EXTRACT_CHARS = 2 * 1024 * 1024
+MAX_PDF_PAGES = 2000
 
 OCR_HELD_REASON = (
     "images are not indexed yet — OCR (Tesseract) is not "
@@ -163,6 +165,9 @@ def extract_file_text(path):
             if reason == "vanished":
                 return None, "unreadable: the file vanished"
             return None, "binary or larger than 2 MB"
+        if not text.strip():
+            return None, ("no extractable text: the file is empty "
+                          "or whitespace only")
         return text, ""
     if suffix in IMAGE_EXTS:
         return None, OCR_HELD_REASON
@@ -182,6 +187,10 @@ def extract_file_text(path):
         text = str(result.get("markdown") or "")
         if not text.strip():
             return None, "no extractable text"
+        if len(text) > MAX_EXTRACT_CHARS:
+            return None, ("extracted text larger than 2 MB of "
+                          "characters; the file was not read in "
+                          "part or presented as complete")
         return text, ""
     if suffix in PDF_EXTS:
         try:
@@ -190,14 +199,41 @@ def extract_file_text(path):
             return None, ("PDF reading unavailable in this build "
                           "(pypdf not installed)")
         try:
-            reader = PdfReader(str(path))
+            from . import pdf_common
+            import types
+
+            reader, _note, error = pdf_common.open_pdf_reader(
+                types.SimpleNamespace(PdfReader=PdfReader), path)
+            if error == "encrypted":
+                return None, ("PDF is password-protected; its text "
+                              "cannot be read without the password")
+            if reader is None:
+                return None, error or "PDF unreadable"
+            total_pages = len(reader.pages)
+            if total_pages == 0:
+                return None, "no extractable text: the PDF has no pages"
             pages = []
-            for page in reader.pages:
+            total_chars = 0
+            for number, page in enumerate(
+                    reader.pages[:MAX_PDF_PAGES], start=1):
                 try:
-                    pages.append(page.extract_text() or "")
-                except Exception:  # noqa: BLE001 — one bad page
-                    continue
-        except Exception as exc:  # noqa: BLE001 — unreadable PDF
+                    page_text = page.extract_text() or ""
+                except Exception:
+                    page_text = (f"[page {number} could not be "
+                                 "read; its text is missing]")
+                total_chars += len(page_text)
+                if total_chars > MAX_EXTRACT_CHARS:
+                    return None, ("extracted text larger than 2 MB "
+                                  "of characters; the file was not "
+                                  "read in part or presented as "
+                                  "complete")
+                pages.append(page_text)
+            if total_pages > MAX_PDF_PAGES:
+                pages.append(
+                    f"[only the first {MAX_PDF_PAGES} of "
+                    f"{total_pages} pages were read; the rest is "
+                    "missing]")
+        except Exception as exc:
             return None, f"PDF unreadable: {exc}"
         text = "\n".join(pages)
         if not text.strip():
@@ -259,6 +295,12 @@ def sync_file(path, stat=None, text=None, db_path=None):
                     "source": source, "passages": 0,
                     "reason": reason,
                     "removed": removed["documents"]}
+    if isinstance(text, str) and len(text) > MAX_EXTRACT_CHARS:
+        return {"ok": True, "status": "skipped",
+                "source": source, "passages": 0,
+                "reason": "extracted text larger than 2 MB of "
+                          "characters; not indexed in part",
+                "removed": 0}
     chunks = chunk_text(text)
     if not chunks:
         removed = store.delete_documents_by_source(source)
@@ -375,6 +417,12 @@ def list_documents(limit=10, offset=0, db_path=None):
     """The Memory page's Documents list: one row per file, with
     the embedding status so the page can say honestly whether
     semantic search is available."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        limit = 10
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        offset = 0
+    limit = max(1, min(100, limit))
+    offset = max(0, offset)
     store = _store(db_path=db_path)
     files = [f for f in store.list_document_files(
         limit=limit, offset=offset)
@@ -397,6 +445,11 @@ def search_documents(query, limit=10, db_path=None, embedder=None):
     Lanes disclosed; with no model the FTS lane runs and the
     record says semantics was unavailable — never a fabricated
     ranking."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        limit = 10
+    limit = max(1, min(50, limit))
+    if not isinstance(query, str):
+        query = ""
     store = _store(db_path=db_path)
     result = store.search_documents(query, limit=limit,
                                     embedder=embedder)

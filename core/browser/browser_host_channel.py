@@ -75,6 +75,12 @@ _STOP_DRAIN_S = 0.5
 _ACT_RESULT_TTL_S = 60.0
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 _FUTURE_SKEW_S = 300.0
+_MAX_HOSTS = 16
+_MAX_QUEUED_COMMANDS = 256
+_MAX_DISPATCHED_ACTS = 1024
+_DISPATCHED_ACT_TTL_S = 300.0
+_MAX_GOAL_BYTES = 32 * 1024
+_LINK_LIVE_MAX_AGE_S = 90.0
 
 # DPI-awareness levels, weakest first. "unknown" is not a Windows
 # level at all (Linux host) — it is accepted, never faked.
@@ -254,7 +260,9 @@ class BrowserHostChannel:
         self._lifecycle_lock = threading.Lock()
         self._stopped = False
         self._dispatched_acts = {}
-        self._hosts = set()
+        self._dispatched_evicted = False
+        self._hosts = {}
+        self.last_host_activity_at = None
         self._link_generation = 0
         self._cond = threading.Condition(self._lock)
         self._commands = []
@@ -353,8 +361,10 @@ class BrowserHostChannel:
             self._results = {}
             self._latest_observation = None
             self._dispatched_acts = {}
-            self._hosts = set()
+            self._dispatched_evicted = False
+            self._hosts = {}
             self.last_handshake_at = None
+            self.last_host_activity_at = None
             self._stopped = False
             thread.start()
             self._write_rendezvous()
@@ -393,8 +403,9 @@ class BrowserHostChannel:
             self.port = None
             self._goal = None
             self._latest_observation = None
-            self._hosts = set()
+            self._hosts = {}
             self.last_handshake_at = None
+            self.last_host_activity_at = None
             if not drain_goal_end:
                 self._commands = []
         if drain_goal_end and server is not None:
@@ -450,8 +461,12 @@ class BrowserHostChannel:
         Returns False when the channel is stopped: a command
         queued on a dead channel would otherwise dispatch stale
         after a later restart."""
+        if not isinstance(cmd, dict):
+            return False
         with self._cond:
             if self._stopped:
+                return False
+            if len(self._commands) >= _MAX_QUEUED_COMMANDS:
                 return False
             self._commands.append(cmd)
             self._cond.notify_all()
@@ -463,7 +478,9 @@ class BrowserHostChannel:
         answer arrives via ``POST /act-result`` and is waited on
         with :meth:`wait_for_act_result`."""
         import secrets as _secrets
-        cmd = dict(cmd or {})
+        if not isinstance(cmd, dict):
+            return False
+        cmd = dict(cmd)
         command_id = str(cmd.get("command_id") or _secrets.token_hex(8))
         cmd["command_id"] = command_id
         if not self.queue_command(cmd):
@@ -482,7 +499,9 @@ class BrowserHostChannel:
                         and str(cmd.get("command_id")) == key:
                     del self._commands[index]
                     return True
-            return key not in self._dispatched_acts
+            if key in self._dispatched_acts:
+                return False
+            return not self._dispatched_evicted
 
     def cancel_observe_command(self, pass_id):
         """Withdraw a queued observe command before dispatch.
@@ -503,9 +522,15 @@ class BrowserHostChannel:
         twice the act timeout — a result arriving AFTER its
         waiter timed out used to linger in _results forever
         (one entry per late result, unbounded)."""
+        if not isinstance(command_id, str) or not command_id:
+            return False
+        if not isinstance(result, dict):
+            result = {"ok": False,
+                      "error": "the browser add-on answered oddly"}
         self.touch_goal()
         with self._results_cond:
-            self._results[str(command_id)] = (time.monotonic(), result)
+            self.last_host_activity_at = time.time()
+            self._results[command_id] = (time.monotonic(), result)
             cutoff = time.monotonic() - 2 * _ACT_RESULT_TTL_S
             for key in [k for k, (when, _r) in self._results.items()
                         if when < cutoff]:
@@ -520,8 +545,8 @@ class BrowserHostChannel:
         with self._results_cond:
             generation = self._link_generation
             while True:
-                key = str(command_id)
-                if key in self._results:
+                key = command_id if isinstance(command_id, str) else None
+                if key is not None and key in self._results:
                     _when, result = self._results.pop(key)
                     return result
                 if self._stopped or generation != self._link_generation:
@@ -534,9 +559,12 @@ class BrowserHostChannel:
     def store_observation(self, observation):
         """Store the latest observation body (Tier 5 C-H8 consumer).
         ``observation`` is the POST /observation body dict."""
+        if not isinstance(observation, dict):
+            return False
         self.touch_goal()
         with self._observation_cond:
-            self._latest_observation = dict(observation or {})
+            self.last_host_activity_at = time.time()
+            self._latest_observation = dict(observation)
             self._observation_cond.notify_all()
 
     def get_latest_observation(self):
@@ -557,8 +585,8 @@ class BrowserHostChannel:
             while True:
                 obs = self._latest_observation
                 if isinstance(obs, dict):
-                    if pass_id is None or str(
-                            obs.get("observation_pass_id") or "") == str(pass_id):
+                    if pass_id is None or (
+                            obs.get("observation_pass_id") == pass_id):
                         return dict(obs)
                 if self._stopped or generation != self._link_generation:
                     return None
@@ -568,11 +596,23 @@ class BrowserHostChannel:
                 self._observation_cond.wait(timeout=min(remaining, 0.5))
 
     def _note_handshake(self, host_id=None):
-        """Record that the native host handshook (the extension
-        is connected)."""
         with self._lock:
-            self._hosts.add(str(host_id) if host_id else "")
+            if isinstance(host_id, str) and host_id:
+                self._hosts.pop(host_id, None)
+                self._hosts[host_id] = time.time()
+                while len(self._hosts) > _MAX_HOSTS:
+                    self._hosts.pop(next(iter(self._hosts)))
             self.last_handshake_at = time.time()
+            self.last_host_activity_at = self.last_handshake_at
+
+    def link_live(self, max_age=_LINK_LIVE_MAX_AGE_S):
+        with self._lock:
+            if not self._hosts:
+                return False
+            activity = self.last_host_activity_at
+            if activity is None:
+                return False
+            return time.time() - activity <= max_age
 
     def hosts_connected(self):
         with self._lock:
@@ -591,13 +631,16 @@ class BrowserHostChannel:
         last host goes, act/observation waiters wake at once
         instead of sleeping out their timeout on a dead link."""
         with self._cond:
-            if host_id:
-                self._hosts.discard(str(host_id))
+            if host_id is None:
+                self._hosts = {}
+            elif isinstance(host_id, str) and host_id:
+                self._hosts.pop(host_id, None)
             else:
-                self._hosts = set()
+                return len(self._hosts)
             if self._hosts:
                 return len(self._hosts)
             self.last_handshake_at = None
+            self.last_host_activity_at = None
             self._link_generation += 1
             self._results_cond.notify_all()
             self._observation_cond.notify_all()
@@ -608,8 +651,18 @@ class BrowserHostChannel:
         ``None`` clears the goal (goal ended). Clearing also drains
         the queued commands (Tier 5 C-L7): commands queued by the
         ended goal must not dispatch to the next host."""
+        if goal_dict is not None and not isinstance(goal_dict, dict):
+            return False
         with self._lock:
             if goal_dict is not None:
+                if goal_dict.get("state") not in ("running", "paused"):
+                    return False
+                try:
+                    encoded = json.dumps(goal_dict)
+                except (TypeError, ValueError, RecursionError):
+                    return False
+                if len(encoded.encode("utf-8")) > _MAX_GOAL_BYTES:
+                    return False
                 goal_dict = dict(goal_dict)
                 now = time.time()
                 for field in ("started_at", "updated_at",
@@ -626,6 +679,7 @@ class BrowserHostChannel:
                 self._latest_observation = None
                 self._commands = []
             self._state_version += 1
+            return True
 
     def touch_goal(self):
         """Record activity on the live running goal, so the idle
@@ -672,14 +726,26 @@ class BrowserHostChannel:
         None on timeout. Responds immediately when one is queued."""
         deadline = time.monotonic() + timeout
         with self._cond:
+            self.last_host_activity_at = time.time()
             while True:
                 if self._commands:
                     cmd = self._commands.pop(0)
                     if isinstance(cmd, dict) \
                             and cmd.get("kind") == "act" \
-                            and cmd.get("command_id") is not None:
-                        self._dispatched_acts[
-                            str(cmd["command_id"])] = time.monotonic()
+                            and isinstance(cmd.get("command_id"), str):
+                        now = time.monotonic()
+                        self._dispatched_acts[cmd["command_id"]] = now
+                        cutoff = now - _DISPATCHED_ACT_TTL_S
+                        for key in [k for k, when in
+                                    self._dispatched_acts.items()
+                                    if when < cutoff]:
+                            self._dispatched_acts.pop(key, None)
+                            self._dispatched_evicted = True
+                        while len(self._dispatched_acts) > \
+                                _MAX_DISPATCHED_ACTS:
+                            self._dispatched_acts.pop(
+                                next(iter(self._dispatched_acts)))
+                            self._dispatched_evicted = True
                     return cmd
                 if self._stopped:
                     return None
@@ -690,7 +756,8 @@ class BrowserHostChannel:
 
     def _note_observation(self, observation_pass_id):
         with self._lock:
-            if observation_pass_id is not None:
+            if isinstance(observation_pass_id, str) \
+                    and observation_pass_id:
                 self._latest_pass_id = observation_pass_id
 
 
@@ -737,7 +804,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             return {}
         try:
             data = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
 
@@ -762,8 +829,19 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             if body is None:
                 self._send_json(400, {"v": 1, "error": "handshake body must be a JSON object"})
                 return
-            if body.get("v") != 1:
+            if type(body.get("v")) is not int or body.get("v") != 1:
                 self._send_json(400, {"v": 1, "error": "handshake v must be 1"})
+                return
+            host_id = body.get("host_id")
+            if not isinstance(host_id, str) or not host_id \
+                    or len(host_id) > 128:
+                self._send_json(400, {"v": 1, "error": "handshake needs a host_id"})
+                return
+            extension_id = body.get("extension_id")
+            if extension_id is not None and (
+                    not isinstance(extension_id, str)
+                    or len(extension_id) > 128):
+                self._send_json(400, {"v": 1, "error": "extension_id must be short text"})
                 return
             level = body.get("dpi_awareness")
             if not level or level not in _DPI_LEVELS_ACCEPTED:
@@ -777,9 +855,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 })
                 return
             goal = channel.get_goal()
-            host_id = body.get("host_id")
-            channel._note_handshake(
-                host_id if isinstance(host_id, str) else None)
+            channel._note_handshake(host_id)
             self._send_json(200, {
                 "v": 1,
                 "goal": goal,
@@ -795,12 +871,17 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             if body is None:
                 self._send_json(400, {"v": 1, "error": "act-result body must be a JSON object"})
                 return
-            if body.get("v") != 1:
+            if type(body.get("v")) is not int or body.get("v") != 1:
                 self._send_json(400, {"v": 1, "error": "act-result v must be 1"})
                 return
             command_id = body.get("command_id")
-            if not command_id:
+            if not isinstance(command_id, str) or not command_id \
+                    or len(command_id) > 128:
                 self._send_json(400, {"v": 1, "error": "act-result needs a command_id"})
+                return
+            if body.get("result") is not None and not isinstance(
+                    body.get("result"), dict):
+                self._send_json(400, {"v": 1, "error": "act-result result must be an object"})
                 return
             channel.store_act_result(command_id, body.get("result") or {})
             self._send_json(200, {"v": 1, "stored": True})
@@ -812,12 +893,27 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             if body is None:
                 self._send_json(400, {"v": 1, "error": "observation body must be a JSON object"})
                 return
-            if body.get("v") != 1:
+            if type(body.get("v")) is not int or body.get("v") != 1:
                 self._send_json(400, {"v": 1, "error": "observation v must be 1"})
                 return
-            if body.get("kind") == "act-result" and body.get("command_id"):
+            pass_id = body.get("observation_pass_id")
+            if pass_id is not None and (
+                    not isinstance(pass_id, str) or not pass_id
+                    or len(pass_id) > 128):
+                self._send_json(400, {"v": 1, "error": "observation_pass_id must be short text"})
+                return
+            if body.get("kind") == "act-result":
+                command_id = body.get("command_id")
+                if not isinstance(command_id, str) or not command_id \
+                        or len(command_id) > 128:
+                    self._send_json(400, {"v": 1, "error": "act-result needs a command_id"})
+                    return
+                if body.get("result") is not None and not isinstance(
+                        body.get("result"), dict):
+                    self._send_json(400, {"v": 1, "error": "act-result result must be an object"})
+                    return
                 channel.store_act_result(
-                    body.get("command_id"), body.get("result") or {})
+                    command_id, body.get("result") or {})
                 self._send_json(200, {"v": 1, "stored": True})
                 return
             # Tier 5 C-H8 (consumer): store the whole observation,
@@ -838,9 +934,16 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             if body is None:
                 self._send_json(400, {"v": 1, "error": "disconnect body must be a JSON object"})
                 return
+            if type(body.get("v")) is not int or body.get("v") != 1:
+                self._send_json(400, {"v": 1, "error": "disconnect v must be 1"})
+                return
             host_id = body.get("host_id")
-            channel.note_disconnect(
-                host_id if isinstance(host_id, str) else None)
+            if host_id is not None and (
+                    not isinstance(host_id, str) or not host_id
+                    or len(host_id) > 128):
+                self._send_json(400, {"v": 1, "error": "host_id must be short text"})
+                return
+            channel.note_disconnect(host_id)
             self._send_json(200, {"v": 1, "disconnected": True})
             return
         self.close_connection = True

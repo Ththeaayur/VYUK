@@ -211,6 +211,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if "ino" not in photo_columns:
         conn.execute("ALTER TABLE photos ADD COLUMN ino INTEGER")
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS index_meta (
+            key TEXT PRIMARY KEY,
+            value REAL NOT NULL
+        )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS photo_captions (
             photo_path TEXT NOT NULL PRIMARY KEY,
             caption TEXT NOT NULL DEFAULT '',
@@ -219,6 +225,23 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     """)
     conn.commit()
+
+
+def _record_refresh(conn, key):
+    conn.execute(
+        "INSERT INTO index_meta (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, time.time()))
+    conn.commit()
+
+
+def _last_refresh(conn, key, fallback_query):
+    row = conn.execute(
+        "SELECT value FROM index_meta WHERE key = ?",
+        (key,)).fetchone()
+    if row is not None:
+        return row[0]
+    return conn.execute(fallback_query).fetchone()[0]
 
 
 def _roots_state():
@@ -231,8 +254,9 @@ def _roots_state():
         return [], True
     if not isinstance(raw, list):
         return [], True
-    return [str(p) for p in raw
-            if isinstance(p, str) and p.strip()], False
+    if any(not isinstance(p, str) or not p.strip() for p in raw):
+        return [], True
+    return list(raw), False
 
 
 def _load_roots() -> list[str]:
@@ -393,6 +417,38 @@ def remove_photo_root(root: str) -> int:
         return dropped
 
 
+def _decode_text_bytes(raw: bytes):
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+        return None if "\x00" in text[:_INDEX_PROBE_BYTES] else text
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    probe = raw[:_INDEX_PROBE_BYTES]
+    if b"\x00" in probe:
+        sample = probe[:len(probe) - len(probe) % 2]
+        pairs = len(sample) // 2
+        if pairs >= 4:
+            odd_nuls = sample[1::2].count(0)
+            even_nuls = sample[0::2].count(0)
+            for encoding, hits, misses in (
+                    ("utf-16-le", odd_nuls, even_nuls),
+                    ("utf-16-be", even_nuls, odd_nuls)):
+                if hits >= 4 and hits > pairs * 0.3 \
+                        and misses <= pairs * 0.02:
+                    text = raw.decode(encoding, errors="replace")
+                    if "\x00" not in text[:_INDEX_PROBE_BYTES]:
+                        return text
+        return None
+    controls = sum(1 for byte in probe
+                   if byte < 32 and byte not in (9, 10, 12, 13))
+    if probe and controls > len(probe) * 0.05:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
 def _readable_text_reason(path: Path):
     try:
         if path.stat().st_size > _INDEX_SIZE_CAP:
@@ -405,9 +461,10 @@ def _readable_text_reason(path: Path):
         return None, "unreadable"
     if len(raw) > _INDEX_SIZE_CAP:
         return None, "too_large"
-    if b"\x00" in raw[:_INDEX_PROBE_BYTES]:
+    text = _decode_text_bytes(raw)
+    if text is None:
         return None, "binary"
-    return raw.decode("utf-8", errors="replace"), ""
+    return text, ""
 
 
 def _readable_text(path: Path) -> str | None:
@@ -429,7 +486,25 @@ def _coerce_bool(value) -> bool:
         return value
     if isinstance(value, str):
         return value.strip().lower() in ("true", "1", "yes")
-    return bool(value)
+    return False
+
+
+def _valid_limit(value, default, cap=50):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return max(1, min(value, cap))
+
+
+def _clean_echo(value, cap=120):
+    text = " ".join(str(value).split())
+    if len(text) > cap:
+        text = text[:cap - 3] + "..."
+    return text
+
+
+def _live_file(path):
+    candidate = Path(path)
+    return candidate.is_file() and not candidate.is_symlink()
 
 
 def _fts5_query(query: str) -> str | None:
@@ -492,6 +567,9 @@ def index_files(folders: str = "", rebuild: bool = False,
                 "this Python's SQLite has no FTS5, so there is no "
                 "ranked index to build. The live scan "
                 "(search_file_contents) still works.")
+    if folders is not None and not isinstance(folders, str):
+        return ("The folders to index must be given as text - "
+                "nothing was indexed.")
     wanted = _parse_folders(folders)
     remembered, roots_corrupt = _roots_state()
     if roots_corrupt and not wanted:
@@ -534,6 +612,7 @@ def index_files(folders: str = "", rebuild: bool = False,
                 indexed_roots_before += 1
         new = updated = unchanged = removed = skipped = 0
         skipped_protected = 0
+        skipped_link = 0
         skipped_unreadable = skipped_changing = 0
         kept_existing = 0
         depth_pruned = linked_dirs = 0
@@ -622,7 +701,7 @@ def index_files(folders: str = "", rebuild: bool = False,
                     # with followlinks=False already never descends
                     # into symlinked DIRECTORIES.)
                     if fpath.is_symlink():
-                        skipped += 1
+                        skipped_link += 1
                         continue
                     if fkey in counted:
                         seen.add(fkey)
@@ -796,6 +875,7 @@ def index_files(folders: str = "", rebuild: bool = False,
                     f"(counted {after_total} files, expected {expected}) "
                     "— nothing is claimed. Try index_files again with "
                     "rebuild=true.")
+        _record_refresh(conn, "files")
     finally:
         conn.close()
     _save_roots([str(b) for b in good] + [r for r in bad if r in remembered])
@@ -847,7 +927,11 @@ def index_files(folders: str = "", rebuild: bool = False,
     if removed:
         parts.append(f"{removed} removed (no longer on disk)")
     if skipped:
-        parts.append(f"{skipped} skipped (binary, too large, or unreadable)")
+        parts.append(f"{skipped} skipped (binary or too large)")
+    if skipped_link:
+        parts.append(
+            f"{skipped_link} linked file(s) skipped "
+            "(never followed outside the chosen folders)")
     if skipped_unreadable:
         parts.append(
             f"{skipped_unreadable} unreadable right now (locked or "
@@ -898,10 +982,11 @@ def index_files(folders: str = "", rebuild: bool = False,
                          "model isn't installed yet.")
             doc_line += download_note
     result = (f"{summary}. The index now holds {after_total} file(s) "
-              f"across {len(roots)} folder(s).{doc_line}")
+              f"across {len(good)} folder(s).{doc_line}")
     if bad:
         result += (" Note: these folders don't exist right now and "
-                   "were skipped: " + ", ".join(bad) + ".")
+                   "were skipped: "
+                   + ", ".join(_clean_echo(b) for b in bad) + ".")
     if roots_corrupt:
         result += (" Note: the remembered-folders file was "
                    "damaged; it now holds the folder(s) from "
@@ -917,7 +1002,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
     to the caller, so a query cannot probe their contents.
     Hits whose file vanished are left out and counted; hits
     whose file changed since indexing are flagged stale."""
-    needle = (query or "").strip()
+    needle = query.strip() if isinstance(query, str) else ""
     if not needle:
         return ("Tell me what text to look for, e.g. "
                 "search_indexed_files with query='invoice total'.")
@@ -934,10 +1019,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         return ("Nothing is indexed yet — index a folder first with "
                 "index_files, or use search_file_contents for a live "
                 "scan of a folder.")
-    try:
-        cap = max(1, min(int(limit), 50))
-    except (TypeError, ValueError):
-        cap = 10
+    cap = _valid_limit(limit, 10)
     lines: list[str] = []
     dead = 0
     stale = 0
@@ -946,6 +1028,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
     partial_count = 0
     seen: set[str] = set()
     total = None
+    dead_total = 0
     want = cap + 1
     conn = _connect()
     try:
@@ -975,6 +1058,9 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                     seen.add(path)
                     if _is_protected(path):
                         continue
+                    if not _live_file(path):
+                        dead += 1
+                        continue
                     try:
                         stat = Path(path).stat()
                     except OSError:
@@ -987,8 +1073,10 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                             and len(lines) < cap:
                         stale += 1
                     snippet = " ".join((snip or "").split())
+                    shown_path = _clean_echo(path, 300)
                     lines.append(
-                        f"{path} — {snippet}" if snippet else path)
+                        f"{shown_path} — {snippet}"
+                        if snippet else shown_path)
                     if is_partial and len(lines) <= cap:
                         partial_count += 1
                     if len(lines) >= want:
@@ -997,13 +1085,18 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                     break
                 if offset >= 20000 and len(lines) < want:
                     scan_truncated = True
-        last_indexed = conn.execute(
-            "SELECT MAX(indexed_at) FROM files").fetchone()[0]
+        last_indexed = _last_refresh(
+            conn, "files", "SELECT MAX(indexed_at) FROM files")
         if not lines:
-            total = sum(
-                1 for (path,) in conn.execute(
-                    "SELECT path FROM files").fetchall()
-                if not _is_protected(path))
+            total = 0
+            dead_total = 0
+            for (path,) in conn.execute(
+                    "SELECT path FROM files").fetchall():
+                if _is_protected(path):
+                    continue
+                total += 1
+                if not _live_file(path):
+                    dead_total += 1
     except sqlite3.DatabaseError:
         return ("The index query failed — the index may be from an "
                 "older build. Rebuild it with index_files and "
@@ -1013,7 +1106,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
     has_more = len(lines) > cap
     lines = lines[:cap]
     age_note = ""
-    if last_indexed and time.time() - float(last_indexed) > 86400:
+    if last_indexed and 86400 < time.time() - float(last_indexed):
         age_note = (
             " The index was last refreshed "
             + _format_when(float(last_indexed))
@@ -1025,15 +1118,22 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                     "index_files, or use search_file_contents for a live "
                     "scan of a folder.")
         if dead:
-            return (f"The index mentions '{needle}' but every hit "
-                    "checked is a file that no longer exists — "
-                    "refresh the index with index_files and try "
-                    "again." + age_note)
-        return (f"No indexed file mentions '{needle}'. The index holds "
-                f"{total} file(s) and protected files are never "
-                "searched — try different words, or refresh it "
-                "with index_files." + age_note)
-    head = (f"Found {len(lines)} indexed file(s) mentioning '{needle}' "
+            return (f"The index mentions '{_clean_echo(needle)}' but "
+                    "every hit checked is a file that no longer "
+                    "exists — refresh the index with index_files "
+                    "and try again." + age_note)
+        dead_note = ""
+        if dead_total:
+            dead_note = (
+                f" {dead_total} of those entries are files that "
+                "no longer exist.")
+        return (f"No indexed file mentions '{_clean_echo(needle)}'. "
+                f"The index holds {total} file(s) and protected "
+                "files are never searched — try different words, "
+                "or refresh it with index_files."
+                + dead_note + age_note)
+    head = (f"Found {len(lines)} indexed file(s) mentioning "
+            f"'{_clean_echo(needle)}' "
             "(best match first; protected files are never shown):")
     if has_more:
         head += (" More matches exist beyond these - add a word "
@@ -1041,14 +1141,17 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
     if partial_count:
         head += (f" {partial_count} of these match only some of "
                  "the words.")
+    checked_all = not has_more and not scan_truncated
     if dead:
-        head += (f" {dead} indexed hit(s) were files that no longer "
-                 "exist and were left out — re-run index_files to "
+        head += (f" {'At least ' if not checked_all else ''}{dead} "
+                 "indexed hit(s) were files that no longer exist "
+                 "and were left out — re-run index_files to "
                  "refresh.")
     if stale:
-        head += (f" {stale} hit(s) changed on disk since indexing, "
-                 "so their snippets may be out of date — re-run "
-                 "index_files to refresh.")
+        head += (f" {'At least ' if not checked_all else ''}{stale} "
+                 "hit(s) changed on disk since indexing, so their "
+                 "snippets may be out of date — re-run index_files "
+                 "to refresh.")
     if scan_truncated:
         head += (" The search stopped after checking 20000 "
                  "stale hits, so live matches may exist beyond "
@@ -1073,10 +1176,7 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
     Never raises."""
     from datetime import datetime as _dt
 
-    try:
-        cap = max(1, min(int(limit), 50))
-    except (TypeError, ValueError):
-        cap = 20
+    cap = _valid_limit(limit, 20)
     try:
         lo = _dt(start.year, start.month, start.day).timestamp()
         hi = _dt(end.year, end.month, end.day).timestamp() + 86400
@@ -1087,7 +1187,7 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
     if not db_path.exists():
         return []
     strict = partial = None
-    if (query or "").strip():
+    if isinstance(query, str) and query.strip():
         if not fts5_available():
             return []
         strict, partial = _fts5_queries(query)
@@ -1113,17 +1213,15 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
                             "FROM files_fts JOIN files f "
                             "ON f.id = files_fts.rowid "
                             "WHERE files_fts MATCH ? "
-                            "AND f.mtime >= ? AND f.mtime < ? "
                             "ORDER BY bm25(files_fts, 10.0, 1.0) "
                             "LIMIT ? OFFSET ?",
-                            (match, lo, hi, batch_size, offset),
+                            (match, batch_size, offset),
                         ).fetchall()
                     else:
                         rows = conn.execute(
                             "SELECT path, name, mtime FROM files "
-                            "WHERE mtime >= ? AND mtime < ? "
                             "ORDER BY mtime DESC LIMIT ? OFFSET ?",
-                            (lo, hi, batch_size, offset),
+                            (batch_size, offset),
                         ).fetchall()
                     if not rows:
                         break
@@ -1134,15 +1232,22 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
                         seen.add(path)
                         if _is_protected(path):
                             continue
-                        if not Path(path).exists():
+                        if not _live_file(path):
                             continue
                         try:
-                            stamp = _dt.fromtimestamp(float(mtime))
+                            actual = Path(path).stat().st_mtime
+                        except OSError:
+                            continue
+                        if not lo <= actual < hi:
+                            continue
+                        try:
+                            stamp = _dt.fromtimestamp(float(actual))
                         except (TypeError, ValueError, OSError,
                                 OverflowError):
                             continue
                         out.append({
-                            "name": str(name), "path": str(path),
+                            "name": Path(path).name,
+                            "path": str(path),
                             "mtime_date": stamp.date().isoformat()})
                         if len(out) >= cap:
                             break
@@ -1178,13 +1283,21 @@ def disk_index_status() -> str:
     conn = _connect()
     try:
         _ensure_schema(conn)
-        total = sum(
-            1 for (path,) in conn.execute(
-                "SELECT path FROM files").fetchall()
-            if not _is_protected(path))
-        last = conn.execute(
-            "SELECT MAX(indexed_at) FROM files"
-        ).fetchone()[0]
+        total = 0
+        dead_total = 0
+        for (path,) in conn.execute(
+                "SELECT path FROM files").fetchall():
+            if _is_protected(path):
+                continue
+            total += 1
+            if not _live_file(path):
+                dead_total += 1
+        last = _last_refresh(
+            conn, "files", "SELECT MAX(indexed_at) FROM files")
+    except sqlite3.DatabaseError:
+        return ("The disk index could not be read - it may be "
+                "damaged. Rebuild it with index_files and "
+                "rebuild=true.")
     finally:
         conn.close()
     try:
@@ -1196,13 +1309,18 @@ def disk_index_status() -> str:
                 "index_files on a folder to fill it.")
     last_text = _format_when(last) if last else "unknown"
     result = (f"Disk index: {total} file(s) across {len(roots)} folder(s)"
-            + (f" ({', '.join(roots)})" if roots else "")
+            + (f" ({', '.join(_clean_echo(r, 200) for r in roots)})"
+               if roots else "")
             + f", index file {size} bytes, last indexed {last_text}.")
+    if dead_total:
+        result += (f" {dead_total} indexed file(s) no longer "
+                   "exist - refresh with index_files to drop them.")
     missing = [r for r in roots
                if not Path(r).expanduser().is_dir()]
     if missing:
         result += (" Tracked folder(s) that don't exist right "
-                   "now: " + ", ".join(missing)
+                   "now: "
+                   + ", ".join(_clean_echo(r, 200) for r in missing)
                    + " - their indexed files are kept until the "
                    "folder returns or you forget it.")
     if roots_corrupt:
@@ -1255,6 +1373,9 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
     from .photo_organise import _coarse_location, _read_gps, _read_photo_date
     from .skills_files5_helpers import _load_pil
 
+    if folders is not None and not isinstance(folders, str):
+        return ("The folders to index must be given as text - "
+                "no photos were indexed.")
     wanted = _parse_folders(folders)
     remembered, roots_corrupt = _roots_state()
     if roots_corrupt and not wanted:
@@ -1426,7 +1547,8 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                              (old_path,))
                 removed += 1
         conn.commit()
-        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        _record_refresh(conn, "photos")
+        total = _photo_visible_counts(conn)[0]
     finally:
         conn.close()
     # The indexed folders ARE the remembered roots (one shared roots
@@ -1531,7 +1653,15 @@ def _photo_rows(conn, select, where, params, order, cap,
         for row in batch:
             if _is_protected(row[0]):
                 continue
-            if not Path(row[0]).exists():
+            if not _live_file(row[0]):
+                stale += 1
+                continue
+            try:
+                stat = Path(row[0]).stat()
+            except OSError:
+                stale += 1
+                continue
+            if stat.st_mtime != row[7] or stat.st_size != row[8]:
                 stale += 1
                 continue
             rows.append(row)
@@ -1573,7 +1703,8 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
         return {"results": [], "checked": 0, "roots": roots,
                 "no_exif_date": 0, "available": False,
                 "reason": "the date window could not be read"}
-    hint = str(name_hint or "").strip().lower()
+    hint = name_hint.strip().lower() \
+        if isinstance(name_hint, str) else ""
     conn = _connect()
     try:
         _ensure_schema(conn)
@@ -1588,7 +1719,7 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
             (start_ts, end_ts),
             "ORDER BY (LOWER(name) LIKE ? ESCAPE '\\') DESC, "
             "ABS(taken_at - ?)",
-            max(1, min(int(limit), 50)),
+            _valid_limit(limit, 10),
             order_params=("%" + _escape_like(hint) + "%", mid))
     finally:
         conn.close()
@@ -1628,11 +1759,18 @@ def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
                 "no_exif_date": 0, "available": False,
                 "reason": "no photos are indexed yet — index a photo "
                           "folder first"}
+    if (isinstance(month, bool) or not isinstance(month, int)
+            or isinstance(day, bool) or not isinstance(day, int)
+            or isinstance(window_days, bool)
+            or not isinstance(window_days, int)):
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "the birthday month/day could not be read"}
+    window = max(0, min(window_days, 30))
+    import datetime as _dt_check
     try:
-        month = int(month)
-        day = int(day)
-        window = max(0, min(int(window_days), 30))
-    except (TypeError, ValueError):
+        _dt_check.date(2024, month, day)
+    except ValueError:
         return {"results": [], "checked": 0, "roots": roots,
                 "no_exif_date": 0, "available": False,
                 "reason": "the birthday month/day could not be read"}
@@ -1656,7 +1794,7 @@ def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
             + placeholders + ") ",
             tuple(sorted(candidates)),
             "ORDER BY taken_at DESC",
-            max(1, min(int(limit), 50)))
+            _valid_limit(limit, 10))
     finally:
         conn.close()
     results = []
@@ -1687,7 +1825,8 @@ def search_photos_by_name(pattern, *, limit=10):
     is a checkable reason ("filename contains 'birthday'") — never
     a claim about what the photo shows.
     """
-    needle = str(pattern or "").strip().lower()
+    needle = pattern.strip().lower() \
+        if isinstance(pattern, str) else ""
     roots = _load_roots()
     db_path = _index_db_path()
     if not db_path.exists():
@@ -1722,7 +1861,7 @@ def search_photos_by_name(pattern, *, limit=10):
             tuple(params),
             "ORDER BY (" + name_score + ") DESC, "
             "taken_at IS NULL, taken_at DESC",
-            max(1, min(int(limit), 50)),
+            _valid_limit(limit, 10),
             order_params=tuple(
                 "%" + _escape_like(term) + "%" for term in terms))
     finally:
@@ -1828,7 +1967,8 @@ def search_photos_by_caption(query, *, limit=10):
     match: the captioner (caption_photos) is what fills the
     table, and the answer says so when nothing is captioned yet.
     """
-    needle = str(query or "").strip().lower()
+    needle = query.strip().lower() \
+        if isinstance(query, str) else ""
     roots = _load_roots()
     db_path = _index_db_path()
     if not db_path.exists():
@@ -1861,7 +2001,7 @@ def search_photos_by_caption(query, *, limit=10):
             "WHERE " + " AND ".join(clauses) + " ",
             tuple(params),
             "ORDER BY p.taken_at IS NULL, p.taken_at DESC",
-            max(1, min(int(limit), 50)))
+            _valid_limit(limit, 10))
     finally:
         conn.close()
     results = []
@@ -1894,21 +2034,33 @@ def caption_photos(folders: str = "", limit: int = 10) -> str:
     never uploaded anywhere: the vision seam runs on-device
     first and the caption is stored locally. Returns a one-line
     report (captioned / still pending / unreadable)."""
+    if folders is not None and not isinstance(folders, str):
+        return ("The folders to caption must be given as text - "
+                "nothing was captioned.")
     if not _index_db_path().exists():
         return ("No photos are indexed yet — index a photo folder "
                 "first with index_photos.")
-    try:
-        limit = max(1, min(int(limit), 100))
-    except (TypeError, ValueError):
-        limit = 10
+    limit = _valid_limit(limit, 10, cap=100)
+    wanted = _parse_folders(folders)
+    prefixes = []
+    if wanted:
+        good, bad, aliases = _canonical_roots([], wanted)
+        if bad:
+            return ("Couldn't caption photos - these don't exist "
+                    "as folders here: "
+                    + ", ".join(_clean_echo(b) for b in bad) + ".")
+        prefixes = [str(b) for b in good] + aliases
     conn = _connect()
     try:
         _ensure_schema(conn)
         rows = conn.execute(
             "SELECT path, mtime, size FROM photos "
             "WHERE caption_status != 'done' "
-            "ORDER BY taken_at IS NULL, taken_at LIMIT ?",
-            (limit,)).fetchall()
+            "ORDER BY taken_at IS NULL, taken_at").fetchall()
+        if prefixes:
+            rows = [row for row in rows
+                    if _under_prefixes(row[0], prefixes)]
+        rows = rows[:limit]
         stored = {
             row[0]: row[1]
             for row in conn.execute(
@@ -1917,11 +2069,17 @@ def caption_photos(folders: str = "", limit: int = 10) -> str:
     finally:
         conn.close()
     if not rows:
+        if prefixes:
+            return ("Every indexed photo in those folders "
+                    "already has a caption.")
         return "Every indexed photo already has a caption."
     captioned = pending = unreadable = 0
     for path, _mtime, _size in rows:
         if _is_protected(path):
             pending += 1
+            continue
+        if not _live_file(path):
+            unreadable += 1
             continue
         try:
             image_bytes = Path(str(path)).expanduser().read_bytes()
@@ -2044,6 +2202,10 @@ def photo_index_status() -> str:
         _ensure_schema(conn)
         total, no_date, captioned = _photo_visible_counts(conn)
         dated = total - no_date
+    except sqlite3.DatabaseError:
+        return ("The photo index could not be read - it may be "
+                "damaged. Rebuild it with index_photos and "
+                "rebuild=true.")
     finally:
         conn.close()
     line = (f"Photo index: {total} photo(s) across {len(roots)} folder(s), "
@@ -2051,5 +2213,5 @@ def photo_index_status() -> str:
     if captioned:
         line += f", {captioned} captioned"
     else:
-        line += " — visual captions are not built yet (Phase 17)"
+        line += ", none captioned yet"
     return line + "."

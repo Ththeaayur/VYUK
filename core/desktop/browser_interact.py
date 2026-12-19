@@ -102,6 +102,19 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
                confirm: bool = False) -> str | Outcome:
     if (msg := _need_connection()) is not None:
         return msg
+    if target is not None and not isinstance(target, str):
+        return "browser_type needs a target as text."
+    if text is not None and not isinstance(text, str):
+        return "browser_type needs the text to type as text."
+    if by is not None and not isinstance(by, str):
+        return "browser_type by needs to be label, placeholder or selector."
+    if (by or "label").strip().lower() not in (
+            "label", "placeholder", "selector", "css"):
+        return ("browser_type by needs to be label, placeholder "
+                "or selector - nothing was typed.")
+    if text is not None and len(text) > 100000:
+        return ("That text is over 100,000 characters - I won't "
+                "fill a field with it in one go. Nothing was typed.")
     t = (target or "").strip()
     if not t:
         return "browser_type needs a target (the field's label, placeholder or selector)."
@@ -301,7 +314,8 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
     else:
         _back_err = None
     if _back is not None and _back != text:
-        return (f"Filled '{t}' but it reads back as '{_back[:80]}', "
+        shown_back = " ".join(str(_back).split())[:80]
+        return (f"Filled '{t}' but it reads back as '{shown_back}', "
                 "not the typed text — the fill did not land as typed.")
     _fill_evidence = ("field reads back the typed text"
                       if _back is not None else
@@ -373,6 +387,16 @@ def _select_options(loc) -> list[str]:
 def _impl_select(target: str, value: str, by: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
+    if target is not None and not isinstance(target, str):
+        return "browser_select needs a target as text."
+    if value is not None and not isinstance(value, str):
+        return "browser_select needs a value as text."
+    if by is not None and not isinstance(by, str):
+        return "browser_select by needs to be label or selector."
+    if (by or "label").strip().lower() not in (
+            "label", "selector", "css"):
+        return ("browser_select by needs to be label or "
+                "selector - nothing was selected.")
     t = (target or "").strip()
     v = (value or "").strip()
     if not t or not v:
@@ -453,11 +477,41 @@ def _impl_select(target: str, value: str, by: str) -> str:
             "need browser_click on the control, then browser_click "
             "on the option."
         )
+    option_rows = []
+    try:
+        raw_rows = loc.evaluate(
+            "el => Array.from(el.options || []).map(o => "
+            "[o.value, o.text, !!o.disabled, !!o.selected])")
+        if isinstance(raw_rows, list):
+            option_rows = [r for r in raw_rows
+                           if isinstance(r, (list, tuple))
+                           and len(r) >= 4]
+    except Exception:
+        option_rows = []
+    by_value = [r for r in option_rows if str(r[0]) == v]
+    by_label = [r for r in option_rows
+                if str(r[1]).strip() == v]
+    if by_value and by_label and by_value[0] is not by_label[0] \
+            and str(by_value[0][1]).strip() != str(by_label[0][1]).strip():
+        return (
+            f"'{v}' is ambiguous in '{t}': it is the value of "
+            f"'{' '.join(str(by_value[0][1]).split())[:60]}' and "
+            f"the visible label of another option - I won't "
+            "guess which one you mean. Name the visible label "
+            "exactly.")
+    matched = by_value or by_label
+    if matched and matched[0][2] is True:
+        return (
+            f"'{v}' is a disabled option in '{t}' - it cannot "
+            "be chosen, so nothing was selected.")
     chosen = None
     try:
-        loc.select_option(value=v, timeout=_ELEMENT_TIMEOUT_MS)
+        if by_label and not by_value:
+            loc.select_option(label=v, timeout=_ELEMENT_TIMEOUT_MS)
+        else:
+            loc.select_option(value=v, timeout=_ELEMENT_TIMEOUT_MS)
         chosen = v
-    except Exception:  # noqa: BLE001 — maybe they named the visible label
+    except Exception:
         try:
             loc.select_option(label=v, timeout=_ELEMENT_TIMEOUT_MS)
             chosen = v
@@ -477,16 +531,29 @@ def _impl_select(target: str, value: str, by: str) -> str:
                 f"Browser action failed: '{v}' isn't an option in '{t}' "
                 f"({_short(e)})."
             )
+    selected_texts = []
     try:
-        shown = loc.evaluate(
-            "el => el.options && el.selectedIndex >= 0 "
-            "? el.options[el.selectedIndex].text : ''"
-        )
-        if shown:
-            chosen = shown
-    except Exception:  # noqa: BLE001
-        pass
-    return f"Selected '{chosen}' in '{t}'{frame_note}."
+        raw_selected = loc.evaluate(
+            "el => Array.from(el.selectedOptions || [])"
+            ".map(o => o.text)")
+        if isinstance(raw_selected, list):
+            selected_texts = [
+                " ".join(str(x).split())[:80]
+                for x in raw_selected if str(x).strip()]
+    except Exception:
+        selected_texts = []
+    if selected_texts:
+        if len(selected_texts) > 1:
+            return (
+                f"Selected '{selected_texts[0]}' in '{t}'"
+                f"{frame_note}; it now has "
+                f"{len(selected_texts)} options selected: "
+                + ", ".join(selected_texts[:10]) + ".")
+        return f"Selected '{selected_texts[0]}' in '{t}'{frame_note}."
+    return (
+        f"Chose '{chosen}' in '{t}'{frame_note}, but the "
+        "dropdown's selection could not be read back, so I "
+        "can't confirm it stuck.")
 
 
 _FOCUSED_PASSWORD_JS = (
@@ -513,13 +580,17 @@ def _press_delivers_text(key: str) -> bool:
         return base.lower() == "v"
     if len(base) == 1:
         return True  # e.g. "Shift+a"
+    if base.lower() == "insert" and "shift" in mods:
+        return True
     return base.lower() == "space"
 
 
 def _impl_press(key: str, confirm: bool = False) -> str | Outcome:
     if (msg := _need_connection()) is not None:
         return msg
-    k = (key or "").strip()
+    if key is not None and not isinstance(key, str):
+        return "browser_press needs a key as text (e.g. Enter, Tab, Escape, ctrl+a)."
+    k = " ".join((key or "").split())[:60]
     if not k:
         return "browser_press needs a key (e.g. Enter, Tab, Escape, ctrl+a)."
     page = _active_page()

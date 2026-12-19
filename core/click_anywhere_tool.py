@@ -209,6 +209,55 @@ def _finite_coord(value):
     return out if math.isfinite(out) else None
 
 
+def _coord_pair(x, y):
+    fx = _finite_coord(x)
+    fy = _finite_coord(y)
+    if fx is None or fy is None:
+        return None
+    return round(fx), round(fy)
+
+
+def _flag_true(value):
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return isinstance(value, int) and not isinstance(value, bool) \
+        and value == 1
+
+
+def _flag_false(value):
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("false", "no", "0")
+    return isinstance(value, int) and not isinstance(value, bool) \
+        and value == 0
+
+
+def _ocr_word_box(word):
+    if not isinstance(word, dict):
+        return None
+    box = word.get("box")
+    if not isinstance(box, dict):
+        box = word
+    values = [_finite_coord(box.get(k)) for k in
+              ("left", "top", "right", "bottom")]
+    if any(v is None for v in values):
+        return None
+    left, top, right, bottom = values
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right, bottom
+
+
+def _ocr_conf_ok(word):
+    if not isinstance(word, dict) or word.get("conf") is None:
+        return True
+    conf = _finite_coord(word.get("conf"))
+    return conf is not None and 30.0 <= conf <= 100.0
+
+
 def _ok(data: dict) -> dict:
     out = {"ok": True}
     out.update(data)
@@ -592,6 +641,18 @@ def _ladder_tie(usable):
             continue  # a clear confidence gap is a win, not a tie
         if (cand.get("x"), cand.get("y")) == top_point:
             continue  # same point twice is one click, not a tie
+        near = False
+        for other in tied:
+            try:
+                if abs(float(cand.get("x")) - float(other.get("x"))) <= 4 \
+                        and abs(float(cand.get("y"))
+                                - float(other.get("y"))) <= 4:
+                    near = True
+                    break
+            except (TypeError, ValueError, OverflowError):
+                pass
+        if near:
+            continue
         tied.append(cand)
     if len(tied) < 2:
         return None
@@ -908,28 +969,43 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
             hay = (name + " " + sub_text).strip()
             if target_text.lower() not in hay.lower():
                 continue
-            if el.get("disabled") or el.get("hidden") or \
-                    el.get("visible") is False or \
-                    el.get("offscreen") or el.get("occluded"):
+            if _flag_true(el.get("disabled")) \
+                    or _flag_true(el.get("hidden")) \
+                    or _flag_false(el.get("visible")) \
+                    or _flag_true(el.get("offscreen")) \
+                    or _flag_true(el.get("occluded")):
                 continue
             box = el.get("box") or {}
             if not isinstance(box, dict) or not box:
                 continue
+            box_values = [_finite_coord(box.get(k)) for k in
+                          ("x", "y", "width", "height")]
+            has_box = all(v is not None for v in box_values) \
+                and box_values[2] > 0 and box_values[3] > 0
             if box.get("centre_x") is not None:
                 cx = _finite_coord(box.get("centre_x"))
                 cy = _finite_coord(box.get("centre_y"))
                 if cx is None or cy is None:
                     continue
-            elif all(_finite_coord(box.get(k)) is not None
-                     for k in ("x", "y", "width", "height")) \
-                    and box["width"] > 0 and box["height"] > 0:
-                cx = box["x"] + box["width"] / 2
-                cy = box["y"] + box["height"] / 2
+                if has_box and not (
+                        box_values[0] <= cx
+                        <= box_values[0] + box_values[2]
+                        and box_values[1] <= cy
+                        <= box_values[1] + box_values[3]):
+                    continue
+                if box.get("width") is not None and not has_box:
+                    continue
+            elif has_box:
+                cx = box_values[0] + box_values[2] / 2
+                cy = box_values[1] + box_values[3] / 2
             else:
                 continue
+            exact = target_text.lower() in (
+                name.strip().lower(), hay.strip().lower())
             candidates.append({
                 "rung": "dom_box", "x": cx, "y": cy,
-                "frame": "viewport", "confidence": 0.9,
+                "frame": "viewport",
+                "confidence": 0.95 if exact else 0.8,
                 "label": name.strip() or hay.strip(),
                 "role": el.get("role") or "",
                 "name": name.strip() or hay.strip(),
@@ -972,23 +1048,23 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
             continue
         label = str(mark.get("label") or "")
         if target_text.lower() in label.lower():
-            candidates.append({"rung": "mark", "x": mark.get("x"),
-                               "y": mark.get("y"), "confidence": 0.8,
-                               "label": label,
-                               "mark": mark.get("number")})
+            candidates.append({
+                "rung": "mark", "x": mark.get("x"),
+                "y": mark.get("y"),
+                "confidence": 0.85 if label.strip().lower()
+                == target_text.lower() else 0.75,
+                "label": label,
+                "mark": mark.get("number")})
     for word in observation.get("ocr_words") or []:
         text = word.get("text") if isinstance(word, dict) else str(word)
-        if str(text or "").strip().lower() == target_text.lower():
-            box = word.get("box") if isinstance(word, dict) else None
-            if isinstance(box, dict) and all(
-                    _finite_coord(box.get(k)) is not None
-                    for k in ("left", "top", "right", "bottom")) \
-                    and box["right"] > box["left"] \
-                    and box["bottom"] > box["top"]:
+        if str(text or "").strip().lower() == target_text.lower() \
+                and _ocr_conf_ok(word):
+            box = _ocr_word_box(word)
+            if box is not None:
                 candidates.append({
                     "rung": "ocr",
-                    "x": int((box["left"] + box["right"]) // 2),
-                    "y": int((box["top"] + box["bottom"]) // 2),
+                    "x": round((box[0] + box[2]) / 2),
+                    "y": round((box[1] + box[3]) / 2),
                     "confidence": 0.7, "label": str(text)})
     if by == "point":
         try:
@@ -1161,11 +1237,14 @@ def _control_usable(control):
     hidden, or zero-size. Returns (usable, reason)."""
     if not isinstance(control, dict):
         return False, "not a control"
-    if control.get("disabled"):
+    if _flag_true(control.get("disabled")) \
+            or _flag_false(control.get("enabled")):
         return False, "disabled"
-    if control.get("hidden") or control.get("visible") is False:
+    if _flag_true(control.get("hidden")) \
+            or _flag_false(control.get("visible")):
         return False, "hidden"
-    if control.get("offscreen") or control.get("occluded"):
+    if _flag_true(control.get("offscreen")) \
+            or _flag_true(control.get("occluded")):
         return False, "offscreen or occluded"
     rect = control.get("rect")
     if rect is not None:
@@ -1185,7 +1264,9 @@ def _normalise_text(text):
     fold case)."""
     if not isinstance(text, str):
         return ""
-    return re.sub(r"[^0-9a-z]+", " ", text.lower()).strip()
+    folded = "".join(ch if ch.isalnum() else " "
+                     for ch in text.lower())
+    return " ".join(folded.split())
 
 
 def _press_ok(result):
@@ -1478,7 +1559,7 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
             if not isinstance(control, dict):
                 continue
             name = str(control.get("name") or "")
-            if _normalise_text(name) == needle:
+            if needle and _normalise_text(name) == needle:
                 exact.append(control)
             elif needle and needle in _normalise_text(name):
                 partial.append(control)
@@ -1534,9 +1615,20 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                                "confidence": 0.85, "label": label,
                                "mark": mark.get("number")})
     ocr_hits = []
+    seen_centres = set()
     for word in snapshot.get("ocr_words") or []:
         text = word.get("text") if isinstance(word, dict) else str(word)
-        if _normalise_text(str(text or "")) == needle and needle:
+        if _normalise_text(str(text or "")) == needle and needle \
+                and _ocr_conf_ok(word):
+            box = _ocr_word_box(word)
+            centre = None
+            if box is not None:
+                centre = (round((box[0] + box[2]) / 2),
+                          round((box[1] + box[3]) / 2))
+            if centre is not None and centre in seen_centres:
+                continue
+            if centre is not None:
+                seen_centres.add(centre)
             ocr_hits.append(word)
     if len(ocr_hits) > 1:
         return {"status": "refuse",
@@ -1550,16 +1642,12 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                                    else w) for w in ocr_hits]}
     if len(ocr_hits) == 1:
         word = ocr_hits[0]
-        box = word.get("box") if isinstance(word, dict) else None
-        if isinstance(box, dict) and all(
-                _finite_coord(box.get(k)) is not None
-                for k in ("left", "top", "right", "bottom")) \
-                and box["right"] > box["left"] \
-                and box["bottom"] > box["top"]:
+        box = _ocr_word_box(word)
+        if box is not None:
             candidates.append({
                 "rung": "ocr",
-                "x": int((box["left"] + box["right"]) // 2),
-                "y": int((box["top"] + box["bottom"]) // 2),
+                "x": round((box[0] + box[2]) / 2),
+                "y": round((box[1] + box[3]) / 2),
                 "confidence": 0.7,
                 "label": str(word.get("text"))})
     picked = click_ladder_pick(candidates)
@@ -1632,27 +1720,32 @@ def desktop_point_fence(x, y, *, bounds=None, window_rect=None):
     rect, else refuse with the numbers. Desktop points are already
     in screen coordinates — NO §1.1 conversion runs on them.
     Returns (inside, detail)."""
-    try:
-        x = int(x)
-        y = int(y)
-    except (TypeError, ValueError):
+    pair = _coord_pair(x, y)
+    if pair is None:
         return False, {"reason": "the point is not a coordinate pair"}
-    if bounds is not None:
-        left, top, right, bottom = bounds
+    x, y = pair
+    for rect, label, key in (
+            (bounds, "virtual desktop bounds", "bounds"),
+            (window_rect, "window's visible rect", "window_rect")):
+        if rect is None:
+            continue
+        try:
+            values = [_finite_coord(v) for v in rect]
+        except TypeError:
+            values = []
+        if len(values) != 4 or any(v is None for v in values) \
+                or values[2] <= values[0] or values[3] <= values[1]:
+            return False, {
+                "reason": ("the %s could not be read, so the "
+                           "point cannot be fenced" % label),
+                "point": (x, y)}
+        left, top, right, bottom = (round(v) for v in values)
         if not (left <= x < right and top <= y < bottom):
             return False, {
-                "reason": ("point (%d, %d) is outside the virtual "
-                           "desktop bounds (%d, %d, %d, %d)"
-                           % (x, y, left, top, right, bottom)),
-                "point": (x, y), "bounds": tuple(bounds)}
-    if window_rect is not None:
-        left, top, right, bottom = window_rect
-        if not (left <= x < right and top <= y < bottom):
-            return False, {
-                "reason": ("point (%d, %d) is outside the window's "
-                           "visible rect (%d, %d, %d, %d)"
-                           % (x, y, left, top, right, bottom)),
-                "point": (x, y), "window_rect": tuple(window_rect)}
+                "reason": ("point (%d, %d) is outside the %s "
+                           "(%d, %d, %d, %d)"
+                           % (x, y, label, left, top, right, bottom)),
+                "point": (x, y), key: (left, top, right, bottom)}
     return True, {"point": (x, y)}
 
 
@@ -2902,13 +2995,10 @@ def _scale_readable(mon):
     stays unreadable."""
     if not isinstance(mon, dict):
         return False
-    try:
-        sx = mon.get("scale_x", mon.get("scale"))
-        sy = mon.get("scale_y", mon.get("scale"))
-        return (sx is not None and sy is not None
-                and float(sx) > 0 and float(sy) > 0)
-    except (TypeError, ValueError):
-        return False
+    sx = _finite_coord(mon.get("scale_x", mon.get("scale")))
+    sy = _finite_coord(mon.get("scale_y", mon.get("scale")))
+    return sx is not None and sy is not None \
+        and 0.1 <= sx <= 10 and 0.1 <= sy <= 10
 
 
 def _validate_physical(px, py, table):
@@ -2917,6 +3007,11 @@ def _validate_physical(px, py, table):
     scale readability gate. Returns {"ok", "point", "monitor"}
     or {"ok": False, "reason"}. A point outside every monitor
     refuses — it is never moved onto another monitor."""
+    pair = _coord_pair(px, py)
+    if pair is None:
+        return {"ok": False,
+                "reason": "the point is not a coordinate pair"}
+    px, py = pair
     for mon in table:
         try:
             from .desktop import monitors as _mon
@@ -2931,12 +3026,12 @@ def _validate_physical(px, py, table):
                                "so the click refuses rather than "
                                "risking a scaled-wrong click"
                                % _monitor_id(mon))}
-        return {"ok": True, "point": (int(px), int(py)),
+        return {"ok": True, "point": (px, py),
                 "monitor": _monitor_id(mon)}
     return {"ok": False,
             "reason": ("point (%d, %d) is outside every monitor — "
                        "refusing rather than clicking blind"
-                       % (int(px), int(py)))}
+                       % (px, py))}
 
 
 def _physical_to_viewport(x, y, conversion=None):
@@ -2963,33 +3058,51 @@ def _physical_to_viewport(x, y, conversion=None):
     frame tag makes the fallback explicit instead of silent.
     With terms that are present but unreadable/invalid, the
     conversion refuses (a wrong conversion is worse than none)."""
+    pair = _coord_pair(x, y)
+    if pair is None:
+        return {"ok": False,
+                "reason": "the point is not a coordinate pair"}
     terms = dict(conversion) if conversion is not None \
         else get_last_conversion_terms()
     if not terms:
-        return {"ok": True, "point": (int(x), int(y)),
+        return {"ok": True, "point": pair,
                 "converted": False, "frame": "physical",
                 "note": ("no viewport conversion terms measured — "
                          "point passes through unconverted; "
                          "re-observe to measure them")}
+    client_rect = terms.get("client_rect") or (0, 0, 0, 0)
     try:
-        client_rect = terms.get("client_rect") or (0, 0, 0, 0)
-        left = float(client_rect[0])
-        top = float(client_rect[1])
-        dpr = float(terms.get("dpr_page") or terms.get("dpr") or 1.0)
-        s_window = float(terms.get("s_window") or 1.0)
-        left_border = float(terms.get("left_border_css") or 0.0)
-        top_chrome = float(terms.get("top_chrome_css") or 0.0)
-    except (TypeError, ValueError, IndexError):
+        left = _finite_coord(client_rect[0])
+        top = _finite_coord(client_rect[1])
+    except (TypeError, IndexError, KeyError):
+        left = top = None
+    dpr_raw = terms.get("dpr_page")
+    if dpr_raw is None:
+        dpr_raw = terms.get("dpr")
+    if dpr_raw is None:
+        dpr_raw = 1.0
+    s_raw = terms.get("s_window")
+    if s_raw is None:
+        s_raw = 1.0
+    dpr = _finite_coord(dpr_raw)
+    s_window = _finite_coord(s_raw)
+    left_border = _finite_coord(terms.get("left_border_css") or 0.0)
+    top_chrome = _finite_coord(terms.get("top_chrome_css") or 0.0)
+    if None in (left, top, dpr, s_window, left_border, top_chrome):
         return {"ok": False,
                 "reason": ("viewport conversion terms are unreadable "
                            "— re-observe before clicking a point")}
-    if dpr <= 0 or s_window <= 0:
+    if not 0.1 <= dpr <= 10 or not 0.1 <= s_window <= 10:
         return {"ok": False,
                 "reason": ("viewport conversion terms are invalid "
-                           "(non-positive scale) — re-observe before "
+                           "(scale out of range) — re-observe before "
                            "clicking a point")}
-    vx = (float(x) - left - left_border * s_window) / dpr
-    vy = (float(y) - top - top_chrome * s_window) / dpr
+    vx = (pair[0] - left - left_border * s_window) / dpr
+    vy = (pair[1] - top - top_chrome * s_window) / dpr
+    if not (math.isfinite(vx) and math.isfinite(vy)):
+        return {"ok": False,
+                "reason": ("viewport conversion produced no usable "
+                           "point — re-observe before clicking")}
     return {"ok": True, "point": (vx, vy), "converted": True,
             "frame": "viewport"}
 
@@ -3003,8 +3116,10 @@ def _physical_to_viewport(x, y, conversion=None):
 # in the retry loop — their effect should be visible, and the
 # retry behaviour for them is pinned by existing tests.
 _TOGGLE_ROLES = ("checkbox", "radio", "switch")
-_TOGGLE_WORDS = ("like", "follow", "star", "subscribe", "play",
-                 "pause", "mute", "toggle")
+_TOGGLE_WORDS = ("like", "unlike", "follow", "unfollow", "star",
+                 "unstar", "subscribe", "unsubscribe", "play",
+                 "pause", "mute", "unmute", "toggle", "check",
+                 "uncheck", "enable", "disable")
 
 
 def _click_is_state_change(name="", text="", role=""):
@@ -3032,7 +3147,7 @@ def _click_is_consequential(name="", text="", target=""):
         try:
             from core.desktop.browser_gates import _DANGEROUS_CLICK_RE
         except Exception:
-            return False
+            return True
     return bool(_DANGEROUS_CLICK_RE.search(hay))
 
 
@@ -3148,12 +3263,16 @@ def resolve_click_point(x, y, *, space="physical", table_fn=None):
     non-Windows run into a DPI refusal instead of the real
     reason, and the click still fails honestly downstream.
     """
-    try:
-        x = int(x)
-        y = int(y)
-    except (TypeError, ValueError):
+    pair = _coord_pair(x, y)
+    if pair is None:
         return {"ok": False,
                 "reason": "the point is not a coordinate pair"}
+    x, y = pair
+    if space not in ("physical", "logical", "norm1000"):
+        return {"ok": False,
+                "reason": ("the point's coordinate space %r is not "
+                           "one I can place — refusing rather than "
+                           "treating it as physical pixels" % (space,))}
     if table_fn is None:
         table, _note = _default_monitor_table()
     else:
@@ -3175,11 +3294,17 @@ def resolve_click_point(x, y, *, space="physical", table_fn=None):
                     "reason": ("the virtual desktop bounds could not "
                                "be read, so a 0–1000 point cannot be "
                                "placed")}
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            return {"ok": False,
+                    "reason": ("the 0-1000 point (%d, %d) is outside "
+                               "that frame — refusing rather than "
+                               "clamping it onto a screen edge"
+                               % (x, y))}
         left, top, right, bottom = vbounds
         w = max(1, right - left + 1)
         h = max(1, bottom - top + 1)
-        fx = min(max(float(x), 0.0), 1000.0) / 1000.0
-        fy = min(max(float(y), 0.0), 1000.0) / 1000.0
+        fx = float(x) / 1000.0
+        fy = float(y) / 1000.0
         px = left + round(fx * (w - 1))
         py = top + round(fy * (h - 1))
         return _validate_physical(px, py, table)

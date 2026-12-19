@@ -82,7 +82,17 @@ def _normalise_domain(value: str) -> str:
         return ""
     if ":" in raw:  # host:port — keep only the host
         raw = raw.split(":", 1)[0]
-    return raw.rstrip(".")
+    raw = raw.rstrip(".").lstrip(".")
+    if raw.startswith("*."):
+        raw = raw[2:]
+    if not raw:
+        return ""
+    try:
+        return ".".join(
+            label.encode("idna").decode("ascii")
+            for label in raw.split("."))
+    except (UnicodeError, ValueError):
+        return ""
 
 
 def host_of(value: str) -> str:
@@ -101,7 +111,8 @@ def _grantable_shape(host: str) -> bool:
     return all(
         label and len(label) <= 63
         and not label.startswith("-") and not label.endswith("-")
-        and all(ch.isalnum() or ch == "-" for ch in label)
+        and all(ch.isascii() and (ch.isalnum() or ch == "-")
+                for ch in label)
         for label in labels)
 
 
@@ -208,8 +219,10 @@ def validate_grantable(host_or_url: str) -> str:
                 f"{host} is on the browser denylist — refusing the grant")
     except ValueError:
         raise
-    except Exception:  # noqa: BLE001 — denylist unreadable: proceed
-        pass
+    except Exception as exc:
+        raise ValueError(
+            "the browser denylist could not be read - nothing "
+            "was granted") from exc
     return host
 
 
@@ -235,7 +248,7 @@ def _revoke_site_impl(host_or_url: str) -> dict:
     cover, which came from it). Returns the updated grants dict."""
     host = _normalise_domain(host_or_url)
     grants = _read_file()["grants"]
-    if not host:
+    if not host or not _grantable_shape(host):
         return grants
     kept = {g: v for g, v in grants.items()
             if g != host and not g.endswith("." + host)}

@@ -1264,6 +1264,9 @@ class BrainSessionCoreMixin:
         try:
             await local_inner.start(audio_manager)
         except Exception as exc:  # noqa: BLE001 — a raising local fallback emits the both-failed error, never propagates
+            self._fallback_reason = (
+                "the cloud brain didn't connect and the on-device "
+                "fallback didn't either")
             self._emit_status(
                 f"ERROR: The cloud brain didn't connect ({reason}); "
                 f"the on-device fallback didn't either ({exc}).")
@@ -1291,6 +1294,9 @@ class BrainSessionCoreMixin:
         local_last = self._last_status or ""
         if local_last.startswith("ERROR:"):
             local_reason = local_last[len("ERROR:"):].strip()[:200]
+            self._fallback_reason = (
+                "the cloud brain didn't connect and the on-device "
+                "fallback didn't either")
             self._emit_status(
                 f"ERROR: The cloud brain didn't connect ({reason}); "
                 f"the on-device fallback didn't either "
