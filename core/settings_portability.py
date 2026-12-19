@@ -21,6 +21,22 @@ _RANGES = {
     "pulse/refresh_ms": (100, 60000),
 }
 
+_ENUM_VALUES = {
+    "orb_style": frozenset({"Aura"}),
+    "appearance/density": frozenset({"comfortable", "compact"}),
+    "density": frozenset({"comfortable", "compact"}),
+    "motion/level": frozenset({"full", "subtle", "off"}),
+    "audio/input_mode": frozenset({"auto", "manual"}),
+    "ears/ptt_mode": frozenset({"hold", "toggle"}),
+    "sounds/family": frozenset({"classic", "soft"}),
+    "appearance/hud_profile": frozenset(
+        {"Cinematic", "Professional", "Minimal"}),
+    "skills/view": frozenset({"list", "galaxy"}),
+    "memory/dimension": frozenset({"2d", "3d"}),
+    "skills/dimension": frozenset({"2d", "3d"}),
+    "calendar/view": frozenset({"Month", "Week", "Agenda"}),
+}
+
 _STATE_KEYS = frozenset({
     "chat/composer_draft",
     "chat/last_seen_id",
@@ -41,6 +57,8 @@ _STATE_KEYS = frozenset({
     "audio/output_device",
     "audio/output_device_name",
     "palette/recent",
+    "memory/section",
+    "memory/view",
 })
 
 _CONSENT_KEYS = frozenset({
@@ -63,7 +81,7 @@ _CONSENT_KEYS = frozenset({
     "firstrun/pieces_declined",
 })
 
-_CONSENT_PREFIXES = ("firstrun/stage/",)
+_CONSENT_PREFIXES = ("firstrun/stage/", "watchers/")
 
 _SECRET_SEGMENTS = frozenset({
     "key", "apikey", "token", "secret", "password", "passwd",
@@ -131,12 +149,42 @@ def exportable_settings(store) -> tuple[dict, dict]:
         if _never_travels(key):
             skipped["state_or_consent"].append(key)
             continue
-        ok, value = _clean_value(store.value(key))
-        if not ok:
+        raw = store.value(key)
+        ok, value = _coerce(key, raw)
+        if not ok or not _valid_shape(key, value):
             skipped["unexportable"].append(key)
             continue
         out[key] = value
     return out, skipped
+
+
+def _valid_shape(key: str, value) -> bool:
+    allowed = _ENUM_VALUES.get(key)
+    if allowed is not None:
+        return value in allowed
+    if key == "theme":
+        if value == "Custom":
+            return True
+        try:
+            from .tokens import theme_names
+
+            return value in theme_names()
+        except Exception:
+            return isinstance(value, str) and bool(value.strip())
+    if key == "presence/briefing_time":
+        return isinstance(value, str) and re.fullmatch(
+            r"([01]\d|2[0-3]):[0-5]\d", value) is not None
+    if key == "appearance/custom_hex":
+        return isinstance(value, str) and re.fullmatch(
+            r"#[0-9A-Fa-f]{6}", value) is not None
+    if key in ("home/city", "theme_pack/name"):
+        return isinstance(value, str) and len(value) <= 200 \
+            and "\n" not in value and "\r" not in value
+    if key == "skills/pinned":
+        return isinstance(value, list) and all(
+            isinstance(item, str) and len(item) <= 200
+            for item in value)
+    return True
 
 
 def _coerce(key: str, value):
@@ -162,7 +210,13 @@ def _coerce(key: str, value):
                 and value == int(value):
             number = int(value)
         elif isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
-            number = int(value.strip())
+            text = value.strip()
+            if len(text.lstrip("+-")) > 18:
+                bounds = _RANGES.get(key)
+                if bounds is None:
+                    return False, None
+                return True, bounds[1] if not text.startswith("-") else bounds[0]
+            number = int(text)
         else:
             return False, None
         bounds = _RANGES.get(key)
@@ -173,7 +227,14 @@ def _coerce(key: str, value):
         if isinstance(value, bool):
             return False, None
         if isinstance(value, (int, float)):
-            number = float(value)
+            try:
+                number = float(value)
+            except OverflowError:
+                bounds = _RANGES.get(key)
+                if bounds is None:
+                    return False, None
+                return True, float(
+                    bounds[1] if value > 0 else bounds[0])
         elif isinstance(value, str):
             try:
                 number = float(value.strip())
@@ -210,7 +271,10 @@ def _coerce(key: str, value):
 
 def _major(version) -> int | None:
     match = re.match(r"\s*v?(\d+)", str(version or ""))
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    digits = match.group(1).lstrip("0") or "0"
+    return int(digits) if len(digits) <= 9 else 10 ** 9
 
 
 def parse_import_payload(raw: bytes, current_version: str) -> dict:
@@ -218,31 +282,43 @@ def parse_import_payload(raw: bytes, current_version: str) -> dict:
         raise ValueError(
             f"the file is larger than {MAX_IMPORT_BYTES // (1024 * 1024)} MB, "
             "too big for a settings file")
-    duplicates: list[str] = []
+    duplicates_by_object: dict[int, list[str]] = {}
 
     def _pairs(pairs):
         obj = {}
+        found = []
         for name, value in pairs:
             if name in obj:
-                duplicates.append(str(name))
+                found.append(str(name))
             obj[name] = value
+        if found:
+            duplicates_by_object[id(obj)] = found
         return obj
 
     def _constant(name):
         raise ValueError(f"the file contains {name}, which is not valid JSON")
 
     try:
-        payload = json.loads(raw.decode("utf-8"),
+        payload = json.loads(raw.decode("utf-8-sig"),
                              object_pairs_hook=_pairs,
                              parse_constant=_constant)
     except UnicodeDecodeError as exc:
         raise ValueError("the file is not UTF-8 text") from exc
+    except (ValueError, RecursionError) as exc:
+        if isinstance(exc, ValueError) and "not valid JSON" in str(exc):
+            raise
+        raise ValueError(
+            "the file is not valid JSON settings text") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("no settings in the file")
+    duplicates = list(duplicates_by_object.get(id(payload), []))
+    if isinstance(payload.get("settings"), dict):
+        duplicates += duplicates_by_object.get(
+            id(payload["settings"]), [])
     if duplicates:
         raise ValueError(
             "the file lists the same setting more than once ("
             + ", ".join(sorted(set(duplicates))[:5]) + ")")
-    if not isinstance(payload, dict):
-        raise ValueError("no settings in the file")
     app = payload.get("app")
     if app is not None and str(app).strip().upper() != "VYUK":
         raise ValueError("this settings file is not from VYUK")
@@ -276,15 +352,25 @@ def plan_import(incoming: dict) -> tuple[dict, dict]:
             skipped["state_or_consent"].append(key)
             continue
         ok, coerced = _coerce(key, value)
-        if not ok:
+        if not ok or not _valid_shape(key, coerced):
             skipped["invalid"].append(key)
             continue
         bounds = _RANGES.get(key)
-        if bounds is not None and isinstance(value, (int, float)) \
-                and not isinstance(value, bool) \
-                and math.isfinite(float(value)) \
-                and not bounds[0] <= float(value) <= bounds[1]:
-            skipped["clamped"].append(key)
+        if bounds is not None and coerced != value:
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError, OverflowError):
+                numeric = None
+            if isinstance(value, int) and not isinstance(
+                    value, bool) and not bounds[0] <= value <= bounds[1]:
+                skipped["clamped"].append(key)
+            elif numeric is not None and math.isfinite(numeric) \
+                    and not bounds[0] <= numeric <= bounds[1]:
+                skipped["clamped"].append(key)
+            elif isinstance(value, str) and re.fullmatch(
+                    r"[+-]?\d+", value.strip()) and len(
+                    value.strip().lstrip("+-")) > 18:
+                skipped["clamped"].append(key)
         planned[key] = coerced
     return planned, skipped
 
@@ -294,8 +380,19 @@ def import_changes(store, planned: dict) -> tuple[list, list]:
     changed: list = []
     unchanged: list = []
     for key, value in planned.items():
+        if key not in _KNOWN:
+            raise ValueError(
+                "unknown setting %r cannot be compared" % (key,))
         if key in stored:
-            current = store.value(key)
+            raw_current = store.value(key)
+            if isinstance(value, bool) and isinstance(
+                    raw_current, int) and not isinstance(
+                    raw_current, bool):
+                changed.append(key)
+                continue
+            ok, current = _coerce(key, raw_current)
+            if not ok:
+                current = raw_current
         else:
             current = _KNOWN[key][1]
         if _same_value(current, value):
@@ -315,13 +412,42 @@ def _same_value(current, value) -> bool:
 
 
 def apply_import(store, planned: dict) -> None:
+    if not isinstance(planned, dict):
+        raise ValueError("planned settings must be a mapping")
+    for key, value in planned.items():
+        if secret_shaped_key(key):
+            raise ValueError(
+                "secret-shaped setting %r cannot be imported" % (key,))
+        if key not in _KNOWN:
+            raise ValueError(
+                "unknown setting %r cannot be imported" % (key,))
+        if _never_travels(key):
+            raise ValueError(
+                "setting %r must be chosen on this PC and cannot "
+                "be imported" % (key,))
+        ok, coerced = _coerce(key, value)
+        if not ok or coerced != value or not _valid_shape(key, value):
+            raise ValueError(
+                "setting %r has a value in the wrong shape" % (key,))
+    stored = set(str(key) for key in store.allKeys())
     prior: dict = {}
     for key in planned:
-        prior[key] = store.value(key) if key in store.allKeys() else _ABSENT
+        prior[key] = store.value(key) if key in stored else _ABSENT
     try:
         for key, value in planned.items():
             store.setValue(key, value)
-        store.sync()
+        result = store.sync()
+        if result is False:
+            raise RuntimeError(
+                "the settings file could not be saved")
+        status_fn = getattr(store, "status", None)
+        if callable(status_fn):
+            status = status_fn()
+            name = getattr(status, "name", None) or str(status)
+            if name not in ("0", "Status.NoError", "NoError"):
+                raise RuntimeError(
+                    "the settings file could not be saved "
+                    "(QSettings status %s)" % (name,))
     except Exception:
         for key, old in prior.items():
             try:

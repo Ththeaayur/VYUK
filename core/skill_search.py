@@ -56,7 +56,9 @@ def _tokens(text: str) -> set[str]:
     """Lowercase alphanumeric tokens (the same shape as the
     funnel's tokenizer — stemmed on both sides, so the two
     rankings stay aligned)."""
-    return set(_TOKEN_RE.findall((text or "").lower()))
+    if not isinstance(text, str):
+        return set()
+    return set(_TOKEN_RE.findall(text.lower()))
 
 
 def _stemmed(text: str) -> set[str]:
@@ -175,6 +177,13 @@ def search(index, query, limit=50):
     the ranking is deterministic. An empty query scores
     nothing (the caller shows the full catalogue instead).
     """
+    if not isinstance(query, str):
+        return []
+    if limit is not None and (not isinstance(limit, int)
+                              or isinstance(limit, bool)):
+        limit = 50
+    if limit is not None and limit <= 0:
+        return []
     entries = (index or {}).get("entries") or []
     raw = _tokens(query)
     if not raw:

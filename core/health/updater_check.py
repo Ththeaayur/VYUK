@@ -25,6 +25,10 @@ def check(feed_url: str | None = None) -> dict:
     (transport refusal, network failure, malformed feed —
     `message` says which).
     """
+    if feed_url is not None and not isinstance(feed_url, str):
+        return {"state": "error",
+                "message": "update feed URL is not text",
+                "current_version": VERSION}
     url = (feed_url if feed_url is not None
            else _configured_feed_url()).strip()
     if not url:
@@ -44,10 +48,15 @@ def check(feed_url: str | None = None) -> dict:
             url, headers={"User-Agent": f"VYUK-Updater/{VERSION}"})
         with _opener_for(url).open(request,
                                    timeout=_CHECK_TIMEOUT_S) as resp:
-            raw = resp.read(256 * 1024)
+            raw = resp.read(256 * 1024 + 1)
     except Exception as exc:  # noqa: BLE001 — report, never raise
         return {"state": "error",
                 "message": f"couldn't read the update feed: {exc}"[:300],
+                "current_version": VERSION}
+    if len(raw) > 256 * 1024:
+        return {"state": "error",
+                "message": "update feed is larger than 256 KB — "
+                           "refusing to read it as a manifest",
                 "current_version": VERSION}
     # Phase 18 §1 (D-LED-1): the feed check left the machine —
     # one ledger entry (an update-check, host only, never the
@@ -204,7 +213,9 @@ def check(feed_url: str | None = None) -> dict:
         "version": remote,
         "url": zip_url.strip(),
         "sha256": sha.strip().lower(),
-        "notes": manifest["notes"][:4000]
+        "notes": "".join(
+            c if c >= " " and c != "\x7f" else " "
+            for c in manifest["notes"])[:4000]
         if isinstance(manifest.get("notes"), str) else "",
         "min_version": min_version,
         "applies": applies,

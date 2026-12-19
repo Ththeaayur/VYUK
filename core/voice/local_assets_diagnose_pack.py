@@ -167,12 +167,19 @@ def auto_start_allowed(now: float | None = None) -> bool:
         return False
     failed_at = _download_state().get("last_failed_at")
     if failed_at:
-        current = time.time() if now is None else float(now)
         try:
-            if current - float(failed_at) < AUTO_RETRY_AFTER_S:
-                return False
+            current = time.time() if now is None else float(now)
+            stamp = float(failed_at)
         except (TypeError, ValueError):
-            pass
+            return True
+        if stamp != stamp or abs(stamp) == float("inf"):
+            return True
+        if current != current or abs(current) == float("inf"):
+            return True
+        if stamp > current:
+            return True
+        if current - stamp < AUTO_RETRY_AFTER_S:
+            return False
     return True
 
 
@@ -364,6 +371,14 @@ def format_bytes(num_bytes: int) -> str:
         text = f"{value:.1f}"
         return text[:-2] if text.endswith(".0") else text
 
+    if isinstance(num_bytes, bool):
+        num_bytes = 0
+    try:
+        num_bytes = int(num_bytes)
+    except (TypeError, ValueError, OverflowError):
+        num_bytes = 0
+    if num_bytes < 0:
+        num_bytes = 0
     if num_bytes >= 1_000_000_000:
         return f"{one(num_bytes / 1_000_000_000)} GB"
     if num_bytes >= 1_000_000:
@@ -435,27 +450,46 @@ def remove_offline_pack() -> str:
     mistaken for removing the brain the install shipped with.
     """
     freed = 0
+    failed = 0
     for root in (MODELS_DIR, KOKORO_DIR, WAKE_DIR):
+        if root.is_symlink():
+            failed += 1
+            continue
         if not root.is_dir():
             continue
         for path in sorted(root.rglob("*"), reverse=True):
             try:
-                if path.is_file() or path.is_symlink():
-                    size = _size(path)
+                if path.is_symlink() or path.is_file():
+                    size = path.lstat().st_size
                     path.unlink()
                     freed += size
                 elif path.is_dir():
-                    path.rmdir()  # only succeeds once empty — guarded
+                    path.rmdir()
             except OSError:
-                pass
+                if path.is_dir() and not path.is_symlink():
+                    try:
+                        if any(path.iterdir()):
+                            continue
+                    except OSError:
+                        pass
+                failed += 1
     bundled = bundled_assets_dir() is not None
+    if failed and freed <= 0:
+        return ("Couldn't remove the offline pack \u2014 "
+                f"{failed} item(s) could not be deleted, so the "
+                "pack is still on this PC.")
     if freed <= 0:
         if bundled:
             return ("Nothing to remove — no downloaded pack is on this PC. "
                     "The copy bundled with the install is part of the app "
                     "and stays.")
         return "Nothing to remove — the offline pack isn't on this PC."
-    message = f"Removed the offline pack — freed {format_bytes(freed)}."
+    if failed:
+        message = (f"Removed part of the offline pack \u2014 freed "
+                   f"{format_bytes(freed)}, but {failed} item(s) "
+                   "could not be deleted and remain on this PC.")
+    else:
+        message = f"Removed the offline pack \u2014 freed {format_bytes(freed)}."
     if bundled:
         message += (" The copy bundled with the install is part of the "
                     "app and stays.")

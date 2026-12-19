@@ -154,11 +154,18 @@ def parse_setup_answer(utterance: str) -> str:
     "back" / "repeat" / "skip" / "stop" / "done" / "local" / "cloud" /
     "both" / "task:<words>" / "unknown". Never raises; an unheard
     answer is "unknown", and the caller re-asks."""
-    text = (utterance or "").strip().lower()
+    if not isinstance(utterance, str):
+        return "unknown"
+    text = utterance.strip().lower()
+    if text.startswith("please "):
+        text = text[len("please "):].strip()
+    if text.endswith(" please"):
+        text = text[:-len(" please")].strip()
     if not text:
         return "unknown"
     if text in ("stop setup", "stop setup, i'll come back later",
-                "stop setup, i will come back later"):
+                "stop setup, i will come back later", "stop",
+                "cancel"):
         return "stop"
     if text in ("go back", "back"):
         return "back"
@@ -174,9 +181,11 @@ def parse_setup_answer(utterance: str) -> str:
         return "cloud"
     if text == "both":
         return "both"
-    if text in ("yes", "yeah", "yep", "ok", "okay", "sure"):
+    if text in ("yes", "yeah", "yep", "ok", "okay", "sure",
+                "yeah sure", "yes please"):
         return "yes"
-    if text in ("no", "nope", "not now"):
+    if text in ("no", "nope", "not now", "no thanks",
+                "no thank you"):
         return "no"
     if text in ("next", "continue", "go on"):
         return "next"
@@ -386,6 +395,11 @@ class VoiceSetupDriver:
             self._speak(_NO_HEAR_LINE)
             return
         if action == "unknown":
+            self._speak(spoken_form(self.stage)["help"])
+            self._ask_current()
+            return
+        if action in ("local", "both", "cloud") \
+                and self.stage != "brain":
             self._speak(spoken_form(self.stage)["help"])
             self._ask_current()
             return

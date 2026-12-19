@@ -73,7 +73,9 @@ def _disk_source_missing(item) -> bool:
     if not str(item.get("doc_id", "")).startswith("disk:"):
         return False
     source = str(item.get("source", "") or "")
-    return bool(source) and not os.path.exists(source)
+    if not source:
+        return False
+    return not os.path.isfile(source) or os.path.islink(source)
 
 
 def knowledge_db_path(base=None):
@@ -833,13 +835,9 @@ class KnowledgeStore:
         appear and never consume a page slot; the forget/reset
         paths pass include_protected so they can still delete
         those rows."""
-        try:
-            limit = int(limit)
-        except (TypeError, ValueError):
+        if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 10
-        try:
-            offset = int(offset)
-        except (TypeError, ValueError):
+        if isinstance(offset, bool) or not isinstance(offset, int):
             offset = 0
         limit = max(1, min(100, limit))
         offset = max(0, offset)
@@ -943,6 +941,7 @@ class KnowledgeStore:
         items = []
         stale = 0
         partial_count = 0
+        truncated = False
         disk_clause = "AND d.doc_id LIKE 'disk:%' " if disk_only else ""
         for match, is_partial in ((strict, False),
                                   (partial, True)):
@@ -983,7 +982,9 @@ class KnowledgeStore:
                         break
                 if len(rows) < batch_size:
                     break
-        return items, stale, partial_count
+            if len(items) < want and offset >= 1000:
+                truncated = True
+        return items, stale, partial_count, truncated
 
     def _like_rows(self, conn, query, want, disk_only, seen):
         """LIKE fallback with the same visibility rules: every
@@ -1003,6 +1004,7 @@ class KnowledgeStore:
         disk_clause = "AND doc_id LIKE 'disk:%'" if disk_only else ""
         items = []
         stale = 0
+        truncated = False
         offset = 0
         while len(items) < want and offset < 1000:
             batch_size = max(want * 2, 20)
@@ -1031,7 +1033,9 @@ class KnowledgeStore:
                     break
             if len(rows) < batch_size:
                 break
-        return items, stale
+        if len(items) < want and offset >= 1000:
+            truncated = True
+        return items, stale, truncated
 
     def search_documents(self, query, limit=10, embedder=None):
         """Disk-only hybrid search: semantic first (when the
@@ -1043,19 +1047,19 @@ class KnowledgeStore:
         never appear; vanished-file hits are counted in
         stale_dropped so the caller can say the index needs a
         refresh instead of presenting dead passages."""
-        if not query or not str(query).strip():
+        if not isinstance(query, str) or not query.strip():
             return {"results": [], "lanes": [],
                     "available": True, "semantic_available": False,
-                    "stale_dropped": 0, "partial_matches": 0}
-        try:
-            limit = int(limit)
-        except (TypeError, ValueError):
+                    "stale_dropped": 0, "partial_matches": 0,
+                    "scan_truncated": False}
+        if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 10
         limit = max(1, min(50, limit))
         results = []
         lanes = []
         stale = 0
         partial_count = 0
+        truncated = False
         semantic = self.semantic_search(query, limit=limit,
                                         embedder=embedder)
         semantic_available = bool(semantic.get("available"))
@@ -1070,12 +1074,12 @@ class KnowledgeStore:
             conn = self._connect()
             try:
                 if fts5_available() and _query_terms(query):
-                    items, stale, partial_count = self._fts_rows(
+                    items, stale, partial_count, truncated = self._fts_rows(
                         conn, query, limit - len(results),
                         True, seen)
                     lanes.append("fts5")
                 else:
-                    items, stale = self._like_rows(
+                    items, stale, truncated = self._like_rows(
                         conn, query, limit - len(results),
                         True, seen)
                     lanes.append("like_fallback")
@@ -1086,7 +1090,8 @@ class KnowledgeStore:
                 "available": True,
                 "semantic_available": semantic_available,
                 "stale_dropped": stale,
-                "partial_matches": partial_count}
+                "partial_matches": partial_count,
+                "scan_truncated": truncated}
 
     # -- search ---------------------------------------------------
 
@@ -1094,7 +1099,7 @@ class KnowledgeStore:
         """The LIKE lane for search(), kept for callers that
         hold a connection: escaped, term-wise, title or
         passage."""
-        items, _stale = self._like_rows(
+        items, _stale, _truncated = self._like_rows(
             conn, query, limit, False, set())
         return items
 
@@ -1109,24 +1114,26 @@ class KnowledgeStore:
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("limit must be an integer")
         limit = max(1, min(50, limit))
-        if not query or not str(query).strip():
+        if not isinstance(query, str) or not query.strip():
             return {"results": [], "lanes": [], "available": True,
-                    "stale_dropped": 0, "partial_matches": 0}
+                    "stale_dropped": 0, "partial_matches": 0,
+                    "scan_truncated": False}
         stale = 0
         partial_count = 0
+        truncated = False
         conn = self._connect()
         try:
             if fts5_available() and _query_terms(query):
                 try:
-                    results, stale, partial_count = self._fts_rows(
+                    results, stale, partial_count, truncated = self._fts_rows(
                         conn, query, limit, False, set())
                     lanes = ["fts5"]
                 except sqlite3.OperationalError:
-                    results, stale = self._like_rows(
+                    results, stale, truncated = self._like_rows(
                         conn, query, limit, False, set())
                     lanes = ["like_fallback"]
             else:
-                results, stale = self._like_rows(
+                results, stale, truncated = self._like_rows(
                     conn, query, limit, False, set())
                 lanes = ["like_fallback"]
         finally:
@@ -1153,7 +1160,8 @@ class KnowledgeStore:
                 "semantic_available": bool(semantic.get("available")),
                 "vector_available": sqlite_vec_available(),
                 "stale_dropped": stale,
-                "partial_matches": partial_count}
+                "partial_matches": partial_count,
+                "scan_truncated": truncated}
 
     # -- vector index (R8-1 fastembed port) -----------------------
 
@@ -1221,9 +1229,7 @@ class KnowledgeStore:
         Bounded work (default 50 docs per call). With no model
         present nothing is fabricated: available=False, embedded
         0, and the reason says so."""
-        try:
-            limit = int(limit)
-        except (TypeError, ValueError):
+        if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 50
         limit = max(1, min(200, limit))
         embedder = _resolve_embedder(embedder)
@@ -1339,13 +1345,11 @@ class KnowledgeStore:
         never a fabricated ranking. Vector rows are scanned in
         bounded batches while only the best ``limit`` results are
         retained, so result memory stays bounded as the store grows."""
-        if not query or not str(query).strip():
+        if not isinstance(query, str) or not query.strip():
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": "empty query", "vectors": 0}
-        try:
-            limit = int(limit)
-        except (TypeError, ValueError):
+        if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 10
         limit = max(1, min(50, limit))
         embedder = _resolve_embedder(embedder)
@@ -1434,11 +1438,12 @@ class KnowledgeStore:
                     heapq.heapreplace(best, candidate)
             if len(batch) < _SEMANTIC_BATCH_SIZE:
                 break
-        if not scanned:
+        if not scanned or not valid:
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
-                    "reason": "no vectors stored yet — run "
-                              "embed_knowledge first",
+                    "reason": "no usable vectors for visible "
+                              "documents yet — run embed_knowledge "
+                              "first",
                     "vectors": 0}
         results = []
         for score, _row_order, row in sorted(

@@ -59,10 +59,19 @@ def diff_pin(old_pin, skill_dir):
     at all. Capability delta != content delta -- both are
     reported separately."""
     new_pin = pin_skill_dir(skill_dir)
-    old_files, new_files = old_pin.get("files", {}), new_pin["files"]
+    if not isinstance(old_pin, dict):
+        old_pin = {}
+    old_files = old_pin.get("files", {})
+    if not isinstance(old_files, dict):
+        old_files = {}
+    new_files = new_pin["files"]
     changed = sorted(f for f in set(old_files) & set(new_files)
                      if old_files[f] != new_files[f])
-    old_caps = set(old_pin.get("capabilities", []))
+    raw_caps = old_pin.get("capabilities", [])
+    if isinstance(raw_caps, str):
+        raw_caps = [raw_caps]
+    old_caps = {c for c in raw_caps if isinstance(c, str)} \
+        if isinstance(raw_caps, (list, tuple, set)) else set()
     new_caps = set(new_pin["capabilities"])
     gained = sorted(new_caps - old_caps)
     lost = sorted(old_caps - new_caps)
@@ -106,7 +115,8 @@ def needs_reconsent(old_pin, skill_dir, is_security_update=False):
                 "ships disabled until the user re-accepts",
                 "diff": diff}
     if diff["content_changed"]:
-        if is_security_update and not diff["capability_gained"]:
+        if is_security_update is True \
+                and not diff["capability_gained"]:
             return {"reconsent": False, "disabled_until_reconsent": False,
                     "auto_apply": True,
                     "reason": "security update with no capability "
@@ -177,8 +187,14 @@ def check_skill_name(name, existing_names):
     a finding, not an identity. Returns a list of findings (empty
     = no resemblance flagged)."""
     findings = []
+    if not isinstance(name, str) or not name:
+        return findings
+    if isinstance(existing_names, str):
+        existing_names = [existing_names]
     folded = _fold_confusables(name)
     for existing in existing_names or ():
+        if not isinstance(existing, str) or not existing:
+            continue
         if _fold_confusables(existing) == folded and \
                 name.casefold() != existing.casefold():
             findings.append(_finding(
@@ -211,10 +227,14 @@ def admit_skill(skill_dir, requested_grants=None, denied_grants=(),
     Class 1/2 skills are admitted ONLY as data -- see
     ``data_only`` and ``execution_refused_reason``."""
     scan = scan_skill_dir(skill_dir)
+    if isinstance(trusted_key_ids, str):
+        trusted_key_ids = [trusted_key_ids]
+    if isinstance(revoked_key_ids, str):
+        revoked_key_ids = [revoked_key_ids]
     effective_signed = bool(
-        signed_by_vyuk and signing_key_id is not None
-        and signing_key_id in trusted_key_ids
-        and signing_key_id not in revoked_key_ids)
+        signed_by_vyuk is True and signing_key_id is not None
+        and signing_key_id in (trusted_key_ids or ())
+        and signing_key_id not in (revoked_key_ids or ()))
     verdict = {"scan": scan, "admitted": False, "data_only": False,
                "execution_refused_reason": "",
                "grants": evaluate_grants(requested_grants or (),
@@ -224,13 +244,15 @@ def admit_skill(skill_dir, requested_grants=None, denied_grants=(),
     if scan.get("rejected"):
         verdict["reasons"].append(scan["rejected"])
         return verdict
-    if signing_key_id is not None and signing_key_id in revoked_key_ids:
+    if signing_key_id is not None \
+            and signing_key_id in (revoked_key_ids or ()):
         verdict["reasons"].append(
             "This skill's signing key is on the local kill list: "
             "it has been turned off and is not admitted.")
         return verdict
-    if signed_by_vyuk and (signing_key_id is None
-                            or signing_key_id not in trusted_key_ids):
+    if signed_by_vyuk is True and (signing_key_id is None
+                            or signing_key_id
+                            not in (trusted_key_ids or ())):
         verdict["reasons"].append(
             "This skill claims a VYUK signature, but its signing "
             "key is not in the trusted store: signature-tier "

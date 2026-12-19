@@ -290,6 +290,13 @@ def _pick_window(title_substring: str):
                   "window is never changed.")
 
 
+def _clean_window_title(title) -> str:
+    text = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        for ch in str(title or ""))
+    return " ".join(text.split())[:200]
+
+
 def window_always_on_top(title_substring: str, on: bool = True) -> str:
     """Pin a window above all others, or unpin it."""
     if on is not True and on is not False:
@@ -302,6 +309,7 @@ def window_always_on_top(title_substring: str, on: bool = True) -> str:
         if match is None:
             return err
         hwnd, title = match
+        title = _clean_window_title(title)
         import ctypes
 
         user32 = ctypes.windll.user32
@@ -351,10 +359,14 @@ def window_opacity(title_substring: str, percent: int) -> str:
         if match is None:
             return err
         hwnd, title = match
+        title = _clean_window_title(title)
         import ctypes
 
         user32 = ctypes.windll.user32
         GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA = -20, 0x00080000, 0x00000002
+        if not user32.IsWindow(hwnd):
+            return (f"Could not read the window style of "
+                    f"'{title}', so its opacity was not changed.")
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         if pct == 100:
             if style & WS_EX_LAYERED:
@@ -380,7 +392,11 @@ def window_opacity(title_substring: str, percent: int) -> str:
                 f"'{title}' is back to fully opaque.",
                 "window style reads without the layered flag")
         if not (style & WS_EX_LAYERED):
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED)
+            if (not user32.SetWindowLongW(
+                    hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED)
+                    and not user32.IsWindow(hwnd)):
+                return (f"Windows refused to set the opacity of "
+                        f"'{title}'.")
         alpha = round(pct * 255 / 100)
         if not user32.SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA):
             return f"Windows refused to set the opacity of '{title}'."
@@ -464,9 +480,9 @@ def mouse_settings(action: str = "get", speed: int | None = None,
 
 def paste_text(text: str) -> str:
     """Put text on the clipboard and paste it (Ctrl+V) wherever the cursor is."""
-    content = text if text is not None else ""
-    if not str(content).strip():
+    if not isinstance(text, str) or not text.strip():
         return "Nothing to paste: no text was given."
+    content = text
     # H20 (v5.45): a paste IS typing — the shared password rule in
     # core/input_guard runs before the keystroke is injected, the
     # same helper control.type_text and uia_type_text use.
@@ -478,16 +494,18 @@ def paste_text(text: str) -> str:
         _blocked = None
     if _blocked:
         return _blocked
-    original_len = len(str(content))
-    content = str(content)[:5000]
+    original_len = len(content)
+    content = content[:5000]
     collapsed = " ".join(content[:400].split())
     try:
         from .confirm_gate import _looks_like_secret
-        from .distribution_hardening import _scrub_text
+        from .distribution_hardening import (
+            _contains_secret_shaped, _scrub_text)
 
         scrubbed = _scrub_text(collapsed)
         secret_shaped = bool(
-            _looks_like_secret(content[:400])) or scrubbed != collapsed
+            _looks_like_secret(content)) \
+            or _contains_secret_shaped(content)
         collapsed = scrubbed
     except Exception:
         secret_shaped = False

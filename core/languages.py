@@ -825,7 +825,20 @@ _NEGATION_WORDS = frozenset({
 })
 _NEGATION_SUBSTRINGS = (
     "いいえ", "だめ", "ダメ", "やめて", "ううん", "不要", "不行",
-    "不可以", "不好的", "不对",
+    "不可以", "不好的", "不对", "停下", "全部停下", "够了",
+    "止めて", "全部止めて",
+)
+_STOP_VETO_WORDS = frozenset({
+    "stop", "cancel", "abort", "halt", "enough", "ruko",
+    "detente", "basta", "arrête", "arrete", "fermati",
+    "pare", "chega", "रुको", "बस",
+})
+_STOP_VETO_PHRASES = (
+    "hold on", "hang on", "one moment", "just a moment",
+    "one second", "just a second", "ruk jao", "band karo",
+    "sab band karo", "para todo", "arrête tout", "arrete tout",
+    "ça suffit", "ca suffit", "ferma tutto", "pare tudo",
+    "रुक जाओ", "बंद करो", "सब बंद करो",
 )
 
 
@@ -835,13 +848,20 @@ def utterance_negates(text: str | None) -> bool:
     confirmation, however affirmative its other words are:
     "yes but don't", "claro que no", "ううん" and "不可以" are
     refusals. "No problem" and its equivalents are not."""
-    low = " ".join(str(text or "").strip().lower().split())
+    low = " ".join(str(text or "").strip().lower()
+                   .replace("’", "'").replace("‘", "'").split())
     if not low:
         return False
     for exception in _NEGATION_EXCEPTIONS:
         low = low.replace(exception, " ")
     if any(marker in low for marker in _NEGATION_SUBSTRINGS):
         return True
+    padded = " " + " ".join(
+        token.strip(".,!?;:।。…\"()[]{}<>|¡¿")
+        for token in re.split(r"[\s,;।。，、]+", low)) + " "
+    if any(f" {phrase} " in padded for phrase in _STOP_VETO_PHRASES):
+        return True
     words = [token.strip(".,!?;:।。…\"()[]{}<>|¡¿")
              for token in re.split(r"[\s,;।。，、]+", low)]
-    return any(word in _NEGATION_WORDS for word in words if word)
+    return any(word in _NEGATION_WORDS or word in _STOP_VETO_WORDS
+               for word in words if word)

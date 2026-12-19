@@ -56,6 +56,12 @@ class FlowMixin:
         except Exception:  # noqa: BLE001 — the advance stands
             pass
 
+    def _signin_status_amber(self, text):
+        status = getattr(self, "ob_signin_status", None)
+        if status is not None:
+            status.setText(text)
+            status.setStyleSheet(f"color: {AMBER};")
+
     def _advance_without_signin(self):
         """Phase 2 slice A: the visible "Continue without signing
         in" secondary button's path — the flow side of the button
@@ -69,13 +75,15 @@ class FlowMixin:
         self._signin_skip_armed = False
         _cancel = getattr(self, "_cancel_pending_signin", None)
         if callable(_cancel) and _cancel():
-            status = getattr(self, "ob_signin_status", None)
-            if status is not None:
-                status.setText(
-                    "Google sign-in finished just before you "
-                    "skipped, so you are signed in. You can "
-                    "disconnect any time in Settings.")
-                status.setStyleSheet(f"color: {AMBER};")
+            self._signin_status_amber(
+                "Google sign-in finished just before you "
+                "skipped, so you are signed in. You can "
+                "disconnect any time in Settings.")
+            self._signin_skip_armed = True
+            self._next()
+            return
+        if self._cloud_auth_ready():
+            self._signin_status_amber("Signed in with Google.")
             self._signin_skip_armed = True
             self._next()
             return
@@ -167,9 +175,10 @@ class FlowMixin:
         except Exception:  # noqa: BLE001 — the raw name stands
             pass
         try:
-            qsettings_set_noted("theme", name)
+            if not qsettings_set_noted("theme", name):
+                self._record_persist_failure("theme")
         except Exception:  # noqa: BLE001 — noted, never swallowed
-            pass
+            self._record_persist_failure("theme")
 
     def _persist_name_choice(self):
         """Round-3 wizard expansion: Finish makes the name pick
@@ -179,7 +188,9 @@ class FlowMixin:
         empty name records nothing: she never learned it, and
         the greeting reads the plain form. Skipping never reaches
         this method."""
-        name = str(getattr(self, "_pending_name", "") or "").strip()
+        name = " ".join(
+            str(getattr(self, "_pending_name", "") or "").split()
+        )[:60].strip()
         if not name:
             if str(getattr(config, "user_name", "") or "").strip():
                 try:
@@ -220,7 +231,7 @@ class FlowMixin:
 
             qsettings_set("home/city", city)
         except Exception:  # noqa: BLE001
-            pass
+            self._record_persist_failure("home city")
         try:
             config.home_city = city
         except Exception:  # noqa: BLE001
@@ -452,20 +463,24 @@ class FlowMixin:
         # write that never persists asks the user again at the next
         # launch (or re-downloads the local pack). Each write is
         # noted on failure (log line + feed marker), never swallowed.
-        qsettings_set_noted("setup/brain_choice", choice)
+        if not qsettings_set_noted("setup/brain_choice", choice):
+            self._record_persist_failure("brain choice")
         try:
             _wanted_prior = qsettings_get(
                 "setup/local_pack_wanted") in (True, "true")
         except Exception:  # noqa: BLE001
             _wanted_prior = False
-        qsettings_set_noted(
-            "setup/local_pack_wanted",
-            choice in ("local", "both")
-            and not getattr(self, "_download_deferred", False)
-            and not getattr(self, "_download_metered_deferred", False)
-            and (bool(finishing)
-                 or bool(getattr(self, "_download_consent", False))
-                 or _wanted_prior))
+        if not qsettings_set_noted(
+                "setup/local_pack_wanted",
+                choice in ("local", "both")
+                and not getattr(self, "_download_deferred", False)
+                and not getattr(self, "_download_metered_deferred",
+                                False)
+                and (bool(finishing)
+                     or bool(getattr(self, "_download_consent",
+                                     False))
+                     or _wanted_prior)):
+            self._record_persist_failure("brain choice")
         engine = "local" if choice == "local" else "gemini"
         try:
             from voice_assistant.core.gui_facade import save_env_setting
@@ -485,7 +500,32 @@ class FlowMixin:
         # Round-3 item 14: the user's explicit sound opt-in — a
         # write that never persists starts the next launch silent
         # despite the choice. Noted on failure, never swallowed.
-        qsettings_set_noted("sounds_enabled", bool(checkbox.isChecked()))
+        if not qsettings_set_noted("sounds_enabled",
+                                   bool(checkbox.isChecked())):
+            self._record_persist_failure("sound choice")
+    def _advance_finishes(self, widget) -> bool:
+        if self._is_last_applicable_page(widget):
+            return True
+        if getattr(self, "_back_pressed", False):
+            return False
+        if widget is not getattr(self, "_resume_landing_page",
+                                 None):
+            return False
+        done_steps = getattr(self, "_resume_done_steps", None)
+        if not done_steps:
+            return False
+        try:
+            idx = self._page_order.index(widget)
+        except Exception:  # noqa: BLE001
+            return False
+        for nxt in self._page_order[idx + 1:]:
+            if not self._page_applies(nxt):
+                continue
+            step = self._step_of_page(nxt)
+            if step is None or step not in done_steps:
+                return False
+        return True
+
     def _sync_nav(self):
         current = self.pages.currentWidget()
         # E-F302 option D: the switch note lives in the chrome and
@@ -506,7 +546,7 @@ class FlowMixin:
             # previous page in this flow; the nav must not crash.
             has_prev = False
         self.btn_back.setVisible(has_prev)
-        on_last = self._is_last_applicable_page(current)
+        on_last = self._advance_finishes(current)
         if current is self._signin_page:
             # The page itself is refreshed on show, so a sign-in
             # made on this visit (or taken back) shows the moment
@@ -618,7 +658,7 @@ class FlowMixin:
         # first-run; the last of choice/sign-in/setup in
         # choice-only). The staged picks persist here exactly as
         # they did on the old Done branch.
-        if self._is_last_applicable_page(current):
+        if self._advance_finishes(current):
             for rb in getattr(self, "ob_voice_buttons", []):
                 if rb.isChecked():
                     config.voice_name = rb.text()
@@ -680,8 +720,13 @@ class FlowMixin:
                 and self.brain_choice is None):
             return  # the gate (the button is disabled too — belt and braces)
         idx = self._page_order.index(current)
+        done_steps = getattr(self, "_resume_done_steps", None) or ()
         for nxt in self._page_order[idx + 1:]:
-            if self._page_applies(nxt):
+            if self._page_applies(nxt) and (
+                    getattr(self, "_back_pressed", False)
+                    or current is not getattr(
+                        self, "_resume_landing_page", None)
+                    or self._step_of_page(nxt) not in done_steps):
                 if current is self._choice_page or (
                         current is self._hello_page
                         and not getattr(self, "choice_only", False)):
@@ -725,6 +770,7 @@ class FlowMixin:
             pass
 
     def _back(self):
+        self._back_pressed = True
         current = self.pages.currentWidget()
         idx = self._page_order.index(current)
         for prev in reversed(self._page_order[:idx]):

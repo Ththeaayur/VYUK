@@ -184,12 +184,19 @@ class EnergyVAD:
 
     def rms(self, frame: np.ndarray) -> float:
         try:
-            arr = np.asarray(frame, dtype=np.float64).reshape(-1)
+            raw = np.asarray(frame)
+            if raw.dtype.kind == "c":
+                return 0.0
+            arr = raw.astype(np.float64).reshape(-1)
         except (TypeError, ValueError):
             return 0.0
         if arr.size == 0 or not np.all(np.isfinite(arr)):
             return 0.0
-        return float(np.sqrt(np.mean(arr ** 2)))
+        peak = float(np.max(np.abs(arr)))
+        if peak == 0.0:
+            return 0.0
+        scaled = arr / peak
+        return float(peak * np.sqrt(np.mean(scaled ** 2)))
 
     def is_speech(self, frame: np.ndarray) -> bool:
         # int16-scale RMS, matching local_client's threshold units.
@@ -199,7 +206,10 @@ class EnergyVAD:
         return self.rms(frame) * 32768.0 >= self.rms_threshold
 
     def probability(self, frame: np.ndarray) -> float:
-        ratio = (self.rms(frame) * 32768.0) / max(self.rms_threshold, 1e-9)
+        level = self.rms(frame)
+        if level >= max(self.rms_threshold, 1e-9) / 32768.0:
+            return 1.0
+        ratio = (level * 32768.0) / max(self.rms_threshold, 1e-9)
         if not math.isfinite(ratio):
             return 0.0
         return float(min(1.0, max(0.0, ratio)))
@@ -266,9 +276,17 @@ class SileroVAD:
         if self._session is None:
             return None
         try:
-            arr = np.asarray(frame_16k_float, dtype=np.float32).reshape(-1)
-            if arr.size == 0:
-                return 0.0
+            raw = np.asarray(frame_16k_float)
+            if raw.dtype.kind == "c":
+                return None
+            arr = raw.astype(np.float32).reshape(-1)
+        except (TypeError, ValueError):
+            return None
+        if arr.size == 0:
+            return 0.0
+        if not np.all(np.isfinite(arr)):
+            return None
+        try:
             out = self._session.run(
                 None,
                 {
@@ -278,11 +296,18 @@ class SileroVAD:
                     "c": self._c,
                 },
             )
-            # Upstream ONNX graph returns (probability, h, c).
+            if not out:
+                raise ValueError("ONNX run returned no outputs")
             if len(out) >= 3:
-                self._h = np.asarray(out[1], dtype=np.float32)
-                self._c = np.asarray(out[2], dtype=np.float32)
-            prob = float(np.asarray(prob, dtype=np.float32).reshape(-1)[0])
+                next_h = np.asarray(out[1], dtype=np.float32)
+                next_c = np.asarray(out[2], dtype=np.float32)
+                if next_h.shape != SILERO_STATE_SHAPE \
+                        or next_c.shape != SILERO_STATE_SHAPE:
+                    raise ValueError(
+                        "ONNX run returned state with the wrong shape")
+                self._h = next_h
+                self._c = next_c
+            prob = float(np.asarray(out[0], dtype=np.float32).reshape(-1)[0])
             if not math.isfinite(prob):
                 self._session = None
                 self._error = "ONNX run returned a non-finite probability"

@@ -138,9 +138,19 @@ def _load_download_state_locked() -> dict:
             raw = json.loads(
                 _download_state_path().read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                for key in state:
-                    if key in raw:
-                        state[key] = raw[key]
+                error = raw.get("last_error")
+                if isinstance(error, str) and error.strip():
+                    state["last_error"] = _trim_error(error)
+                failed_at = raw.get("last_failed_at")
+                if isinstance(failed_at, (int, float)) \
+                        and not isinstance(failed_at, bool) \
+                        and failed_at == failed_at \
+                        and abs(failed_at) != float("inf") \
+                        and failed_at > 0:
+                    state["last_failed_at"] = float(failed_at)
+                served = raw.get("last_served_by")
+                if isinstance(served, str) and served.strip():
+                    state["last_served_by"] = _trim_error(served)
         except Exception:  # noqa: BLE001 — history is a nicety
             pass
         _dl_state = state

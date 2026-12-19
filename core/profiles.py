@@ -109,6 +109,39 @@ CONSEQUENTIAL_ACTIONS = ("send", "delete", "purchase", "call",
 _SWITCHED_THIS_RUN: set[str] = set()
 
 
+def _clean_text(value, cap=120):
+    text = " ".join(str(value or "").split())
+    text = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    return text[:cap].strip()
+
+
+def _canonical(path):
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except Exception:
+        return os.path.normcase(str(path or ""))
+
+
+def _within(resolved, root):
+    resolved = os.path.normcase(str(resolved))
+    root = os.path.normcase(str(root))
+    if resolved == root:
+        return True
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    return resolved.startswith(prefix)
+
+
+def _share_root_refused(base, folder):
+    resolved = _canonical(folder)
+    base_resolved = _canonical(base)
+    profiles_resolved = _canonical(profiles_dir(base))
+    if resolved == base_resolved:
+        return True
+    if _within(resolved, profiles_resolved):
+        return True
+    return Path(resolved).parent == Path(resolved)
+
+
 def note_process_start():
     """Clear the in-run switch record (call at app startup)."""
     _SWITCHED_THIS_RUN.clear()
@@ -176,6 +209,7 @@ PRIVATE_STORE_FILES = (
     "meeting_warnings.json", "activity.log",
     "connector_sync_state.json", "email_snoozed.json",
     "email_compose_draft.json", "email_reply_draft.json",
+    "voice_pin.bin", "voice_pin_attempts.json",
 )
 
 SHARED_STORES = (
@@ -196,7 +230,10 @@ def profile_store_path(name, legacy=None, *, merge=False, base=None) -> Path:
     from .config import DATA_DIR
 
     base = Path(base) if base is not None else Path(DATA_DIR)
-    target = effective_data_dir(base) / str(name)
+    safe_name = Path(str(name or "")).name
+    if not safe_name or safe_name in (".", ".."):
+        safe_name = "store.json"
+    target = effective_data_dir(base) / safe_name
     if legacy is None or active_profile(base) != OWNER_SLUG:
         return target
     try:
@@ -252,10 +289,21 @@ def effective_data_dir(base=None) -> Path:
             recovered = profiles_dir(root) / RECOVERED_SLUG
             recovered.mkdir(parents=True, exist_ok=True)
             return recovered
+        expected = _canonical(profiles_dir(root)) + os.sep + slug
         if slug == OWNER_SLUG:
             owner_root = profile_data_dir(root, slug)
-            return owner_root if owner_root.is_dir() else root
+            if not owner_root.is_dir():
+                return root
+            if _canonical(owner_root) != os.path.normcase(expected):
+                return root
+            return owner_root
         guest_root = profile_data_dir(root, slug)
+        if guest_root.is_symlink() or (
+                guest_root.exists()
+                and _canonical(guest_root) != os.path.normcase(expected)):
+            recovered = profiles_dir(root) / RECOVERED_SLUG
+            recovered.mkdir(parents=True, exist_ok=True)
+            return recovered
         guest_root.mkdir(parents=True, exist_ok=True)
         return guest_root
     except Exception:  # noqa: BLE001 — boot never blocks on profiles
@@ -424,8 +472,9 @@ def _audit(base, kind, acting_profile, detail):
         path = _audit_path(base)
         entry = {
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
-            "kind": str(kind), "acting_profile": str(acting_profile),
-            "detail": str(detail),
+            "kind": _clean_text(kind, 60),
+            "acting_profile": _clean_text(acting_profile, 60),
+            "detail": _clean_text(detail, 300),
         }
         store_base.append_line(path, json.dumps(entry))
     except OSError:
@@ -522,8 +571,8 @@ def who_is_listening(base) -> str:
     slug = active_profile(base)
     registry = _load_registry(base)
     profile = registry.get("profiles", {}).get(slug) or {}
-    name = str(profile.get("name") or slug)
-    switched = str(profile.get("last_switched_at") or "")
+    name = _clean_text(profile.get("name") or slug, 60) or slug
+    switched = _clean_text(profile.get("last_switched_at") or "", 40)
     line = "Listening as %s." % name
     if switched:
         line += " Switched at %s." % switched
@@ -537,14 +586,19 @@ def resolve_slug(base, name):
     owner slug. The funnel tools use this so "Remove Priya" and
     "Switch to Priya" name the person, never the slug.
     """
-    wanted = str(name or "").strip().lower()
+    if not isinstance(name, str):
+        return None
+    wanted = " ".join(name.split()).lower()
     if not wanted:
         return None
     registry = _load_registry(base)
-    for slug, profile in registry.get("profiles", {}).items():
-        if slug == wanted:
+    profiles = registry.get("profiles", {})
+    for slug in profiles:
+        if slug.lower() == wanted:
             return slug
-        if str(profile.get("name") or "").strip().lower() == wanted:
+    for slug, profile in profiles.items():
+        stored = " ".join(str(profile.get("name") or "").split()).lower()
+        if stored == wanted:
             return slug
     return None
 
@@ -560,7 +614,10 @@ def guard_person_read(base, person):
     the handler never silently answers from the wrong person's
     data. Returns {"allowed": bool, "reason": str}.
     """
-    wanted = str(person or "").strip()
+    if person is not None and not isinstance(person, str):
+        return {"allowed": False,
+                "reason": "there is no profile called that"}
+    wanted = _clean_text(person, 60)
     if not wanted:
         return {"allowed": True, "reason": ""}
     slug = resolve_slug(base, wanted)
@@ -594,13 +651,19 @@ def enrolment_summary(name, *, folders, can_send, can_call, can_spend,
     Names the limits, the PIN warning, and the Chrome boundary —
     plainly, so the owner knows exactly how strong the lock is.
     """
+    name = _clean_text(name, 60)
+    folder_list = [str(f) for f in folders] if isinstance(
+        folders, (list, tuple)) else []
     lines = [
         "%s can search %s." % (
-            name, ", ".join(folders) if folders else "no folders yet"),
+            name, ", ".join(folder_list) if folder_list
+            else "no folders yet"),
         "%s can send messages: %s." % (
-            name, "yes" if can_send else "no"),
-        "%s can make calls: %s." % (name, "yes" if can_call else "no"),
-        "%s can spend money: %s." % (name, "yes" if can_spend else "no"),
+            name, "yes" if can_send is True else "no"),
+        "%s can make calls: %s." % (
+            name, "yes" if can_call is True else "no"),
+        "%s can spend money: %s." % (
+            name, "yes" if can_spend is True else "no"),
         "%s's Google account: %s." % (
             name, "their own, connected now" if google == "own"
             else "none — local only"),
@@ -635,9 +698,14 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     """
     from .voice_pin import check_voice_pin, has_voice_pin, set_voice_pin
 
-    name = str(name or "").strip()
+    if not isinstance(name, str):
+        return {"ok": False, "reason": "give the second person's name"}
+    name = _clean_text(name, 60)
     if not name:
         return {"ok": False, "reason": "give the second person's name"}
+    if name.lower() in (OWNER_SLUG, GUEST_SLUG, RECOVERED_SLUG):
+        return {"ok": False,
+                "reason": "that name is reserved - use their own name"}
     if _registry_corrupt(base):
         return {"ok": False,
                 "reason": "the profile registry is damaged, so I "
@@ -668,6 +736,31 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     if GUEST_SLUG in profiles:
         return {"ok": False,
                 "reason": "a second profile already exists"}
+    for existing in profiles.values():
+        stored = _clean_text(existing.get("name") or "", 60).lower()
+        if stored and stored == name.lower():
+            return {"ok": False,
+                    "reason": "that name is already used by a profile"}
+    if folders is None:
+        folder_list = []
+    elif isinstance(folders, (list, tuple)):
+        folder_list = []
+        for folder in folders:
+            if not isinstance(folder, str) or not folder.strip():
+                return {"ok": False,
+                        "reason": "each folder must be a folder path"}
+            folder_list.append(folder.strip())
+    else:
+        return {"ok": False,
+                "reason": "folders must be a list of folder paths"}
+    if len(folder_list) > 20:
+        return {"ok": False, "reason": "at most 20 folders can be listed"}
+    for folder in folder_list:
+        if _share_root_refused(base, folder):
+            return {"ok": False,
+                    "reason": "that folder holds VYUK profile data, "
+                              "so it cannot be listed for the second "
+                              "person"}
     owner_dir = owner_pin_dir(base)
     if has_voice_pin(str(owner_dir)):
         if not check_voice_pin(str(owner_dir), owner_pin):
@@ -702,9 +795,9 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
         "slug": slug, "name": name,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "manifest": {
-            "can_send": bool(can_send), "can_call": bool(can_call),
-            "can_spend": bool(can_spend), "google": google,
-            "folders": [str(f) for f in (folders or [])]},
+            "can_send": can_send is True, "can_call": can_call is True,
+            "can_spend": can_spend is True, "google": google,
+            "folders": folder_list},
         "shares": [],
         "failed_attempts": 0, "locked_until": "",
         "last_switched_at": "",
@@ -727,8 +820,9 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
         _save_registry(base, registry)
         return {"ok": False, "reason": str(exc)}
     summary = enrolment_summary(
-        name, folders=list(folders or []), can_send=can_send,
-        can_call=can_call, can_spend=can_spend, google=google)
+        name, folders=folder_list, can_send=can_send is True,
+        can_call=can_call is True, can_spend=can_spend is True,
+        google=google)
     _audit(base, "profile_created", OWNER_SLUG,
            "second profile created for %s" % name)
     return {"ok": True, "slug": slug, "summary": summary}
@@ -796,15 +890,20 @@ def switch_profile(base, slug, pin, *, now=None):
     from .voice_pin import check_voice_pin, pin_lock_seconds_remaining
 
     now = now or datetime.datetime.now()
-    slug = str(slug or "").strip().lower()
+    slug = _clean_text(slug, 60).lower() if isinstance(slug, str) else ""
     registry = _load_registry(base)
     profiles = registry.get("profiles", {})
-    # "switch to Priya" names the person, not the slug.
     target_slug = None
-    for candidate, profile in profiles.items():
-        if candidate == slug or str(profile.get("name") or "").lower() == slug:
+    for candidate in profiles:
+        if candidate.lower() == slug:
             target_slug = candidate
             break
+    if target_slug is None:
+        for candidate, profile in profiles.items():
+            stored = _clean_text(profile.get("name") or "", 60).lower()
+            if stored and stored == slug:
+                target_slug = candidate
+                break
     if target_slug is None:
         return {"ok": False,
                 "reason": "there is no profile called %s" % slug}
@@ -861,7 +960,7 @@ def _first_turn_greeting(base, slug):
     unprompted (D3). The owner gets a plain greeting."""
     registry = _load_registry(base)
     profile = registry.get("profiles", {}).get(slug) or {}
-    name = str(profile.get("name") or slug)
+    name = _clean_text(profile.get("name") or slug, 60) or slug
     if slug == OWNER_SLUG:
         return "Hi. I'm Vyuk, listening as %s." % name
     manifest = profile.get("manifest") or {}
@@ -869,7 +968,7 @@ def _first_turn_greeting(base, slug):
            (("send messages", manifest.get("can_send")),
             ("make calls", manifest.get("can_call")),
             ("spend money", manifest.get("can_spend")))
-           if allowed]
+           if allowed is True]
     google = str(manifest.get("google") or "none")
     lines = ["Hi %s, I'm Vyuk." % name]
     lines.append("I can help with your files and your calendar."
@@ -878,8 +977,11 @@ def _first_turn_greeting(base, slug):
                  "account connected, so I work locally only.")
     if can:
         lines.append("You can also: %s." % ", ".join(can))
-    lines.append("I can't see the owner's stuff, and I can't send "
-                 "messages unless they allow it.")
+    if manifest.get("can_send") is True:
+        lines.append("I can't see the owner's stuff.")
+    else:
+        lines.append("I can't see the owner's stuff, and I can't send "
+                     "messages unless they allow it.")
     return " ".join(lines)
 
 
@@ -899,6 +1001,16 @@ def needs_reauth_for_consequential(base, action, *, timeout_s=None,
         return False
     if timeout_s is None:
         return slug not in _SWITCHED_THIS_RUN
+    if isinstance(timeout_s, bool) or not isinstance(
+            timeout_s, (int, float)):
+        return True
+    try:
+        timeout_value = float(timeout_s)
+    except (TypeError, ValueError, OverflowError):
+        return True
+    if timeout_value != timeout_value or timeout_value in (
+            float("inf"), float("-inf")) or timeout_value < 0:
+        return True
     now = now or datetime.datetime.now()
     registry = _load_registry(base)
     profile = registry.get("profiles", {}).get(slug) or {}
@@ -909,7 +1021,14 @@ def needs_reauth_for_consequential(base, action, *, timeout_s=None,
         when = datetime.datetime.fromisoformat(switched)
     except ValueError:
         return True
-    return (now - when).total_seconds() > float(timeout_s)
+    if when.tzinfo is not None:
+        when = when.astimezone().replace(tzinfo=None)
+    if now.tzinfo is not None:
+        now = now.astimezone().replace(tzinfo=None)
+    age = (now - when).total_seconds()
+    if age < 0:
+        return True
+    return age > timeout_value
 
 
 # ---------------------------------------------------------------------------
@@ -934,46 +1053,78 @@ def check_cross_boundary(base, path, *, actor=None):
     so "under another profile's root" alone would leave them
     open to a guest scan; the allowlist closes that hole.
     """
-    slug = actor or active_profile(base)
-    path = str(path or "")
-    base_path = Path(base)
+    slug = actor if actor is not None else active_profile(base)
+    if not isinstance(slug, str) or not slug.strip():
+        return {"allowed": False,
+                "reason": "that profile cannot be checked, so it is "
+                          "not allowed"}
+    slug = slug.strip()
+    if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+        return {"allowed": False,
+                "reason": "that path cannot be checked, so it is not allowed"}
+    path = str(path)
     try:
         resolved = str(Path(path).resolve())
     except Exception:  # noqa: BLE001 — an unresolvable path is not allowed
         return {"allowed": False,
                 "reason": "that path cannot be checked, so it is not allowed"}
     registry = _load_registry(base)
+    if slug != OWNER_SLUG and slug != RECOVERED_SLUG and slug not in registry.get("profiles", {}):
+        return {"allowed": False,
+                "reason": "that profile cannot be checked, so it is "
+                          "not allowed"}
     for other_slug in registry.get("profiles", {}):
         if other_slug == slug:
             continue
         other_root = str(profile_dir(base, other_slug).resolve())
-        if resolved == other_root or resolved.startswith(other_root + os.sep):
-            owner_name = "the owner" if other_slug == OWNER_SLUG else str(
-                registry["profiles"][other_slug].get("name") or other_slug)
+        if _within(resolved, other_root):
+            owner_name = "the owner" if other_slug == OWNER_SLUG else (
+                _clean_text(
+                    registry["profiles"][other_slug].get("name")
+                    or other_slug, 60) or other_slug)
             return {"allowed": False,
                     "reason": "that's %s's data — I can't read it as %s"
-                              % (owner_name, slug)}
+                              % (owner_name, _clean_text(slug, 60))}
     if slug == OWNER_SLUG:
         return {"allowed": True, "reason": ""}
+    own_root = str(profile_dir(base, slug).resolve())
+    if _within(resolved, str(profiles_dir(base).resolve())) and not _within(
+            resolved, own_root):
+        return {"allowed": False,
+                "reason": "that's profile data — I can't read it as %s"
+                          % _clean_text(slug, 60)}
+    base_resolved = str(Path(base).resolve())
+    for store_name in PRIVATE_STORE_FILES:
+        if _within(resolved, str(Path(base_resolved) / store_name)):
+            return {"allowed": False,
+                    "reason": "that's the owner's data — I can't read "
+                              "it as %s" % _clean_text(slug, 60)}
     # A second person: own root, enrolment folders, shared
     # folders — nothing else, including the owner's loose files
     # at the base data dir before migration.
-    own_root = str(profile_dir(base, slug).resolve())
-    if resolved == own_root or resolved.startswith(own_root + os.sep):
+    if _within(resolved, own_root):
         return {"allowed": True, "reason": ""}
+    if slug == RECOVERED_SLUG:
+        return {"allowed": False,
+                "reason": "that's outside the recovered profile, so "
+                          "it is not allowed"}
     if is_shared_path(base, resolved, slug):
         return {"allowed": True, "reason": ""}
     profile = registry.get("profiles", {}).get(slug) or {}
     manifest = profile.get("manifest") or {}
-    for folder in (manifest.get("folders") or []):
+    folders = manifest.get("folders")
+    for folder in folders if isinstance(folders, list) else []:
+        if not isinstance(folder, str) or not folder.strip():
+            continue
+        if _share_root_refused(base, folder):
+            continue
         try:
             allowed_root = str(Path(folder).resolve())
         except Exception:  # noqa: BLE001
             continue
-        if resolved == allowed_root or resolved.startswith(
-                allowed_root + os.sep):
+        if _within(resolved, allowed_root):
             return {"allowed": True, "reason": ""}
-    name = str(profile.get("name") or slug)
+    name = _clean_text(profile.get("name") or slug, 60) or slug
     return {"allowed": False,
             "reason": ("that's outside what the owner allowed %s to "
                        "read — ask the owner to share that folder "
@@ -989,7 +1140,7 @@ def google_allowed(base) -> dict:
     manifest = profile.get("manifest") or {}
     if manifest.get("google") == "own":
         return {"allowed": True, "reason": ""}
-    name = str(profile.get("name") or slug)
+    name = _clean_text(profile.get("name") or slug, 60) or slug
     return {"allowed": False,
             "reason": ("I can't connect a Google account as %s - "
                        "the owner set this profile to local only. "
@@ -1005,18 +1156,19 @@ def check_action_allowed(base, action, *, actor=None):
     their manifest allows. A refusal names what would be needed
     ("the owner would need to allow that"), never the owner's data.
     """
-    slug = actor or active_profile(base)
+    slug = actor if actor is not None else active_profile(base)
     if slug == OWNER_SLUG:
         return {"allowed": True, "reason": ""}
     registry = _load_registry(base)
     profile = registry.get("profiles", {}).get(slug) or {}
     manifest = profile.get("manifest") or {}
     key = {"send": "can_send", "call": "can_call",
-           "spend": "can_spend"}.get(action)
+           "spend": "can_spend"}.get(action) if isinstance(
+               action, str) else None
     if key is None:
         return {"allowed": False,
-                "reason": "unknown action %r" % action}
-    if manifest.get(key):
+                "reason": "unknown action %s" % _clean_text(action, 40)}
+    if manifest.get(key) is True:
         # The manifest allows it — but a consequential action in a
         # non-owner profile still re-asks for the PIN when the
         # switch was not made in this run (R15-5, per-session
@@ -1029,7 +1181,7 @@ def check_action_allowed(base, action, *, actor=None):
         # a live session, so it keeps the manifest answer.
         if ((actor is None or str(actor) == active_profile(base))
                 and needs_reauth_for_consequential(base, action)):
-            name = str(profile.get("name") or slug)
+            name = _clean_text(profile.get("name") or slug, 60) or slug
             _audit(base, "action_refused_reauth", slug,
                    "%s refused for %s (re-auth needed)" % (action, name))
             return {"allowed": False,
@@ -1037,7 +1189,7 @@ def check_action_allowed(base, action, *, actor=None):
                                "that — say 'switch to %s' with your PIN "
                                "first, then ask again." % (name, name))}
         return {"allowed": True, "reason": ""}
-    name = str(profile.get("name") or slug)
+    name = _clean_text(profile.get("name") or slug, 60) or slug
     _audit(base, "action_refused", slug,
            "%s refused for %s (outside manifest)" % (action, name))
     return {"allowed": False,
@@ -1051,9 +1203,11 @@ def refuse_owner_browser_as(base, slug, requested_profile):
     person (D4 / §5g). Returns a refusal dict, or None when the
     request is fine (the second person opening their own profile,
     or the owner opening theirs)."""
-    slug = str(slug or "")
-    requested = str(requested_profile or "")
-    if slug != OWNER_SLUG and requested in ("Default", OWNER_SLUG, "owner"):
+    slug = slug.strip() if isinstance(slug, str) else ""
+    requested = " ".join(requested_profile.split()).lower() if isinstance(
+        requested_profile, str) else ""
+    if slug != OWNER_SLUG and requested in (
+            "default", OWNER_SLUG, "owner"):
         return {"refused": True,
                 "reason": ("I won't open the owner's browser profile as "
                            "%s — use your own Chrome profile." % slug)}
@@ -1092,13 +1246,17 @@ def grant_share(base, item_path, *, owner_pin, access="read"):
         return {"ok": False, "reason": "that is not the owner's PIN"}
     if access not in ("read", "read+write"):
         return {"ok": False, "reason": "access must be 'read' or 'read+write'"}
-    item = str(item_path or "").strip()
+    item = item_path.strip() if isinstance(item_path, str) else ""
     if not item:
         return {"ok": False, "reason": "give the folder to share"}
+    if _share_root_refused(base, item):
+        return {"ok": False,
+                "reason": "that folder holds VYUK profile data, so "
+                          "it cannot be shared"}
     guest = profiles[GUEST_SLUG]
     shares = guest.setdefault("shares", [])
     for share in shares:
-        if share.get("path") == item:
+        if _canonical(share.get("path") or "") == _canonical(item):
             return {"ok": False, "reason": "that folder is already shared"}
     share = {"kind": "folder", "path": item, "access": access,
              "granted_at": datetime.datetime.now().isoformat(timespec="seconds")}
@@ -1129,10 +1287,11 @@ def revoke_share(base, item_path, *, owner_pin, drop_index_rows_fn=None):
         _audit(base, "share_revoke_refused", OWNER_SLUG,
                "share revoke refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
-    item = str(item_path or "").strip()
+    item = item_path.strip() if isinstance(item_path, str) else ""
     guest = profiles[GUEST_SLUG]
     shares = guest.get("shares") or []
-    kept = [s for s in shares if s.get("path") != item]
+    kept = [s for s in shares
+            if _canonical(s.get("path") or "") != _canonical(item)]
     if len(kept) == len(shares):
         return {"ok": False, "reason": "that folder is not shared"}
     guest["shares"] = kept
@@ -1167,11 +1326,13 @@ def is_shared_path(base, path, slug):
     except Exception:  # noqa: BLE001
         return False
     for shared in shared_paths_for(base, slug):
+        if _share_root_refused(base, shared):
+            continue
         try:
             root = str(Path(shared).resolve())
         except Exception:  # noqa: BLE001
             continue
-        if resolved == root or resolved.startswith(root + os.sep):
+        if _within(resolved, root):
             return True
     return False
 
@@ -1288,7 +1449,7 @@ def perform_migration(base, *, confirm=False):
     plan = migration_plan(base)
     if not plan["needed"]:
         return {"ok": True, "moved": False, "reason": plan["offer"]}
-    if not confirm:
+    if confirm is not True:
         return {"ok": False, "moved": False, "reason": plan["offer"],
                 "size_bytes": plan["size_bytes"]}
     base = Path(base)
@@ -1382,7 +1543,7 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
     tells the owner how to remove it in Chrome)."""
     from .voice_pin import check_voice_pin
 
-    slug = str(slug or "").strip().lower()
+    slug = slug.strip().lower() if isinstance(slug, str) else ""
     if slug == OWNER_SLUG:
         return {"ok": False, "reason": "the owner profile cannot be removed"}
     registry = _load_registry(base)
@@ -1393,19 +1554,21 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
         _audit(base, "profile_remove_refused", OWNER_SLUG,
                "profile removal refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
-    name = str(profiles[slug].get("name") or slug)
+    name = _clean_text(profiles[slug].get("name") or slug, 60) or slug
     guest_dir = profile_dir(base, slug)
     count = 0
-    if guest_dir.exists():
-        count = sum(1 for _ in guest_dir.rglob("*") if _.is_file())
+    if guest_dir.exists() and not guest_dir.is_symlink():
+        count = sum(1 for _ in guest_dir.rglob("*")
+                    if _.is_file() and not _.is_symlink())
     was_active = active_profile(base) == slug
     del profiles[slug]
     if not _save_registry(base, registry):
         return {"ok": False,
                 "reason": "the profile store could not be written, "
                           "so nothing was removed"}
+    active_reset = True
     if was_active:
-        _set_active(base, OWNER_SLUG)
+        active_reset = _set_active(base, OWNER_SLUG)
     _SWITCHED_THIS_RUN.discard(slug)
     try:
         from .google_services_token import delete_profile_token_stores
@@ -1414,8 +1577,10 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
     except Exception:
         pass
     try:
-        if delete_data:
-            if guest_dir.exists():
+        if delete_data is True:
+            if guest_dir.is_symlink():
+                guest_dir.unlink()
+            elif guest_dir.exists():
                 shutil.rmtree(guest_dir)
             disposition = "deleted (%d file(s))" % count
         else:
@@ -1423,7 +1588,13 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
                        ("%s-%s" % (slug, datetime.datetime.now().strftime(
                            "%Y%m%d-%H%M%S"))))
             archive.parent.mkdir(parents=True, exist_ok=True)
-            if guest_dir.exists():
+            suffix = 1
+            while archive.exists() or archive.is_symlink():
+                suffix += 1
+                archive = archive.with_name(
+                    "%s-%d" % (archive.name.rsplit("-", 1)[0]
+                               if suffix > 2 else archive.name, suffix))
+            if guest_dir.exists() or guest_dir.is_symlink():
                 shutil.move(str(guest_dir), str(archive))
             disposition = "archived under the owner's control at %s" % archive
     except OSError as exc:
@@ -1435,10 +1606,18 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
                           "their data could not be %s (%s) — it is "
                           "still at %s and nobody can sign in to it"
                           % (name,
-                             "deleted" if delete_data else "archived",
+                             "deleted" if delete_data is True
+                             else "archived",
                              exc, guest_dir)}
     _audit(base, "profile_removed", OWNER_SLUG,
            "removed %s (%s)" % (name, disposition))
+    if not active_reset:
+        return {"ok": False, "disposition": disposition,
+                "reason": "%s's profile is %s and their PIN stops "
+                          "working immediately, but the active-profile "
+                          "record could not be reset, so VYUK will "
+                          "start in the recovered profile until it is "
+                          "repaired." % (name, disposition)}
     return {"ok": True, "disposition": disposition,
             "reason": ("%s's profile is %s. Their PIN stops working "
                        "immediately. Their Chrome profile is still in "
@@ -1466,7 +1645,7 @@ def _base():
 def _guest_name(base):
     registry = _load_registry(base)
     profile = registry.get("profiles", {}).get(GUEST_SLUG) or {}
-    return str(profile.get("name") or "the second person")
+    return _clean_text(profile.get("name") or "the second person", 60) or "the second person"
 
 
 def _tool_add_second_person(name="", owner_pin="", pin="",
@@ -1484,7 +1663,7 @@ def _tool_add_second_person(name="", owner_pin="", pin="",
         return "I couldn't add them: %s." % result.get(
             "reason", "unknown reason")
     return "Added %s as a second person. %s" % (
-        str(name or "").strip(), result.get("summary", ""))
+        _clean_text(name, 60), result.get("summary", ""))
 
 
 def _tool_switch_profile(person="", pin="", also=""):
@@ -1500,12 +1679,12 @@ def _tool_switch_profile(person="", pin="", also=""):
         return ("Switch first, then ask — I won't run that as %s "
                 "yet. Say the switch on its own, then ask once "
                 "I've said hello as them."
-                % (target or str(person or "").strip()))
+                % (target or _clean_text(person, 60)))
     if str(also or "").strip():
         return ("Switch first, then ask — I won't run \"%s\" as %s "
                 "yet. Say the switch on its own, then ask once "
                 "I've said hello as them."
-                % (str(also).strip(), str(person or "").strip()))
+                % (_clean_text(also, 120), _clean_text(person, 60)))
     base = _base()
     result = switch_profile(base, target or person, pin)
     if not result.get("ok"):
@@ -1537,8 +1716,8 @@ def _tool_share_with_second_person(folder="", owner_pin="",
             "reason", "unknown reason")
     indexed = _guest_index_folder(base, folder)
     return ("Shared %s with %s (%s). %s"
-            % (str(folder or "").strip(), _guest_name(base),
-               access, indexed))
+            % (_clean_text(folder, 200), _guest_name(base),
+               _clean_text(access, 20), indexed))
 
 
 def _tool_stop_sharing_with_second_person(folder="", owner_pin=""):
@@ -1559,10 +1738,10 @@ def _tool_stop_sharing_with_second_person(folder="", owner_pin=""):
     if result.get("index_rows_dropped"):
         return ("Stopped sharing %s with %s — it's gone from "
                 "their search too."
-                % (str(folder or "").strip(), _guest_name(base)))
+                % (_clean_text(folder, 200), _guest_name(base)))
     return ("Stopped sharing %s with %s. It wasn't in their "
             "search index."
-            % (str(folder or "").strip(), _guest_name(base)))
+            % (_clean_text(folder, 200), _guest_name(base)))
 
 
 def _tool_list_shared_with_second_person():
@@ -1575,7 +1754,8 @@ def _tool_list_shared_with_second_person():
     if not paths:
         return "Nothing is shared with %s yet." % _guest_name(base)
     return "Shared with %s: %s." % (
-        _guest_name(base), ", ".join(paths))
+        _guest_name(base), ", ".join(_clean_text(path, 200)
+                                     for path in paths[:20]))
 
 
 def _tool_remove_second_person(person="", owner_pin="",
@@ -1584,8 +1764,7 @@ def _tool_remove_second_person(person="", owner_pin="",
     base = _base()
     slug = resolve_slug(base, person)
     if slug is None:
-        return "There is no profile called %s." % (
-            str(person or "").strip())
+        return "There is no profile called %s." % _clean_text(person, 60)
     if slug == OWNER_SLUG:
         return "The owner profile cannot be removed."
     result = remove_profile(base, slug, owner_pin=owner_pin,
@@ -1611,7 +1790,7 @@ def _tool_list_profile_audit(person=""):
         if wanted:
             target = resolve_slug(base, wanted)
             if target is None:
-                return "There is no profile called %s." % wanted
+                return "There is no profile called %s." % _clean_text(wanted, 60)
             events = list_audit_events(base, profile=target)
         else:
             events = list_audit_events(base)
@@ -1620,8 +1799,10 @@ def _tool_list_profile_audit(person=""):
     if not events:
         return "No profile events recorded yet."
     lines = ["%s — %s: %s" % (
-        str(e.get("ts") or ""), str(e.get("kind") or ""),
-        str(e.get("detail") or "")) for e in events[:10]]
+        _clean_text(e.get("ts") or "", 40),
+        _clean_text(e.get("kind") or "", 60),
+        _clean_text(e.get("detail") or "", 300))
+        for e in events[:10] if isinstance(e, dict)]
     return "Recent profile activity:\n" + "\n".join(lines)
 
 

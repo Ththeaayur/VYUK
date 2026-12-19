@@ -395,7 +395,7 @@ class AudioStreamsPlaybackMixin:
         takes audible effect on the next callback tick; the level
         meter drops immediately so the GUI never shows her
         'speaking' over silence."""
-        self.playback_paused = bool(paused)
+        self.playback_paused = paused is True
         if self.playback_paused:
             self.speaker_level = 0.0
             self.expire_aec_reference()

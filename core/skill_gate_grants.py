@@ -29,12 +29,16 @@ def evaluate_grants(requested, denied=(), signed_by_vyuk=False):
     never granted. Signature-tier grants requested by an
     unsigned skill are REFUSED, not silently downgraded.
     Returns {"granted": [...], "refused": [{"grant", "reason"}]}."""
+    if isinstance(requested, str):
+        requested = [requested]
+    if isinstance(denied, str):
+        denied = [denied]
     denied_norm = set()
     granted, refused = [], []
-    for grant in denied:
+    for grant in denied or ():
         parsed, reason = parse_grant(grant)
         if parsed is not None:
-            denied_norm.add(f"{parsed[0]}:{parsed[1]}")
+            denied_norm.add(f"{parsed[0]}:{parsed[1]}".casefold())
         else:
             # Tier 7 (M17): a malformed DENY is never silently
             # dropped — a deny the author intended is recorded
@@ -53,17 +57,18 @@ def evaluate_grants(requested, denied=(), signed_by_vyuk=False):
             continue
         scope, target = parsed
         norm = f"{scope}:{target}"
-        if norm in denied_norm:
+        if norm.casefold() in denied_norm:
             refused.append({"grant": norm,
                             "reason": "explicitly denied: deny "
                             "overrides allow"})
-        elif _is_signature_tier(scope, target) and not signed_by_vyuk:
+        elif _is_signature_tier(scope, target) \
+                and signed_by_vyuk is not True:
             refused.append({"grant": norm,
                             "reason": "signature-tier grant: only "
                             "grantable to a VYUK-signed skill; "
                             "this skill is unsigned, so the grant "
                             "is refused, not downgraded"})
-        else:
+        elif norm not in granted:
             granted.append(norm)
     return {"granted": granted, "refused": refused}
 

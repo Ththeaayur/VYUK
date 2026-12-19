@@ -85,7 +85,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ..version import VERSION
+from ..version import VERSION, canonical_version
 from .updater_apply import _clear_staging, _restore_from_backup
 from .updater_paths import (_APPLIED_NAME, _VERSION_REL, _confined_child, _data_dir,
                             _frozen_windows, _log,
@@ -149,10 +149,20 @@ def _compile_inventory(root: Path, inventory: list[str]) -> dict:
     {"ok": True} / {"ok": False, "detail": ...} (syntax error)
     / {"ok": None, "detail": ...} (a file could not be read —
     fail-open). Never raises."""
+    checked = 0
     for rel in inventory:
-        if not str(rel).endswith(".py"):
+        if not isinstance(rel, str) or not rel.endswith(".py"):
             continue
-        path = root / rel
+        if checked >= 5000:
+            return {"ok": None,
+                    "detail": "applied inventory is too large to "
+                              "syntax-check in full at startup"}
+        checked += 1
+        path = _confined_child(root, rel)
+        if path is None:
+            return {"ok": None,
+                    "detail": f"inventory path {rel!r} points "
+                              f"outside the install tree"}
         try:
             source = path.read_bytes()
         except OSError as exc:
@@ -197,7 +207,8 @@ def _restore_after_failed_boot(root: Path, applied: dict,
                           "be safe"}
     live_version = _read_version_file(root / _VERSION_REL)
     expect = old_version or applied.get("from")
-    if expect is not None and live_version != expect:
+    if expect is not None and canonical_version(live_version) != \
+            canonical_version(expect):
         _log(f"first-boot rollback of {new_version} restored "
              f"files but the version file reads {live_version!r}")
         return {"ok": False,
@@ -263,7 +274,8 @@ def run_first_boot_gate(applied: dict | None, *,
     fail_detail = None
     # 1) Version proof.
     live_version = _read_version_file(root / _VERSION_REL)
-    if live_version != new_version:
+    if canonical_version(live_version) != \
+            canonical_version(new_version):
         fail_detail = (f"the new build's version file reads "
                        f"{live_version!r}, not {new_version!r}")
     # 2) Syntax over the applied inventory (skipped, noted,

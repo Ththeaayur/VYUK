@@ -156,6 +156,10 @@ TRUST MODEL — DOCUMENTED ACCEPTANCE (10b ruling #21, 2026-12-05).
 
 import ast
 import base64
+import copy
+import inspect
+import io
+import tokenize
 import hashlib
 import importlib.util
 import json
@@ -286,14 +290,39 @@ _CLASS_RANK = {"read": 0, "egress": 1, "gated": 2}
 
 
 def parse_capabilities(text: str) -> list[str] | None:
-    """The declared capability list from a plugin file's manifest
-    comment, or None when there is no declaration. Only the head
-    of the file is scanned (the declaration belongs at the top)."""
-    match = _CAPABILITY_LINE.search(text[:4000])
-    if not match:
+    if not isinstance(text, str):
         return None
-    caps = [c.strip().lower() for c in match.group(1).split(",")
-            if c.strip()]
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    first_code_line = None
+    for node in tree.body:
+        if (isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            continue
+        first_code_line = node.lineno
+        break
+    caps: list[str] = []
+    try:
+        tokens = tokenize.generate_tokens(
+            io.StringIO(text).readline)
+        for tok in tokens:
+            if tok.type != tokenize.COMMENT:
+                continue
+            if (first_code_line is not None
+                    and tok.start[0] >= first_code_line):
+                continue
+            match = _CAPABILITY_LINE.match(tok.string)
+            if not match:
+                continue
+            for cap in match.group(1).split(","):
+                cap = cap.strip().lower()
+                if cap and cap not in caps:
+                    caps.append(cap)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
     return caps or None
 
 
@@ -328,11 +357,15 @@ _DERIVED_IMPORT_CAPS = {
     "pyperclip": "clipboard", "win32clipboard": "clipboard",
     "shutil": "write",
     "ctypes": "state", "winreg": "state", "psutil": "state",
-    "importlib": "state",
+    "importlib": "state", "webbrowser": "network",
+    "sqlite3": "write", "multiprocessing": "shell",
+    "zipfile": "write", "tarfile": "write",
 }
 _DERIVED_CALL_CAPS = {
     "eval": "state", "exec": "state", "compile": "state",
     "__import__": "state", "input": "state",
+    "getattr": "state", "globals": "state", "vars": "state",
+    "locals": "state",
 }
 _DERIVED_ATTR_CAPS = {
     "write_text": "write", "write_bytes": "write",
@@ -459,6 +492,19 @@ def _sha256_file(path: Path) -> str:
 
 #: Plugin names use the same shape as MCP server names.
 _PLUGIN_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+try:
+    from .version import VERSION as _VYUK_VERSION
+    from .version import parse_version as _parse_version
+    from .version import version_newer as _version_newer
+except Exception:
+    try:
+        from core.version import VERSION as _VYUK_VERSION
+        from core.version import parse_version as _parse_version
+        from core.version import version_newer as _version_newer
+    except Exception:
+        _VYUK_VERSION = "0"
+        _parse_version = lambda value: None
+        _version_newer = lambda a, b: False
 
 
 def static_plugin_meta(text: str) -> tuple[dict | None, str | None]:
@@ -531,8 +577,39 @@ def static_plugin_meta(text: str) -> tuple[dict | None, str | None]:
     if not _PLUGIN_NAME_RE.match(name):
         return None, (f"PLUGIN name {name!r} is invalid — use "
                        "letters, digits, '_', '.' or '-'")
-    return {"name": name,
-            "description": literal.get("description")}, None
+    description = literal.get("description")
+    if description is not None and (
+            not isinstance(description, str)
+            or len(description) > 2000):
+        return None, ("PLUGIN description must be text of at "
+                       "most 2000 characters")
+    parameters = literal.get("parameters")
+    if parameters is not None:
+        if not isinstance(parameters, dict):
+            return None, "PLUGIN parameters must be a dict"
+        if parameters.get("type", "object") != "object":
+            return None, "PLUGIN parameters type must be object"
+        properties = parameters.get("properties", {})
+        if not isinstance(properties, dict) or not all(
+                isinstance(k, str) and isinstance(v, dict)
+                for k, v in properties.items()):
+            return None, ("PLUGIN parameters properties must map "
+                           "names to schema dicts")
+        required = parameters.get("required", [])
+        if (not isinstance(required, list) or not all(
+                isinstance(r, str) for r in required)
+                or not set(required) <= set(properties)):
+            return None, ("PLUGIN parameters required must list "
+                           "declared properties")
+    for field in ("version", "min_vyuk"):
+        value = literal.get(field)
+        if value is not None and _parse_version(value) is None:
+            return None, f"PLUGIN {field} is not a dotted-numeric version"
+    min_vyuk = literal.get("min_vyuk")
+    if min_vyuk is not None and _version_newer(min_vyuk, _VYUK_VERSION):
+        return None, (f"PLUGIN needs VYUK {min_vyuk} or newer; "
+                       f"this is {_VYUK_VERSION}")
+    return {"name": name, "description": description}, None
 
 
 def load_hash_manifest(plugins_dir: Path | None = None) -> dict | None:
@@ -735,11 +812,21 @@ def regenerate_hash_manifest(plugins_dir: Path | None = None) -> dict:
     on its own."""
     directory = plugins_dir or PLUGINS_DIR
     directory.mkdir(exist_ok=True)
+    previous = load_hash_manifest(directory) or {}
     manifest = {}
     for path in sorted(directory.glob("*.py")):
         if path.name.startswith("_"):
             continue
+        if path.is_symlink():
+            print(f"[Plugins] WARNING: {path.name} is a symlink "
+                  f"and was left out of the hash manifest.")
+            continue
         manifest[path.name] = _sha256_file(path)
+    added = sorted(set(manifest) - set(previous))
+    if added:
+        print(f"[Plugins] WARNING: regenerating adds "
+              f"{added} to the shipped manifest; signing it "
+              f"would make them shipped plugins.")
     store_base.atomic_write(
         directory / HASH_MANIFEST_NAME,
         json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -829,15 +916,18 @@ def discover_plugins(existing_names=None, refresh=False) -> list[dict[str, Any]]
         return []
     key = (str(PLUGINS_DIR), str(DATA_DIR),
            _discover_fingerprint(),
-           frozenset(existing_names or ()))
+           frozenset(existing_names or ()),
+           id(_trust_prompt_handler))
     if not refresh and key in _DISCOVER_CACHE:
-        return list(_DISCOVER_CACHE[key])
+        return [copy.deepcopy(entry)
+                for entry in _DISCOVER_CACHE[key]]
     discovered = _discover_plugins_uncached(existing_names)
     _DISCOVER_CACHE.pop(key, None)
-    _DISCOVER_CACHE[key] = discovered
+    _DISCOVER_CACHE[key] = [copy.deepcopy(entry)
+                            for entry in discovered]
     while len(_DISCOVER_CACHE) > 8:
         _DISCOVER_CACHE.pop(next(iter(_DISCOVER_CACHE)))
-    return list(discovered)
+    return [copy.deepcopy(entry) for entry in discovered]
 
 
 def clear_plugin_cache() -> None:
@@ -858,7 +948,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
     except OSError:
         return []
     discovered = []
-    taken = set(existing_names or ())
+    taken = {str(n).casefold() for n in (existing_names or ())}
     manifest = load_hash_manifest()
     if manifest is None:
         print(f"[Plugins] ERROR: hash manifest "
@@ -883,10 +973,26 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                   f"signed offline — packaging/sign_manifest.py "
                   f"--plugin-manifest.)")
 
-    for path in sorted(PLUGINS_DIR.glob("*.py")):
-        if path.name.startswith("_"):
+    candidates = [path for path in sorted(PLUGINS_DIR.glob("*.py"))
+                  if not path.name.startswith("_")]
+    if len(candidates) > 200:
+        print(f"[Plugins] ERROR: {len(candidates)} plugin files "
+              f"found; only the first 200 are considered.")
+        candidates = candidates[:200]
+    for path in candidates:
+        if path.is_symlink():
+            print(f"[Plugins] ERROR: refusing {path.name}: "
+                  f"plugin files must not be symlinks.")
             continue
-        # (c) INTEGRITY — verify before ANY plugin code runs.
+        try:
+            if path.stat().st_size > 1_000_000:
+                print(f"[Plugins] ERROR: refusing {path.name}: "
+                      f"plugin files are capped at 1 MB.")
+                continue
+        except OSError as e:
+            print(f"[Plugins] ERROR: refusing {path.name}: "
+                  f"could not stat it ({e}).")
+            continue
         if manifest is None:
             print(f"[Plugins] ERROR: refusing {path.name}: no hash "
                   f"manifest to verify it against.")
@@ -925,7 +1031,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                   f"import ({static_err}) — the file was NOT "
                   f"imported.")
             continue
-        if static_meta["name"] in taken:
+        if static_meta["name"].casefold() in taken:
             print(f"[Plugins] ERROR: plugin "
                   f"'{static_meta['name']}' from {path.name} "
                   f"COLLIDES with an existing tool of the same "
@@ -983,9 +1089,12 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             sys.modules[module_name] = mod
             outcome = {}
 
+            source_bytes = path.read_bytes()
+
             def _exec_plugin():
                 try:
-                    spec.loader.exec_module(mod)
+                    code = compile(source_bytes, str(path), "exec")
+                    exec(code, mod.__dict__)
                 except BaseException as exc:
                     outcome["error"] = exc
 
@@ -1015,6 +1124,12 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                 sys.modules.pop(module_name, None)
                 print(f"[Plugins] Skipping {path.name}: missing PLUGIN dict or run() function")
                 continue
+            if inspect.iscoroutinefunction(plugin_run):
+                sys.modules.pop(module_name, None)
+                print(f"[Plugins] ERROR: refusing {path.name}: "
+                      f"run() is async; plugin handlers must be "
+                      f"plain functions.")
+                continue
 
             # Gate C (P2-1) — runtime/static consistency: the
             # executed PLUGIN name must be the statically
@@ -1036,7 +1151,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             # already refused collisions, so this can only fire
             # if the taken set changed mid-scan.
             name = plugin_meta.get("name")
-            if name in taken:
+            if str(name).casefold() in taken:
                 sys.modules.pop(module_name, None)
                 print(f"[Plugins] ERROR: plugin '{name}' from "
                       f"{path.name} COLLIDES with an existing tool "
@@ -1062,7 +1177,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                       f"capabilities (no '# vyuk-plugin:' line) — "
                       f"it will be gated like a state-changing tool "
                       f"(the conservative default).")
-            taken.add(name)
+            taken.add(str(name).casefold())
             discovered.append(plugin_meta)
             print(f"[Plugins] Loaded: {plugin_meta.get('name', path.stem)} from {path.name}")
 
@@ -1087,11 +1202,20 @@ def uninstall_user_plugin(filename) -> dict:
                 "error": "The shipped plugin manifest is missing "
                          "or unreadable, so shipped and user "
                          "plugins cannot be told apart."}
-    if filename in manifest:
+    folded = filename.casefold()
+    if any(str(name).casefold() == folded for name in manifest):
         return {"ok": False, "filename": filename,
                 "error": "This is a shipped plugin; it cannot be "
                          "uninstalled through the user store."}
-    path = PLUGINS_DIR / filename
+    actual_name = filename
+    try:
+        for entry in PLUGINS_DIR.iterdir():
+            if entry.name.casefold() == folded:
+                actual_name = entry.name
+                break
+    except OSError:
+        pass
+    path = PLUGINS_DIR / actual_name
     removed_file = False
     try:
         if path.is_symlink() or path.is_file():
@@ -1104,8 +1228,21 @@ def uninstall_user_plugin(filename) -> dict:
         return {"ok": False, "filename": filename,
                 "error": "Could not remove the plugin file. "
                 + plain_error_text(exc)}
+    removed_pycache = 0
+    cache_dir = PLUGINS_DIR / "__pycache__"
+    try:
+        for cached in cache_dir.glob(
+                Path(actual_name).stem + ".*.pyc"):
+            cached.unlink()
+            removed_pycache += 1
+    except OSError:
+        pass
     store = load_user_trusted_plugins()
-    pin_removed = store.pop(filename, None) is not None
+    pin_keys = [name for name in store
+                if str(name).casefold() == folded]
+    pin_removed = bool(pin_keys)
+    for name in pin_keys:
+        store.pop(name, None)
     if pin_removed:
         try:
             store_base.save_json_store(
@@ -1117,11 +1254,16 @@ def uninstall_user_plugin(filename) -> dict:
                     "error": "The plugin file was removed but its "
                              "trust pin could not be cleaned. "
                              + plain_error_text(exc)}
-    sys.modules.pop(f"vyuk_plugin.{Path(filename).stem}", None)
+    if not removed_file and not pin_removed:
+        return {"ok": False, "filename": filename,
+                "removed_file": False, "pin_removed": False,
+                "error": "No such user plugin file or trust pin."}
+    sys.modules.pop(f"vyuk_plugin.{Path(actual_name).stem}", None)
     clear_plugin_cache()
-    return {"ok": True, "filename": filename,
+    return {"ok": True, "filename": actual_name,
             "removed_file": removed_file,
-            "pin_removed": pin_removed}
+            "pin_removed": pin_removed,
+            "removed_pycache": removed_pycache}
 
 
 if __name__ == "__main__":  # documented regeneration path (H19c)

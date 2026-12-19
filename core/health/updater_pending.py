@@ -41,13 +41,19 @@ def pending_update() -> dict | None:
     tree = _staging_dir() / marker["version"]
     if not tree.is_dir():
         return None
+    notes = marker.get("notes")
+    notes = "".join(c if c >= " " and c != "\x7f" else " "
+                    for c in notes)[:4000] \
+        if isinstance(notes, str) else ""
+    staged_at = marker.get("staged_at")
+    staged_at = staged_at[:64] if isinstance(staged_at, str) else None
     if _frozen_windows():
         return {
             "state": "needs_manual",
             "manual_install": True,
             "version": marker["version"],
-            "notes": marker.get("notes", ""),
-            "staged_at": marker.get("staged_at"),
+            "notes": notes,
+            "staged_at": staged_at,
             "current_version": VERSION,
             "download_url": _DOWNLOAD_PAGE_URL,
             "message": _manual_install_message(marker["version"]),
@@ -55,7 +61,7 @@ def pending_update() -> dict | None:
     return {
         "state": "staged",
         "version": marker["version"],
-        "notes": marker.get("notes", ""),
-        "staged_at": marker.get("staged_at"),
+        "notes": notes,
+        "staged_at": staged_at,
         "current_version": VERSION,
     }

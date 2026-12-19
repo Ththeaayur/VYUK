@@ -137,6 +137,13 @@ def _rect_close(actual: dict, wanted: dict,
                for f in ("left", "top", "width", "height"))
 
 
+def _clean_tile_title(title) -> str:
+    text = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        for ch in str(title or ""))
+    return " ".join(text.split())[:200]
+
+
 def _open_windows() -> list[dict]:
     """Every visible, titled window right now: {hwnd, title,
     minimized}. Windows only; [] elsewhere or on failure. Reuses
@@ -150,13 +157,22 @@ def _open_windows() -> list[dict]:
 
         user32 = ctypes.windll.user32
         windows = []
+        skipped = 0
         for hwnd, title in _enum_windows():
             try:
                 minimized = bool(user32.IsIconic(hwnd))
+                maximized = bool(user32.IsZoomed(hwnd))
             except Exception:  # noqa: BLE001 — one bad window skips, not all
+                skipped += 1
                 continue
-            windows.append({"hwnd": hwnd, "title": title,
-                            "minimized": minimized})
+            windows.append({"hwnd": hwnd,
+                            "title": _clean_tile_title(title),
+                            "minimized": minimized,
+                            "maximized": maximized})
+        if skipped:
+            windows.append({"hwnd": None, "title": "",
+                            "minimized": False, "maximized": False,
+                            "skipped": skipped})
         return windows
     except Exception:  # noqa: BLE001
         return []
@@ -198,11 +214,16 @@ def _place_window(win: dict, cell: dict) -> dict | None:
 
         user32 = ctypes.windll.user32
         hwnd = win["hwnd"]
-        if win.get("minimized"):
+        if win.get("minimized") or win.get("maximized"):
             user32.ShowWindow(hwnd, _SW_RESTORE)
         if not user32.SetWindowPos(hwnd, 0, cell["left"], cell["top"],
                                    cell["width"], cell["height"],
                                    _SWP_NOZORDER):
+            return None
+        try:
+            if user32.IsIconic(hwnd):
+                return None
+        except Exception:  # noqa: BLE001
             return None
         actual = wintypes.RECT()
         if not user32.GetWindowRect(hwnd, ctypes.byref(actual)):
@@ -216,13 +237,19 @@ def _place_window(win: dict, cell: dict) -> dict | None:
 
 def tile_windows(layout: str = "grid") -> str:
     """Arrange every open window into a grid, columns, or rows."""
-    wanted = (layout or "grid").strip().lower()
+    if layout is not None and not isinstance(layout, str):
+        return ("Unknown tiling layout. Use one of: grid, "
+                "columns, rows.")
+    wanted = (layout or "grid").strip().lower() or "grid"
     if wanted not in _LAYOUTS:
-        return (f"Unknown tiling layout: '{layout}'. "
+        return (f"Unknown tiling layout: "
+                f"'{_clean_tile_title(layout)}'. "
                 "Use one of: grid, columns, rows.")
     if not _is_windows():
         return f"Tiling windows needs Windows — {_NOT_WINDOWS}"
     windows = _open_windows()
+    skipped = sum(w.get("skipped", 0) for w in windows)
+    windows = [w for w in windows if w.get("hwnd") is not None]
     if not windows:
         return ("No open windows to tile — nothing visible with a "
                 "title is open right now.")
@@ -236,6 +263,7 @@ def tile_windows(layout: str = "grid") -> str:
     cells = _cells(area, count, wanted)
     placed = 0
     restored = 0
+    restored_kinds = set()
     problems = []
     for win, cell in zip(chosen, cells):
         actual = _place_window(win, cell)
@@ -246,8 +274,12 @@ def tile_windows(layout: str = "grid") -> str:
             # move then failed. (_place_window returning a rect
             # means the restore + move ran; a rect off its tile is
             # still a restored window, just a misplaced one.)
-            if win.get("minimized"):
+            if win.get("minimized") or win.get("maximized"):
                 restored += 1
+                if win.get("minimized"):
+                    restored_kinds.add("minimized")
+                if win.get("maximized"):
+                    restored_kinds.add("maximized")
             if _rect_close(actual, cell):
                 placed += 1
             else:
@@ -273,13 +305,18 @@ def tile_windows(layout: str = "grid") -> str:
         lines = [f"Tiled {placed} of {count} windows in {shape}."]
     lines.extend(problems)
     if restored:
+        kinds = " or ".join(sorted(restored_kinds))
         lines.append(
-            f"{restored} of them were minimized and had to be "
+            f"{restored} of them were {kinds} and had to be "
             "restored to be tiled.")
     if total > _MAX_TILE:
         lines.append(
             f"{total} windows are open; only the first {_MAX_TILE} "
             "were tiled.")
+    if skipped:
+        lines.append(
+            f"{skipped} window(s) could not be read and were "
+            "left where they are.")
     return "\n".join(lines)
 
 
@@ -738,9 +775,11 @@ def _clipboard_file_paths():
 
 
 def _summarise_paths(paths, total=None) -> str:
-    """The clipboard-files receipt: every path up to the cap, with
-    the remainder counted. Pure."""
-    if total is None:
+    if not isinstance(paths, (list, tuple)):
+        paths = []
+    paths = [p for p in paths if isinstance(p, str) and p]
+    if isinstance(total, bool) or not isinstance(total, int) \
+            or total < len(paths):
         total = len(paths)
     shown = paths[:_MAX_CLIP_PATHS]
     lines = [f"The clipboard holds {total} "
@@ -748,10 +787,12 @@ def _summarise_paths(paths, total=None) -> str:
     for p in shown:
         safe = "".join(
             ch if ch.isprintable() else "\\u%04x" % ord(ch)
-            for ch in str(p))
+            for ch in p)
+        if len(safe) > 300:
+            safe = safe[:300] + "\u2026 [path truncated]"
         lines.append(f"\u2022 {safe}")
     if total > len(shown):
-        lines.append(f"…and {total - len(shown)} more.")
+        lines.append(f"\u2026and {total - len(shown)} more.")
     return "\n".join(lines)
 
 

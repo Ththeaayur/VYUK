@@ -179,13 +179,19 @@ def read_offer(data_dir: Path | None = None) -> dict | None:
             data.get("version")) is None:
         return None
     url = data.get("download_url")
+    applies_raw = data.get("applies", True)
+    applies = not (
+        applies_raw is None or applies_raw is False
+        or applies_raw == 0
+        or (isinstance(applies_raw, str)
+            and applies_raw.strip().lower() in ("false", "no", "0")))
     return {
         "version": data["version"],
         "notes": data["notes"][:4000]
         if isinstance(data.get("notes"), str) else "",
         "min_version": data.get("min_version")
         if parse_version(data.get("min_version")) is not None else None,
-        "applies": data.get("applies") is not False,
+        "applies": applies,
         "manual_install": data.get("manual_install") is True,
         "download_url": url[:2048] if isinstance(url, str)
         and url.startswith("https://") else None,

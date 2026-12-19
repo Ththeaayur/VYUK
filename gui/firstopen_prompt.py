@@ -130,7 +130,7 @@ class FirstOpenPromptDialog(HudDialog):
         # still declines. The safe default is unchanged.
         self.btn_yes.setObjectName("hudDefaultBtn")
         self.btn_no.setDefault(True)
-        self.btn_no.setFocus()
+        self.set_initial_focus(self.btn_no)
         self.btn_yes.clicked.connect(self._on_yes)
         self.btn_no.clicked.connect(self.reject)
         btn_row = QHBoxLayout()

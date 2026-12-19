@@ -47,6 +47,8 @@ window: the canvas is made transparent to the mouse so presses land
 here, not on the child.
 """
 
+import html
+import math
 import time
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl
@@ -93,31 +95,94 @@ THEMES = THEME_TRIPLES
 
 SIZE = 92
 
+_UNSET = object()
 
-def clamp_orb_pos(pos, rects, size=SIZE):
+
+def _flat_text(value, limit=120):
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    if len(text) > limit:
+        text = text[: max(0, limit - 1)] + "…"
+    return text
+
+
+def _valid_frac(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    frac = float(value)
+    if not math.isfinite(frac):
+        return None
+    return max(0.0, min(1.0, frac))
+
+
+def _valid_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _valid_rects(rects):
+    out = []
+    if not isinstance(rects, (list, tuple)):
+        return out
+    for rect in rects:
+        if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+            continue
+        values = [_valid_number(v) for v in rect]
+        if any(v is None for v in values):
+            continue
+        x, y, w, h = (int(v) for v in values)
+        if w > 0 and h > 0:
+            out.append((x, y, w, h))
+    return out
+
+
+def _clamp_pos_rect(pos, rects, width, height):
+    rects = _valid_rects(rects)
+    px = _valid_number(pos[0]) if isinstance(pos, (list, tuple)) \
+        and len(pos) == 2 else None
+    py = _valid_number(pos[1]) if isinstance(pos, (list, tuple)) \
+        and len(pos) == 2 else None
+    px = int(px) if px is not None else 0
+    py = int(py) if py is not None else 0
     if not rects:
-        return pos
-    px, py = int(pos[0]), int(pos[1])
+        return (px, py)
 
     def _dist2(rect):
         x, y, w, h = rect
-        dx = max(x - px, 0, px + size - (x + w))
-        dy = max(y - py, 0, py + size - (y + h))
+        dx = max(x - px, 0, px + width - (x + w))
+        dy = max(y - py, 0, py + height - (y + h))
         return dx * dx + dy * dy
 
     x, y, w, h = min(rects, key=_dist2)
-    cx = min(max(px, x), max(x, x + w - size))
-    cy = min(max(py, y), max(y, y + h - size))
+    cx = min(max(px, x), max(x, x + w - width))
+    cy = min(max(py, y), max(y, y + h - height))
     return (cx, cy)
 
 
-def orb_visible_fraction(pos, rects, size=SIZE):
-    px, py = int(pos[0]), int(pos[1])
+def clamp_orb_pos(pos, rects, size=SIZE):
+    side = _valid_number(size)
+    side = int(side) if side is not None and side > 0 else SIZE
+    return _clamp_pos_rect(pos, rects, side, side)
+
+
+def _visible_fraction_rect(pos, rects, width, height):
+    if width <= 0 or height <= 0:
+        return 0.0
+    if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+        return 0.0
+    px = _valid_number(pos[0])
+    py = _valid_number(pos[1])
+    if px is None or py is None:
+        return 0.0
+    px, py = int(px), int(py)
     pieces = []
-    for x, y, w, h in rects:
+    for x, y, w, h in _valid_rects(rects):
         left, top = max(px, x), max(py, y)
-        right = min(px + size, x + w)
-        bottom = min(py + size, y + h)
+        right = min(px + width, x + w)
+        bottom = min(py + height, y + h)
         if right > left and bottom > top:
             pieces.append((left, top, right, bottom))
     xs = sorted({v for piece in pieces for v in (piece[0], piece[2])})
@@ -128,7 +193,14 @@ def orb_visible_fraction(pos, rects, size=SIZE):
             if any(pl <= left and pr >= right and pt <= top
                    and pb >= bottom for pl, pt, pr, pb in pieces):
                 visible += (right - left) * (bottom - top)
-    return min(1.0, visible / float(size * size))
+    return min(1.0, visible / float(width * height))
+
+
+def orb_visible_fraction(pos, rects, size=SIZE):
+    side = _valid_number(size)
+    if side is None or side <= 0:
+        return 0.0
+    return _visible_fraction_rect(pos, rects, int(side), int(side))
 
 
 _DRAG_THRESHOLD = 4  # px of movement before a press becomes a drag
@@ -246,9 +318,7 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
         everywhere). The level goes into this canvas's own
         watchdog, and the glow scale and the timer rate follow
         from it, exactly like the home orb's own level changes."""
-        try:
-            level = int(level)
-        except (TypeError, ValueError):
+        if isinstance(level, bool) or not isinstance(level, int):
             return
         level = max(0, min(3, level))
         self._watchdog.set_level(level)
@@ -279,14 +349,8 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
         over about a second whether or not VYUK is still
         listening."""
         super()._animate_frame(dt)
-        if dt is None:
-            step = 1.0 / 60.0
-        else:
-            try:
-                step = float(dt)
-            except (TypeError, ValueError):
-                step = 1.0 / 60.0
-            step = max(0.001, min(0.25, step))
+        step = _valid_number(dt)
+        step = 1.0 / 60.0 if step is None else max(0.001, min(0.25, step))
         if self._is("LISTENING") and not self._ambient_frozen():
             energy = max(0.0, min(1.0, self.current_energy))
             self._ripple_clock += step
@@ -351,10 +415,7 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
         pixel-identical to Wave 2."""
         import math
         if self.hud_progress is not None:
-            try:
-                frac = max(0.0, min(1.0, float(self.hud_progress)))
-            except (TypeError, ValueError):
-                frac = 0.0
+            frac = _valid_frac(self.hud_progress) or 0.0
             if frac > 0.0:
                 pen = QPen(QColor(TEAL_TRIPLE[0]))
                 pen.setWidth(2)
@@ -363,7 +424,7 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
                 painter.drawArc(
                     QRect(int(cx - r), int(cy - r), int(2 * r), int(2 * r)),
                     90 * 16, -int(frac * 360 * 16))
-        if self.hud_timer_fired:
+        if self.hud_timer_fired is True:
             # Pulse with the breathe phase: 90–220 alpha.
             alpha = int(90 + 130 * (0.5 + 0.5 * math.sin(
                 getattr(self, "breathe_phase", 0.0))))
@@ -377,10 +438,7 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
                 QRect(int(cx - r), int(cy - r), int(2 * r), int(2 * r)),
                 0, 360 * 16)
         elif self.hud_timer_frac is not None:
-            try:
-                frac = max(0.0, min(1.0, float(self.hud_timer_frac)))
-            except (TypeError, ValueError):
-                frac = 0.0
+            frac = _valid_frac(self.hud_timer_frac) or 0.0
             if frac > 0.0:
                 pen = QPen(QColor(AMBER))
                 pen.setWidth(2)
@@ -400,7 +458,7 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
         HUD-less orb with neither flag paints nothing extra, so
         it is pixel-identical to Wave 4."""
         import math
-        if self.nudge_waiting:
+        if self.nudge_waiting is True:
             alpha = int(90 + 130 * (0.5 + 0.5 * math.sin(
                 getattr(self, "breathe_phase", 0.0))))
             _nudge_col = QColor(AMBER)
@@ -412,7 +470,7 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
             painter.drawArc(
                 QRect(int(cx - r), int(cy - r), int(2 * r), int(2 * r)),
                 0, 360 * 16)
-        if self.watching:
+        if self.watching is True:
             pen = QPen(QColor(TEAL_TRIPLE[0]))
             pen.setWidth(2)
             painter.setPen(pen)
@@ -453,10 +511,8 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
 
     @_target_energy.setter
     def _target_energy(self, value) -> None:
-        try:
-            self.target_energy = max(0.0, min(1.0, float(value)))
-        except (TypeError, ValueError):
-            self.target_energy = 0.0
+        frac = _valid_frac(value)
+        self.target_energy = frac if frac is not None else 0.0
 
     @property
     def _breathe(self) -> float:
@@ -466,10 +522,8 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
 
     @_breathe.setter
     def _breathe(self, value) -> None:
-        try:
-            self.breathe_phase = float(value)
-        except (TypeError, ValueError):
-            self.breathe_phase = 0.0
+        number = _valid_number(value)
+        self.breathe_phase = number if number is not None else 0.0
 
     @property
     def _energy(self) -> float:
@@ -479,10 +533,8 @@ class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
 
     @_energy.setter
     def _energy(self, value) -> None:
-        try:
-            self.current_energy = max(0.0, min(1.0, float(value)))
-        except (TypeError, ValueError):
-            self.current_energy = 0.0
+        frac = _valid_frac(value)
+        self.current_energy = frac if frac is not None else 0.0
 
     def _tick(self):
         """One nominal 33 ms frame — the mini's old tick. Direct
@@ -537,6 +589,7 @@ class MiniOrb(QWidget):
         _hud_layout.setContentsMargins(10, 8, 10, 8)
         _hud_layout.setSpacing(2)
         self._hud_heard_label = QLabel(self._hud_panel)
+        self._hud_heard_label.setTextFormat(Qt.TextFormat.PlainText)
         self._hud_heard_label.setObjectName("miniOrbHudHeard")
         _heard_pal = self._hud_heard_label.palette()
         _heard_pal.setColor(QPalette.ColorRole.WindowText,
@@ -547,6 +600,7 @@ class MiniOrb(QWidget):
         self._hud_heard_label.setFont(_heard_font)
         self._hud_heard_label.setWordWrap(True)
         self._hud_step_label = QLabel(self._hud_panel)
+        self._hud_step_label.setTextFormat(Qt.TextFormat.PlainText)
         self._hud_step_label.setObjectName("miniOrbHudStep")
         _step_pal = self._hud_step_label.palette()
         _step_pal.setColor(QPalette.ColorRole.WindowText,
@@ -557,6 +611,7 @@ class MiniOrb(QWidget):
         self._hud_step_label.setFont(_step_font)
         self._hud_step_label.setWordWrap(True)
         self._hud_timer_label = QLabel(self._hud_panel)
+        self._hud_timer_label.setTextFormat(Qt.TextFormat.PlainText)
         self._hud_timer_label.setObjectName("miniOrbHudTimer")
         _timer_pal = self._hud_timer_label.palette()
         _timer_pal.setColor(QPalette.ColorRole.WindowText, QColor(AMBER))
@@ -571,6 +626,11 @@ class MiniOrb(QWidget):
         self._hud_panel.hide()
         self._hud_expanded = False
         self._hud_has_content = False
+        self._hud_pre_expand_pos = None
+        self._watching = False
+        self._nudge_label = ""
+        self._flash_gen = 0
+        self._flash_active = False
         self._hud_job_started_at = None  # monotonic, first progress < 1
         self._hud_job_ended_at = None
         self._hud_collapse_timer = QTimer(self)
@@ -705,106 +765,117 @@ class MiniOrb(QWidget):
         self.set_state("DISCONNECTED")
 
     # ------------------------------------------------------------------ API
-    def set_state(self, status: str):
-        """Mirror a session status: forward to the visualizer, and dim
-        the whole orb while VYUK is disconnected."""
-        status = str(status or "")
-        self._state = status.upper()
-        # SENSES v5.16 (E31): the tooltip names the state in words.
+    def _refresh_status_text(self):
         try:
             pretty = (self._state.replace("_", " ").title()
-                      if self._state else "Unknown")
-            self.setToolTip(f"VYUK — {pretty}")
-            self.setAccessibleName(f"VYUK mini orb — {pretty}")
-        except Exception:  # noqa: BLE001
+                      if self._state and self._state != "UNKNOWN"
+                      else "Unknown")
+            tip_parts = []
+            name_parts = []
+            if getattr(self, "_watching", False) is True:
+                tip_parts.append("watching your screen, tap to stop")
+                name_parts.append("watching your screen")
+            if getattr(self, "nudge_waiting", False) is True:
+                label = getattr(self, "_nudge_label", "")
+                if label:
+                    tip_parts.append("something waits: %s" % label)
+                    name_parts.append("something waits: %s" % label)
+                else:
+                    tip_parts.append("something waits, tap to hear")
+                    name_parts.append("something waits")
+            if not tip_parts:
+                tip_parts.append(pretty)
+                name_parts.append(pretty)
+            visualizer = getattr(self, "visualizer", None)
+            if visualizer is not None and visualizer.is_muted():
+                tip_parts.append("muted")
+                name_parts.append("muted")
+            if visualizer is not None \
+                    and getattr(visualizer, "_private", False) is True:
+                tip_parts.append("private mode")
+                name_parts.append("private mode")
+            if not getattr(self, "_flash_active", False):
+                self.setToolTip(html.escape(
+                    "VYUK \u2014 " + "; ".join(tip_parts)))
+            self.setAccessibleName(
+                "VYUK mini orb \u2014 " + "; ".join(name_parts))
+        except Exception:
             pass
+
+    def set_state(self, status: str):
+        if isinstance(status, str):
+            normalised = "_".join(
+                status.strip().upper().replace("-", " ").split())
+        else:
+            normalised = ""
+        self._state = normalised or "UNKNOWN"
         try:
-            self.visualizer.set_state(status)
-        except Exception:  # noqa: BLE001
+            self.visualizer.set_state(
+                "DISCONNECTED" if self._state == "UNKNOWN"
+                else self._state)
+        except Exception:
             pass
+        self._refresh_status_text()
         self._apply_opacity()
 
     def _apply_opacity(self):
-        """Wave 5 (N-04, D-ORB-11): one opacity rule — fullscreen
-        dims to 0.3 (and the window stops the pulse while dimmed),
-        else disconnected dims to 0.55, else fully opaque. Never
-        hides: a hidden stop button is no stop button."""
         try:
-            if self._fullscreen_dim:
+            if getattr(self, "_fullscreen_dim", False) is True:
                 self.setWindowOpacity(0.3)
             else:
                 self.setWindowOpacity(
-                    0.55 if "DISCONNECTED" in self._state else 1.0)
-        except Exception:  # noqa: BLE001
+                    0.55 if self._state in ("DISCONNECTED", "UNKNOWN")
+                    else 1.0)
+        except Exception:
             pass
 
-    # ------------------------------------------------- Wave 5: nudge + watch
-    # N-01/N-03/N-04: the window drives these from its 1 s
-    # refresh; the orb only paints and reports. set_nudge(False)
-    # clears the pulse AND the menu's Dismiss row (one flag, so
-    # the row can never offer to dismiss nothing); set_watching
-    # never arms anything — it only renders the mode the
-    # switchboard already holds.
     def set_nudge(self, waiting, label=""):
-        """Show (or clear) the amber nudge pulse. ``label`` names
-        the first waiting item in the tooltip, allowlisted by the
-        caller (core/mini_orb_nudge labels already are)."""
         try:
-            was_waiting = bool(getattr(self, "nudge_waiting", False))
-            self.nudge_waiting = bool(waiting)
-            self.visualizer.nudge_waiting = bool(waiting)
-            if waiting and label:
-                self.setToolTip("VYUK — something waits: %s"
-                                % str(label))
-                self.setAccessibleName(
-                    "VYUK mini orb — something waits: %s"
-                    % str(label))
-            elif waiting:
-                self.setToolTip("VYUK — something waits, tap to hear")
-                self.setAccessibleName(
-                    "VYUK mini orb — something waits")
-            if waiting and not was_waiting:
+            was_waiting = getattr(self, "nudge_waiting", False) is True
+            self.nudge_waiting = waiting is True
+            self.visualizer.nudge_waiting = self.nudge_waiting
+            self._nudge_label = (
+                _flat_text(label, 80) if self.nudge_waiting else "")
+            if self.nudge_waiting and not was_waiting:
                 announce(
                     "VYUK: something waits"
-                    + (f": {label}" if label else ""),
+                    + (": %s" % self._nudge_label
+                       if self._nudge_label else ""),
                     assertive=True, widget=self)
-            else:
-                self.set_state(self._state)
+            self._refresh_status_text()
             self.visualizer.update()
-        except Exception:  # noqa: BLE001 — a nudge never breaks the orb
+        except Exception:
             pass
 
     def set_watching(self, on):
-        """Show (or clear) the watching light: a steady pale ring
-        + a tooltip that names the tap meaning. The orb never
-        arms watching — this only renders the switchboard state."""
         try:
-            self.visualizer.watching = bool(on)
-            if on:
-                self.setToolTip(
-                    "VYUK — watching your screen, tap to stop")
-                self.setAccessibleName(
-                    "VYUK mini orb — watching your screen")
-            else:
-                self.set_state(self._state)
+            self._watching = on is True
+            self.visualizer.watching = self._watching
+            self._refresh_status_text()
             self.visualizer.update()
-        except Exception:  # noqa: BLE001 — a light never breaks the orb
+        except Exception:
             pass
 
     def set_fullscreen_dim(self, on):
-        """Dim to 0.3 for a fullscreen foreground (D-ORB-11),
-        restore after. The pulse itself is stopped by the window
-        (it clears the nudge while dimmed); this only dims."""
         try:
-            self._fullscreen_dim = bool(on)
+            self._fullscreen_dim = on is True
             self._apply_opacity()
-        except Exception:  # noqa: BLE001 — a dim never breaks the orb
+        except Exception:
             pass
 
     def set_audio(self, level, bands=None):
         try:
-            self.visualizer.update_audio_data(level, bands)
-        except Exception:  # noqa: BLE001
+            number = _valid_number(level)
+            if number is None:
+                return
+            clean_bands = None
+            if isinstance(bands, (list, tuple)) and len(bands) >= 16:
+                values = [_valid_number(b) for b in bands[:16]]
+                if all(v is not None for v in values):
+                    clean_bands = [max(0.0, min(1.0, v)) for v in values]
+            self.visualizer.update_audio_data(
+                max(0.0, min(1.0, number)), clean_bands)
+        except Exception:
             pass
 
     # ------------------------------------------------------- Wave 3: HUD
@@ -816,72 +887,53 @@ class MiniOrb(QWidget):
     # caller — present or future — can paint a code or password
     # here by skipping the core module. A call with all Nones is
     # a no-op, never a clear: clearing is explicit (clear_hud).
-    def set_hud(self, heard=None, step=None, progress=None,
-                timer_label=None, timer_frac=None):
-        """One HUD update. ``heard`` = last transcript (user's
-        words); ``step`` = current step, one line; ``progress``
-        = 0.0–1.0 for the running job, or None when no job runs;
-        ``timer_label`` / ``timer_frac`` = the nearest pending
-        alarm's countdown label and ring fraction, or None when
-        no timer runs. Only the arguments given change — a feed
-        that only knows the timer never blanks the last-heard."""
+    def set_hud(self, heard=_UNSET, step=_UNSET, progress=None,
+                timer_label=_UNSET, timer_frac=None):
         try:
-            if heard is not None:
+            if heard is not _UNSET:
+                line = _hud_line(heard) if isinstance(heard, str) else ""
                 self._hud_heard_label.setText(
-                    "“%s”" % _hud_line(heard) if _hud_line(heard) else "")
-            if step is not None:
-                self._hud_step_label.setText(_hud_line(step))
-            if timer_label is not None:
-                self._hud_timer_label.setText(_hud_line(timer_label))
-            if progress is not None:
-                try:
-                    frac = max(0.0, min(1.0, float(progress)))
-                except (TypeError, ValueError):
-                    frac = None
-                self.visualizer.hud_progress = frac
-            else:
-                self.visualizer.hud_progress = None
-            if timer_frac is not None:
-                try:
-                    tfrac = max(0.0, min(1.0, float(timer_frac)))
-                except (TypeError, ValueError):
-                    tfrac = None
-                self.visualizer.hud_timer_frac = tfrac
-            else:
-                self.visualizer.hud_timer_frac = None
+                    "\u201c%s\u201d" % line if line else "")
+            if step is not _UNSET:
+                self._hud_step_label.setText(
+                    _hud_line(step) if isinstance(step, str) else "")
+            if timer_label is not _UNSET:
+                self._hud_timer_label.setText(
+                    _hud_line(timer_label)
+                    if isinstance(timer_label, str) else "")
+            frac = _valid_frac(progress)
+            self.visualizer.hud_progress = frac
+            self.visualizer.hud_timer_frac = _valid_frac(timer_frac)
             self._hud_has_content = bool(
                 self._hud_heard_label.text()
                 or self._hud_step_label.text()
                 or self._hud_timer_label.text()
                 or self.visualizer.hud_progress is not None
                 or self.visualizer.hud_timer_frac is not None)
-            self._hud_track_job(progress)
-            if self._hud_expanded:
-                # Fresh content while expanded keeps the glance
-                # alive; the 8 s clock restarts from the newest
-                # line, and a finished job collapses 8 s after
-                # it ends (D-ORB-06/07).
+            signature = (
+                self._hud_heard_label.text(),
+                self._hud_step_label.text(),
+                self._hud_timer_label.text(),
+                self.visualizer.hud_progress,
+                self.visualizer.hud_timer_frac)
+            changed = signature != getattr(self, "_hud_signature", None)
+            self._hud_signature = signature
+            if progress is None or frac is not None:
+                self._hud_track_job(frac)
+            if self._hud_expanded and not self._hud_has_content:
+                self.collapse_hud()
+            elif self._hud_expanded and changed:
                 self._hud_collapse_timer.start(_HUD_SHOW_MS)
             self.visualizer.update()
-        except Exception:  # noqa: BLE001 — a HUD update never breaks the orb
+        except Exception:
             pass
 
-    def _hud_track_job(self, progress):
-        """Job timing for the D-ORB-07 auto-expand: the clock
-        starts at the first progress below 1.0; a job still
-        running 30 s later expands the HUD on its own. A
-        finished job (1.0) or a cleared one (None after a job)
-        records its end — the collapse timer then counts from
-        the end, not from the last paint."""
+    def _hud_track_job(self, frac):
         now = time.monotonic()
-        if progress is None:
+        if frac is None:
             if self._hud_job_started_at is not None \
                     and self._hud_job_ended_at is None:
                 self._hud_job_ended_at = now
-            return
-        try:
-            frac = float(progress)
-        except (TypeError, ValueError):
             return
         if frac < 1.0:
             if self._hud_job_started_at is None:
@@ -896,48 +948,48 @@ class MiniOrb(QWidget):
             self._hud_job_started_at = None
 
     def set_hud_timer_fired(self, label=""):
-        """H-02: a timer just fired — pulse the amber ring and
-        name the timer in the HUD, then clear the ring. The
-        window says it aloud through its own speech path; the
-        orb only shows it. The pulse clears itself after 5 s;
-        the label stays until the next set_hud."""
         try:
             self.visualizer.hud_timer_frac = None
             self.visualizer.hud_timer_fired = True
-            if label:
+            line = _hud_line(label) if isinstance(label, str) else ""
+            if line:
                 self._hud_timer_label.setText(
-                    "Timer %s — done" % _hud_line(label))
+                    "Timer %s \u2014 done" % line)
                 self._hud_has_content = True
+                self._hud_signature = None
             self._hud_fired_clear_timer.start(5000)
-            self.expand_hud()
+            if line or self._hud_has_content:
+                self.expand_hud()
             self.visualizer.update()
-        except Exception:  # noqa: BLE001 — a fired pulse never breaks the orb
+        except Exception:
             pass
 
     def _clear_hud_timer_fired(self):
         try:
             self.visualizer.hud_timer_fired = False
             self.visualizer.update()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def expand_hud(self):
-        """Show the HUD panel (H-01): widen to the expanded
-        width, show the panel, start the 8 s collapse clock
-        (D-ORB-06). Idempotent — expanding twice restarts the
-        clock, never widens twice."""
         try:
             if not self._hud_expanded:
                 self._hud_expanded = True
+                rects = self._screen_rects()
+                fitted = _clamp_pos_rect(
+                    (self.pos().x(), self.pos().y()), rects,
+                    _HUD_EXPANDED_WIDTH, SIZE)
+                if fitted != (self.pos().x(), self.pos().y()):
+                    self._hud_pre_expand_pos = self.pos()
+                    self.move(QPoint(*fitted))
                 self.setFixedSize(_HUD_EXPANDED_WIDTH, SIZE)
                 self._hud_panel.show()
             self._hud_collapse_timer.start(_HUD_SHOW_MS)
             self.update()
-        except Exception:  # noqa: BLE001 — expand never breaks the orb
+        except Exception:
             pass
 
     def collapse_hud(self):
-        """Hide the HUD panel and return to 92 px. Idempotent."""
         try:
             if not self._hud_expanded:
                 return
@@ -945,8 +997,11 @@ class MiniOrb(QWidget):
             self._hud_collapse_timer.stop()
             self._hud_panel.hide()
             self.setFixedSize(SIZE, SIZE)
+            if self._hud_pre_expand_pos is not None:
+                self.move(self._hud_pre_expand_pos)
+                self._hud_pre_expand_pos = None
             self.update()
-        except Exception:  # noqa: BLE001 — collapse never breaks the orb
+        except Exception:
             pass
 
     def is_hud_expanded(self) -> bool:
@@ -969,6 +1024,7 @@ class MiniOrb(QWidget):
             self.visualizer.hud_timer_frac = None
             self.visualizer.hud_timer_fired = False
             self._hud_has_content = False
+            self._hud_signature = None
             self._hud_job_started_at = None
             self._hud_job_ended_at = None
             self.collapse_hud()
@@ -1003,8 +1059,9 @@ class MiniOrb(QWidget):
         visualizer's set_muted): while muted the mini orb dims,
         stills, and draws its slash badge."""
         try:
-            self.visualizer.set_muted(muted)
-        except Exception:  # noqa: BLE001
+            self.visualizer.set_muted(muted is True)
+            self._refresh_status_text()
+        except Exception:
             pass
 
     def is_muted(self) -> bool:
@@ -1026,14 +1083,15 @@ class MiniOrb(QWidget):
     # orb must call them here too, or the two orbs disagree.
     def set_private_mode(self, on: bool):
         try:
-            self.visualizer.set_private_mode(on)
-        except Exception:  # noqa: BLE001
+            self.visualizer.set_private_mode(on is True)
+            self._refresh_status_text()
+        except Exception:
             pass
 
     def set_reduced_motion(self, reduced: bool):
         try:
-            self.visualizer.set_reduced_motion(reduced)
-        except Exception:  # noqa: BLE001
+            self.visualizer.set_reduced_motion(reduced is True)
+        except Exception:
             pass
 
     def set_degrade_level(self, level: int):
@@ -1044,32 +1102,42 @@ class MiniOrb(QWidget):
 
     # ------------------------------------------------------- status notes
     def flash_status_note(self, note: str, ms: int = 2500):
-        """Show a one-line note in the tooltip, then restore the
-        state tooltip. The stopped / nothing-running confirmations
-        ride here (Wave 1, S-01/D-ORB-03): the painted state still
-        follows the session, the words are transient."""
         try:
-            self.setToolTip(f"VYUK — {note}")
-            QTimer.singleShot(max(500, int(ms)),
-                              lambda: self.set_state(self._state))
-        except Exception:  # noqa: BLE001
+            text = _flat_text(note, 160)
+            if not text:
+                return
+            number = _valid_number(ms)
+            delay = 2500 if number is None else int(
+                max(500, min(30000, number)))
+            self._flash_gen = getattr(self, "_flash_gen", 0) + 1
+            generation = self._flash_gen
+            self._flash_active = True
+            self.setToolTip(html.escape("VYUK \u2014 " + text))
+
+            def _restore(gen=generation):
+                if getattr(self, "_flash_gen", None) != gen:
+                    return
+                self._flash_active = False
+                self._refresh_status_text()
+
+            QTimer.singleShot(delay, _restore)
+        except Exception:
             pass
 
-    # ------------------------------------------- Wave 2: pointer state
     def set_pointer_target(self, target):
-        """Arm (or clear, with None) the vision target the window
-        confirmed. The orb only stores and shows it — the window
-        decides. The tooltip names what is watched."""
+        if target is not None and not isinstance(target, dict):
+            return
         self.pointer_target = dict(target) if target else None
         if self.pointer_target:
-            title = self.pointer_target.get("title") or "a window"
+            title = _flat_text(self.pointer_target.get("title"), 80) \
+                or "a window"
             self.flash_status_note("Watching %s" % title)
         else:
             self.flash_status_note("No longer watching")
 
     def set_pointer_candidate(self, candidate):
-        """Record (or clear, with None) the pending drop-over-window
-        candidate awaiting the "look here?" confirm."""
+        if candidate is not None and not isinstance(candidate, dict):
+            return
         self.pointer_candidate = dict(candidate) if candidate else None
 
     def _window_under_centre(self):
@@ -1081,10 +1149,12 @@ class MiniOrb(QWidget):
             centre = self.pos() + QPoint(SIZE // 2, SIZE // 2)
             own = (self.pos().x(), self.pos().y(), SIZE, SIZE)
             if self.window_at_fn is not None:
-                return self.window_at_fn(centre.x(), centre.y())
-            from voice_assistant.core.mini_orb_pointer import (
-                window_at_point as _at)
-            return _at(centre.x(), centre.y(), exclude_rect=own)
+                found = self.window_at_fn(centre.x(), centre.y())
+            else:
+                from voice_assistant.core.mini_orb_pointer import (
+                    window_at_point as _at)
+                found = _at(centre.x(), centre.y(), exclude_rect=own)
+            return found if isinstance(found, dict) and found else None
         except Exception:  # noqa: BLE001
             return None
 
@@ -1094,6 +1164,8 @@ class MiniOrb(QWidget):
         handle when both carry one, else same title + rect."""
         if a is None or b is None:
             return a is b
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            return False
         ha, hb = a.get("handle"), b.get("handle")
         if ha is not None and hb is not None:
             return ha == hb
@@ -1144,20 +1216,40 @@ class MiniOrb(QWidget):
             if not rects:
                 return
             pos = (self.pos().x(), self.pos().y())
-            if orb_visible_fraction(pos, rects) >= 0.5:
+            width = self.width() if callable(
+                getattr(self, "width", None)) else SIZE
+            height = self.height() if callable(
+                getattr(self, "height", None)) else SIZE
+            fraction = _visible_fraction_rect(pos, rects, width, height)
+            if fraction >= 0.5 and not (
+                    getattr(self, "_hud_expanded", False)
+                    and fraction < 1.0):
                 return
-            healed = clamp_orb_pos(pos, rects)
-            self.move(QPoint(*healed))
-            qsettings_set_noted("mini_orb/pos", self.pos())
+            healed = _clamp_pos_rect(pos, rects, width, height)
+            if healed != pos:
+                self.move(QPoint(*healed))
+                qsettings_set_noted("mini_orb/pos", self.pos())
         except Exception:
             pass
 
     def _restore_position(self):
         pos = qsettings_get("mini_orb/pos")
-        if isinstance(pos, QPoint) and self._on_screen(pos):
-            self.move(pos)
+        point = None
+        if isinstance(pos, QPoint):
+            point = pos
+        elif hasattr(pos, "x") and hasattr(pos, "y"):
+            x = _valid_number(pos.x())
+            y = _valid_number(pos.y())
+            if x is not None and y is not None:
+                point = QPoint(int(x), int(y))
+        elif isinstance(pos, (list, tuple)) and len(pos) == 2:
+            x = _valid_number(pos[0])
+            y = _valid_number(pos[1])
+            if x is not None and y is not None:
+                point = QPoint(int(x), int(y))
+        if point is not None and self._on_screen(point):
+            self.move(point)
             return
-        # Default: bottom-right of the primary screen's usable area.
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -1167,14 +1259,12 @@ class MiniOrb(QWidget):
             )
 
     def _on_screen(self, pos: QPoint) -> bool:
-        """True if a 92px orb at pos is meaningfully on some screen."""
-        area = SIZE * SIZE
-        visible = 0
-        for screen in QGuiApplication.screens():
-            geo = screen.availableGeometry()
-            inter = geo.intersected(QRect(pos.x(), pos.y(), SIZE, SIZE))
-            visible += inter.width() * inter.height()
-        return visible >= area // 2
+        try:
+            point = (pos.x(), pos.y())
+        except Exception:
+            return False
+        return orb_visible_fraction(
+            point, self._screen_rects()) >= 0.5
 
     # ---------------------------------------------------------------- input
     # Wave 1 (T-05) — one press, four meanings, disambiguated here so
@@ -1295,8 +1385,7 @@ class MiniOrb(QWidget):
             event.accept()
             return
         if self._press_global is not None:
-            if self._holding:
-                # A hold never moves the orb.
+            if self._holding or self._double_click_fired:
                 event.accept()
                 return
             delta = event.globalPosition().toPoint() - self._press_global
@@ -1328,6 +1417,7 @@ class MiniOrb(QWidget):
                 # Open already fired on the double-click press.
                 pass
             elif was_drag:
+                self._hud_pre_expand_pos = None
                 self._heal_position()
                 qsettings_set_noted("mini_orb/pos", self.pos())
                 # Wave 2 (P-01): a drag that ended over a DIFFERENT
@@ -1384,7 +1474,7 @@ class MiniOrb(QWidget):
         except Exception:  # noqa: BLE001 — unreadable is not running
             state = {"running": False, "game": None}
         try:
-            chain = (bool(self.chain_running_fn())
+            chain = (self.chain_running_fn() is True
                      if self.chain_running_fn is not None else False)
         except Exception:  # noqa: BLE001 — unreadable is not running
             chain = False
@@ -1440,8 +1530,15 @@ class MiniOrb(QWidget):
         behaved that way."""
         menu = QMenu(self)
         model = self._menu_model()
-        fg = (model or {}).get("foreground") or {}
-        rows = (model or {}).get("rows") or []
+        if not isinstance(model, dict):
+            model = {}
+        fg = model.get("foreground")
+        if not isinstance(fg, dict):
+            fg = {}
+        rows = model.get("rows")
+        if not isinstance(rows, (list, tuple)):
+            rows = []
+        rows = [r for r in rows if isinstance(r, dict)]
         if not rows:  # no context module: the generic menu, verbatim
             rows = [{"id": "talk", "label": "Talk to VYUK",
                      "enabled": True},
@@ -1457,8 +1554,9 @@ class MiniOrb(QWidget):
                          if r.get("id") not in self._CONTEXT_ROW_IDS]
         added = False
         for row in context_rows:
-            action = menu.addAction(str(row.get("label") or ""))
-            if not row.get("enabled", True):
+            action = menu.addAction(
+                _flat_text(row.get("label"), 120).replace("&", "&&"))
+            if row.get("enabled", True) is not True:
                 action.setEnabled(False)
             callback = self._menu_callback(str(row.get("id") or ""), fg)
             if callback is not None:
@@ -1470,11 +1568,12 @@ class MiniOrb(QWidget):
         # _menu_callback): dismiss is a nudge action, not a
         # context/standing row, and its owner is the window.
         nudge_added = False
-        if self.nudge_waiting:
+        if self.nudge_waiting is True:
             act_dismiss = menu.addAction("Dismiss nudge")
             if self.on_dismiss_nudge is not None:
                 act_dismiss.triggered.connect(
-                    lambda: self._fire(self.on_dismiss_nudge))
+                    lambda _checked=False: self._fire(
+                        self.on_dismiss_nudge))
             nudge_added = True
         # Wave 2 (P-01): the pending candidate gets a confirm row
         # ("Look here") and an armed target gets a clear row — the
@@ -1482,25 +1581,34 @@ class MiniOrb(QWidget):
         # Neither row exists without a candidate/target, so the menu
         # never offers to watch nothing.
         pointer_added = False
-        if self.pointer_candidate is not None:
-            title = self.pointer_candidate.get("title") or "this window"
-            act_look = menu.addAction("Look here: %s" % title)
+        if isinstance(self.pointer_candidate, dict) \
+                and self.pointer_candidate:
+            title = _flat_text(
+                self.pointer_candidate.get("title"), 80) or "this window"
+            act_look = menu.addAction(
+                "Look here: %s" % title.replace("&", "&&"))
             if self.on_pointer_confirm is not None:
                 act_look.triggered.connect(
-                    lambda: self.on_pointer_confirm())
+                    lambda _checked=False: self._fire(
+                        self.on_pointer_confirm))
             pointer_added = True
-        elif self.pointer_target is not None:
-            title = self.pointer_target.get("title") or "this window"
-            act_stop = menu.addAction("Stop watching %s" % title)
+        elif isinstance(self.pointer_target, dict) \
+                and self.pointer_target:
+            title = _flat_text(
+                self.pointer_target.get("title"), 80) or "this window"
+            act_stop = menu.addAction(
+                "Stop watching %s" % title.replace("&", "&&"))
             if self.on_pointer_clear is not None:
                 act_stop.triggered.connect(
-                    lambda: self.on_pointer_clear())
+                    lambda _checked=False: self._fire(
+                        self.on_pointer_clear))
             pointer_added = True
         if (added or nudge_added or pointer_added) and standing_rows:
             menu.addSeparator()
         for row in standing_rows:
-            action = menu.addAction(str(row.get("label") or ""))
-            if not row.get("enabled", True):
+            action = menu.addAction(
+                _flat_text(row.get("label"), 120).replace("&", "&&"))
+            if row.get("enabled", True) is not True:
                 action.setEnabled(False)
             callback = self._menu_callback(str(row.get("id") or ""), fg)
             if callback is not None:
@@ -1521,26 +1629,41 @@ class MiniOrb(QWidget):
     # does the reading — the orb only accepts the drop and hands
     # over local paths). A drop is not a drag: no press is involved,
     # the orb never moves for a drop, and no gesture fires.
-    def dragEnterEvent(self, event):  # noqa: N802 (Qt naming)
-        mime = event.mimeData()
-        if mime is not None and mime.hasUrls():
-            paths = [url.toLocalFile() for url in mime.urls()]
-            if any(path for path in paths):
-                event.acceptProposedAction()
-                return
-        super().dragEnterEvent(event)
-
-    def dropEvent(self, event):  # noqa: N802 (Qt naming)
+    def _drop_paths(self, event):
         mime = event.mimeData()
         paths = []
+        seen = set()
         if mime is not None and mime.hasUrls():
             for url in mime.urls():
                 local = url.toLocalFile()
-                if local:
+                if local and local not in seen:
+                    seen.add(local)
                     paths.append(local)
+        return paths
+
+    def dragEnterEvent(self, event):
+        if self._drop_paths(event):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        paths = self._drop_paths(event)
         if paths:
             event.acceptProposedAction()
+            if len(paths) > 50:
+                self.flash_status_note(
+                    "Reading the first 50 of %d dropped files"
+                    % len(paths))
+                paths = paths[:50]
             self._fire_with(self.on_drop_files, paths)
             event.accept()
             return
         super().dropEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            self.raise_()
+        except Exception:
+            pass

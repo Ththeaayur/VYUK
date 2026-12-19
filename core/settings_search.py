@@ -82,6 +82,7 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "Microphone": (
         "mic", "microphone", "stop listening", "start listening",
+        "wake word", "hey vyuk", "wake phrase",
         "she can't hear me", "can't hear me", "hear me",
         "microphone off", "microphone on", "mute", "unmute",
         "input device", "which mic", "pick a microphone",
@@ -99,11 +100,14 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
         "theme", "colour", "color", "colours", "colors", "dark",
         "light", "look", "appearance", "text size", "font size",
         "density", "motion", "glass", "particles", "change the color",
+        "accent", "accent colour", "accent color", "contrast",
+        "animations", "accessibility", "dark mode", "light mode",
         "change the colour",
     ),
     "Presence": (
         "startup", "start with windows", "launch at startup",
         "mini orb", "floating orb", "status strip", "briefing time",
+        "start on boot", "autostart", "auto start", "boot",
         "morning briefing time", "summon hotkey", "auto connect",
         "reconnect",
     ),
@@ -209,12 +213,29 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "Usage & cost": (
         "usage", "cost", "spending", "how much does it cost",
+        "budget", "daily limit", "spending limit", "turns left",
         "bill", "quota", "spend cap",
     ),
     "Your own model keys": (
         "your own model keys", "byok", "bring your own key",
         "openai key", "claude key", "anthropic key",
         "own api key",
+    ),
+    "A choice about watching what you do": (
+        "continuous display", "watching what you do",
+        "continuous watching", "first open choice",
+    ),
+    "Folders VYUK may use": (
+        "folders", "folder access", "allowed folders",
+        "files she may use", "folder permissions",
+    ),
+    "Your stored facts": (
+        "stored facts", "what she stores", "wipe facts",
+        "delete facts", "facts about me",
+    ),
+    "Desktop citizenship": (
+        "desktop citizenship", "uninstall", "clean uninstall",
+        "tray", "remove vyuk", "leave cleanly",
     ),
 }
 
@@ -324,6 +345,14 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
     "Your own model keys": (
         CLASS_C, "Voice opens this screen — the key goes in by "
         "typing, never spoken."),
+    "A choice about watching what you do": (
+        CLASS_A, "Change this here — voice can't flip it, for safety."),
+    "Folders VYUK may use": (
+        CLASS_A, "Change this here — voice can't flip it, for safety."),
+    "Your stored facts": (
+        CLASS_D, "Settings only — voice can't touch this."),
+    "Desktop citizenship": (
+        CLASS_D, "Settings only — voice can't touch this."),
 }
 
 _CLASS_DEFAULT_LINE = {
@@ -406,6 +435,9 @@ CARD_EFFECT: dict[str, str] = {
     "What's new": _EFFECT_INSTANT,
     "Whisper hours": _EFFECT_INSTANT,
     "Your world": _EFFECT_INSTANT,
+    "Folders VYUK may use": _EFFECT_INSTANT,
+    "Your stored facts": _EFFECT_INSTANT,
+    "Desktop citizenship": _EFFECT_INSTANT,
 }
 
 
@@ -503,9 +535,24 @@ def match_tier(query: str, title: str, hay: str = "") -> int | None:
     for s in syns:
         if q in s or s in q:
             return TIER_PHRASE
-    if q in fold_search_text(hay):
+    folded_hay = fold_search_text(hay)
+    if _word_start_contains(folded_hay, q):
         return TIER_BODY
+    tokens = [t for t in q.split(" ") if len(t) >= 2]
+    if len(tokens) >= 2:
+        pool = " ".join([low, folded_hay] + syns)
+        if all(_word_start_contains(pool, t) for t in tokens):
+            return TIER_BODY
     return None
+
+
+def _word_start_contains(text: str, needle: str) -> bool:
+    import re
+
+    if not needle:
+        return False
+    return re.search(
+        r"(?<![a-z0-9])" + re.escape(needle), text) is not None
 
 
 def rank_cards(query, titles, hay_by_title=None) -> list[str]:

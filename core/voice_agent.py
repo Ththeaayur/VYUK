@@ -144,6 +144,23 @@ def _whole_number(value):
     return None
 
 
+def _call_stamp(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        stamp = float(value)
+        return stamp if stamp == stamp and \
+            abs(stamp) != float("inf") else None
+    if isinstance(value, str):
+        import datetime as _dt
+        try:
+            return _dt.datetime.fromisoformat(
+                value.strip()).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 def _clean_line(text, cap=120):
     cleaned = "".join(
         ch if ch.isprintable() and ch not in "\u202a\u202b\u202c"
@@ -203,9 +220,15 @@ def ulaw_to_linear(code: int) -> int:
     return -sample if sign else sample
 
 
+_ULAW_TABLE = bytes(
+    linear_to_ulaw(value - 65536 if value >= 32768 else value)
+    for value in range(65536))
+
+
 def pcm16_to_ulaw(samples) -> bytes:
     """int16 samples (any iterable) -> mu-law bytes."""
-    return bytes(linear_to_ulaw(int(s)) for s in samples)
+    return bytes(_ULAW_TABLE[int(sample) & 0xFFFF]
+                 for sample in samples)
 
 
 def ulaw_to_pcm16(data: bytes):
@@ -299,6 +322,15 @@ def parse_sip(data: bytes):
         return None
     headers = {}
     last_key = None
+    compact = {
+        "a": "accept-contact", "b": "referred-by",
+        "c": "content-type", "d": "request-disposition",
+        "e": "content-encoding", "f": "from", "i": "call-id",
+        "j": "reject-contact", "k": "supported",
+        "l": "content-length", "m": "contact", "o": "event",
+        "r": "refer-to", "s": "subject", "t": "to",
+        "u": "allow-events", "v": "via",
+    }
     for line in lines[1:]:
         if line[:1] in (" ", "\t") and last_key is not None:
             headers[last_key] = headers[last_key] + " " + line.strip()
@@ -311,15 +343,21 @@ def parse_sip(data: bytes):
         if not re.fullmatch(r"[a-z0-9!#$%&'*+.^_`|~-]+", key):
             last_key = None
             continue
+        key = compact.get(key, key)
         if key not in headers:
             if len(headers) >= 200:
                 return None
             headers[key] = value.strip()
         last_key = key
     raw_body = body.encode("utf-8", "replace")
-    length = headers.get("content-length", "")
-    if length.isdigit() and len(raw_body) > int(length):
-        raw_body = raw_body[:int(length)]
+    length = headers.get("content-length", "").strip()
+    if length:
+        if not length.isdigit():
+            return None
+        declared = int(length)
+        if declared > len(raw_body):
+            return None
+        raw_body = raw_body[:declared]
     return SIPMessage(start, headers, raw_body)
 
 
@@ -360,46 +398,99 @@ def _md5_hex(text: str) -> str:
     return hashlib.md5(text.encode("utf-8")).hexdigest()
 
 
+_DIGEST_ALGORITHMS = {
+    "md5": ("MD5", hashlib.md5),
+    "md5-sess": ("MD5-sess", hashlib.md5),
+    "sha-256": ("SHA-256", hashlib.sha256),
+    "sha-256-sess": ("SHA-256-sess", hashlib.sha256),
+    "sha-512-256": ("SHA-512-256",
+                    lambda data=b"": hashlib.new("sha512_256", data)),
+    "sha-512-256-sess": ("SHA-512-256-sess",
+                         lambda data=b"": hashlib.new(
+                             "sha512_256", data)),
+}
+
+
 def parse_auth_challenge(header_value: str):
     """Parse a WWW-Authenticate / Proxy-Authenticate Digest header
     into a dict (realm, nonce, qop, opaque, algorithm)."""
     out = {}
     if not header_value:
         return out
-    for m in re.finditer(r'(\w+)=(?:"([^"]*)"|([\w.]+))', header_value):
+    for m in re.finditer(r'([\w-]+)=(?:"([^"]*)"|([\w.-]+))',
+                         header_value):
         out[m.group(1).lower()] = m.group(2) if m.group(2) is not None \
             else m.group(3)
     return out
 
 
 def digest_authorization(username, password, method, uri, challenge,
-                         cnonce=None):
+                         cnonce=None, body=b""):
     """Build the Authorization header value for a Digest challenge.
     Returns "" when the challenge has no realm/nonce (no auth)."""
+    if not isinstance(challenge, dict):
+        return ""
     realm = challenge.get("realm", "")
     nonce = challenge.get("nonce", "")
     if not realm or not nonce:
         return ""
+    algorithm = str(challenge.get("algorithm") or "MD5").strip()
+    entry = _DIGEST_ALGORITHMS.get(algorithm.lower())
+    if entry is None:
+        return ""
+    algorithm_name, hash_factory = entry
+
+    def digest(data):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        return hash_factory(data).hexdigest()
+
     if cnonce is None:
         cnonce = "%08x" % random.getrandbits(32)
-    ha1 = _md5_hex("%s:%s:%s" % (username, realm, password))
-    ha2 = _md5_hex("%s:%s" % (method, uri))
-    qop = (challenge.get("qop") or "").split(",")[0].strip()
-    if qop == "auth":
-        nc = "00000001"
-        response = _md5_hex("%s:%s:%s:%s:%s:%s"
-                            % (ha1, nonce, nc, cnonce, qop, ha2))
-        auth = ('Digest username="%s", realm="%s", nonce="%s", '
-                'uri="%s", response="%s", algorithm=MD5, cnonce="%s", '
-                'opaque="%s", qop=%s, nc=%s'
-                % (username, realm, nonce, uri, response, cnonce,
-                   challenge.get("opaque", ""), qop, nc))
+    ha1 = digest("%s:%s:%s" % (username, realm, password))
+    if algorithm_name.endswith("-sess"):
+        ha1 = digest("%s:%s:%s" % (ha1, nonce, cnonce))
+    offered = [part.strip().lower() for part in
+               str(challenge.get("qop") or "").split(",")
+               if part.strip()]
+    qop = ""
+    if "auth" in offered:
+        qop = "auth"
+    elif "auth-int" in offered:
+        qop = "auth-int"
+    elif offered:
+        return ""
+    if qop == "auth-int":
+        entity = body if isinstance(body, bytes) else str(body).encode()
+        ha2 = digest("%s:%s:%s" % (method, uri, digest(entity)))
     else:
-        response = _md5_hex("%s:%s:%s" % (ha1, nonce, ha2))
-        auth = ('Digest username="%s", realm="%s", nonce="%s", '
-                'uri="%s", response="%s", algorithm=MD5'
-                % (username, realm, nonce, uri, response))
-    return auth
+        ha2 = digest("%s:%s" % (method, uri))
+    parts = [
+        'Digest username="%s"' % username,
+        'realm="%s"' % realm,
+        'nonce="%s"' % nonce,
+        'uri="%s"' % uri,
+    ]
+    if qop:
+        nc = "00000001"
+        response = digest("%s:%s:%s:%s:%s:%s"
+                          % (ha1, nonce, nc, cnonce, qop, ha2))
+        parts.append('response="%s"' % response)
+        parts.append("algorithm=%s" % algorithm_name)
+        parts.append('cnonce="%s"' % cnonce)
+        if challenge.get("opaque"):
+            parts.append('opaque="%s"' % challenge["opaque"])
+        parts.append("qop=%s" % qop)
+        parts.append("nc=%s" % nc)
+    else:
+        response = digest("%s:%s:%s" % (ha1, nonce, ha2))
+        parts.append('response="%s"' % response)
+        parts.append("algorithm=%s" % algorithm_name)
+        if algorithm_name.endswith("-sess"):
+            parts.append('cnonce="%s"' % cnonce)
+        if challenge.get("opaque"):
+            parts.append('opaque="%s"' % challenge["opaque"])
+    return ", ".join(parts)
 
 
 _TRUNK_PASSWORD_PROMPT = None
@@ -551,40 +642,79 @@ def parse_sdp(body) -> dict:
     Returns {} when the body is not a usable audio offer/answer."""
     if isinstance(body, bytes):
         body = body.decode("utf-8", "replace")
-    ip = ""
-    port = 0
-    payloads = []
-    dtmf_pt = None
-    for line in body.splitlines():
-        line = line.strip()
+    if not isinstance(body, str):
+        return {}
+    session_ip = ""
+    session_direction = "sendrecv"
+    sections = []
+    current = None
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if line.startswith("m="):
+            parts = line[2:].split()
+            current = {"media": parts[0].lower() if parts else "",
+                       "port": 0, "payloads": [], "ip": "",
+                       "direction": "", "rtpmap": {}}
+            if len(parts) >= 4:
+                port_text = parts[1].split("/")[0]
+                current["port"] = int(port_text) \
+                    if port_text.isdigit() else 0
+                current["payloads"] = [
+                    int(part) for part in parts[3:]
+                    if part.isdigit() and int(part) <= 127]
+            sections.append(current)
+            continue
         if line.startswith("c=IN IP4 "):
-            ip = line[len("c=IN IP4 "):].strip()
-        elif line.startswith("m=audio "):
-            parts = line.split()
-            try:
-                port = int(parts[1])
-                payloads = [int(p) for p in parts[3:] if p.isdigit()]
-            except (IndexError, ValueError):
-                pass
-        elif line.startswith("a=rtpmap:"):
-            try:
-                pt = int(line[len("a=rtpmap:"):].split()[0])
-                if "telephone-event" in line:
-                    dtmf_pt = pt
-            except (IndexError, ValueError):
-                pass
-    try:
-        ipaddress.ip_address(ip)
-    except ValueError:
-        return {}
-    if not 1 <= port <= 65535 or _RTP_PAYLOAD_PCMU not in payloads:
-        return {}
-    if dtmf_pt is not None and dtmf_pt not in payloads:
+            ip = line[len("c=IN IP4 "):].strip().split("/")[0]
+            if current is None:
+                session_ip = ip
+            else:
+                current["ip"] = ip
+            continue
+        if line.startswith("a="):
+            attr = line[2:].strip().lower()
+            if attr in ("sendrecv", "sendonly", "recvonly", "inactive"):
+                if current is None:
+                    session_direction = attr
+                else:
+                    current["direction"] = attr
+                continue
+            if current is not None and attr.startswith("rtpmap:"):
+                rest = line[2 + len("rtpmap:"):].strip()
+                pieces = rest.split(None, 1)
+                if len(pieces) == 2 and pieces[0].isdigit():
+                    current["rtpmap"][int(pieces[0])] = \
+                        pieces[1].strip().lower()
+    for section in sections:
+        if section["media"] != "audio":
+            continue
+        ip = section["ip"] or session_ip
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        port = section["port"]
+        payloads = section["payloads"]
+        if not 1 <= port <= 65535 \
+                or _RTP_PAYLOAD_PCMU not in payloads:
+            continue
+        direction = section["direction"] or session_direction
+        if direction in ("inactive", "sendonly"):
+            continue
+        pcmu_map = section["rtpmap"].get(_RTP_PAYLOAD_PCMU, "")
+        if pcmu_map and pcmu_map != "pcmu/8000":
+            continue
         dtmf_pt = None
-    if dtmf_pt is None and _RTP_PAYLOAD_DTMF in payloads:
-        dtmf_pt = _RTP_PAYLOAD_DTMF
-    return {"ip": ip, "port": port, "payloads": payloads,
-            "dtmf_pt": dtmf_pt}
+        for pt, mapping in section["rtpmap"].items():
+            if pt in payloads and mapping == "telephone-event/8000":
+                dtmf_pt = pt
+                break
+        if dtmf_pt is None and _RTP_PAYLOAD_DTMF in payloads \
+                and _RTP_PAYLOAD_DTMF not in section["rtpmap"]:
+            dtmf_pt = _RTP_PAYLOAD_DTMF
+        return {"ip": ip, "port": port, "payloads": payloads,
+                "dtmf_pt": dtmf_pt}
+    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -607,11 +737,30 @@ def rtp_pack(payload_type: int, seq: int, timestamp: int, ssrc: int,
 def rtp_unpack(data: bytes):
     """Parse one RTP packet -> (payload_type, seq, timestamp, ssrc,
     payload) or None when the packet is too short or not RTP v2."""
-    if len(data) < 12 or (data[0] >> 6) != 2:
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 12 \
+            or (data[0] >> 6) != 2:
         return None
-    _ver_pad_ext, pt, seq, ts, ssrc = struct.unpack(">BBHII", data[:12])
+    first, pt, seq, ts, ssrc = struct.unpack(">BBHII", data[:12])
+    offset = 12 + 4 * (first & 0x0F)
+    if offset > len(data):
+        return None
+    if first & 0x10:
+        if offset + 4 > len(data):
+            return None
+        ext_words = struct.unpack(">H", data[offset + 2:offset + 4])[0]
+        offset += 4 + 4 * ext_words
+        if offset > len(data):
+            return None
+    end = len(data)
+    if first & 0x20:
+        if end <= offset:
+            return None
+        padding = data[-1]
+        if padding == 0 or padding > end - offset:
+            return None
+        end -= padding
     marker = bool(pt & 0x80)
-    return (pt & 0x7F, seq, ts, ssrc, data[12:], marker)
+    return (pt & 0x7F, seq, ts, ssrc, bytes(data[offset:end]), marker)
 
 
 class RTPSession:
@@ -638,6 +787,7 @@ class RTPSession:
         self._thread = None
         self._closed = False
         self._seen_dtmf_end = {}
+        self._seen_audio = {}
         self._connected_peer = None
         self.dtmf_pt = _RTP_PAYLOAD_DTMF
         self.accept_dtmf_pts = {_RTP_PAYLOAD_DTMF}
@@ -723,8 +873,14 @@ class RTPSession:
                             del self.dtmf[:-_RTP_MAX_DTMF_DIGITS]
             elif pt == _RTP_PAYLOAD_PCMU and payload:
                 with self._lock:
-                    self.audio.append(payload)
-                    del self.audio[:-_RTP_MAX_AUDIO_FRAMES]
+                    seen_key = (_ssrc, _seq, _ts)
+                    if seen_key not in self._seen_audio:
+                        self._seen_audio[seen_key] = True
+                        while len(self._seen_audio) > 4096:
+                            self._seen_audio.pop(
+                                next(iter(self._seen_audio)))
+                        self.audio.append(payload)
+                        del self.audio[:-_RTP_MAX_AUDIO_FRAMES]
 
     def send_pcmu(self, pcmu: bytes, pace=True):
         """Send mu-law audio in 160-byte (20 ms) frames. `pace`
@@ -794,6 +950,7 @@ class RTPSession:
             self.audio = []
             self.dtmf = []
             self._seen_dtmf_end = {}
+            self._seen_audio = {}
 
     def close(self):
         with self._lifecycle_lock:
@@ -831,21 +988,28 @@ def _kokoro_render(text: str):
         result = _kv.speak(text)
     except Exception as e:  # noqa: BLE001 — a render fault is a failure
         return None, "Kokoro render failed (%s)" % (e,)
-    if not isinstance(result, dict) or not result.get("ok"):
+    if not isinstance(result, dict) or result.get("ok") is not True:
         reason = result.get("reason", "unknown") \
             if isinstance(result, dict) else "no result"
         return None, "Kokoro render failed (%s)" % (reason,)
     audio = result.get("audio")
-    rate = result.get("sample_rate") or 24000
+    rate = _whole_number(result.get("sample_rate") or 24000)
+    if rate is None:
+        return None, "Kokoro returned an unreadable sample rate"
     if audio is None:
         return None, "Kokoro returned no audio"
-    if isinstance(audio, (bytes, bytearray)):
-        pcm = bytes(audio)
-    elif hasattr(audio, "tobytes"):
-        pcm = audio.tobytes()
-    else:
-        return None, "Kokoro returned audio in an unknown shape"
-    return int(rate), pcm
+    try:
+        if isinstance(audio, (bytes, bytearray)):
+            pcm = bytes(audio)
+        elif hasattr(audio, "tobytes"):
+            pcm = audio.tobytes()
+        else:
+            return None, "Kokoro returned audio in an unknown shape"
+    except Exception as e:
+        return None, "Kokoro render failed (%s)" % (e,)
+    if not isinstance(pcm, (bytes, bytearray)) or len(pcm) < 2:
+        return None, "Kokoro returned no audio"
+    return rate, bytes(pcm)
 
 
 def render_speech_to_ulaw(text: str, _renderer=None) -> tuple:
@@ -854,21 +1018,37 @@ def render_speech_to_ulaw(text: str, _renderer=None) -> tuple:
     speech renderer (the suite/prover pass a fake that returns a
     known tone); the default is the tree's Kokoro TTS."""
     renderer = _renderer or _kokoro_render
-    out = renderer(text)
-    if out is None or out[0] is None:
-        reason = out[1] if out and len(out) > 1 else "no audio"
-        return None, str(reason)
+    try:
+        out = renderer(text)
+    except Exception as e:
+        return None, "speech render failed (%s)" % _clean_line(e, 120)
+    if not isinstance(out, (tuple, list)) or len(out) != 2:
+        return None, "speech renderer returned an unreadable result"
     rate, pcm = out
-    if rate not in (8000, 24000):
+    if rate is None:
+        return None, _clean_line(pcm or "no audio", 160)
+    rate_value = _whole_number(rate)
+    if rate_value not in (8000, 24000):
         return None, ("unsupported TTS rate %r (need 8000 or 24000)"
                       % (rate,))
+    rate = rate_value
+    if not isinstance(pcm, (bytes, bytearray)) or len(pcm) < 2:
+        return None, "speech renderer returned no audio"
     try:
         count = len(pcm) // 2
-        samples = list(struct.unpack("<%dh" % count, pcm[:count * 2]))
-        resampled = resample_to_8k(samples, rate)
-        return pcm16_to_ulaw(resampled), ""
-    except ValueError as e:
-        return None, str(e)
+        if rate == 8000:
+            unsigned = struct.unpack(
+                "<%dH" % count, pcm[:count * 2])
+            rendered = bytes(map(_ULAW_TABLE.__getitem__, unsigned))
+        else:
+            samples = list(struct.unpack(
+                "<%dh" % count, pcm[:count * 2]))
+            rendered = pcm16_to_ulaw(resample_to_8k(samples, rate))
+    except Exception as e:
+        return None, _clean_line(e, 160)
+    if not rendered:
+        return None, "speech renderer returned no audio"
+    return rendered, ""
 
 
 def _signed_in():
@@ -1072,18 +1252,23 @@ def run_flow(steps, session):
         executed += 1
         if kind == "say":
             text = str(step.get("text", ""))
-            session.say(text)
-            transcript.append({"step": pc, "kind": "say", "detail": text})
+            spoken = session.say(text)
+            detail = text if spoken else text + " [not spoken]"
+            transcript.append({"step": pc, "kind": "say",
+                               "detail": detail})
             pc += 1
         elif kind == "gather":
             prompt = str(step.get("prompt", ""))
             if prompt:
-                session.say(prompt)
+                spoken = session.say(prompt)
+                detail = prompt if spoken else prompt + " [not spoken]"
                 transcript.append({"step": pc, "kind": "say",
-                                   "detail": prompt})
+                                   "detail": detail})
+            timeout_s = _whole_number(step.get("timeout_s", 10))
+            max_digits = _whole_number(step.get("max_digits", 1))
             digits, speech = session.gather(
-                int(step.get("timeout_s", 10)),
-                int(step.get("max_digits", 1)),
+                timeout_s if timeout_s is not None else 10,
+                max_digits if max_digits is not None else 1,
                 str(step.get("mode", "dtmf")).strip().lower())
             last_input = digits or speech or ""
             transcript.append({"step": pc, "kind": "gather",
@@ -1095,7 +1280,8 @@ def run_flow(steps, session):
             transcript.append({"step": pc, "kind": "branch",
                                "detail": "input %r -> step %s"
                                          % (last_input, nxt)})
-            if isinstance(nxt, int) and 0 <= nxt < len(steps):
+            if isinstance(nxt, int) and not isinstance(nxt, bool) \
+                    and 0 <= nxt < len(steps):
                 pc = nxt
             else:
                 pc += 1
@@ -1103,7 +1289,10 @@ def run_flow(steps, session):
             outcome = session.transfer()
             transcript.append({"step": pc, "kind": "transfer",
                                "detail": outcome})
-            break
+            if str(outcome).startswith(
+                    ("transferred", "transfer accepted")):
+                break
+            pc += 1
         elif kind == "hangup":
             session.hangup()
             transcript.append({"step": pc, "kind": "hangup",
@@ -1111,6 +1300,12 @@ def run_flow(steps, session):
             break
         else:  # pragma: no cover - validate_flow refuses these
             pc += 1
+    if executed >= _MAX_FLOW_STEPS and 0 <= pc < len(steps) \
+            and not getattr(session, "remote_ended", False):
+        transcript.append({
+            "step": pc, "kind": "note",
+            "detail": "flow stopped at the %d-step limit"
+                      % _MAX_FLOW_STEPS})
     return transcript
 
 
@@ -1130,11 +1325,21 @@ class TextSession:
         return True
 
     def gather(self, timeout_s, max_digits, mode):
+        mode = str(mode or "").strip().lower()
+        if mode not in ("dtmf", "speech", "both"):
+            return "", ""
+        digits_cap = _whole_number(max_digits)
+        if digits_cap is None or not 1 <= digits_cap <= 20:
+            return "", ""
         if not self.inputs:
             return "", ""
         raw = str(self.inputs.pop(0)).strip()
         if re.fullmatch(r"[0-9*#ABCD]{1,20}", raw):
-            return raw[:max_digits], ""
+            if mode == "speech":
+                return "", raw
+            return raw[:digits_cap], ""
+        if mode == "dtmf":
+            return "", ""
         return "", raw
 
     def transfer(self):
@@ -1211,6 +1416,8 @@ class SIPUA:
         self._monitor_stop = None
         self._monitor_thread = None
         self._last_send_error = ""
+        self._last_auth_error = ""
+        self._active_dialog = None
 
     def _send(self, data: bytes, peer):
         """Send one SIP message to `peer` over a CONNECTED socket.
@@ -1307,26 +1514,63 @@ class SIPUA:
                    body, challenge_header):
         """Rebuild a request with a Digest Authorization header."""
         challenge = parse_auth_challenge(challenge_header)
+        self._last_auth_error = ""
         auth = digest_authorization(trunk["user"], trunk["pass"],
-                                    method, uri, challenge)
+                                    method, uri, challenge, body=body)
         if not auth:
+            algorithm = str(challenge.get("algorithm") or "").strip()
+            if algorithm and algorithm.lower() not in _DIGEST_ALGORITHMS:
+                self._last_auth_error = (
+                    "the trunk asked for an unsupported Digest "
+                    "algorithm (%s)" % _clean_line(algorithm, 40))
+            elif challenge.get("qop") and not (
+                    {"auth", "auth-int"} & {
+                        part.strip().lower() for part in
+                        str(challenge["qop"]).split(",")}):
+                self._last_auth_error = (
+                    "the trunk asked for an unsupported Digest qop")
+            else:
+                self._last_auth_error = (
+                    "the trunk challenged without a Digest realm/nonce")
             return None
         headers = list(headers) + [("Authorization", auth)]
         return build_sip_request(method, uri, headers, body)
 
-    def _granted_expires(self, resp, requested):
+    def _challenge_is_stale(self, resp):
+        challenge = parse_auth_challenge(
+            resp.header("www-authenticate")
+            or resp.header("proxy-authenticate"))
+        return str(challenge.get("stale") or "").strip().lower() == "true"
+
+    def _granted_expires(self, resp, requested, trunk=None):
         """The expiry the trunk granted: the Contact expires
         parameter wins, then the Expires header, then what was
         requested. A trunk may grant less than asked; refreshing
         on the requested value would let inbound die silently."""
         contact = resp.header("contact") or ""
-        match = re.search(r"expires\s*=\s*(\d+)", contact)
-        if match:
-            return max(0, int(match.group(1)))
-        header = (resp.header("expires") or "").strip()
-        if header.isdigit():
-            return max(0, int(header))
-        return requested
+        granted = None
+        for uri, params in re.findall(r"<([^>]*)>([^,]*)", contact):
+            match = re.search(
+                r'expires\s*=\s*"?([0-9]+)"?', params)
+            if not match:
+                continue
+            if trunk is not None:
+                ours = ("%s@" % trunk.get("user", "")) in uri and (
+                    ":%d" % self.local_port in uri
+                    or self.local_ip in uri)
+                if not ours:
+                    continue
+            granted = int(match.group(1))
+            break
+        if granted is None:
+            header = (resp.header("expires") or "").strip().strip('"')
+            if header.isdigit():
+                granted = int(header)
+        if granted is None:
+            granted = requested
+        if requested:
+            granted = min(granted, requested)
+        return max(0, min(granted, 86400))
 
     def register(self, trunk, expires_s=None, timeout_s=None):
         """REGISTER to the operator's trunk (digest auth when
@@ -1366,7 +1610,19 @@ class SIPUA:
                 return False, ("could not reach the trunk (%s)"
                                % self._last_send_error)
             return False, "no answer from the trunk (timeout)"
-        if resp.status in (401, 407):
+        auth_attempts = 0
+        while resp.status in (401, 407):
+            if auth_attempts and not self._challenge_is_stale(resp):
+                return False, ("the trunk rejected the credentials "
+                               "(%d) - check the trunk user and the "
+                               "password typed in the dialog"
+                               % resp.status)
+            if auth_attempts >= 2:
+                return False, ("the trunk rejected the credentials "
+                               "(%d) - check the trunk user and the "
+                               "password typed in the dialog"
+                               % resp.status)
+            auth_attempts += 1
             challenge = resp.header("www-authenticate") \
                 or resp.header("proxy-authenticate")
             cseq = self._next_cseq()
@@ -1374,7 +1630,7 @@ class SIPUA:
                                   cseq, _headers(cseq), b"",
                                   challenge)
             if raw is None:
-                return False, "the trunk challenged without a Digest realm/nonce"
+                return False, self._last_auth_error
             resp, _addr = self._send_and_wait(raw, peer,
                                               timeout_s=timeout_s)
             if resp is None:
@@ -1382,13 +1638,14 @@ class SIPUA:
                     return False, ("could not reach the trunk (%s)"
                                    % self._last_send_error)
                 return False, "no answer from the trunk after auth (timeout)"
-            if resp.status in (401, 407):
-                return False, ("the trunk rejected the credentials "
-                               "(%d) - check the trunk user and the "
-                               "password typed in the dialog"
-                               % resp.status)
         if resp.status == 200:
-            granted = self._granted_expires(resp, requested)
+            granted = self._granted_expires(resp, requested, trunk)
+            if requested and granted == 0:
+                self.registered_at = None
+                self.registered_expires_s = None
+                return False, ("the trunk granted no registration "
+                               "time, so inbound calls would not "
+                               "arrive")
             if requested == 0:
                 self.registered_at = None
                 self.registered_expires_s = None
@@ -1514,15 +1771,27 @@ class SIPUA:
                               % self._last_send_error)
             _cancel(cseq)
             return None, "no answer from the trunk (timeout)"
-        if resp.status in (401, 407):
+        auth_attempts = 0
+        while resp.status in (401, 407):
+            _ack(cseq, resp)
+            if auth_attempts and not self._challenge_is_stale(resp):
+                return None, ("the trunk rejected the credentials "
+                              "(%d) - check the trunk user and the "
+                              "password typed in the dialog"
+                              % resp.status)
+            if auth_attempts >= 2:
+                return None, ("the trunk rejected the credentials "
+                              "(%d) - check the trunk user and the "
+                              "password typed in the dialog"
+                              % resp.status)
+            auth_attempts += 1
             challenge = resp.header("www-authenticate") \
                 or resp.header("proxy-authenticate")
-            _ack(cseq, resp)
             cseq = self._next_cseq()
             raw = self._with_auth("INVITE", uri, trunk, call_id, cseq,
                                   _headers(cseq), body, challenge)
             if raw is None:
-                return None, "the trunk challenged without a Digest realm/nonce"
+                return None, self._last_auth_error
             resp, _addr = _wait(raw)
             if resp is None:
                 if self._last_send_error:
@@ -1530,12 +1799,6 @@ class SIPUA:
                                   % self._last_send_error)
                 _cancel(cseq)
                 return None, "no answer from the trunk after auth (timeout)"
-            if resp.status in (401, 407):
-                _ack(cseq, resp)
-                return None, ("the trunk rejected the credentials "
-                              "(%d) - check the trunk user and the "
-                              "password typed in the dialog"
-                              % resp.status)
         if resp.status != 200:
             _ack(cseq, resp)
             return None, "the call was refused (%d %s)" % (
@@ -1615,8 +1878,55 @@ class SIPUA:
         if resp is None:
             return False, "no answer to REFER (timeout)"
         if resp.status in (200, 202):
-            return True, ""
+            final = self._wait_refer_notify(dialog, timeout_s=1.0)
+            if final is None:
+                return True, "accepted-unconfirmed"
+            if 200 <= final < 300:
+                return True, ""
+            return False, ("the transfer failed after REFER "
+                           "was accepted (%d)" % final)
         return False, "the trunk refused the transfer (%d)" % resp.status
+
+    def _wait_refer_notify(self, dialog, timeout_s=1.0):
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            for index, (msg, _addr) in enumerate(
+                    list(self.pending_requests)):
+                if msg.method != "NOTIFY":
+                    continue
+                if msg.header("call-id") != dialog.get("call_id"):
+                    continue
+                event = (msg.header("event") or "").split(";")[0]
+                if event.strip().lower() not in ("refer", ""):
+                    continue
+                del self.pending_requests[index]
+                text = msg.body.decode("utf-8", "replace").strip()
+                match = re.match(r"SIP/2\.0\s+(\d{3})\b", text)
+                if not match:
+                    continue
+                status = int(match.group(1))
+                if status >= 200:
+                    return status
+            if self._routed:
+                time.sleep(0.02)
+                continue
+            try:
+                self.sock.settimeout(max(
+                    0.05, min(0.25, deadline - time.monotonic())))
+                data, addr = self.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return None
+            msg = parse_sip(data)
+            if msg is None:
+                continue
+            if msg.is_response:
+                if len(self.pending_responses) < 32:
+                    self.pending_responses.append((msg, addr))
+            else:
+                self._route_message(msg, addr)
+        return None
 
     def _wait_response(self, dialog, cseq=None, method=None):
         deadline = time.monotonic() + _SIP_TIMEOUT_S
@@ -1661,6 +1971,28 @@ class SIPUA:
         answered, a retransmitted INVITE for the active dialog
         resends the stored 200, any other INVITE gets 486."""
         if msg.is_response:
+            cseq = _cseq_key(msg.header("cseq"))
+            if msg.status == 200 and cseq is not None \
+                    and cseq[1] == "INVITE" \
+                    and self._active_dialog is not None \
+                    and msg.header("call-id") == self._active_call_id:
+                dialog = self._active_dialog
+                remote_tag = _tag_from_header(msg.header("to"))
+                if remote_tag and dialog.get("remote_tag") \
+                        and remote_tag != dialog["remote_tag"]:
+                    fork = dict(dialog)
+                    fork["to"] = msg.header("to")
+                    fork["peer"] = addr
+                    self.bye(fork)
+                    return "fork-bye"
+                try:
+                    self._send(self._dialog_request(
+                        "ACK", dialog["trunk"], dialog["call_id"],
+                        cseq[0], dialog["local_tag"], dialog["uri"],
+                        msg.header("to") or dialog["to"]), addr)
+                except (OSError, KeyError):
+                    pass
+                return "ack-retransmit"
             if len(self.pending_responses) < 32:
                 self.pending_responses.append((msg, addr))
             return "response"
@@ -1694,6 +2026,15 @@ class SIPUA:
             except OSError:
                 pass
             return "busy"
+        if method == "NOTIFY" and same_dialog:
+            if len(self.pending_requests) < 16:
+                self.pending_requests.append((msg, addr))
+            try:
+                self._send(build_sip_response(200, "OK", msg, []),
+                           addr)
+            except OSError:
+                pass
+            return "notify"
         if method in ("BYE", "CANCEL", "OPTIONS"):
             try:
                 self._send(build_sip_response(200, "OK", msg, []),
@@ -1705,6 +2046,7 @@ class SIPUA:
 
     def start_call_monitor(self, dialog, session):
         self._active_call_id = dialog.get("call_id")
+        self._active_dialog = dialog
         self._active_session = session
         self._active_answer = None
         self._remote_ended_event = threading.Event()
@@ -1743,6 +2085,7 @@ class SIPUA:
         self._routed = False
         self._active_session = None
         self._active_call_id = None
+        self._active_dialog = None
         try:
             self.sock.settimeout(_SIP_TIMEOUT_S)
         except OSError:
@@ -1824,7 +2167,21 @@ class SIPSession:
         return not truncated
 
     def gather(self, timeout_s, max_digits, mode):
-        mode = str(mode or "dtmf").strip().lower()
+        mode = str(mode or "").strip().lower()
+        if mode not in ("dtmf", "speech", "both"):
+            self.notes.append("gather refused - unknown gather mode")
+            return "", ""
+        if isinstance(timeout_s, bool) \
+                or not isinstance(timeout_s, (int, float)) \
+                or timeout_s != timeout_s \
+                or abs(timeout_s) == float("inf") \
+                or not 0 < timeout_s <= _MAX_GATHER_SECONDS:
+            self.notes.append("gather refused - bad gather timeout")
+            return "", ""
+        max_digits = _whole_number(max_digits)
+        if max_digits is None or not 1 <= max_digits <= 20:
+            self.notes.append("gather refused - bad digit limit")
+            return "", ""
         want_digits = mode in ("dtmf", "both")
         want_speech = mode in ("speech", "both")
         digits = ""
@@ -1865,11 +2222,18 @@ class SIPSession:
     def transfer(self):
         if not self.transfer_to:
             return "no transfer number configured - transfer refused"
+        target, err = clean_number(self.transfer_to)
+        if err:
+            return "transfer refused (bad transfer number)"
+        self.transfer_to = target
         if self.ended or self.remote_ended:
             return "transfer refused (the call has ended)"
         if self._past_deadline():
             return "transfer refused (the call ran past its time limit)"
         ok, reason = self.ua.refer(self.dialog, self.transfer_to)
+        if ok and reason == "accepted-unconfirmed":
+            return ("transfer accepted by the trunk for %s "
+                    "(final result not confirmed)" % self.transfer_to)
         if ok:
             return "transferred to %s" % self.transfer_to
         return "transfer refused (%s)" % reason
@@ -2004,9 +2368,12 @@ class VoiceAgentStore:
 
     @_locked
     def remove_agent(self, agent_id):
-        self.conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+        aid = _whole_number(agent_id)
+        if aid is None or self.get_agent(aid) is None:
+            return False
+        self.conn.execute("DELETE FROM agents WHERE id = ?", (aid,))
         self.conn.commit()
-        return self.get_agent(agent_id) is None
+        return self.get_agent(aid) is None
 
     # -- flows ----------------------------------------------------------
     @_locked
@@ -2041,23 +2408,59 @@ class VoiceAgentStore:
 
     @_locked
     def remove_flow(self, flow_id):
-        self.conn.execute("DELETE FROM flows WHERE id = ?", (flow_id,))
+        fid = _whole_number(flow_id)
+        if fid is None or self.get_flow(fid) is None:
+            return False
+        self.conn.execute("DELETE FROM flows WHERE id = ?", (fid,))
         self.conn.commit()
-        return self.get_flow(flow_id) is None
+        return self.get_flow(fid) is None
 
     # -- calls ----------------------------------------------------------
     @_locked
     def record_call(self, direction, number, agent_id, started, ended,
                     outcome, transcript, disclosure=None):
-        # Phase 19 item 4: the disclosure field is part of the record.
-        # Older rows (pre-migration) read back as None, which the
-        # audit treats as "no disclosure recorded", never as spoken.
+        if direction not in ("in", "out"):
+            return None
+        if disclosure is not None and disclosure not in (
+                "spoken", "failed", "not-spoken", "owner-spoken"):
+            return None
+        started = _call_stamp(started)
+        if started is None:
+            return None
+        if ended is not None:
+            ended = _call_stamp(ended)
+            if ended is None:
+                return None
+        if ended is not None and ended < started:
+            ended = started
+        if agent_id is not None:
+            agent_id = _whole_number(agent_id)
+            if agent_id is None:
+                return None
+        clean_outcome = _clean_line(outcome, 64).replace(" ", "-")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*",
+                            clean_outcome):
+            clean_outcome = "unknown"
+        clean_transcript = []
+        if isinstance(transcript, list):
+            for entry in transcript[:200]:
+                if not isinstance(entry, dict):
+                    continue
+                step = _whole_number(entry.get("step"))
+                clean_transcript.append({
+                    "step": step if step is not None else -1,
+                    "kind": _clean_line(entry.get("kind") or "note",
+                                        40).replace(" ", "-"),
+                    "detail": str(entry.get("detail") or "")[:4000],
+                })
         cur = self.conn.execute(
             "INSERT INTO calls (direction, number, agent_id, started, "
             "ended, outcome, transcript_json, disclosure) VALUES "
             "(?, ?, ?, ?, ?, ?, ?, ?)",
-            (direction, number, agent_id, started, ended, outcome,
-             json.dumps(transcript), disclosure))
+            (direction, _clean_line(number, 64),
+             agent_id, float(started),
+             float(ended) if ended is not None else None,
+             clean_outcome, json.dumps(clean_transcript), disclosure))
         self.conn.commit()
         row = self.conn.execute(
             "SELECT id, direction, number, agent_id, started, ended, "
@@ -2114,7 +2517,19 @@ class VoiceAgentStore:
             transcript = json.loads(call.pop("transcript_json") or "[]")
         except Exception:  # noqa: BLE001 — a broken transcript
             transcript = []  # reads as no transcript, never invented.
-        call["transcript"] = transcript if isinstance(transcript, list) else []
+        clean = []
+        if isinstance(transcript, list):
+            for entry in transcript[:200]:
+                if isinstance(entry, dict):
+                    step = _whole_number(entry.get("step"))
+                    clean.append({
+                        "step": step if step is not None else -1,
+                        "kind": _clean_line(
+                            entry.get("kind") or "note",
+                            40).replace(" ", "-"),
+                        "detail": str(entry.get("detail") or "")[:4000],
+                    })
+        call["transcript"] = clean
         return call
 
     @_locked
@@ -2130,7 +2545,9 @@ class VoiceAgentStore:
         existing steps are never rewritten). Never rewrites
         `started`, `number` or `agent_id`."""
         cid = _whole_number(call_id)
-        if cid is None:
+        if cid is None or isinstance(ended, bool) \
+                or not isinstance(ended, (int, float)) \
+                or ended != ended or abs(ended) == float("inf"):
             return None
         row = self.conn.execute(
             "SELECT id, direction, number, agent_id, started, ended, "
@@ -2140,7 +2557,15 @@ class VoiceAgentStore:
             return None
         if row[5] is not None:
             return None
-        new_outcome = outcome if outcome is not None else row[6]
+        if outcome is None:
+            new_outcome = row[6]
+        else:
+            new_outcome = _clean_line(outcome, 64).replace(" ", "-")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*",
+                                new_outcome):
+                return None
+        if row[4] is not None and ended < row[4]:
+            ended = row[4]
         new_transcript = row[7]
         if note is not None:
             try:
@@ -2150,7 +2575,7 @@ class VoiceAgentStore:
             if not isinstance(steps, list):
                 steps = []
             steps.append({"step": len(steps), "kind": "ended",
-                          "detail": str(note)})
+                          "detail": str(note)[:4000]})
             new_transcript = json.dumps(steps)
         self.conn.execute(
             "UPDATE calls SET ended = ?, outcome = ?, "
@@ -2354,6 +2779,7 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
             ua._routed = False
             ua._active_session = None
             ua._active_call_id = None
+            ua._active_dialog = None
             ua._active_answer = None
             ua._ack_event = None
             last_done_at = time.monotonic()
@@ -2411,6 +2837,27 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
             except OSError:
                 pass
             continue
+        if not _OUTBOUND_CALL_LOCK.acquire(blocking=False):
+            try:
+                ua._send(build_sip_response(
+                    486, "Busy Here", msg, []), addr)
+            except OSError:
+                pass
+            busy_id = msg.header("call-id")
+            now = time.monotonic()
+            busy_recorded = {
+                key: stamp for key, stamp in busy_recorded.items()
+                if now - stamp < 32}
+            if busy_id and busy_id not in busy_recorded:
+                busy_recorded[busy_id] = now
+                try:
+                    _record_refused_inbound(
+                        store, agent_id, msg, time.time(), "busy",
+                        "another call was already in progress, "
+                        "so this caller got Busy Here")
+                except Exception:
+                    pass
+            continue
         last_call_id = msg.header("call-id")
         ua._active_call_id = last_call_id
         ua._active_session = None
@@ -2421,7 +2868,7 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
         if _listener_current(generation):
             _LISTENER["busy"] = True
         handler = threading.Thread(
-            target=_handle_inbound,
+            target=_handle_inbound_guarded,
             args=(ua, trunk, agent_id, msg, addr, store,
                   _renderer, _opener),
             daemon=True)
@@ -2450,6 +2897,30 @@ def _record_refused_inbound(store, agent_id, request, started,
         "number": number, "agent_id": agent_id,
         "duration_s": round(ended - started, 1), "steps": 1})
     return record
+
+
+def _handle_inbound_guarded(ua, trunk, agent_id, request, addr,
+                            store, _renderer=None, _opener=None):
+    started = time.time()
+    try:
+        return _handle_inbound(
+            ua, trunk, agent_id, request, addr, store,
+            _renderer, _opener)
+    except Exception as exc:
+        try:
+            if not ua._active_answer:
+                ua._send(build_sip_response(
+                    480, "Temporarily Unavailable", request, []), addr)
+        except Exception:
+            pass
+        try:
+            return _record_refused_inbound(
+                store, agent_id, request, started, "failed",
+                "the call failed before it could be answered")
+        except Exception:
+            return None
+    finally:
+        _OUTBOUND_CALL_LOCK.release()
 
 
 def _handle_inbound(ua, trunk, agent_id, request, addr, store,
@@ -2510,7 +2981,10 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     try:
         ua._send(build_sip_response(100, "Trying", request, []), addr)
     except OSError:
-        return None
+        return _record_refused_inbound(
+            store, agent_id, request, started, "failed",
+            "the call could not be answered because the reply "
+            "could not be sent")
     local_tag = _new_tag()
     # Advertise the local IP that reaches the caller, not the
     # socket's 0.0.0.0 bind address.
@@ -2543,7 +3017,10 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     try:
         ua._send(answer_raw, addr)
     except OSError:
-        return None
+        return _record_refused_inbound(
+            store, agent_id, request, started, "failed",
+            "the call could not be answered because the answer "
+            "could not be sent")
     from . import record_family as _rf
 
     _rf.record_egress_quiet(
@@ -2623,25 +3100,42 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
                          _renderer=_renderer, _opener=_opener, pace=True)
     session.deadline = started_mono + _MAX_CALL_SECONDS
     ua._active_session = session
+    ua._active_dialog = dialog
     transcript = []
-    # Phase 19 item 4: inbound too — the caller called VYUK's number
-    # but may not know it is an AI, so the disclosure is still first.
-    from .privacy_copy import disclosure_voice
-    _disclosure = disclosure_voice()
-    disclosure_spoken = session.say(_disclosure)
-    transcript.append({"step": -2, "kind": "disclosure",
-                       "detail": _disclosure})
-    if agent.get("greeting"):
-        greeting_error = _spoken_text_error(agent["greeting"])
-        if greeting_error:
-            transcript.append(
-                {"step": -1, "kind": "note",
-                 "detail": "greeting not spoken (%s)" % greeting_error})
+    outcome = "answered"
+    disclosure_spoken = False
+    try:
+        from .privacy_copy import disclosure_voice
+        _disclosure = disclosure_voice()
+        disclosure_spoken = session.say(_disclosure)
+        transcript.append({"step": -2, "kind": "disclosure",
+                           "detail": _disclosure})
+        if not disclosure_spoken and not session.remote_ended:
+            outcome = "disclosure-failed"
+            transcript.append({
+                "step": -1, "kind": "note",
+                "detail": "disclosure could not be spoken, so "
+                          "the greeting and flow were not run"})
         else:
-            session.say(agent["greeting"])
-            transcript.append({"step": -1, "kind": "say",
-                               "detail": agent["greeting"]})
-    transcript.extend(run_flow(steps, session))
+            if agent.get("greeting"):
+                greeting_error = _spoken_text_error(agent["greeting"])
+                if greeting_error:
+                    transcript.append(
+                        {"step": -1, "kind": "note",
+                         "detail": "greeting not spoken (%s)"
+                                   % greeting_error})
+                else:
+                    spoken = session.say(agent["greeting"])
+                    detail = agent["greeting"] if spoken else \
+                        agent["greeting"] + " [not spoken]"
+                    transcript.append({"step": -1, "kind": "say",
+                                       "detail": detail})
+            transcript.extend(run_flow(steps, session))
+    except Exception as exc:
+        outcome = "failed"
+        transcript.append({
+            "step": -1, "kind": "note",
+            "detail": "the call failed"})
     for note in session.notes:
         transcript.append({"step": -1, "kind": "note", "detail": note})
     if not session.ended:
@@ -2650,9 +3144,10 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     number = _caller_number(request)
     record = None
     if store is not None:
+        if session.remote_ended and outcome == "answered":
+            outcome = "remote-hangup"
         record = store.record_call(
-            "in", number, agent_id, started, ended,
-            "remote-hangup" if session.remote_ended else "answered",
+            "in", number, agent_id, started, ended, outcome,
             transcript,
             disclosure="spoken" if disclosure_spoken else "failed")
         store.append_event("call_in", {
@@ -3176,9 +3671,23 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
                        transfer_to, number, trunk, timeout_s,
                        _renderer, _opener, _sock_factory):
     started = time.time()
-    ua = SIPUA(sock_factory=_sock_factory)
     try:
-        ok, reason = ua.register(trunk)
+        ua = SIPUA(sock_factory=_sock_factory)
+    except Exception as exc:
+        _record_failed_outbound(
+            store, agent_id, number, started, "failed",
+            "the call was not placed")
+        return ("voice_agent refused: the call could not be "
+                "placed")
+    try:
+        try:
+            ok, reason = ua.register(trunk)
+        except Exception as exc:
+            _record_failed_outbound(
+                store, agent_id, number, started, "register-failed",
+                "the call was not placed")
+            return ("voice_agent refused: registration "
+                    "failed")
         if not ok:
             _record_failed_outbound(
                 store, agent_id, number, started, "register-failed",
@@ -3186,9 +3695,16 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
             return "voice_agent refused: %s" % reason
         offer = build_sdp_offer(_local_ip_for(trunk["host"]),
                                 ua.rtp.local_port)
-        dialog, reason = ua.invite(
-            number, trunk, offer,
-            timeout_s=min(90, max(5, timeout_s)))
+        try:
+            dialog, reason = ua.invite(
+                number, trunk, offer,
+                timeout_s=min(90, max(5, timeout_s)))
+        except Exception as exc:
+            _record_failed_outbound(
+                store, agent_id, number, started, "invite-failed",
+                "the call did not connect")
+            return ("voice_agent refused: the call did not "
+                    "connect")
         if dialog is None:
             _record_failed_outbound(
                 store, agent_id, number, started, "invite-failed",
@@ -3208,23 +3724,31 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
             disclosure_spoken = session.say(_disclosure)
             transcript.append({"step": -2, "kind": "disclosure",
                                "detail": _disclosure})
-            if greeting:
-                greeting_error = _spoken_text_error(greeting)
-                if greeting_error:
-                    transcript.append(
-                        {"step": -1, "kind": "note",
-                         "detail": "greeting not spoken (%s)"
-                                   % greeting_error})
-                else:
-                    session.say(greeting)
-                    transcript.append({"step": -1, "kind": "say",
-                                       "detail": greeting})
-            transcript.extend(run_flow(steps, session))
+            if not disclosure_spoken and not session.remote_ended:
+                outcome = "disclosure-failed"
+                transcript.append({
+                    "step": -1, "kind": "note",
+                    "detail": "disclosure could not be spoken, so "
+                              "the greeting and flow were not run"})
+            else:
+                if greeting:
+                    greeting_error = _spoken_text_error(greeting)
+                    if greeting_error:
+                        transcript.append(
+                            {"step": -1, "kind": "note",
+                             "detail": "greeting not spoken (%s)"
+                                       % greeting_error})
+                    else:
+                        spoken = session.say(greeting)
+                        detail = greeting if spoken else \
+                            greeting + " [not spoken]"
+                        transcript.append({"step": -1, "kind": "say",
+                                           "detail": detail})
+                transcript.extend(run_flow(steps, session))
         except Exception as exc:
             outcome = "failed"
             transcript.append({"step": -1, "kind": "note",
-                               "detail": "the call failed (%s)"
-                                         % type(exc).__name__})
+                               "detail": "the call failed"})
         finally:
             for note in session.notes:
                 transcript.append({"step": -1, "kind": "note",
@@ -3235,15 +3759,25 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
         if session.remote_ended and outcome == "completed":
             outcome = "remote-hangup"
         ended = time.time()
-        record = store.record_call(
-            "out", number, agent_id, started, ended, outcome,
-            transcript,
-            disclosure="spoken" if disclosure_spoken else "failed")
-        store.append_event("call_out", {
-            "number": number,
-            "agent_id": agent_id if agent_id is not None else 0,
-            "duration_s": round(ended - started, 1),
-            "steps": len(transcript)})
+        record = None
+        try:
+            record = store.record_call(
+                "out", number, agent_id, started, ended, outcome,
+                transcript,
+                disclosure="spoken" if disclosure_spoken else "failed")
+        except Exception:
+            transcript.append({
+                "step": -1, "kind": "note",
+                "detail": "the call could not be written to the "
+                          "call log"})
+        try:
+            store.append_event("call_out", {
+                "number": number,
+                "agent_id": agent_id if agent_id is not None else 0,
+                "duration_s": round(ended - started, 1),
+                "steps": len(transcript)})
+        except Exception:
+            pass
         lines = ["Called %s (call #%d, %.1fs):"
                  % (number, record["id"] if record else 0,
                     ended - started)]

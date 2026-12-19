@@ -366,13 +366,16 @@ def set_autostart(enabled: bool = True) -> str:
     auto-start, on or off — the presence.set_autostart the GUI
     Settings switch calls (the startup-program tool explicitly
     excludes it). Never raises."""
+    if not isinstance(enabled, bool):
+        return ("Auto-start needs a plain yes or no \u2014 "
+                "nothing was changed.")
     fn = _WAVE4F_INJECT.get("set_autostart")
     if fn is None:
         from .presence import set_autostart as _set
 
         fn = _set
     try:
-        return fn(bool(enabled))
+        return fn(enabled)
     except Exception as exc:  # noqa: BLE001
         return "I couldn't change auto-start just now (%s)." % exc
 

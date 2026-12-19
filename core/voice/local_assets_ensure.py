@@ -286,12 +286,21 @@ def _ensure_local_assets_serialized(
                 if outcome == "ok":
                     emit(f"Brain model ready ({tier['label']}, {tier['gb']:g} GB).")
         else:
-            emit(
-                f"ERROR: Custom brain model expected at "
-                f"data/models/{eff_file} — place the GGUF "
-                "there (auto-download covers the Lite, Balanced and "
-                "Quality tier models)."
-            )
+            _custom_path = download_model_path()
+            if _size(_custom_path) > 0:
+                emit(
+                    f"ERROR: The custom brain model at "
+                    f"data/models/{eff_file} is present but is not "
+                    "a usable GGUF file - replace it with a valid "
+                    "GGUF model."
+                )
+            else:
+                emit(
+                    f"ERROR: Custom brain model expected at "
+                    f"data/models/{eff_file} — place the GGUF "
+                    "there (auto-download covers the Lite, Balanced and "
+                    "Quality tier models)."
+                )
 
         # 3b) The local vision-language model (v5.45, E5b): a
         #     Quality-tier extra, fetched only through its tier

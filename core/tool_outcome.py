@@ -1427,6 +1427,10 @@ def window_topmost(hwnd):
         user32 = ctypes.windll.user32
         _GWL_EXSTYLE = -20
         _WS_EX_TOPMOST = 0x00000008
+        if not user32.IsWindow(int(hwnd)):
+            return (None,
+                    "could not read the window style: the "
+                    "window may no longer exist")
         style = user32.GetWindowLongW(int(hwnd), _GWL_EXSTYLE)
         return (bool(style & _WS_EX_TOPMOST),
                 "window style reads %s topmost"

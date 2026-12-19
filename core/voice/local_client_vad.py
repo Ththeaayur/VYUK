@@ -34,7 +34,7 @@ def _vad_threshold() -> float:
         value = _config_number("vad_rms_threshold", VAD_RMS_THRESHOLD)
     except (TypeError, ValueError):
         return float(VAD_RMS_THRESHOLD)
-    if not math.isfinite(value) or value <= 0:
+    if not math.isfinite(value) or value <= 0 or value > 32767:
         return float(VAD_RMS_THRESHOLD)
     return value
 def _barge_in_threshold() -> float:
@@ -52,7 +52,7 @@ def _barge_in_threshold() -> float:
         return base
     if not math.isfinite(factor) or factor <= 0:
         return base
-    return base * factor
+    return base * min(10.0, max(0.1, factor))
 VAD_NOISE_WINDOW_S = 10.0      # rolling history kept for the floor
 VAD_NOISE_MULTIPLIER = 3.5     # floor x this = candidate threshold
 VAD_NOISE_CAP_FACTOR = 4.0     # effective <= config floor x this
@@ -79,7 +79,7 @@ def _noise_floor_snapshot() -> dict[str, Any] | None:
 def _reset_noise_floor_snapshot() -> None:
     global _LAST_NOISE_FLOOR_SNAPSHOT
     _LAST_NOISE_FLOOR_SNAPSHOT = None
-def _sane_positive(value, default):
+def _sane_positive(value, default, maximum=None):
     if isinstance(value, bool):
         return float(default)
     try:
@@ -88,6 +88,8 @@ def _sane_positive(value, default):
         return float(default)
     if not math.isfinite(number) or number <= 0:
         return float(default)
+    if maximum is not None:
+        number = min(number, float(maximum))
     return number
 
 
@@ -102,10 +104,12 @@ class NoiseFloorEstimator:
     def __init__(self, window_s: float = VAD_NOISE_WINDOW_S,
                  multiplier: float = VAD_NOISE_MULTIPLIER,
                  cap_factor: float = VAD_NOISE_CAP_FACTOR):
-        self.window_s = _sane_positive(window_s, VAD_NOISE_WINDOW_S)
-        self.multiplier = _sane_positive(multiplier, VAD_NOISE_MULTIPLIER)
-        self.cap_factor = _sane_positive(cap_factor, VAD_NOISE_CAP_FACTOR)
-        self._samples: deque[tuple[float, float]] = deque()
+        self.window_s = _sane_positive(window_s, VAD_NOISE_WINDOW_S, 60.0)
+        self.multiplier = _sane_positive(
+            multiplier, VAD_NOISE_MULTIPLIER, 20.0)
+        self.cap_factor = _sane_positive(
+            cap_factor, VAD_NOISE_CAP_FACTOR, 20.0)
+        self._samples: deque[tuple[float, float]] = deque(maxlen=5000)
         # GAPS-25 (V-7a): a new estimator is a new listening
         # period — it starts with NO floor from the previous
         # session. Before this, the module-global snapshot kept
@@ -124,17 +128,23 @@ class NoiseFloorEstimator:
         a garbage sample is simply not recorded."""
         if in_utterance:
             return self.noise_floor()
+        if isinstance(rms, bool):
+            return self.noise_floor()
         try:
             value = float(rms)
         except (TypeError, ValueError):
             return self.noise_floor()
         if not math.isfinite(value) or value < 0:
             return self.noise_floor()
+        if isinstance(now, bool):
+            return self.noise_floor()
         try:
             ts = time.monotonic() if now is None else float(now)
         except (TypeError, ValueError):
             return self.noise_floor()
         if not math.isfinite(ts):
+            return self.noise_floor()
+        if self._samples and ts < self._samples[-1][0]:
             return self.noise_floor()
         self._samples.append((ts, value))
         cutoff = ts - self.window_s
@@ -204,7 +214,7 @@ def _barge_in_guard_s() -> float:
         return POST_PLAYBACK_GUARD_MS / 1000.0
     if not math.isfinite(value) or value < 0:
         return POST_PLAYBACK_GUARD_MS / 1000.0
-    return value / 1000.0
+    return min(value, 10000.0) / 1000.0
 def _barge_in_sustain_s() -> float:
     """How long a would-be barge-in must stay above the barge-in
     threshold before it cuts her off (A4), in seconds. Garbage/
@@ -216,4 +226,4 @@ def _barge_in_sustain_s() -> float:
         return BARGE_IN_SUSTAIN_MS / 1000.0
     if not math.isfinite(value) or value < 0:
         return BARGE_IN_SUSTAIN_MS / 1000.0
-    return value / 1000.0
+    return min(value, 10000.0) / 1000.0

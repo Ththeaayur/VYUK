@@ -59,7 +59,11 @@ def _title_of(hwnd) -> str:
     try:
         from .desktop.control import _window_title  # Phase 3 D4a: control hub moved to core/desktop/
 
-        return _window_title(_user32(), hwnd) or ""
+        raw = _window_title(_user32(), hwnd) or ""
+        text = "".join(
+            ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+            for ch in str(raw))
+        return " ".join(text.split())[:200]
     except Exception:  # noqa: BLE001
         return ""
 
@@ -191,7 +195,8 @@ def _pick_window(title_substring: str):
     if not needle:
         return None, "Give part of the window's title so I know which window to use."
     windows = _enum_windows()
-    exact = [(h, t) for h, t in windows if t.lower() == needle]
+    exact = [(h, t) for h, t in windows
+             if str(t or "").strip().lower() == needle]
     partial = [(h, t) for h, t in windows if needle in t.lower()]
     candidates = exact if exact else partial
     if not candidates:
@@ -242,7 +247,8 @@ def window_snap(position: str) -> str:
     if pos == "maximize":  # accept the US spelling for the same slot
         pos = "maximise"
     if pos not in _SNAP_POSITIONS:
-        return (f"Unknown snap position: '{position}'. Use one of: "
+        shown = _clean_spec(position) if position is not None else "None"
+        return (f"Unknown snap position: '{shown}'. Use one of: "
                 f"{', '.join(_SNAP_POSITIONS)}.")
     if not _is_windows():
         return f"Snapping windows uses Windows window APIs — {_NOT_WINDOWS}"
@@ -254,7 +260,7 @@ def window_snap(position: str) -> str:
         hwnd = _foreground_hwnd()
         if not hwnd:
             return "No window is currently in focus, so there's nothing to snap."
-        title = _title_of(hwnd) or "(untitled window)"
+        title = _clean_spec(_title_of(hwnd)) or "(untitled window)"
         monitors = _monitors()
         if not monitors:
             return "Could not read the monitor list, so I can't place the window exactly."
@@ -327,6 +333,13 @@ def window_snap(position: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _clean_spec(spec) -> str:
+    text = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        for ch in str(spec or ""))
+    return " ".join(text.split())[:200]
+
+
 def _resolve_monitor(spec: str, monitors, current):
     """(monitor, error): 'next' cycles, a number picks by index,
     'main'/'primary' picks the main screen, anything else is a
@@ -339,7 +352,7 @@ def _resolve_monitor(spec: str, monitors, current):
             if m["primary"]:
                 return m, ""
         return monitors[0], ""
-    if text.isdigit():
+    if text.isascii() and text.isdigit() and len(text) <= 9:
         idx = int(text)
         if 1 <= idx <= len(monitors):
             return monitors[idx - 1], ""
@@ -357,8 +370,9 @@ def _resolve_monitor(spec: str, monitors, current):
         f"{m['index']}: {m['device']} ({m['width']}×{m['height']})"
         for m in monitors)
     if not matches:
-        return None, f"No monitor matches '{spec}'. Monitors: {listing}."
-    return None, (f"'{spec}' matches more than one monitor. "
+        return None, (f"No monitor matches "
+                      f"'{_clean_spec(spec)}'. Monitors: {listing}.")
+    return None, (f"'{_clean_spec(spec)}' matches more than one monitor. "
                   f"Monitors: {listing}.")
 
 
@@ -377,7 +391,7 @@ def move_window_to_monitor(monitor: str = "next") -> str:
         hwnd = _foreground_hwnd()
         if not hwnd:
             return "No window is currently in focus, so there's nothing to move."
-        title = _title_of(hwnd) or "(untitled window)"
+        title = _clean_spec(_title_of(hwnd)) or "(untitled window)"
         monitors = _monitors()
         if not monitors:
             return "Could not read the monitor list, so the window was not moved."
@@ -472,17 +486,30 @@ def window_pin_toggle_all() -> str:
         from .desktop.control import _enum_windows  # Phase 3 D4a: control hub moved to core/desktop/
 
         user32 = _user32()
-        user32.GetWindowLongW.restype = ctypes.c_long
+        try:
+            user32.GetWindowLongW.restype = ctypes.c_long
+        except Exception:  # noqa: BLE001
+            pass
         SWP_FLAGS = 0x0002 | 0x0001 | 0x0010  # NOMOVE | NOSIZE | NOACTIVATE
         pinned = []
+        unreadable = []
         for hwnd, title in _enum_windows():
             try:
                 style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+                if not style and not user32.IsWindow(hwnd):
+                    raise RuntimeError("window gone")
             except Exception:  # noqa: BLE001
+                unreadable.append(title)
                 continue
             if style & _WS_EX_TOPMOST:
                 pinned.append((hwnd, title))
         if not pinned:
+            if unreadable:
+                return (f"No always-on-top windows could be "
+                        f"confirmed, and {len(unreadable)} "
+                        "window(s) could not be read at all, so "
+                        "a pinned window may still be there - "
+                        "check before relying on it.")
             return ("No always-on-top windows right now — nothing is "
                     "pinned above the other windows.")
         def _clean(t):
@@ -539,6 +566,10 @@ def window_pin_toggle_all() -> str:
                      if len(refused) > 10 else "")
             lines.append(f"Windows refused to unpin "
                          f"{len(refused)}: {shown}{extra}.")
+        if unreadable:
+            lines.append(
+                f"{len(unreadable)} window(s) could not be read "
+                "at all, so a pinned window may still be there.")
         if not lines:
             return "No always-on-top windows could be unpinned."
         return " ".join(lines)

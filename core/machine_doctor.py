@@ -65,6 +65,8 @@ module carries no product-version constant of its own.
 
 from __future__ import annotations
 
+import math
+
 BATTERY_WEAR_WARN_PCT = 25.0
 TEMP_WARN_C = 95.0
 DISK_FAILING_STATUSES = frozenset({"failing", "failed", "bad"})
@@ -104,8 +106,11 @@ def _battery_section(reading) -> dict:
     section["full_charge"] = full
     section["source"] = reading.get("source")
     if (isinstance(design, (int, float))
+            and not isinstance(design, bool)
             and isinstance(full, (int, float))
-            and design > 0 and full >= 0):
+            and not isinstance(full, bool)
+            and math.isfinite(design) and math.isfinite(full)
+            and design > 0 and 0 <= full <= design):
         wear = (design - full) / design * 100.0
         section["wear_pct"] = wear
         if wear >= BATTERY_WEAR_WARN_PCT:
@@ -145,7 +150,16 @@ def _disk_section(reading) -> dict:
          and status.strip().lower() in DISK_FAILING_STATUSES)
         or reading.get("predictive_failure") is True)
     if status is None and reading.get("predictive_failure") is None:
-        return section  # nothing explicit: unknown, never an alarm
+        return section
+    if (status is not None
+            and not (isinstance(status, str) and status.strip())):
+        section["status"] = "unknown"
+        return section
+    if (reading.get("predictive_failure") is not None
+            and not isinstance(reading.get("predictive_failure"),
+                               bool)):
+        section["status"] = "unknown"
+        return section
     if failing:
         section["status"] = "warn"
         section["warnings"].append({
@@ -176,7 +190,10 @@ def _gpu_section(reading) -> list[dict]:
             "name": entry.get("name"),
             "driver_version": entry.get("driver_version"),
             "source": entry.get("source"),
-            "status": ("ok" if entry.get("driver_version") else "unknown"),
+            "status": ("ok" if isinstance(
+                entry.get("driver_version"), str)
+                and entry["driver_version"].strip()
+                else "unknown"),
         })
     return out
 
@@ -194,7 +211,9 @@ def _temperature_sections(reading) -> list[dict]:
                          "source": entry.get("source"),
                          "threshold_c": TEMP_WARN_C,
                          "status": "unknown", "warnings": []}
-        if isinstance(value, (int, float)):
+        if (isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)):
             if value > TEMP_WARN_C:
                 section["status"] = "warn"
                 section["warnings"].append({

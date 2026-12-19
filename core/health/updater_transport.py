@@ -9,12 +9,20 @@ from .updater_paths import _LOOPBACK_HOSTS  # INTENTIONAL: shared constant
 def _transport_error(url: str) -> str | None:
     """None when `url` may be fetched, else the refusal reason.
     HTTPS everywhere; plaintext HTTP only to loopback hosts."""
+    if not isinstance(url, str) or not url or len(url) > 4096 or \
+            any(c <= " " or c == "\x7f" for c in url):
+        return "unusable update URL"
     try:
         parsed = urllib.request.urlparse(url)
+        _port = parsed.port
     except Exception:  # noqa: BLE001
         return f"unparseable URL: {url!r}"
     scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").lower()
+    if scheme in ("https", "http") and not host:
+        return "update URL names no host"
+    if parsed.username or parsed.password:
+        return "update URL must not carry credentials"
     if scheme == "https":
         return None
     if scheme == "http" and host in _LOOPBACK_HOSTS:

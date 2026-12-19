@@ -54,7 +54,11 @@ class LocalLiveSessionSpeechMixin:
         line naming the rung — a Kokoro failure that falls to
         Piper is a NAMED fallback, never a silent swap."""
         for provider in chain:
-            if await provider(text):
+            try:
+                spoke = await provider(text)
+            except Exception:
+                spoke = False
+            if spoke is True:
                 rung = provider.__name__.removeprefix("_speak_")
                 self._last_tts_rung = rung
                 print(f"[LocalBrain] Spoke via {rung}"
@@ -108,6 +112,7 @@ class LocalLiveSessionSpeechMixin:
         # read as this reply's voice — cleared here, set when a
         # rung actually speaks (below, or in _speak_chunked).
         self._last_tts_rung = None
+        self._last_tts_partial = False
         try:
             # Streaming speech (v2.7): a multi-sentence reply is spoken
             # sentence by sentence — the first sentence starts playing
@@ -231,27 +236,39 @@ class LocalLiveSessionSpeechMixin:
         if factor is None:
             self._speech_speed_override = None
             return
+        if isinstance(factor, bool):
+            return
         try:
             value = float(factor)
         except (TypeError, ValueError):
             return
-        if value != value or value <= 0:  # NaN or non-positive
+        if value != value or value in (float("inf"), float("-inf")) \
+                or value <= 0:
             return
-        self._speech_speed_override = value
+        self._speech_speed_override = min(value, 4.0)
 
     def _session_speed_mult(self) -> float:
         """The session speed multiplier (M18): the explicit override
         if set, else config.briefing_speed, else 1.0 — garbage
         degrades to 1.0 (natural pace)."""
-        if self._speech_speed_override:
-            return float(self._speech_speed_override)
+        override = getattr(self, "_speech_speed_override", None)
+        if isinstance(override, (int, float)) \
+                and not isinstance(override, bool):
+            value = float(override)
+            if value == value and value not in (
+                    float("inf"), float("-inf")) and value > 0:
+                return min(value, 4.0)
         try:
-            value = float(getattr(config, "briefing_speed", 1.0))
+            raw = getattr(config, "briefing_speed", 1.0)
+            if isinstance(raw, bool):
+                return 1.0
+            value = float(raw)
         except (TypeError, ValueError):
             return 1.0
-        if value != value or value <= 0:  # NaN or non-positive
+        if value != value or value in (float("inf"), float("-inf")) \
+                or value <= 0:
             return 1.0
-        return value
+        return min(value, 4.0)
 
     def _drain_speech_queue(self):
         """Empties the pending chunk queue (barge-in flush)."""
@@ -282,6 +299,12 @@ class LocalLiveSessionSpeechMixin:
         reshaped (no manager, no queue attribute, empty queue) — a
         failed fade must still cut.
         """
+        engine = getattr(self, "_system_tts_engine", None)
+        if engine is not None:
+            try:
+                engine.stop()
+            except Exception:
+                pass
         mgr = self._audio_manager
         if mgr is None:
             return
@@ -381,7 +404,7 @@ class LocalLiveSessionSpeechMixin:
     # pauses at sentence/paragraph joins — see _speak_chunked.
     # ------------------------------------------------------------------ #
     async def _synth_producer(self, units: list[tuple[str, float, int, int]],
-                              synth, first_pcm: bytes):
+                              synth, first_pcm: bytes, failed=None):
         """Feeds (pcm, text_len, sentence_index, break_strength)
         items into the speech queue, then a None sentinel. The
         first item is the already-synthesized first unit (the chain
@@ -397,10 +420,15 @@ class LocalLiveSessionSpeechMixin:
             for unit_text, unit_mult, unit_idx, unit_brk in units[1:]:
                 if not self._speaking or not self._running:
                     break
-                pcm = await synth(unit_text, unit_mult)
+                try:
+                    pcm = await synth(unit_text, unit_mult)
+                except Exception:
+                    pcm = None
                 if pcm:
                     await queue_.put(
                         (pcm, len(unit_text), unit_idx, unit_brk))
+                elif failed is not None:
+                    failed.append(unit_idx)
         except asyncio.CancelledError:
             cancelled = True
         finally:
@@ -468,9 +496,13 @@ class LocalLiveSessionSpeechMixin:
             )
 
         self._join_tail = None  # a prior reply's leftover never leaks in
+        self._last_tts_partial = False
         for synth, synth_units in attempts:
             first_text, first_mult, _first_idx, _first_brk = synth_units[0]
-            first_pcm = await synth(first_text, first_mult)
+            try:
+                first_pcm = await synth(first_text, first_mult)
+            except Exception:
+                first_pcm = None
             if not first_pcm:
                 continue
             # B-R1-3s: this synth won the first-chunk probe and
@@ -483,8 +515,10 @@ class LocalLiveSessionSpeechMixin:
                      if self._last_tts_rung == "kokoro" else ""))
             queue_: asyncio.Queue = asyncio.Queue(maxsize=2)
             self._speech_queue = queue_
+            failed_units: list[int] = []
             producer = asyncio.create_task(
-                self._synth_producer(synth_units, synth, first_pcm)
+                self._synth_producer(
+                    synth_units, synth, first_pcm, failed_units)
             )
             completed = False
             heard_any = False
@@ -528,15 +562,18 @@ class LocalLiveSessionSpeechMixin:
                             self._karaoke_pending = (
                                 sent_idx, len(sentences),
                                 sentences[sent_idx][0])
-                            await self._play_pcm(
-                                _apply_streaming_gain(pcm, stream_gain),
-                                text_len=text_len)
+                            if await self._play_pcm(
+                                    _apply_streaming_gain(
+                                        pcm, stream_gain),
+                                    text_len=text_len) is not False:
+                                heard_any = True
                     elif pcm:
                         self._karaoke_pending = (
                             sent_idx, len(sentences),
                             sentences[sent_idx][0])
-                        await self._play_pcm(pcm, text_len=text_len)
-                    heard_any = True
+                        if await self._play_pcm(
+                                pcm, text_len=text_len) is not False:
+                            heard_any = True
                     if not self._speaking or not self._running:
                         self._drain_speech_queue()
                         interrupted = True
@@ -552,10 +589,53 @@ class LocalLiveSessionSpeechMixin:
                         if not gain_measured:
                             stream_gain = _streaming_loudness_gain(
                                 tail_pcm)
-                        await self._play_pcm(
-                            _apply_streaming_gain(tail_pcm, stream_gain))
+                        if await self._play_pcm(
+                                _apply_streaming_gain(
+                                    tail_pcm, stream_gain)) is not False:
+                            heard_any = True
                 else:
                     self._join_tail = None
+            if completed and not interrupted and failed_units:
+                missing = sorted(set(failed_units))
+                still_missing = []
+                for idx in missing:
+                    if not self._speaking or not self._running:
+                        still_missing.append(idx)
+                        continue
+                    spoken = sentences[idx][1]
+                    recovered = False
+                    if self._last_tts_rung == "kokoro":
+                        try:
+                            pcm = await self._synthesize_piper(spoken, 1.0)
+                        except Exception:
+                            pcm = None
+                        if pcm and await self._play_pcm(
+                                pcm, text_len=len(spoken)) is not False:
+                            recovered = True
+                            heard_any = True
+                    if not recovered:
+                        speak_direct = None
+                        if sys.platform == "win32":
+                            speak_direct = self._speak_sapi
+                        elif sys.platform == "darwin":
+                            speak_direct = self._speak_nsspeech
+                        if speak_direct is not None:
+                            try:
+                                recovered = await speak_direct(
+                                    spoken) is True
+                            except Exception:
+                                recovered = False
+                            heard_any = heard_any or recovered
+                    if not recovered:
+                        still_missing.append(idx)
+                if still_missing:
+                    self._last_tts_partial = True
+                    print("[LocalBrain] Speech stream missed "
+                          f"{len(still_missing)} sentence(s); "
+                          "the rest was spoken.")
+            if not heard_any and not interrupted:
+                self._last_tts_rung = None
+                continue
             return True
 
         # No PCM voice: the system voice speaks directly, so stream
@@ -567,13 +647,24 @@ class LocalLiveSessionSpeechMixin:
             except ImportError:
                 return False
             spoke_any = False
+            missed = 0
             for _raw, spoken in sentences:
                 if not self._speaking or not self._running:
                     break
-                if await self._speak_sapi(spoken):
+                try:
+                    spoke = await self._speak_sapi(spoken)
+                except Exception:
+                    spoke = False
+                if spoke is True:
                     spoke_any = True
+                else:
+                    missed += 1
             if not spoke_any:
                 return False
+            if missed:
+                self._last_tts_partial = True
+                print("[LocalBrain] Speech stream missed "
+                      f"{missed} sentence(s); the rest was spoken.")
             self._last_tts_rung = "sapi"
             print("[LocalBrain] Spoke via sapi")
             return True
@@ -593,13 +684,24 @@ class LocalLiveSessionSpeechMixin:
             # the same shape, owed on the Windows side, not
             # changed here.
             spoke_any = False
+            missed = 0
             for _raw, spoken in sentences:
                 if not self._speaking or not self._running:
                     break
-                if await self._speak_nsspeech(spoken):
+                try:
+                    spoke = await self._speak_nsspeech(spoken)
+                except Exception:
+                    spoke = False
+                if spoke is True:
                     spoke_any = True
+                else:
+                    missed += 1
             if not spoke_any:
                 return False
+            if missed:
+                self._last_tts_partial = True
+                print("[LocalBrain] Speech stream missed "
+                      f"{missed} sentence(s); the rest was spoken.")
             # B-R1-3s: NSSpeech is the rung that speaks here.
             self._last_tts_rung = "nsspeech"
             print("[LocalBrain] Spoke via nsspeech")
@@ -625,8 +727,17 @@ class LocalLiveSessionSpeechMixin:
           block count enqueue_playback returned. Best-effort — a
           manager without the API, or one that errors, never breaks
           speech."""
+        if not isinstance(pcm, (bytes, bytearray)) or not pcm:
+            self._karaoke_pending = None
+            return False
+        pcm = bytes(pcm)
+        delivered = False
         if self.on_audio_data:
-            self.on_audio_data(pcm)
+            try:
+                self.on_audio_data(pcm)
+                delivered = True
+            except Exception:
+                pass
         if (pcm and self._backend != "ollama"
                 and whisper_active_now()):
             factor = _whisper_factor()
@@ -644,7 +755,13 @@ class LocalLiveSessionSpeechMixin:
                     _backlog_blocks = _queue.qsize()
                 except Exception:  # noqa: BLE001 — no honest signal
                     _backlog_blocks = 0
-            blocks = self._audio_manager.enqueue_playback(pcm)
+            try:
+                blocks = self._audio_manager.enqueue_playback(pcm)
+            except Exception:
+                blocks = 0
+            if isinstance(blocks, int) and not isinstance(blocks, bool) \
+                    and blocks > 0:
+                delivered = True
             pending, self._karaoke_pending = self._karaoke_pending, None
             if pending is not None:
                 begin = getattr(
@@ -655,8 +772,21 @@ class LocalLiveSessionSpeechMixin:
                     except Exception:  # noqa: BLE001 — karaoke is
                         pass           # decoration; speech comes first
 
-        duration = (len(pcm) // 2) / config.sample_rate_out
-        cap = (text_len / 12.0) if text_len else 30.0
+        if not delivered:
+            return False
+        try:
+            rate = float(config.sample_rate_out)
+        except (TypeError, ValueError):
+            rate = 24000.0
+        if rate != rate or rate in (float("inf"), float("-inf")) \
+                or not 8000.0 <= rate <= 192000.0:
+            rate = 24000.0
+        duration = (len(pcm) // 2) / rate
+        if isinstance(text_len, (int, float)) \
+                and not isinstance(text_len, bool) and text_len > 0:
+            cap = min(float(text_len) / 12.0, 30.0)
+        else:
+            cap = 30.0
         wait_s = min(duration, cap)
         # Voice-control batch (2026-11-16, O7): the hold used to be
         # a chars/sec guess capped at the clip's own duration, so
@@ -675,8 +805,7 @@ class LocalLiveSessionSpeechMixin:
             if _queue is not None:
                 try:
                     wait_s += _backlog_blocks * (
-                        self._audio_manager.chunk_size
-                        / config.sample_rate_out)
+                        self._audio_manager.chunk_size / rate)
                 except Exception:  # noqa: BLE001
                     _queue = None
         waited = 0.0
@@ -689,4 +818,4 @@ class LocalLiveSessionSpeechMixin:
                     pass
             await asyncio.sleep(PLAY_HOLD_POLL_S)
             waited += PLAY_HOLD_POLL_S
-
+        return True

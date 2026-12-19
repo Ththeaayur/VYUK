@@ -287,6 +287,12 @@ def _known_download_bytes(dest: Path) -> int | None:
         return None
 
 
+def _exact_download_bytes(dest: Path) -> int | None:
+    if model_tier_for(dest.name):
+        return None
+    return _known_download_bytes(dest)
+
+
 def _preflight_refusal(dest: Path, required_bytes: int) -> str | None:
     """The free-space refusal for `dest` needing `required_bytes`
     more, or None when the download fits. Phase 3 (B2): the
@@ -695,7 +701,7 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                                  state="error", error=err_text)
             return _INTEGRITY_PREFIX + err_text
         if total <= 0:
-            known_total = _known_download_bytes(dest)
+            known_total = _exact_download_bytes(dest)
             if known_total is not None and downloaded != known_total:
                 if downloaded > known_total:
                     try:

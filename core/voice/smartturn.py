@@ -91,6 +91,7 @@ SMARTTURN_WEIGHTS_NOTE = (
 # error); a wrong "hold" only waits for more silence.
 HEURISTIC_MIN_SILENCE_S = 0.8
 HEURISTIC_ENDPOINT_SILENCE_S = 1.5
+HEURISTIC_HOLD_MAX_SILENCE_S = 4.0
 _FILLERS = {
     "um", "uh", "hmm", "hm", "er", "ah", "like", "you", "know",
     "so", "well", "actually", "basically",
@@ -98,7 +99,16 @@ _FILLERS = {
 _TRAILING_HOLD_WORDS = {
     "and", "but", "or", "so", "because", "however", "although",
     "then", "well", "um", "uh", "hmm", "er",
+    "और", "लेकिन", "क्योंकि", "तो", "मतलब",
+    "et", "mais", "parce", "alors", "donc",
+    "y", "pero", "porque", "entonces",
+    "e", "ma", "perché", "perche", "allora",
+    "mas", "porque", "então", "entao",
 }
+_TRAILING_HOLD_SUFFIXES = (
+    "けど", "けれど", "そして", "それで", "あの", "えっと",
+    "但是", "然后", "因为", "所以", "那个",
+)
 
 
 def find_smartturn_weights(
@@ -172,14 +182,20 @@ def heuristic_features(transcript: str | None,
                        trailing_silence_s: float) -> dict[str, Any]:
     """The features the heuristic fallback decides on. Pure."""
     text = " ".join(transcript.split()) if isinstance(transcript, str) else ""
-    words = re.findall(r"[A-Za-z']+", text.lower())
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", text.lower(),
+                       flags=re.UNICODE)
     last = words[-1] if words else ""
-    ends_sentence = bool(text) and text[-1] in ".?!"
+    stripped = text.rstrip("\"'”’)]}\u300d\u300f")
+    ends_sentence = bool(stripped) and stripped[-1] in ".?!।。？！"
+    ends_comma = bool(stripped) and stripped[-1] in ",，、;；:"
     return {
         "word_count": len(words),
         "last_word": last,
         "ends_with_filler": last in _FILLERS,
-        "ends_with_hold_word": last in _TRAILING_HOLD_WORDS,
+        "ends_with_hold_word": (
+            last in _TRAILING_HOLD_WORDS or ends_comma
+            or any(stripped.endswith(suffix)
+                   for suffix in _TRAILING_HOLD_SUFFIXES)),
         "ends_sentence": ends_sentence,
         "trailing_silence_s": _sane_silence(trailing_silence_s),
     }
@@ -192,7 +208,7 @@ class HeuristicTurnDetector:
     error):
     - silence < 0.8 s -> hold (too early to judge);
     - trailing filler / hold-word ("um", "and", "so", ...) ->
-      hold however long the silence;
+      hold until 4.0 s of silence, then endpoint;
     - silence >= 1.5 s with a sentence-final transcript, or any
       transcript-free silence >= 1.5 s after speech -> endpoint;
     - otherwise hold.
@@ -211,6 +227,10 @@ class HeuristicTurnDetector:
         silence = feats["trailing_silence_s"]
         if silence < HEURISTIC_MIN_SILENCE_S:
             decision, reason = "hold", "silence below 0.8 s floor"
+        elif silence >= HEURISTIC_HOLD_MAX_SILENCE_S:
+            decision, reason = (
+                "endpoint",
+                "silence >= 4.0 s, hold cue overridden")
         elif feats["ends_with_filler"] or feats["ends_with_hold_word"]:
             decision, reason = (
                 "hold",
@@ -308,6 +328,15 @@ class SmartTurnDetector:
             }
         try:
             audio = prepare_turn_audio(pcm_bytes, sample_rate)
+        except (TypeError, ValueError) as e:
+            return {
+                "decision": "unknown",
+                "probability": None,
+                "backend": self.backend,
+                "reason": f"turn audio refused: {e}",
+                "features": {},
+            }
+        try:
             out = self._session.run(
                 None, {self._audio_input: audio.reshape(1, -1)})
             prob = float(np.asarray(out[0], dtype=np.float32).reshape(-1)[0])
@@ -359,16 +388,29 @@ class EndOfTurnDetector:
 
     def __init__(self, weights: str | os.PathLike | None = None,
                  prefer: str = "smartturn"):
+        self._prefer_heuristic = prefer == "heuristic"
         self._smart = SmartTurnDetector(weights)
         self._heur = HeuristicTurnDetector()
-        self.backend = ("smartturn-onnx" if self._smart.available
+        self.backend = ("smartturn-onnx"
+                        if self._smart.available
+                        and not self._prefer_heuristic
                         else "heuristic-end-of-turn")
 
     def decide(self, pcm_bytes: bytes, *,
                trailing_silence_s: float = 0.0,
                transcript: str | None = None) -> dict[str, Any]:
-        if self._smart.available:
+        if self._smart.available and not self._prefer_heuristic:
             result = self._smart.predict(pcm_bytes)
+            if result["decision"] == "unknown":
+                self.backend = "heuristic-end-of-turn"
+                fallback = self._heur.decide(
+                    pcm_bytes, trailing_silence_s=trailing_silence_s,
+                    transcript=transcript)
+                fallback["reason"] = (
+                    "SmartTurn unavailable for this turn ("
+                    + str(result.get("reason") or "unknown")
+                    + "); " + fallback["reason"])
+                return fallback
             if (result["decision"] == "endpoint"
                     and _sane_silence(trailing_silence_s) < HEURISTIC_MIN_SILENCE_S):
                 result = dict(result, decision="hold",
@@ -382,7 +424,7 @@ class EndOfTurnDetector:
             transcript=transcript)
 
     def status(self) -> dict[str, Any]:
-        if self._smart.available:
+        if self._smart.available and not self._prefer_heuristic:
             return self._smart.status()
         merged = self._heur.status()
         merged["weights_path"] = (
@@ -404,7 +446,12 @@ def evaluate_turn_detector(detector: Any,
     "unknown" count as misses in ``unknown``.
     """
     tp = fp = tn = fn = unknown = ignored = 0
+    if not isinstance(cases, (list, tuple)):
+        cases = []
     for case in cases:
+        if not isinstance(case, dict):
+            ignored += 1
+            continue
         expected = case.get("expected")
         if expected not in ("endpoint", "hold"):
             ignored += 1
@@ -412,7 +459,7 @@ def evaluate_turn_detector(detector: Any,
         try:
             got = detector.decide(
                 case.get("pcm") or b"\x00\x00",
-                trailing_silence_s=float(
+                trailing_silence_s=_sane_silence(
                     case.get("trailing_silence_s", 0.0)),
                 transcript=case.get("transcript"))["decision"]
         except Exception:  # noqa: BLE001

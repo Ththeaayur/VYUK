@@ -258,7 +258,7 @@ def _validate_value(key: str, value: str):
     value = (value or "").strip()
     if key in ("earcons", "suggestions", "tts_loudness",
                "voice_auto_switch", "calendar_quiet",
-               "briefing_enabled", "show_boot"):
+               "briefing_enabled", "show_boot", "private_mode"):
         wanted = _as._parse_bool(value)
         if wanted is None:
             return None, (f"'{value}' isn't on or off — tell me "
@@ -380,6 +380,11 @@ def propose_setting_change(setting: str, value: str):
 
     from . import app_settings as _as
 
+    if setting is not None and not isinstance(setting, str):
+        return None, _as._unknown_setting(repr(setting))
+    if value is not None and not isinstance(value, str):
+        return None, ("That value is not text, so nothing was "
+                      "proposed. Tell me the new value in words.")
     raw = (setting or "").strip()
     if not raw:
         return None, ("Change which setting? The ones I can change "
@@ -451,7 +456,14 @@ def confirm_proposal(proposal_id: str) -> str:
         proposal["old"] = _as._current(proposal["key"])
     except Exception:  # noqa: BLE001
         pass
-    result = _as.set_setting(proposal["key"], proposal["new"])
+    try:
+        result = _as.set_setting(proposal["key"], proposal["new"])
+    except Exception:
+        _PENDING = proposal
+        return ("I couldn't apply it — saving the setting "
+                "failed, so it may not survive a restart. "
+                "The change is still waiting; say yes to retry "
+                "or no to leave it.")
     text = str(result or "")
     if "unchanged" in text or "Couldn't" in text \
             or "isn't" in text or "doesn't" in text:
@@ -540,7 +552,12 @@ def undo_last_change() -> str:
                 f"changed again since, to {current}, so undoing "
                 "would overwrite the newer value.")
     _LAST_CHANGE = None
-    result = _as.set_setting(change["key"], change["old"])
+    try:
+        result = _as.set_setting(change["key"], change["old"])
+    except Exception:
+        _LAST_CHANGE = change
+        return ("I couldn't undo it — saving the setting "
+                "failed, so it may not survive a restart.")
     text = str(result or "")
     if "unchanged" in text or "Couldn't" in text \
             or "isn't" in text or "doesn't" in text:

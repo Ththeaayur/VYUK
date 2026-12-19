@@ -307,7 +307,13 @@ def _norm(text) -> str:
 def is_press_enter_phrase(text) -> bool:
     """True when the utterance is a press-Enter phrase — the words
     that belong to Windows Voice Access while a send is pending."""
-    return _norm(text) in _PRESS_ENTER_PHRASES
+    cleaned = _norm(text).strip(" .!?")
+    for prefix in ("please ", "ok ", "okay "):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix):].strip(" .!?")
+    if cleaned.endswith(" please"):
+        cleaned = cleaned[:-len(" please")].strip(" .!?")
+    return cleaned in _PRESS_ENTER_PHRASES
 
 
 def _header_matches(header_text, recipient_name, number_digits,
@@ -342,7 +348,10 @@ def _header_matches(header_text, recipient_name, number_digits,
     number_ok = False
     if number_digits:
         spaced = r"\D?".join(re.escape(d) for d in number_digits)
-        number_ok = re.search(spaced, header_corpus) is not None
+        number_ok = re.search(
+            r"(?<!\d)(?<!\d[\s\-().])" + spaced
+            + r"(?!\d)(?![\s\-().]\d)",
+            header_corpus) is not None
     return bool(name_ok or number_ok)
 
 
@@ -494,7 +503,8 @@ def _normalise_probe(probe):
 
 
 _GROUP_MEMBER_COUNT = re.compile(
-    r"\b\d[\d.,]*\s*[km]?\s+(members|participants|subscribers)\b")
+    r"\b\d[\d.,]*\s*[km]?\s+"
+    r"(members?|participants?|subscribers?)\b")
 _DM_STATUS_MARKERS = ("online", "last seen", "typing", "click here",
                       "tap here", "view contact", "encryption")
 
@@ -513,12 +523,46 @@ def _header_is_group(header_text) -> bool:
         lowered = _norm(line)
         if _GROUP_MEMBER_COUNT.search(lowered):
             return True
-        if any(marker in lowered for marker in _DM_STATUS_MARKERS):
+        if re.search(r"\b(?:is|are) typing\b", lowered):
+            return True
+        if any(lowered.startswith(marker)
+               for marker in _DM_STATUS_MARKERS):
             continue
         tokens = [t.strip() for t in line.split(",") if t.strip()]
         if len(tokens) >= 2:
             return True
+        if (re.search(r"\band\b", lowered)
+                and len(lowered.split()) <= 5
+                and not any(ch.isdigit() for ch in lowered)):
+            return True
     return False
+
+
+def _header_title_conflicts(header_text, recipient_name) -> bool:
+    lines = [line.strip() for line in
+             str(header_text or "").splitlines() if line.strip()]
+    if not lines or not recipient_name:
+        return False
+    title = _norm(lines[0])
+    name = _norm(recipient_name)
+    if not name or title == name:
+        return False
+    return (title.startswith(name + " and ")
+            or title.endswith(" and " + name)
+            or title.startswith(name + "'s ")
+            or title.startswith(name + "\u2019s "))
+
+
+def _header_proves(header_text, recipient_name, number_digits,
+                   exclude_text="") -> bool:
+    if _header_is_group(header_text):
+        return False
+    if _header_title_conflicts(header_text, recipient_name):
+        return False
+    if _header_number_conflicts(header_text, number_digits):
+        return False
+    return _header_matches(header_text, recipient_name,
+                           number_digits, exclude_text=exclude_text)
 
 
 def _header_number_conflicts(header_text, number_digits) -> bool:
@@ -527,11 +571,20 @@ def _header_number_conflicts(header_text, number_digits) -> bool:
     if not number_digits:
         return False
     resolved = re.sub(r"\D", "", str(number_digits))
-    for match in re.finditer(r"\+?\d[\d\s\-]{8,}\d",
+    for match in re.finditer(r"\+?\d[\d\s\-().]{8,}\d",
                              str(header_text or "")):
         digits = re.sub(r"\D", "", match.group(0))
         if len(digits) < 10:
             continue
+        if digits.startswith("00"):
+            digits = digits[2:]
+        if digits == resolved:
+            continue
+        if (len(digits) == 11 and digits.startswith("0")
+                and digits[1:] == resolved[-10:]):
+            continue
+        if len(digits) > 10 and len(resolved) > 10:
+            return True
         if digits[-10:] != resolved[-10:]:
             return True
     return False
@@ -558,6 +611,8 @@ def guard_check(probe, recipient_name, number_digits, text):
         return False, "header_unverifiable"
     if _header_is_group(header_text):
         return False, "group_conversation"
+    if _header_title_conflicts(header_text, recipient_name):
+        return False, "group_conversation"
     if _header_number_conflicts(header_text, number_digits):
         return False, "header_mismatch"
     if not _header_matches(header_text, recipient_name,
@@ -566,7 +621,18 @@ def guard_check(probe, recipient_name, number_digits, text):
     box_corpus = normalised.get("box_text")
     if box_corpus is None:
         box_corpus = normalised.get("pane_text") or normalised["text"]
-    if _norm(text) not in _norm(box_corpus):
+        if _norm(text) not in _norm(box_corpus):
+            return False, "box_mismatch"
+        return True, "match"
+    box_norm = _norm(box_corpus)
+    text_norm = _norm(text)
+    if text_norm not in box_norm:
+        return False, "box_mismatch"
+    remainder = box_norm.replace(text_norm, " ", 1)
+    chrome = {"type", "a", "message", "write", "msg"}
+    extra = [token.strip(".,:;!?")
+             for token in remainder.split()]
+    if any(token and token not in chrome for token in extra):
         return False, "box_mismatch"
     return True, "match"
 
@@ -581,7 +647,17 @@ def thread_contains(probe, text) -> bool:
     if normalised is None:
         return False
     corpus = normalised.get("pane_text") or normalised["text"]
-    return _norm(text) in _norm(corpus)
+    corpus_norm = _norm(corpus)
+    box_norm = _norm(normalised.get("box_text") or "")
+    text_norm = _norm(text)
+    if box_norm and text_norm in box_norm:
+        at = corpus_norm.rfind(box_norm)
+        if at >= 0:
+            corpus_norm = (corpus_norm[:at]
+                           + corpus_norm[at + len(box_norm):])
+        elif text_norm in corpus_norm:
+            corpus_norm = corpus_norm.replace(text_norm, " ", 1)
+    return text_norm in corpus_norm
 
 
 # ---------------------------------------------------------------------------
@@ -632,11 +708,50 @@ def _clear_state() -> None:
 
 
 def _draft_expired(state: dict) -> bool:
+    raw = state.get("created_ts")
+    if isinstance(raw, bool):
+        return True
     try:
-        created = float(state.get("created_ts") or 0)
+        created = float(raw or 0)
     except (TypeError, ValueError):
         return True
-    return (time.time() - created) > _DRAFT_TTL_SECONDS
+    if created != created or created in (float("inf"),
+                                          float("-inf")):
+        return True
+    now = time.time()
+    if created > now + 300:
+        return True
+    return (now - created) > _DRAFT_TTL_SECONDS
+
+
+def _state_shape_ok(state: dict) -> bool:
+    if not isinstance(state.get("draft_id"), str):
+        return False
+    if not state["draft_id"].strip():
+        return False
+    if not isinstance(state.get("recipient"), str):
+        return False
+    if not state["recipient"].strip():
+        return False
+    if len(state["recipient"]) > _MAX_NAME_CHARS:
+        return False
+    number = state.get("number")
+    if not isinstance(number, str):
+        return False
+    if not re.fullmatch(r"\d{7,15}", number):
+        return False
+    platform = state.get("platform")
+    if platform is not None and platform not in _PLATFORMS:
+        return False
+    sha = state.get("text_sha256")
+    if not isinstance(sha, str):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return False
+    mode = state.get("send_mode")
+    if mode is not None and mode not in ("voice", "tap", "vyuk"):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -944,7 +1059,11 @@ def _attempt_unresolved(draft_id) -> bool:
     if not draft_id:
         return False
     for receipt in _receipts(limit=50):
+        if not isinstance(receipt, dict):
+            continue
         data = receipt.get("data") or {}
+        if not isinstance(data, dict):
+            continue
         if str(data.get("draft_id") or "") != str(draft_id):
             continue
         return data.get("outcome") == "send_attempted"
@@ -1115,19 +1234,27 @@ def _action_status(platform=None, _va_reader=None):
                    "number": state.get("number"),
                    "platform": state.get("platform") or _PLATFORM,
                    "state": state.get("state"),
-                   "press_enter_heard": bool(
-                       state.get("press_enter_heard")),
+                   "press_enter_heard": state.get(
+                       "press_enter_heard") is True,
                    "send_mode": state.get("send_mode"),
                    "text_sha256": state.get("text_sha256"),
                    "send_attempt_unresolved": _attempt_unresolved(
                        state.get("draft_id")),
                    "note": "the message text is never stored — "
                            "only its SHA-256"}
+    expired = None
+    if state and _draft_expired(state):
+        expired = {"recipient": state.get("recipient"),
+                   "state": state.get("state"),
+                   "note": "an expired pending draft is still on "
+                           "file; it cannot be sent - prepare a "
+                           "new draft"}
     va = voice_access_status(reader=_va_reader)
     return _ok({"action": "status",
                 "platform": (pending or {}).get("platform")
                 or platform or _PLATFORM,
                 "pending": pending,
+                "expired_pending": expired,
                 "voice_access": va,
                 "recent_receipts": len(_receipts(limit=5))})
 
@@ -1182,15 +1309,15 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
              "send_mode": None,
              "created_ts": time.time()}
     replaced = None
-    if (existing.get("state") in ("opened", "sent")
-            and not _draft_expired(existing)):
+    if existing.get("state") in ("prepared", "opened", "sent"):
         replaced = {"recipient": existing.get("recipient"),
                     "state": existing.get("state")}
-        _record_receipt(existing.get("recipient"),
-                        existing.get("number"), "unverified",
-                        "abandoned_by_new_draft",
-                        existing.get("draft_id"),
-                        platform=existing.get("platform"))
+        if existing.get("state") in ("opened", "sent"):
+            _record_receipt(existing.get("recipient"),
+                            existing.get("number"), "unverified",
+                            "abandoned_by_new_draft",
+                            existing.get("draft_id"),
+                            platform=existing.get("platform"))
     ok, err = _save_state(state)
     if not ok:
         return _fail("could not save the draft: %s" % err)
@@ -1222,13 +1349,17 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
     state = _load_state()
     if not state or state.get("state") != "prepared":
         return _fail("no prepared draft — call prepare first")
+    if not _state_shape_ok(state):
+        _clear_state()
+        return _fail("the pending draft is damaged - prepare a "
+                     "new draft; nothing was sent")
     if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
         return _fail("that draft_id does not match the prepared "
                      "draft — call prepare again")
     if _draft_expired(state):
         _clear_state()
         return _fail("that draft has expired — call prepare again")
-    if state.get("reconfirm_pending"):
+    if state.get("reconfirm_pending") not in (False, None):
         return _fail("that message needs a re-confirm first — ask "
                      "the owner about the repetition, then prepare "
                      "the same message again")
@@ -1255,7 +1386,7 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
         open_error = str(exc)
     else:
         open_error = ""
-    if not opened:
+    if opened is not True:
         _record_receipt(name, number, "failed",
                         "link_open_failed", state.get("draft_id"),
                         platform=platform)
@@ -1353,9 +1484,13 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
                          "press — verify the thread back instead of "
                          "pressing again")
         return _fail("no open send — call prepare, then open, first")
+    if not _state_shape_ok(state):
+        _clear_state()
+        return _fail("the pending draft is damaged - prepare a "
+                     "new draft; nothing was sent")
     if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
         return _fail("that draft_id does not match the open send")
-    if state.get("reconfirm_pending"):
+    if state.get("reconfirm_pending") not in (False, None):
         return _fail("that message needs a re-confirm first — "
                      "prepare the same message again after asking "
                      "the owner")
@@ -1383,14 +1518,20 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
         created = float(state.get("created_ts") or 0)
     except (TypeError, ValueError):
         created = 0
-    for receipt in _receipts():
+    for receipt in _receipts(limit=50):
+        if not isinstance(receipt, dict):
+            continue
         data = receipt.get("data") or {}
+        if not isinstance(data, dict):
+            continue
         try:
             receipt_ts = float(data.get("ts") or 0)
         except (TypeError, ValueError):
             continue
         if (data.get("number") == number
-                and data.get("outcome") == "done"
+                and data.get("outcome") in (
+                    "done",
+                    "send_confirmed_but_disclosure_missing")
                 and receipt_ts
                 and (now - receipt_ts) < _THROTTLE_SECONDS
                 and created <= receipt_ts):
@@ -1488,6 +1629,10 @@ def _action_verify(draft_id, text, _reader=None):
     if not state or state.get("state") not in ("opened", "sent"):
         return _fail("no send is open — call prepare, then open, "
                      "first")
+    if not _state_shape_ok(state):
+        _clear_state()
+        return _fail("the pending draft is damaged - prepare a "
+                     "new draft; nothing was sent")
     if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
         return _fail("that draft_id does not match the open send")
     if _draft_expired(state):
@@ -1504,11 +1649,11 @@ def _action_verify(draft_id, text, _reader=None):
     name = state.get("recipient")
     number = state.get("number")
     mode = state.get("send_mode") or "voice"
-    heard = bool(state.get("press_enter_heard"))
+    heard = state.get("press_enter_heard") is True
     # Phase 14 (14b): VYUK's own press confirms the send exactly
     # like the owner's spoken "press Enter" — the thread read-back
     # still has to prove it landed.
-    pressed = bool(state.get("vyuk_pressed")) or _attempt_unresolved(
+    pressed = state.get("vyuk_pressed") is True or _attempt_unresolved(
         state.get("draft_id"))
     confirmed = heard or pressed
     screen = read_screen_probe(reader=_reader)
@@ -1537,11 +1682,8 @@ def _action_verify(draft_id, text, _reader=None):
                               "say 'press Enter' to send, then "
                               "verify again"})
     in_thread = thread_contains(screen, given_text) and \
-        not _header_is_group(screen.get("header_text")) and \
-        not _header_number_conflicts(
-            screen.get("header_text"), number) and \
-        _header_matches(screen.get("header_text"), name, number,
-                        exclude_text=given_text)
+        _header_proves(screen.get("header_text"), name, number,
+                       exclude_text=given_text)
     # Phase 19 item 4 (D4): the verify step checks the sent text
     # still contains the disclosure — a send whose disclosure was
     # stripped by the app or the platform is reported as
@@ -1690,7 +1832,7 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
         open_error = str(exc)
     else:
         open_error = ""
-    if not opened:
+    if opened is not True:
         return _fail("could not open the %s chat for %s — "
                      % (platform_display, name)
                      + (open_error or "the browser reported the "
@@ -1700,7 +1842,9 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
         return _fail("the thread could not be read - the screen "
                      "could not be read back, so nothing is claimed "
                      "about %s's messages" % name)
-    if _header_is_group(screen.get("header_text")):
+    if (_header_is_group(screen.get("header_text"))
+            or _header_title_conflicts(
+                screen.get("header_text"), name)):
         return _fail("the open conversation is a group chat, not "
                      "%s's own chat, so nothing is read aloud "
                      "as theirs" % name)
@@ -1712,28 +1856,40 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
         return _fail("the open conversation header does not show "
                      "%s - the thread was not proven to be theirs, "
                      "so nothing is read aloud" % name)
-    text = str(screen.get("pane_text") or screen["text"]).strip()
-    header_first = next(
-        (line.strip() for line in
-         str(screen.get("header_text") or "").splitlines()
-         if line.strip()), "")
-    if header_first and _norm(text).startswith(_norm(header_first)):
-        text = text[len(header_first):].lstrip(" \n")
+    if not str(screen.get("pane_text") or "").strip():
+        return _fail("the conversation pane could not be read on "
+                     "its own, so nothing is read aloud as %s's "
+                     "messages" % name)
+    text = str(screen.get("pane_text")).strip()
+    for header_line in str(
+            screen.get("header_text") or "").splitlines():
+        header_line = header_line.strip()
+        if header_line and _norm(text).startswith(
+                _norm(header_line)):
+            text = text[len(header_line):].lstrip(" \n")
     truncated = len(text) > _READ_MAX_CHARS
     if truncated:
         text = text[-_READ_MAX_CHARS:]
+        cut = text.find(" ")
+        if 0 < cut < 80:
+            text = text[cut + 1:]
     return _ok({"action": "read",
                 "platform": platform,
                 "recipient": name,
                 "number": number,
                 "thread_text": text,
                 "truncated": truncated,
-                "note": ("the thread read back from the screen, "
-                         "newest messages at the end; it can "
-                         "include the owner's own messages and "
-                         "screen words, and read or delivery "
-                         "state is not proven - speak the "
-                         "recent messages from it, and say so "
+                "messages_readable": bool(text),
+                "note": ("only the part of the thread visible on "
+                         "screen was read back, newest messages "
+                         "at the end; older messages above the "
+                         "screen were not read"
+                         + ("; the read-back was truncated to "
+                            "the newest part" if truncated else "")
+                         + "; it can include the owner's own "
+                         "messages and screen words, and read or "
+                         "delivery state is not proven - speak "
+                         "the recent messages from it, and say so "
                          "plainly if no messages are readable in "
                          "it rather than inventing any")})
 

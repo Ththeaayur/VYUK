@@ -193,7 +193,20 @@ def _emit(text):
         print(text.encode(enc, "replace").decode(enc))
 
 
+def _flat(text, cap=1000):
+    flat = " ".join(str(text or "").split())
+    flat = "".join(ch for ch in flat if ch.isprintable())
+    if len(flat) > cap:
+        flat = flat[:cap - 3].rstrip() + "..."
+    return flat
+
+
 def report(status, label, detail="", fix=""):
+    if status not in _counts:
+        status = "FAIL"
+    label = _flat(label, 200) or "Doctor check"
+    detail = _flat(detail)
+    fix = _flat(fix)
     _counts[status] += 1
     # Fix round (F-P4-02): the running check's worst verdict —
     # a check that reports several lines still counts once.
@@ -2712,16 +2725,23 @@ def check_failure_clusters():
                "a missing or unreadable audit-chain store is normal on a fresh install")
         return
     clusters = mined.get("clusters", []) if isinstance(mined, dict) else []
+    if not isinstance(clusters, list):
+        clusters = []
+    clusters = [c for c in clusters if isinstance(c, dict)]
     if not clusters:
         report("PASS", "Failure clusters",
                "no failure clusters mined from the live log")
         return
+    def _count(value):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 0
+        return max(0, value)
     top = "; ".join(
-        f"{c.get('tool', '?')} x{c.get('count', 0)}"
+        f"{_flat(c.get('tool', '?'), 80) or '?'} x{_count(c.get('count'))}"
         for c in clusters[:3])
     report("WARN", "Failure clusters",
            f"{len(clusters)} failure cluster(s) mined from the live log "
-           f"({mined.get('total_failures', 0)} failures; top: {top})",
+           f"({_count(mined.get('total_failures'))} failures; top: {top})",
            "review the clusters; a case becomes a regression test only "
            "when a human supplies the expected behaviour")
 
@@ -2752,7 +2772,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_failure_clusters]  # wiring item 6 (trace mining)
 
 
-def main() -> int:
+def main(argv=None) -> int:
     # Encoding-safe output (field crash: a cp1252 console
     # raised UnicodeEncodeError on '→' inside report() and
     # aborted check_watchers + check_world). Prefer real UTF-8
@@ -2767,30 +2787,58 @@ def main() -> int:
     # No flag means every check, as before.
     _only = None
     _only_checks = []
-    _args = list(sys.argv[1:])
+    _args = list(argv) if argv is not None else []
     _i = 0
     while _i < len(_args):
-        if _args[_i] == "--only" and _i + 1 < len(_args):
-            _only = [c.strip().lower() for c in _args[_i + 1].split(",")
-                     if c.strip()]
-            _i += 2
-        elif _args[_i] == "--check" and _i + 1 < len(_args):
-            # D-10 (Tier 2): repeatable — the Doctor worker passes
-            # one --check per check in a multi-check verification.
-            _only_checks.append(_args[_i + 1])
+        if _args[_i] in ("--only", "--check"):
+            if _i + 1 >= len(_args) or not str(_args[_i + 1]).strip():
+                print(f"error: {_args[_i]} needs a value",
+                      file=sys.stderr)
+                return 2
+            if _args[_i] == "--only":
+                if _only is not None:
+                    print("error: --only given twice",
+                          file=sys.stderr)
+                    return 2
+                _only = [c.strip().lower()
+                         for c in _args[_i + 1].split(",")
+                         if c.strip()]
+                if not _only:
+                    print("error: --only matched no checks: "
+                          f"{_args[_i + 1]} — valid categories: "
+                          f"{', '.join(_CATEGORIES)}",
+                          file=sys.stderr)
+                    return 2
+            else:
+                _only_checks.append(_args[_i + 1].strip())
             _i += 2
         else:
-            _i += 1
+            print(f"error: unknown argument: {_flat(_args[_i], 80)} "
+                  "— use --only <categories> or "
+                  "--check <name>", file=sys.stderr)
+            return 2
+    if _only and _only_checks:
+        print("error: --only and --check cannot be combined",
+              file=sys.stderr)
+        return 2
     if _only_checks:
-        _run_checks = [c for c in _CHECKS
-                       if c.__name__ in _only_checks]
-        if not _run_checks:
+        _known = {c.__name__ for c in _CHECKS}
+        _unknown = [n for n in _only_checks if n not in _known]
+        if _unknown:
             print(f"error: --check matched no check: "
-                  f"{', '.join(_only_checks)} — valid check names: "
+                  f"{', '.join(_unknown)} — valid check names: "
                   f"{', '.join(c.__name__ for c in _CHECKS)}",
                   file=sys.stderr)
             return 2
+        _run_checks = [c for c in _CHECKS
+                       if c.__name__ in _only_checks]
     elif _only:
+        _unknown = [c for c in _only if c not in _CATEGORIES]
+        if _unknown:
+            print(f"error: --only matched no checks: "
+                  f"{', '.join(_unknown)} — valid categories: "
+                  f"{', '.join(_CATEGORIES)}", file=sys.stderr)
+            return 2
         _run_checks = [c for c in _CHECKS
                        if _CHECK_CATEGORIES.get(c.__name__) in _only]
         if not _run_checks:
@@ -2800,13 +2848,28 @@ def main() -> int:
             return 2
     else:
         _run_checks = list(_CHECKS)
-    print(f"VYUK doctor — checking the package at {ROOT}\n")
+    if _only_checks:
+        _scope = ("selected checks only: "
+                  + ", ".join(c.__name__ for c in _run_checks))
+    elif _only:
+        _scope = ("selected categories only: "
+                  + ", ".join(_only))
+    else:
+        _scope = "all checks"
+    print(f"VYUK doctor — checking the package at {ROOT} "
+          f"({_scope}; {len(_run_checks)} check(s))\n")
     global _CURRENT_CHECK_NAME
+    _counts.update({"PASS": 0, "WARN": 0, "FAIL": 0})
     _check_outcomes.clear()
     for check in _run_checks:
         _CURRENT_CHECK_NAME = check.__name__
         try:
             check()
+            if check.__name__ not in _check_outcomes:
+                report("FAIL", f"Doctor check: {check.__name__}",
+                       "the check finished without reporting a "
+                       "verdict, so its result is unknown",
+                       "this is a problem in doctor.py itself — please report it with this line")
         except Exception as e:  # noqa: BLE001 — a broken check is a FAIL, never a crash
             # v5.57.1 (item 4): a crashing check's verdict NAMES
             # its cause (type + message) and the full traceback
@@ -2829,11 +2892,14 @@ def main() -> int:
     _cc = _check_summary_counts()
     print(f"CHECK_SUMMARY: {_cc['PASS']} PASS · {_cc['WARN']} WARN · {_cc['FAIL']} FAIL")
     if _counts["FAIL"]:
-        print("Result: FAIL — fix the [FAIL] lines above (each one names its file).")
+        print(f"Result: FAIL ({_scope}) — fix the [FAIL] lines above (each one names its file).")
         return 1
-    print("Result: OK — no failures. WARNs are survivable; check them if a feature misbehaves.")
+    if _scope == "all checks":
+        print("Result: OK — no failures. WARNs are survivable; check them if a feature misbehaves.")
+    else:
+        print(f"Result: OK for {_scope} — the other checks did not run. WARNs are survivable; check them if a feature misbehaves.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

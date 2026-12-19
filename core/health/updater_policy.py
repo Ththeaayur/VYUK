@@ -249,21 +249,23 @@ def rollout_eligible(manifest: dict, install_id_value: str,
                 "reason": "update feed has an unusable rollout_pct "
                           f"({pct!r})",
                 "cohort": None, "rollout_pct": 100}
-    cohorts = manifest.get("cohorts") or []
+    cohorts = manifest.get("cohorts")
+    if cohorts is None:
+        cohorts = []
     if not isinstance(cohorts, list) or any(
             not isinstance(c, str) for c in cohorts):
         return {"eligible": False, "revoked": False, "malformed": True,
                 "reason": "update feed has unusable cohorts "
                           f"({cohorts!r})",
                 "cohort": None, "rollout_pct": pct}
-    opted = opted_in if opted_in is not None else []
-    if is_internal and "internal" in cohorts:
+    opted = opted_in if isinstance(opted_in, (list, tuple)) else []
+    if is_internal is True and "internal" in cohorts:
         return {"eligible": True, "revoked": False,
                 "reason": f"you're on the internal build, so you "
                           f"got {version} first",
                 "cohort": "internal", "rollout_pct": pct}
     for cohort in opted:
-        if cohort in cohorts:
+        if cohort != "internal" and cohort in cohorts:
             return {"eligible": True, "revoked": False,
                     "reason": f"you're in the {cohort} group, so you "
                               f"got {version} first",

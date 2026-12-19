@@ -74,9 +74,13 @@ def _tail(text: str, limit: int = 600) -> str:
 
 
 def _clamp_int(value, lo: int, hi: int, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, float) and not value.is_integer():
+        return default
     try:
         num = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, num))
 

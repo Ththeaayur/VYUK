@@ -176,6 +176,7 @@ async def run_mic_loop(
     voiced: list[bytes] = []
     speech_s = 0.0
     silence_s = 0.0
+    voiced_s = 0.0
     pre_roll_pcm: bytes = b""
     speaking_seen = False  # _speaking was True on an earlier chunk;
                            # its falling edge (playback over, not a
@@ -204,7 +205,7 @@ async def run_mic_loop(
         exits — the old code flushed inline in exactly one
         place, so a partial utterance at timeout/disconnect
         was dropped with no trace."""
-        nonlocal voiced, speech_s, silence_s, pre_roll_pcm
+        nonlocal voiced, speech_s, silence_s, voiced_s, pre_roll_pcm
         if not voiced:
             return
         # Phase 14 (14e): the user's speech ended — the turn
@@ -222,9 +223,12 @@ async def run_mic_loop(
         # travels with the utterance: the engines hand it to
         # the turn detector's consultation (GAPS-25 V-2).
         trailing_silence = silence_s
-        voiced, speech_s, silence_s = [], 0.0, 0.0
+        voiced, speech_s, silence_s, voiced_s = [], 0.0, 0.0, 0.0
         pre_roll_pcm = b""
-        await on_utterance(pcm, trailing_silence_s=trailing_silence)
+        try:
+            await on_utterance(pcm, trailing_silence_s=trailing_silence)
+        except Exception:
+            pass
 
     while running():
         if should_stop is not None and should_stop():
@@ -244,7 +248,10 @@ async def run_mic_loop(
             continue
 
         if _clean_mic is not None:
-            chunk = _clean_mic(chunk)
+            try:
+                chunk = _clean_mic(chunk)
+            except Exception:
+                pass
         if not isinstance(chunk, (bytes, bytearray)) or not chunk:
             continue
         chunk = bytes(chunk[:len(chunk) - len(chunk) % 2])
@@ -274,9 +281,15 @@ async def run_mic_loop(
 
         seeded = False  # a sustained barge-in seeded `voiced`
                         # with this chunk already counted (A4)
-        if is_speaking() and not voiced:
+        try:
+            speaking_now = bool(is_speaking())
+        except Exception:
+            speaking_now = False
+        if speaking_now and not speaking_seen and voiced:
+            await _flush_utterance()
+        if speaking_now and not voiced:
             pre_roll_pcm = b""
-        if is_speaking():
+        if speaking_now:
             # Phase 14 (14e): the assistant started speaking on
             # this chunk's rising edge (the loop's own
             # speaking_seen flag is the edge detector).
@@ -342,14 +355,21 @@ async def run_mic_loop(
                     # clipped — see the caller's interrupt) and
                     # seed the utterance with the held chunks,
                     # so the interruption's first words survive.
-                    interrupt_playback()
-                    set_speaking(False)
+                    try:
+                        interrupt_playback()
+                    except Exception:
+                        pass
+                    try:
+                        set_speaking(False)
+                    except Exception:
+                        pass
                     speaking_seen = False  # ended by barge-in,
                                            # not by playback —
                                            # no guard opens
                     guard_remaining_s = 0.0
                     voiced.extend(barge_pending)
                     speech_s += barge_sustained_s
+                    voiced_s += barge_sustained_s
                     silence_s = 0.0
                     barge_pending = []
                     barge_sustained_s = 0.0
@@ -380,7 +400,7 @@ async def run_mic_loop(
                 continue  # her own voice / room tone while she speaks
 
         if not seeded:
-            if speaking_seen and not is_speaking():
+            if speaking_seen and not speaking_now:
                 # Playback just ended (A4 guard): for the
                 # guard window, chunks are VAD-scored (above)
                 # but may NOT seed an utterance, feed the
@@ -417,13 +437,20 @@ async def run_mic_loop(
                     # snapshot — take the ring audio that precedes
                     # this chunk instead (A2).
                     before_onset, _ring = pre_roll
-                    pre_roll_pcm = before_onset(audio_manager, chunk)
+                    try:
+                        pre_roll_pcm = before_onset(audio_manager, chunk)
+                    except Exception:
+                        pre_roll_pcm = b""
+                    if not isinstance(pre_roll_pcm, (bytes, bytearray)):
+                        pre_roll_pcm = b""
                 voiced.append(chunk)
                 speech_s += duration
+                voiced_s += duration
                 silence_s = 0.0
             elif voiced:
                 voiced.append(chunk)
                 silence_s += duration
+                voiced_s += duration
             else:
                 # Quiet, no utterance open: this chunk is room
                 # tone — feed the adaptive floor (A3; speech
@@ -433,10 +460,18 @@ async def run_mic_loop(
                 # with the newest room audio when speech
                 # starts (A2).
                 if estimator is not None:
-                    estimator.observe(rms, in_utterance=False)
+                    try:
+                        estimator.observe(rms, in_utterance=False)
+                    except Exception:
+                        pass
                 if pre_roll is not None:
                     _before_onset, ring_pcm = pre_roll
-                    pre_roll_pcm = ring_pcm(audio_manager)
+                    try:
+                        pre_roll_pcm = ring_pcm(audio_manager)
+                    except Exception:
+                        pre_roll_pcm = b""
+                    if not isinstance(pre_roll_pcm, (bytes, bytearray)):
+                        pre_roll_pcm = b"" 
 
         # Voice-control batch (2026-11-16, V1): a sub-threshold
         # voiced run ("yes", "no", "stop") is dispatched after a
@@ -445,9 +480,9 @@ async def run_mic_loop(
         # lost outright. The longer silence is the blip-vs-word
         # distinction the 0.35 s floor never had.
         if voiced and (
-            (speech_s >= VAD_MIN_SPEECH_S
-             and (silence_s >= VAD_TRAILING_SILENCE_S
-                  or speech_s >= MAX_UTTERANCE_S))
+            voiced_s >= MAX_UTTERANCE_S
+            or (speech_s >= VAD_MIN_SPEECH_S
+                and silence_s >= VAD_TRAILING_SILENCE_S)
             or (speech_s < VAD_MIN_SPEECH_S
                 and silence_s >= _SHORT_UTTERANCE_SILENCE_S)
         ):

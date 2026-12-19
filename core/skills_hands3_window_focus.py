@@ -44,6 +44,10 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
     reported as unchecked. On every non-success path — no match,
     ambiguity, refusal, OCR error — the original foreground is
     restored if it moved at all during the search."""
+    if text is not None and not isinstance(text, str):
+        return "Tell me what text to look for inside a window, as text."
+    if title_hint is not None and not isinstance(title_hint, str):
+        return "The title hint must be text - nothing was focused."
     phrase = (text or "").strip()
     if not phrase:
         return "Tell me what text to look for inside a window."

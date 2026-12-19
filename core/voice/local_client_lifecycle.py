@@ -214,6 +214,8 @@ class LocalLiveSessionLifecycleMixin:
         self._active_profile = None
         self._kokoro_child = None   # KokoroChild (isolated Kokoro subprocess, B-R1-3s), cached
         self._last_tts_rung: str | None = None  # B-R1-3s: the TTS rung that spoke last ("kokoro"/"piper"/"sapi"/"nsspeech"), None when none did
+        self._last_tts_partial = False
+        self._system_tts_engine = None
         self._kokoro_blend_warned = False  # B-R1-3s: the blend-drop note prints once per session
         self._piper_voice = None    # PiperVoice, lazily loaded + cached
         self._piper_voice_path: str | None = None

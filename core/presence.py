@@ -198,10 +198,20 @@ def autostart_enabled(home=None) -> bool | None:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_READ) as key:
             try:
-                winreg.QueryValueEx(key, _VALUE_NAME)
-                return True
+                value, _kind = winreg.QueryValueEx(key, _VALUE_NAME)
             except FileNotFoundError:
                 return False
+            if not isinstance(value, str) or not value.strip():
+                return False
+            command = value.strip()
+            if command.startswith('"') and '"' in command[1:]:
+                program = command[1:command.index('"', 1)]
+            else:
+                program = command.split()[0]
+            if (":" in program or "\\" in program or "/" in program) \
+                    and not Path(program).exists():
+                return False
+            return True
     except FileNotFoundError:
         return False
     except OSError:
@@ -210,6 +220,9 @@ def autostart_enabled(home=None) -> bool | None:
 
 def set_autostart(enabled: bool, home=None, launchctl_runner=None) -> str:
     """Turn auto-start on/off. Returns a human sentence; never raises."""
+    if not isinstance(enabled, bool):
+        return ("Auto-start needs a plain yes or no \u2014 "
+                "nothing was changed.")
     if sys.platform == "darwin":
         # Mac Phase 6 (Group C): write/remove the launchd plist
         # and load/unload it. The plist is the durable state —

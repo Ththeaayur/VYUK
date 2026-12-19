@@ -46,7 +46,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..version import VERSION, parse_version, version_newer
+from ..version import (VERSION, canonical_version, parse_version,
+                       version_newer)
 from .updater_apply import _clear_staging, _journal_path, _write_journal
 from .updater_paths import _APPLIED_NAME, _RUN_LOCK, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_state_text, _read_version_file
 from .updater_pending import _read_marker
@@ -95,8 +96,9 @@ def rollback_available() -> dict:
                 continue
             if not version_newer(VERSION, ver):
                 continue
-            if best is None or parsed > best[0]:
-                best = (parsed, ver, child)
+            padded = parsed + (0,) * (8 - len(parsed))
+            if best is None or padded > best[0]:
+                best = (padded, canonical_version(ver) or ver, child)
     if best is None:
         return {"available": False, "version": None,
                 "from_version": VERSION, "backup_dir": None}

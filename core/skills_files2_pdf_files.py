@@ -962,12 +962,19 @@ def copy_file_to_clipboard(path: str):
     """
     from . import tool_outcome as _outcome  # R1a: seam wiring
 
+    if not isinstance(path, str) or not path.strip():
+        return "That needs the path of a file."
     target = _existing_file(path)
     if isinstance(target, str):
         return target
     from .funnel.tools_gate_paths import _is_protected_path
 
-    if _is_protected_path(str(target)):
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+    if _is_protected_path(str(target)) \
+            or _is_protected_path(str(resolved)):
         return ("That file is protected (credentials, keys or app "
                 "secrets), so I will not put it on the clipboard.")
     if _is_windows():

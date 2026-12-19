@@ -193,7 +193,7 @@ def _wasm_declaration(skill_dir: Path):
     except Exception as exc:  # noqa: BLE001
         return None, None, _refuse(
             skill_dir.name, "manifest_error",
-            f"SKILL.md could not be read: {exc}")
+            "SKILL.md could not be read. " + plain_error_text(exc))
     frontmatter, _body, _findings = _sf.parse_frontmatter(text)
     metadata = frontmatter.get("metadata") if isinstance(
         frontmatter, dict) else None
@@ -249,21 +249,15 @@ def run_wasm_skill(skill_dir, inputs, *, trust_store_path=None,
             "The contained runtime is not available here (wasmtime "
             "is not installed), so this skill's code cannot run: "
             "nothing was executed and no result was faked.")
-    if not isinstance(inputs, list) or not inputs or any(
+    if not isinstance(inputs, list) or not inputs \
+            or len(inputs) > 64 or any(
             not isinstance(v, int) or isinstance(v, bool)
             or v < -(2 ** 31) or v >= 2 ** 31 for v in inputs):
         return _refuse(
             name, "bad_abi",
-            "Inputs must be a non-empty list of 32-bit integers for "
-            "the pilot ABI.")
-    # Tier 7 (L21): a caller-supplied fuel budget is honoured
-    # within the cap — and refused, never silently clamped,
-    # outside it.
-    try:
-        if isinstance(fuel, bool):
-            raise ValueError("bool is not a fuel budget")
-        fuel = int(fuel)
-    except (TypeError, ValueError):
+            "Inputs must be a non-empty list of at most 64 "
+            "32-bit integers for the pilot ABI.")
+    if not isinstance(fuel, int) or isinstance(fuel, bool):
         return _refuse(
             name, "bad_fuel",
             "Fuel must be a whole number of WASM fuel units.")
@@ -411,7 +405,8 @@ def _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel) -> dict:
     except Exception as exc:  # noqa: BLE001 — invalid module, no run
         return _refuse(
             name, "run_failed",
-            f"WASM module {target!r} could not be compiled: {exc}")
+            f"WASM module {target!r} could not be compiled. "
+            + plain_error_text(exc))
     try:
         module_imports = list(module.imports)
     except Exception:
@@ -440,7 +435,8 @@ def _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel) -> dict:
     except Exception as exc:  # noqa: BLE001
         return _refuse(
             name, "bad_abi",
-            f"Could not read exports of {target!r}: {exc}")
+            f"Could not read exports of {target!r}. "
+            + plain_error_text(exc))
     if run is None:
         return _refuse(
             name, "bad_abi",
@@ -452,7 +448,8 @@ def _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel) -> dict:
     except Exception as exc:  # noqa: BLE001
         return _refuse(
             name, "bad_abi",
-            f"Could not read the type of 'run' in {target!r}: {exc}")
+            f"Could not read the type of 'run' in {target!r}. "
+            + plain_error_text(exc))
     if (len(params) != len(inputs)
             or any(p != wasmtime.ValType.i32() for p in params)
             or len(results) != 1
@@ -472,7 +469,8 @@ def _run_in_wasmtime(name, wasm_bytes, target, inputs, fuel) -> dict:
                 "stopped: it cannot loop forever.")
         return _refuse(
             name, "run_failed",
-            f"WASM module {target!r} trapped: {exc}")
+            f"WASM module {target!r} trapped. "
+            + plain_error_text(exc))
     return {
         "status": "ok",
         "result": int(result),

@@ -46,6 +46,8 @@ Stdlib only. No network, no new dependency.
 from __future__ import annotations
 
 import hashlib
+import os
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +108,8 @@ def _safe_relpath(raw):
     parts = raw.replace("\\", "/").split("/")
     if any(part in ("", ".", "..") for part in parts):
         return None
+    if any(":" in part for part in parts):
+        return None
     return "/".join(parts)
 
 
@@ -135,7 +139,10 @@ def load_manifest(manifest):
     files = data.get("files")
     if not isinstance(files, dict):
         raise ValueError("manifest-missing-files-map")
+    if not files:
+        raise ValueError("manifest-empty-files-map")
     out = {}
+    seen_folded = set()
     for raw_path, digest in files.items():
         rel = _safe_relpath(raw_path)
         if rel is None:
@@ -146,6 +153,10 @@ def load_manifest(manifest):
             int(digest, 16)
         except ValueError:
             raise ValueError("manifest-bad-digest:%s" % raw_path)
+        folded = rel.casefold()
+        if folded in seen_folded:
+            raise ValueError("manifest-duplicate-path:%s" % raw_path)
+        seen_folded.add(folded)
         out[rel] = digest.lower()
     return out
 
@@ -160,22 +171,10 @@ def verify_tree(tree_dir, manifest):
     ok = 0
     for rel in sorted(entries):
         target = tree.joinpath(*rel.split("/"))
-        if not target.is_file():
+        if target.is_symlink():
+            mismatches.append(Mismatch(rel, entries[rel], "symlink"))
+        elif not target.is_file():
             mismatches.append(Mismatch(rel, entries[rel], "missing"))
-        elif target.is_symlink():
-            # A symlink is not the manifest file itself; report its
-            # target's hash only if it resolves to a real file, else
-            # missing. Repair refuses symlinks outright (see below).
-            try:
-                actual = _sha256_file(target)
-            except OSError:
-                actual = "missing"
-            if actual == "missing":
-                mismatches.append(Mismatch(rel, entries[rel], "missing"))
-            elif actual != entries[rel]:
-                mismatches.append(Mismatch(rel, entries[rel], actual))
-            else:
-                ok += 1
         else:
             try:
                 actual = _sha256_file(target)
@@ -210,6 +209,9 @@ def _pristine_bytes(pristine_source, rel):
                     return None
                 if info.is_dir():
                     return None
+                if info.file_size > 67_108_864:
+                    raise ValueError(
+                        "pristine-file-too-large:%s" % rel)
                 return archive.read(info)
         except zipfile.BadZipFile as exc:
             raise ValueError("bad-pristine-zip: %s" % exc)
@@ -238,6 +240,17 @@ def repair_tree(tree_dir, manifest, pristine_source):
             out.unrepairable.append(
                 Unrepairable(rel, "symlink-refused"))
             continue
+        ancestor = tree
+        escaped = False
+        for part in rel.split("/")[:-1]:
+            ancestor = ancestor / part
+            if ancestor.is_symlink():
+                escaped = True
+                break
+        if escaped:
+            out.unrepairable.append(
+                Unrepairable(rel, "symlink-parent-refused"))
+            continue
         try:
             data = _pristine_bytes(pristine_source, rel)
         except ValueError as exc:
@@ -253,7 +266,17 @@ def repair_tree(tree_dir, manifest, pristine_source):
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(target.parent), prefix=".vyuk-repair-")
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                os.replace(tmp_name, target)
+            finally:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
             if _sha256_file(target) != entries[rel]:
                 raise OSError("post-write hash mismatch")
         except OSError as exc:

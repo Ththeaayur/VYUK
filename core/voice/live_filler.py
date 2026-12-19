@@ -59,6 +59,8 @@ FILLER_GAP_S = 0.6
 # watchdog task sleeps this long between checks).
 FILLER_TICK_S = 0.1
 
+FILLER_REPROBE_S = 60.0
+
 _PIPER_VOICE = None
 _PIPER_VOICE_PATH: str | None = None
 
@@ -155,6 +157,16 @@ class FillerBridge:
         self._epoch = 0
         self._render_available: bool | None = None
         self._disabled_reason: str | None = None
+        self._unavailable_since: float | None = None
+
+    def _stamp(self, at):
+        if isinstance(at, bool):
+            return None
+        try:
+            stamp = float(self._clock() if at is None else at)
+        except (TypeError, ValueError):
+            return None
+        return stamp if math.isfinite(stamp) else None
 
     # -- session events ---------------------------------------------
     def note_voice(self, at: float | None = None) -> None:
@@ -167,12 +179,8 @@ class FillerBridge:
         through reset() on turn complete and cancel() on
         interruption, both wired by the session."""
         self._epoch += 1
-        now = self._clock() if at is None else at
-        try:
-            stamp = float(now)
-        except (TypeError, ValueError):
-            return
-        if math.isfinite(stamp):
+        stamp = self._stamp(at)
+        if stamp is not None:
             self._last_voice_at = stamp
 
     def note_model_audio(self, at: float | None = None) -> None:
@@ -182,8 +190,8 @@ class FillerBridge:
         clears with the wait, so a LATER wait in the same turn
         (a second tool batch) gets its own filler chance."""
         self._epoch += 1
-        now = self._clock() if at is None else at
-        self._model_audio_at = now
+        stamp = self._stamp(at)
+        self._model_audio_at = stamp if stamp is not None else self._stamp(None)
         self._tools_since = None
         if self._fired_phrase is not None:
             self._cut_filler()
@@ -199,7 +207,7 @@ class FillerBridge:
         self._epoch += 1
         self._model_audio_at = None
         if self._tools_since is None:
-            self._tools_since = self._clock() if at is None else at
+            self._tools_since = self._stamp(at)
 
     def note_tool_results(self, at: float | None = None) -> None:
         """The tool results were delivered: the tool wait is
@@ -242,13 +250,23 @@ class FillerBridge:
         """Pure predicate (tests drive this directly): the turn
         has waited past the gap with no model audio, no filler
         has fired this turn, and nothing forbids speaking."""
-        now = self._clock() if now is None else now
+        stamp = self._stamp(now)
+        if stamp is None:
+            return False
+        now = stamp
         if self._fired_phrase is not None:
             return False
         if self._attempted_this_turn:
             return False
         if self._render_available is False:
-            return False
+            since = self._unavailable_since
+            if since is None or now - since < FILLER_REPROBE_S:
+                return False
+            self._render_available = None
+            self._disabled_reason = None
+            self._unavailable_since = None
+            self._cache = {phrase: pcm for phrase, pcm
+                           in self._cache.items() if pcm}
         if self._model_audio_at is not None:
             return False
         waiting_since = self._waiting_since()
@@ -301,7 +319,10 @@ class FillerBridge:
         Returns the phrase spoken, or None. Rendering runs in
         the executor (it blocks); playback is a plain enqueue
         on the session's audio manager. Never raises."""
-        now = self._clock() if now is None else now
+        stamp = self._stamp(now)
+        if stamp is None:
+            return None
+        now = stamp
         if not self.due(now):
             return None
         phrase = self._next_phrase()
@@ -317,8 +338,10 @@ class FillerBridge:
             pcm = None
             render_fault = True
         if render_fault:
+            if epoch != self._epoch and self._model_audio_at is None:
+                self._attempted_this_turn = False
             return None
-        if not pcm:
+        if not isinstance(pcm, (bytes, bytearray)) or not pcm:
             # No engine, or this phrase would not render: the
             # bridge is unavailable. The render cache holds the
             # None, so this turn does not retry every tick and
@@ -328,8 +351,11 @@ class FillerBridge:
             self._render_available = False
             self._disabled_reason = ("no filler renderer: Piper "
                                      "unavailable")
+            self._unavailable_since = now
             return None
         if epoch != self._epoch:
+            if self._model_audio_at is None:
+                self._attempted_this_turn = False
             return None
         if self._model_audio_at is not None:
             return None
@@ -342,15 +368,18 @@ class FillerBridge:
             return None
         if bool(getattr(am_now, "is_playing", False)):
             return None
-        self._render_available = True
         am = self.audio_manager
         try:
-            blocks = am.enqueue_playback(pcm)
+            blocks = am.enqueue_playback(bytes(pcm))
+            if isinstance(blocks, bool) or not isinstance(blocks, (int, float)) \
+                    or not math.isfinite(float(blocks)) or blocks <= 0:
+                return None
             begin = getattr(am, "begin_sentence", None)
             if callable(begin):
                 begin(blocks, 1, 1, phrase)
         except Exception:  # noqa: BLE001 — enqueue fault is "no filler"
             return None
+        self._render_available = True
         self._fired_phrase = phrase
         self._last_phrase = phrase
         return phrase

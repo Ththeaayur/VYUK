@@ -125,7 +125,7 @@ def search_file_contents(query: str, folder: str = "",
     the rest and are disclosed. max_matches (default 40, max
     200) raises the per-search match cap; the scan cap stays
     at _SEARCH_FILE_CAP either way."""
-    needle_raw = (query or "").strip()
+    needle_raw = query.strip() if isinstance(query, str) else ""
     if not needle_raw:
         return ("Tell me what text to look for, e.g. search_file_contents "
                 "with query='invoice total'.")
@@ -140,6 +140,8 @@ def search_file_contents(query: str, folder: str = "",
         forms = sorted(_term_forms(term), key=len, reverse=True)
         term_patterns.append(re.compile(
             r"\b(?:" + "|".join(re.escape(f) for f in forms) + r")\b"))
+    if folder is not None and not isinstance(folder, str):
+        return "The folder to search must be given as text."
     if (folder or "").strip():
         root = Path(folder).expanduser()
     else:
@@ -158,14 +160,17 @@ def search_file_contents(query: str, folder: str = "",
         return _check["reason"]
     if not root.is_dir():
         return f"Couldn't search — that folder doesn't exist: {root}"
+    if extensions is not None and not isinstance(extensions, str):
+        return "The file extensions must be given as text."
     if (extensions or "").strip():
         exts = set()
         for part in extensions.split(","):
-            part = part.strip().lower()
-            if part:
-                exts.add(part if part.startswith(".") else f".{part}")
+            part = part.strip().lower().lstrip(".")
+            if part and part.replace("_", "").isalnum():
+                exts.add(f".{part}")
         if not exts:
-            exts = set(_SEARCH_DEFAULT_EXTS)
+            return ("Those file extensions could not be read - "
+                    "give them like 'txt,md'.")
     else:
         exts = set(_SEARCH_DEFAULT_EXTS)
 
@@ -173,10 +178,12 @@ def search_file_contents(query: str, folder: str = "",
     strict_hits: list[tuple] = []
     partial_hits: list[tuple] = []
     scanned = 0
+    examined = 0
     skipped_large = 0
     skipped_binary = 0
     skipped_error = 0
     skipped_protected = 0
+    skipped_link = 0
     hit_scan_cap = False
     hit_match_cap = False
     from .funnel.tools_gate_paths import _is_protected_path
@@ -188,7 +195,7 @@ def search_file_contents(query: str, folder: str = "",
                 skipped_protected += 1
             else:
                 kept_dirs.append(dirname)
-        dirnames[:] = kept_dirs
+        dirnames[:] = sorted(kept_dirs)
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
             if fpath.suffix.lower() not in exts:
@@ -196,9 +203,13 @@ def search_file_contents(query: str, folder: str = "",
             if _is_protected_path(str(fpath)):
                 skipped_protected += 1
                 continue
-            if scanned >= _SEARCH_FILE_CAP:
+            if fpath.is_symlink() or not fpath.is_file():
+                skipped_link += 1
+                continue
+            if examined >= _SEARCH_FILE_CAP:
                 hit_scan_cap = True
                 break
+            examined += 1
             try:
                 if fpath.stat().st_size > _SEARCH_SIZE_CAP:
                     skipped_large += 1
@@ -206,7 +217,6 @@ def search_file_contents(query: str, folder: str = "",
             except OSError:
                 skipped_error += 1
                 continue
-            scanned += 1
             try:
                 with open(fpath, "rb") as fh:
                     head = fh.read(4096)
@@ -226,6 +236,7 @@ def search_file_contents(query: str, folder: str = "",
             except OSError:
                 skipped_error += 1
                 continue
+            scanned += 1
             text = raw.decode("utf-8", errors="replace")
             try:
                 rel = fpath.relative_to(root)
@@ -251,8 +262,9 @@ def search_file_contents(query: str, folder: str = "",
                                 " ".join(line.split())[:120])
             if best is None:
                 continue
+            shown_rel = " ".join(str(rel).split())
             hit = (-matched_terms, -match_lines, str(rel).lower(),
-                   f"{rel}:{best[1]} — {best[2]}")
+                   f"{shown_rel}:{best[1]} — {best[2]}")
             if matched_terms == len(terms):
                 strict_hits.append(hit)
             else:
@@ -289,10 +301,17 @@ def search_file_contents(query: str, folder: str = "",
     if skipped_protected:
         notes.append(
             f"skipped {skipped_protected} protected file(s)/folder(s)")
+    if skipped_link:
+        notes.append(
+            f"skipped {skipped_link} linked file(s), never "
+            "followed outside the searched folder")
     summary = "; ".join(notes) + "."
+    shown_query = " ".join(needle_raw.split())
+    if len(shown_query) > 120:
+        shown_query = shown_query[:117] + "..."
     if not matches:
-        return f"No matches for '{needle_raw}' — {summary}"
-    head = (f"Found {len(matches)} match(es) for '{needle_raw}' "
+        return f"No matches for '{shown_query}' — {summary}"
+    head = (f"Found {len(matches)} match(es) for '{shown_query}' "
             f"({summary}):")
     return head + "\n" + "\n".join(f"• {m}" for m in matches)
 

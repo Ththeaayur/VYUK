@@ -308,8 +308,7 @@ class LocalLiveSessionVoicesMixin:
             if not pcm:
                 return False
             pcm = _utterance_loudness_pcm([pcm])[0]
-            await self._play_pcm(pcm)
-            return True
+            return await self._play_pcm(pcm) is not False
         queue: asyncio.Queue = asyncio.Queue(maxsize=2)
         done = object()
 
@@ -348,8 +347,10 @@ class LocalLiveSessionVoicesMixin:
                 if not getattr(self, "_running", True):
                     break
                 pcm = _utterance_loudness_pcm([pcm])[0]
-                await self._play_pcm(pcm)
-                played = True
+                if await self._play_pcm(pcm) is not False:
+                    played = True
+                else:
+                    failed = True
         finally:
             producer.cancel()
             try:
@@ -357,6 +358,7 @@ class LocalLiveSessionVoicesMixin:
             except asyncio.CancelledError:
                 pass
         if played and failed:
+            self._last_tts_partial = True
             print("[LocalBrain] Kokoro sentence stream stopped "
                   "partway; the rest was not spoken.")
         return played
@@ -526,8 +528,8 @@ class LocalLiveSessionVoicesMixin:
                 pcm = _utterance_loudness_pcm([pcm])[0]
             else:
                 pcm = _normalize_pcm(pcm)  # v5.1 loudness — see _synthesize_piper
-        await self._play_pcm(pcm, text_len=len(text))
-        return True
+        return await self._play_pcm(
+            pcm, text_len=len(text)) is not False
 
     def _piper_synthesize(self, text: str, voice_path: str) -> bytes | None:
         """Blocking Piper synthesis → 24 kHz int16 PCM (executor only)."""
@@ -572,10 +574,9 @@ class LocalLiveSessionVoicesMixin:
                 None, self._sapi_speak, text)
         except Exception:
             return False
-        return bool(spoke)
+        return spoke is True
 
-    @staticmethod
-    def _sapi_speak(text: str) -> bool:
+    def _sapi_speak(self, text: str) -> bool:
         """Speak one text through SAPI; True when it spoke.
         The voice follows the reply's detected language, the
         mirror of _nsspeech_speak: a matching SAPI voice is
@@ -587,6 +588,7 @@ class LocalLiveSessionVoicesMixin:
         import pyttsx3
 
         engine = pyttsx3.init()
+        self._system_tts_engine = engine
         try:
             lang = detect_reply_language(text)
             if lang is not None:
@@ -608,6 +610,8 @@ class LocalLiveSessionVoicesMixin:
             engine.runAndWait()
             return True
         finally:
+            if getattr(self, "_system_tts_engine", None) is engine:
+                self._system_tts_engine = None
             engine.stop()
 
     # Mac Phase 2 (D-MAC-7/8) + Phase 6 Group A: the macOS rung of
@@ -638,10 +642,9 @@ class LocalLiveSessionVoicesMixin:
         except Exception:  # noqa: BLE001 — a failed NSSpeech
             # engine is a missing rung, never a broken reply
             return False
-        return bool(spoke)
+        return spoke is True
 
-    @staticmethod
-    def _nsspeech_speak(text: str) -> bool:
+    def _nsspeech_speak(self, text: str) -> bool:
         """Speak one text through NSSpeech; True when it spoke.
 
         The driver is tried as "nsss" then "nsspeech" (pyttsx3
@@ -698,6 +701,8 @@ class LocalLiveSessionVoicesMixin:
             engine.runAndWait()
             return True
         finally:
+            if getattr(self, "_system_tts_engine", None) is engine:
+                self._system_tts_engine = None
             engine.stop()
 
     @property

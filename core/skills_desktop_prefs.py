@@ -22,6 +22,7 @@ Wiring: the parent (core/funnel/tools_registry.py) calls register_all(registry) 
 module never touches the registry singleton itself.
 """
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -848,17 +849,33 @@ _RECENT_TOASTS: dict = {}
 _RECENT_TOAST_TIMES: list = []
 
 
+_TOAST_FORMAT_CHARS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+    "\u2066\u2067\u2068\u2069\ufeff")
+_MAX_TOAST_INPUT_CHARS = 20000
+
+
 def _clean_toast_text(value, limit):
     if value is None:
         return "", False
-    text = str(value)
+    if isinstance(value, bool) or isinstance(
+            value, (list, tuple, dict, set, frozenset)):
+        return "", False
+    if isinstance(value, float) and value != value:
+        return "", False
+    text = value if isinstance(value, str) else str(value)
+    raw_cut = len(text) > _MAX_TOAST_INPUT_CHARS
+    if raw_cut:
+        text = text[:_MAX_TOAST_INPUT_CHARS]
     text = "".join(ch for ch in text
-                   if ch in "\t\n\r" or ord(ch) >= 0x20 and ord(ch) != 0x7f)
+                   if ch not in _TOAST_FORMAT_CHARS
+                   and (ch in "\t\n\r"
+                        or ord(ch) >= 0x20 and ord(ch) != 0x7f))
     text = text.encode("utf-8", "replace").decode("utf-8")
     text = " ".join(text.split())
     if len(text) > limit:
         return text[:limit - 1].rstrip() + "…", True
-    return text, False
+    return text, raw_cut and len(text) >= limit
 
 
 def _notify_quiet_gate():
@@ -867,9 +884,15 @@ def _notify_quiet_gate():
             from .w7_wiring_daily import notify_allowed
         except Exception:
             from voice_assistant.core.w7_wiring_daily import notify_allowed
-        return notify_allowed()
+        allowed, reason = notify_allowed()
     except Exception:
-        return True, ""
+        return False, ("quiet hours could not be checked, so "
+                       "the notification was held rather than "
+                       "risk breaking them.")
+    if allowed is not True:
+        clean_reason = " ".join(str(reason or "").split())[:200]
+        return False, clean_reason or "quiet hours are on."
+    return True, ""
 
 
 def _toast_flood_check(key, now):
@@ -936,10 +959,14 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
     if not allowed:
         return ("The notification was held, not shown: "
                 + (reason or "quiet hours are on."))
-    tag_key, _tag_cut = _clean_toast_text(tag, 64)
-    tag_key = tag_key.lower()
+    tag_full, _tag_full_cut = _clean_toast_text(tag, _MAX_TOAST_INPUT_CHARS)
+    tag_display, tag_cut = _clean_toast_text(tag, 64)
+    tag_display = tag_display.lower()
+    tag_key = (hashlib.sha256(
+        tag_full.lower().encode("utf-8")).hexdigest()
+        if tag_full else "")
     now = time.monotonic()
-    flood = _toast_reserve((heading, body, tag_key), now)
+    flood = _toast_reserve((heading, body, tag_display, tag_key), now)
     if flood == "duplicate":
         return (f"Notification not shown again: '{heading}' was "
                 "already shown in the last minute.")
@@ -951,13 +978,15 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
     rc, out, err = _run(
         ["powershell", "-NoProfile", "-Command", command], timeout=30)
     if rc != 0:
-        _toast_release((heading, body, tag_key), now)
+        _toast_release((heading, body, tag_display, tag_key), now)
         detail = _tail(err or out)
         return ("The notification could not be shown"
                 + (f": {detail}" if detail else
                    f" (PowerShell exited with code {rc})."))
     cut_note = ("Long text was shortened to fit. "
                 if title_cut or body_cut else "")
+    if tag_cut:
+        cut_note += "The tag was shortened in this report. "
     # R1b: the toast was shown per the API; no read-back exists for
     # whether the user saw it — mark it honestly unverified.
     from . import tool_outcome as _outcome  # R1b: seam wiring
@@ -970,13 +999,13 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
             return _outcome.unverified(
                 f"Notification shown: '{heading}' — it replaces "
                 f"the earlier '{earlier[0]}' notification with "
-                f"the tag '{tag_key}' (Windows may still list "
+                f"the tag '{tag_display}' (Windows may still list "
                 "both in the Action Center). " + cut_note
                 + "(Shown — whether you "
                 "saw it was not confirmed.)",
                 "no read-back exists for whether the user saw the toast")
         return _outcome.unverified(
-            f"Notification shown: '{heading}' (tagged '{tag_key}'). "
+            f"Notification shown: '{heading}' (tagged '{tag_display}'). "
             + cut_note +
             "(Shown — whether you saw it was not confirmed.)",
             "no read-back exists for whether the user saw the toast")

@@ -632,15 +632,22 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
                 # Reopening the choice shows the current one picked.
                 self._select_choice(self._initial_choice)
         elif not choice_only:
-            # P5: the cut starts on the hello page. A resumed run
-            # jumps to the first unfinished step's page — or to
-            # hello when that step has no page in the cut, so a
-            # resume never lands on a deferred page.
+            self._back_pressed = False
+            self._resume_done_steps = frozenset(
+                step for step in _FIRST_RUN_STEP_IDS
+                if self._progress.state(step) in ("done", "skipped"))
             target = None
-            if self._progress.resume_stage() not in (None, "hello"):
-                target = self._first_page_of_step(
-                    self._progress.resume_stage())
-            self.pages.setCurrentWidget(target or self._hello_page)
+            for step in _FIRST_RUN_STEP_IDS:
+                if step in self._resume_done_steps:
+                    continue
+                target = self._first_page_of_step(step)
+                if target is not None:
+                    break
+            if target is None:
+                applicable = self._applicable_pages()
+                target = applicable[-1] if applicable else None
+            self._resume_landing_page = target or self._hello_page
+            self.pages.setCurrentWidget(self._resume_landing_page)
             # Phase 18 §6c (D-PC-1): measure this PC on a worker
             # thread while the user reads the hello screen.
             self._start_machine_profile_measurement()

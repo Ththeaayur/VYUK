@@ -109,23 +109,11 @@ def _category_check_counts() -> dict:
 
 
 def _redact_report_text(text: str) -> str:
-    """Redact key-shaped material from a report before export
-    (D-P4-18): the checks already report presence only, never a
-    key value — this is the same rule applied once more at the
-    export boundary, so a diagnostic line that ever carried a
-    token cannot leave the machine in a file. Receipt contents
-    are never in the report at all (doctor.py never prints
-    them), so there is nothing to scrub there."""
     if not text:
         return text
-    redacted = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "AIza…(redacted)",
-                      text)
-    redacted = re.sub(r"\bsk-[A-Za-z0-9]{8,}\b", "sk-…(redacted)",
-                      redacted)
-    redacted = re.sub(
-        r"(?i)\b(api[_-]?key|secret)\s*[:=]\s*\S+",
-        r"\1: (redacted)", redacted)
-    return redacted
+    from voice_assistant.core.gui_facade import (
+        feedback_report as _fr)
+    return _fr.redact_user_words(str(text))["redacted"]
 
 
 class _RepairTypedConfirmDialog(HudDialog):
@@ -210,6 +198,10 @@ class DoctorPage(QWidget):
         self._repair_worker = None
         self._verify_worker = None
         self._last_report_text = ""
+        self._last_report_ok = False
+        self._last_report_stamp = ""
+        self._last_report_scope = ""
+        self._run_categories = list(_CATEGORY_ORDER)
         self._run_started = None
         self._finding_cards: dict = {}
         self.repair_download_progress.connect(
@@ -260,6 +252,7 @@ class DoctorPage(QWidget):
         self.hero_counts.setWordWrap(True)
         hero_layout.addWidget(self.hero_counts)
         self.hero_last = QLabel("")
+        self.hero_last.setTextFormat(Qt.TextFormat.PlainText)
         self.hero_last.setObjectName("muted")
         hero_layout.addWidget(self.hero_last)
         # Phase 18 §6c (D-PC-1): the measured machine profile, in
@@ -268,6 +261,7 @@ class DoctorPage(QWidget):
         # and after each Doctor run (the measurement may land while
         # the user is elsewhere).
         self.hero_machine = QLabel("")
+        self.hero_machine.setTextFormat(Qt.TextFormat.PlainText)
         self.hero_machine.setObjectName("muted")
         self.hero_machine.setWordWrap(True)
         hero_layout.addWidget(self.hero_machine)
@@ -340,6 +334,7 @@ class DoctorPage(QWidget):
         row.addWidget(self.btn_diagnostics,
                       alignment=Qt.AlignmentFlag.AlignLeft)
         self.export_result = QLabel("")
+        self.export_result.setTextFormat(Qt.TextFormat.PlainText)
         self.export_result.setObjectName("muted")
         self.export_result.setWordWrap(True)
         hero_layout.addLayout(row)
@@ -415,6 +410,7 @@ class DoctorPage(QWidget):
         self.cannot_undo_label.setWordWrap(True)
         res_layout.addWidget(self.cannot_undo_label)
         self.resilience_result = QLabel("")
+        self.resilience_result.setTextFormat(Qt.TextFormat.PlainText)
         self.resilience_result.setObjectName("muted")
         self.resilience_result.setWordWrap(True)
         res_layout.addWidget(self.resilience_result)
@@ -1014,7 +1010,9 @@ class DoctorPage(QWidget):
         try:
             settings = getattr(self._window, "settings", None)
             if settings is not None:
-                last = str(qsettings_get("doctor/last_run", settings=settings) or "")
+                last = " ".join(str(qsettings_get(
+                    "doctor/last_run", settings=settings)
+                    or "").split())[:120]
                 if last:
                     self.hero_last.setText(f"Last run: {last}")
         except Exception:  # noqa: BLE001
@@ -1152,6 +1150,11 @@ class DoctorPage(QWidget):
         self.btn_run.setEnabled(True)
         self.btn_run.setText("Run again")
         self._clear_findings()
+        _cats = [c for c in getattr(self, "_run_categories", [])
+                 if c in _CATEGORY_ORDER]
+        _partial = 0 < len(_cats) < len(_CATEGORY_ORDER)
+        _scope = ("selected categories only: " + ", ".join(
+            _CATEGORY_LABELS[c] for c in _cats)) if _partial else ""
         if not payload.get("ok"):
             self.hero_number.setText("—")
             self.hero_title.setText("Doctor couldn't run")
@@ -1163,9 +1166,18 @@ class DoctorPage(QWidget):
                 f"Doctor could not finish. {err} "
                 "Press Run again to retry.")
             if payload.get("text"):
-                self.report_view.setPlainText(payload["text"])
+                self.report_view.setPlainText(str(payload["text"]))
                 self._last_report_text = str(payload["text"])
+                self._last_report_ok = False
+                self._last_report_scope = _scope
+                self._last_report_stamp = (
+                    datetime.datetime.now().strftime(
+                        "%d %b %Y, %H:%M:%S"))
             else:
+                self._last_report_text = ""
+                self._last_report_ok = False
+                self._last_report_scope = _scope
+                self._last_report_stamp = ""
                 self.report_view.setPlainText(
                     "Doctor could not finish. " + err
                     + " Press Run again to retry.")
@@ -1180,24 +1192,49 @@ class DoctorPage(QWidget):
                  or payload.get("counts") or {})
         if not isinstance(_hero, dict):
             _hero = {}
-        n_pass = _hero.get("PASS", 0)
-        n_warn = _hero.get("WARN", 0)
-        n_fail = _hero.get("FAIL", 0)
-        # P4: the hero number is checks passed/total in display
-        # type; the counts line keeps the breakdown.
+
+        def _n(value):
+            if isinstance(value, bool) or not isinstance(value, int):
+                return 0
+            return max(0, value)
+        n_pass = _n(_hero.get("PASS"))
+        n_warn = _n(_hero.get("WARN"))
+        n_fail = _n(_hero.get("FAIL"))
+        findings = payload.get("findings")
+        if not isinstance(findings, list):
+            findings = []
+        findings = [f for f in findings
+                    if isinstance(f, dict)
+                    and f.get("status") in ("WARN", "FAIL")]
+        n_warn = max(n_warn, sum(
+            1 for f in findings if f["status"] == "WARN"))
+        n_fail = max(n_fail, sum(
+            1 for f in findings if f["status"] == "FAIL"))
         _total = n_pass + n_warn + n_fail
+        if not _total or not str(payload.get("text") or "").strip():
+            self._on_done({"ok": False,
+                           "error": "the checks produced no "
+                                    "verdicts, so nothing was "
+                                    "actually checked",
+                           "text": str(payload.get("text") or "")})
+            return
         self.hero_number.setText(f"{n_pass}/{_total} checks")
         self.hero_counts.setText(
             f"{n_pass} checks passed · {n_warn} warnings · "
-            f"{n_fail} failures")
-        # Build 6 (§6.6): one headline — "Healthy" or "N issues".
-        # The counts line above keeps the breakdown.
+            f"{n_fail} failures"
+            + (f" — {_scope}; the other categories did not run."
+               if _partial else ""))
         n_issues = n_warn + n_fail
         if n_issues:
-            self.hero_title.setText(f"{n_issues} issues")
+            self.hero_title.setText(
+                f"{n_issues} issues"
+                + (" in the selected categories" if _partial
+                   else ""))
             color = _BROKEN if n_fail else _ATTENTION
         else:
-            self.hero_title.setText("Healthy")
+            self.hero_title.setText(
+                "Healthy in the selected categories" if _partial
+                else "Healthy")
             color = _HEALTHY
         self.hero_title.setStyleSheet(
             "font-size: 20px; font-weight: 600; color: %s;" % color)
@@ -1220,12 +1257,14 @@ class DoctorPage(QWidget):
                 qsettings_set("doctor/last_run", stamp, settings=settings)
         except Exception:  # noqa: BLE001
             pass
-        self.hero_last.setText(f"Last run: {stamp}")
+        self.hero_last.setText(
+            f"Last run: {stamp}"
+            + (f" ({_scope})" if _partial else ""))
         self._refresh_machine_profile()
         self._last_report_text = str(payload.get("text") or "")
-        findings = payload.get("findings")
-        if not isinstance(findings, list):
-            findings = []
+        self._last_report_ok = True
+        self._last_report_scope = _scope
+        self._last_report_stamp = stamp
         # M-58 confirm popup (click-anywhere Batch 0, Plan 9 §7.2):
         # the write proof asks him to confirm the RESULT in the
         # dialog — this runs on the GUI thread (_on_done is a slot),
@@ -1251,7 +1290,16 @@ class DoctorPage(QWidget):
         if not findings:
             # P4: the all-clear state is a Card, not a bare frame.
             card = Card()
-            ok = QLabel("No findings — every check passed.")
+            if n_warn or n_fail:
+                _msg = ("The counts above report issues, but no "
+                        "finding cards came back — see the full "
+                        "report below.")
+            elif _partial:
+                _msg = ("No findings — every selected check "
+                        "passed. The other categories did not run.")
+            else:
+                _msg = "No findings — every check passed."
+            ok = QLabel(_msg)
             ok.setObjectName("muted")
             ok.setWordWrap(True)
             card.content_layout().addWidget(ok)
@@ -1281,9 +1329,15 @@ class DoctorPage(QWidget):
                 # old cached report) lands under OTHER, last —
                 # never silently dropped, never mis-grouped.
                 for cat in list(_CATEGORY_ORDER) + [""]:
-                    cat_findings = [
-                        f for f in group_findings
-                        if (f.get("category") or "") == cat]
+                    if cat:
+                        cat_findings = [
+                            f for f in group_findings
+                            if f.get("category") == cat]
+                    else:
+                        cat_findings = [
+                            f for f in group_findings
+                            if f.get("category")
+                            not in _CATEGORY_ORDER]
                     if not cat_findings:
                         continue
                     cat_kicker = QLabel(cat.upper() if cat else "OTHER")
@@ -1297,7 +1351,8 @@ class DoctorPage(QWidget):
                             str(finding.get("label", ""))] = card
                         self.findings_layout.addWidget(card)
         self.findings_layout.addStretch()
-        self.report_view.setPlainText(payload["text"])
+        self.report_view.setPlainText(
+            str(payload.get("text") or ""))
 
     # ------------------------------------------------------------ cards
     def _clear_findings(self):
@@ -1576,21 +1631,25 @@ class DoctorPage(QWidget):
         left = QVBoxLayout()
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(2)
-        title = QLabel(finding["label"])
+        title = QLabel(str(finding.get("label") or "Finding"))
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setStyleSheet("font-size: 13px; font-weight: 600;")
         title.setWordWrap(True)
         left.addWidget(title)
-        if finding["detail"]:
-            detail = QLabel(finding["detail"])
+        if finding.get("detail"):
+            detail = QLabel(str(finding["detail"]))
+            detail.setTextFormat(Qt.TextFormat.PlainText)
             detail.setObjectName("muted")
             detail.setWordWrap(True)
             left.addWidget(detail)
-        if finding["fix"]:
+        if finding.get("fix"):
             step = QLabel(f"Next step: {finding['fix']}")
+            step.setTextFormat(Qt.TextFormat.PlainText)
             step.setWordWrap(True)
             left.addWidget(step)
         repair = self._repair_for(finding)
         result_label = QLabel("")
+        result_label.setTextFormat(Qt.TextFormat.PlainText)
         result_label.setObjectName("muted")
         result_label.setWordWrap(True)
         result_label.hide()
@@ -1606,6 +1665,7 @@ class DoctorPage(QWidget):
             no_repair = QLabel(
                 "No automatic repair — this one needs you. "
                 + self._no_repair_reason(finding))
+            no_repair.setTextFormat(Qt.TextFormat.PlainText)
             no_repair.setObjectName("muted")
             no_repair.setWordWrap(True)
             left.addWidget(no_repair)
@@ -1638,7 +1698,8 @@ class DoctorPage(QWidget):
         # (kind "nav"); for a finding with a real repair it is
         # suppressed — the repair IS the action, and a second
         # button starting the same download would be a trap.
-        step_action = self._next_step(finding["label"])
+        step_action = self._next_step(
+            str(finding.get("label") or ""))
         if repair is not None and repair.get("kind") != "nav":
             step_action = None
         if step_action is not None:
@@ -1732,6 +1793,7 @@ class DoctorPage(QWidget):
                 return {"ok": False,
                         "evidence": "the frozen app has no pip to "
                                     "install it with"}
+            _recorded = True
             try:
                 from voice_assistant.core.gui_facade import (
                     record_family as _rf)
@@ -1739,8 +1801,11 @@ class DoctorPage(QWidget):
                     "download-site", "download-request",
                     purpose="to install the missing package you "
                             "approved in Doctor")
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001
+                _recorded = False
+            _note = ("" if _recorded else
+                     " (the download could not be recorded "
+                     "in the ledger)")
             try:
                 proc = subprocess.run(
                     [sys.executable, "-m", "pip", "install",
@@ -1755,11 +1820,21 @@ class DoctorPage(QWidget):
                         "evidence": f"pip could not start. {plain_error_text(exc)}"}
             if proc.returncode == 0:
                 return {"ok": True,
-                        "evidence": f"Installed {spec['spec']}"}
-            tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+                        "evidence": f"Installed {spec['spec']}"
+                                    + _note}
+            tail = [ln.strip() for ln in
+                    (proc.stderr or proc.stdout or "")
+                    .splitlines() if ln.strip()]
+            _tail = ""
+            if tail:
+                try:
+                    _tail = _redact_report_text(tail[-1])
+                except Exception:  # noqa: BLE001
+                    _tail = "pip reported an error"
+                _tail = " ".join(str(_tail).split())[:160]
             return {"ok": False,
                     "evidence": f"pip install {spec['spec']} failed"
-                    + (f": {tail[-1][:160]}" if tail else "")}
+                    + (f": {_tail}" if _tail else "") + _note}
         # D-06: no chmod branch — _repair_for never returns a
         # chmod repair anymore (os.chmod is a no-op for Windows
         # ACLs); a stale spec falls through to "unknown repair
@@ -1805,19 +1880,40 @@ class DoctorPage(QWidget):
             return {"ok": False,
                     "evidence": f"could not resolve the receipt "
                                 f"store. {plain_error_text(exc)}"}
+        if store.is_symlink():
+            return {"ok": False,
+                    "evidence": "the receipt store is a link to "
+                                "another file — nothing was "
+                                "backed up or removed"}
         if not store.is_file():
             return {"ok": False,
                     "evidence": "the receipt store is already gone "
                                 "— nothing to back up"}
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup = store.with_name(store.name + f".bak-{stamp}")
+        _n = 1
+        while backup.exists() or backup.is_symlink():
+            _n += 1
+            backup = store.with_name(
+                store.name + f".bak-{stamp}-{_n}")
         try:
             shutil.copy2(store, backup)
+            if backup.stat().st_size != store.stat().st_size:
+                raise OSError("the back-up copy is incomplete")
             store.unlink()
         except Exception as exc:  # noqa: BLE001
+            _left = ""
+            try:
+                if backup.exists() and store.exists():
+                    backup.unlink()
+                    _left = " The partial back-up was removed."
+            except Exception:  # noqa: BLE001
+                _left = (f" A partial back-up remains at "
+                         f"{backup.name}.")
             return {"ok": False,
-                    "evidence": "back-up failed, nothing removed. "
-                                + plain_error_text(exc)}
+                    "evidence": "back-up failed, the store was "
+                                "not removed. "
+                                + plain_error_text(exc) + _left}
         return {"ok": True,
                 "evidence": f"Backed up to {backup.name} and removed "
                             "the corrupt store — VYUK recreates it "
@@ -1828,17 +1924,17 @@ class DoctorPage(QWidget):
         self._repair_worker = None
         button.setText(spec["verb"])
         button.setEnabled(True)
-        # D-P4-23: the result names what changed — and the
-        # verification (which check re-ran, its new verdict, its
-        # timestamp) follows on the same card. A repair that
-        # itself failed has nothing to verify; the result says
-        # it failed, and the card stops there.
-        if result.get("ok"):
-            result_label.setText(
-                f"Done: {result.get('evidence', '')}")
+        if not isinstance(result, dict):
+            result = {"ok": False,
+                      "evidence": "the repair returned no result"}
+        _evidence = " ".join(
+            str(result.get("evidence") or "").split())[:300]
+        if result.get("ok") is True:
+            result_label.setText(f"Done: {_evidence}")
         else:
             result_label.setText(
-                f"Repair failed: {result.get('evidence', '')}")
+                f"Repair failed: {_evidence}")
+            result_label.show()
             self._repair_running = False
             return
         result_label.show()
@@ -1868,29 +1964,57 @@ class DoctorPage(QWidget):
             self._verify_base = None
         else:
             base = result_label.text()
-        if not payload.get("ok"):
-            # A re-run that itself fails to run reports
-            # "verification couldn't run" (D-P4-23) — never a
-            # verdict the check didn't produce.
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            _err = ""
+            if isinstance(payload, dict):
+                _err = " ".join(str(
+                    payload.get("error") or "unknown").split())
             result_label.setText(
                 base + "\nVerification couldn't run: "
-                + str(payload.get("error", "unknown"))[:120])
+                + (_err or "unknown")[:120])
             return
         label = spec["verify_label"]
+        _findings = payload.get("findings")
+        if not isinstance(_findings, list):
+            _findings = []
+        _findings = [f for f in _findings if isinstance(f, dict)]
+        _counts = (payload.get("check_counts")
+                   or payload.get("counts") or {})
+        _total = 0
+        if isinstance(_counts, dict):
+            for _k in ("PASS", "WARN", "FAIL"):
+                _v = _counts.get(_k)
+                if isinstance(_v, int) and not isinstance(_v, bool):
+                    _total += max(0, _v)
+        if not _total:
+            result_label.setText(
+                base + "\nVerification inconclusive: the "
+                f"re-check of {spec['verify_check']} produced "
+                f"no verdict ({_when})")
+            return
         new = None
-        for f in payload.get("findings", []):
+        for f in _findings:
             if str(f.get("label", "")) == label:
                 new = f
                 break
-        if new is None:
-            # The finding is gone from the findings list — the
-            # check now passes it.
+        if new is None and _findings:
+            _worst = ("FAIL" if any(
+                f.get("status") == "FAIL" for f in _findings)
+                else "WARN")
+            result_label.setText(
+                base + f"\nRe-checked: {label} no longer "
+                f"reports, but {spec['verify_check']} still "
+                f"reports {_worst} ({_when})")
+        elif new is None:
             result_label.setText(
                 base + f"\nRe-checked: PASS — {label} "
                 f"({spec['verify_check']}, {_when})")
         else:
+            _status = new.get("status")
+            if _status not in ("PASS", "WARN", "FAIL"):
+                _status = "?"
             result_label.setText(
-                base + f"\nRe-checked: {new.get('status', '?')} — "
+                base + f"\nRe-checked: {_status} — "
                 f"{label} ({spec['verify_check']}, {_when})")
 
     # ------------------------------------------- download repair
@@ -1956,7 +2080,8 @@ class DoctorPage(QWidget):
         _finding, _spec, result_label, _button = self._download_repair
         self._download_last_line = line
         result_label.setText(
-            "Downloading… " + str(line)[:120]
+            "Downloading… "
+            + " ".join(str(line).split())[:120]
             + "\n(verification PENDING — re-check after it lands)")
 
     @Slot(list)
@@ -1970,10 +2095,16 @@ class DoctorPage(QWidget):
         last = ""
         for line in reversed(lines or []):
             if str(line).strip():
-                last = str(line).strip()
+                last = " ".join(str(line).split())
                 break
-        if (last.lower().startswith("error")
-                or "paused" in last.lower()):
+        _low = last.lower()
+        if not last:
+            result_label.setText(
+                "Download ended without a result line — "
+                "re-checking what is on disk.")
+        elif (_low.startswith(("error", "failed", "failure"))
+                or " error" in _low or "paused" in _low
+                or "cancelled" in _low or "canceled" in _low):
             result_label.setText(f"Download ended: {last[:160]}")
         else:
             result_label.setText("Download finished.")
@@ -2020,8 +2151,8 @@ class DoctorPage(QWidget):
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
             _private = bool(_private_mode.private_mode_on())
-        except Exception:  # noqa: BLE001 — a broken read reads public
-            _private = False
+        except Exception:  # noqa: BLE001 — a broken read reads private
+            _private = True
         if _private:
             self.export_result.setText(
                 "Export is blocked while private mode is on.")
@@ -2041,13 +2172,30 @@ class DoctorPage(QWidget):
             initial="vyuk-doctor-report.txt")
         if not path:
             return
-        if not path:
-            return
         try:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(_redact_report_text(self._last_report_text))
-            self.export_result.setText(f"Report exported to {path}.")
+            _redacted = _redact_report_text(self._last_report_text)
+            _replaced = os.path.exists(path)
+            _tmp = f"{path}.vyuk-tmp"
+            with open(_tmp, "w", encoding="utf-8") as fh:
+                fh.write(_redacted)
+            os.replace(_tmp, path)
+            _kind = ("Report" if getattr(
+                self, "_last_report_ok", False)
+                else "Partial report from a failed run")
+            _scope = getattr(self, "_last_report_scope", "")
+            if _scope:
+                _kind += f" ({_scope})"
+            _stamp = getattr(self, "_last_report_stamp", "")
+            _when = f" (run {_stamp})" if _stamp else ""
+            _over = " It replaced the existing file." if _replaced else ""
+            self.export_result.setText(
+                f"{_kind}{_when} exported to {path}, with "
+                f"secrets, emails and paths redacted.{_over}")
         except Exception as exc:  # noqa: BLE001
+            try:
+                os.unlink(f"{path}.vyuk-tmp")
+            except Exception:  # noqa: BLE001
+                pass
             self.export_result.setText(f"Export failed. {plain_error_text(exc)}")
 
     def _on_send_diagnostics(self):
@@ -2065,8 +2213,8 @@ class DoctorPage(QWidget):
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
             _private = bool(_private_mode.private_mode_on())
-        except Exception:  # noqa: BLE001 — a broken read reads public
-            _private = False
+        except Exception:  # noqa: BLE001 — a broken read reads private
+            _private = True
         if _private:
             self.export_result.setText(
                 "Diagnostics are blocked while private mode is on.")
@@ -2084,20 +2232,60 @@ class DoctorPage(QWidget):
             self.export_result.setText(
                 "Diagnostics are unavailable right now.")
             return
-        doctor_lines = [line.strip() for line in
-                        str(self._last_report_text).splitlines()
-                        if line.strip()][:40]
+        _all_doctor_lines = [line.strip() for line in
+                             str(self._last_report_text).splitlines()
+                             if line.strip()]
+        _summary_lines = [ln for ln in _all_doctor_lines
+                          if ln.startswith(
+                              ("SUMMARY:", "CHECK_SUMMARY:",
+                               "Result:"))]
+        if len(_all_doctor_lines) <= 40:
+            doctor_lines = _all_doctor_lines
+            _doctor_cut = 0
+        else:
+            _head = [ln for ln in _all_doctor_lines
+                     if ln not in _summary_lines][:36]
+            doctor_lines = _head + _summary_lines[:4]
+            _doctor_cut = (len(_all_doctor_lines)
+                           - len(doctor_lines))
+        _ledger_failed = False
+        _ledger_more = False
         try:
+            _entries = _rf.ledger_entries(limit=21)
+            _ledger_more = len(_entries) > 20
             ledger_sentences = [
                 sentence for sentence in (
                     _rf.ledger_entry_sentence(entry)
-                    for entry in _rf.ledger_entries(limit=20))
+                    for entry in _entries[:20])
                 if sentence][:20]
-        except Exception:  # noqa: BLE001 — an unreadable ledger
-            ledger_sentences = []  # sends no excerpt
+        except Exception:  # noqa: BLE001 — named in the preview
+            ledger_sentences = []
+            _ledger_failed = True
+        _notes = []
+        if _doctor_cut:
+            _notes.append(
+                f"Doctor summary truncated: {_doctor_cut} more "
+                "line(s) are in the full Doctor report, not here.")
+        _scope = getattr(self, "_last_report_scope", "")
+        if _scope:
+            _notes.append(
+                f"Doctor summary covers {_scope}; the other "
+                "categories did not run.")
+        if _ledger_failed:
+            _notes.append(
+                "Ledger excerpt could not be read, so none is "
+                "included.")
+        elif _ledger_more:
+            _notes.append(
+                "Ledger excerpt shows the newest 20 entries; "
+                "older entries are not included.")
+        if not getattr(self, "_last_report_ok", False):
+            _notes.append(
+                "Doctor summary is from a failed run and may "
+                "be partial.")
         try:
             report = _fr.build_diagnostics_report(
-                doctor_lines=doctor_lines,
+                doctor_lines=doctor_lines + _notes,
                 ledger_sentences=ledger_sentences)
         except Exception:  # noqa: BLE001 — a bad line blocks
             self.export_result.setText(  # the save, never the UI
@@ -2137,10 +2325,15 @@ class DoctorPage(QWidget):
             self.export_result.setText(
                 "Diagnostics could not be saved — nothing sent.")
             return
-        _rf.record_diagnostics_report(written.name)
+        try:
+            _rf.record_diagnostics_report(written.name)
+            _recorded = ""
+        except Exception:  # noqa: BLE001 — file still saved
+            _recorded = (" The save could not be recorded in "
+                         "the ledger.")
         self.export_result.setText(
             f"Diagnostics saved to {written} — send that file to "
-            "support yourself.")
+            f"support yourself.{_recorded}")
 
     # ------------------------------------------------------------ Pulse hook
     def highlight_finding(self, label: str):

@@ -39,6 +39,7 @@ as arguments or import lazily.
 from __future__ import annotations
 
 import json
+import math
 
 from .model_tiers import MODEL_TIERS
 
@@ -123,6 +124,36 @@ LITE_PACK_FILES = (
 LITE_PACK_WARN_BYTES = 1_500_000_000
 
 
+def _clean_count(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(number) or number <= 0:
+        return 0
+    return int(number)
+
+
+def _clean_pct(value, done: int, total) -> int | None:
+    if not isinstance(value, bool):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            number = None
+        if number is not None and math.isfinite(number):
+            return max(0, min(100, int(number)))
+    total_clean = _clean_count(total)
+    if total_clean:
+        return max(0, min(100, int(100.0 * done / total_clean)))
+    return None
+
+
+def _flat(value, cap: int = 200) -> str:
+    return " ".join(str(value or "").split())[:cap]
+
+
 def format_bytes(num_bytes: int) -> str:
     """Human size, same rules as core/voice/local_assets.format_bytes
     ("3.3 GB", "812 MB", "0 B" — one decimal, trailing ".0"
@@ -132,6 +163,7 @@ def format_bytes(num_bytes: int) -> str:
         text = f"{value:.1f}"
         return text[:-2] if text.endswith(".0") else text
 
+    num_bytes = _clean_count(num_bytes)
     if num_bytes >= 1_000_000_000:
         return f"{one(num_bytes / 1_000_000_000)} GB"
     if num_bytes >= 1_000_000:
@@ -161,33 +193,36 @@ def tier_of_filename(filename: str) -> str | None:
 
 
 def _stage_line(stage: dict) -> str:
-    """One honest line for a pack_progress() stage dict."""
+    if not isinstance(stage, dict):
+        stage = {}
     name = _STAGE_NAMES.get(stage.get("stage") or "", "Setup")
     state = stage.get("state") or "waiting"
-    done = int(stage.get("done_bytes") or 0)
-    total = stage.get("total_bytes")
-    pct = stage.get("pct")
+    done = _clean_count(stage.get("done_bytes"))
+    total = _clean_count(stage.get("total_bytes")) or None
+    if total is not None:
+        done = min(done, total)
+    pct = _clean_pct(stage.get("pct"), done, total)
     if state == "done":
         return f"{name}: Done"
     if state == "paused":
-        kept = f" — {format_bytes(done)} kept" if done else ""
+        kept = f" \u2014 {format_bytes(done)} kept" if done else ""
         return f"{name}: Paused{kept} (resume any time)"
     if state in ("downloading", "partial"):
         verb = "Downloading" if state == "downloading" else "Partly downloaded"
         if total:
-            pct_text = f" ({int(pct)}%)" if pct is not None else ""
-            return (f"{name}: {verb} — {format_bytes(done)} of "
-                    f"{format_bytes(int(total))}{pct_text}")
+            pct_text = f" ({pct}%)" if pct is not None else ""
+            return (f"{name}: {verb} \u2014 {format_bytes(done)} of "
+                    f"{format_bytes(total)}{pct_text}")
         if done:
-            return (f"{name}: {verb} — {format_bytes(done)} so far "
+            return (f"{name}: {verb} \u2014 {format_bytes(done)} so far "
                     "(total size not known yet)")
-        return f"{name}: {verb}…"
+        return f"{name}: {verb}\u2026"
     if state == "waiting":
         return f"{name}: Waiting"
-    error = (stage.get("error") or "").strip()
+    error = _flat(stage.get("error"))
     if error:
-        return f"{name}: Couldn't download — {error[:200]}"
-    return f"{name}: {state}"
+        return f"{name}: Couldn't download \u2014 {error}"
+    return f"{name}: {_flat(state, 40) or 'waiting'}"
 
 
 def upgrade_line(*, bundled_tier: str | None, ram_tier: str | None,
@@ -225,29 +260,46 @@ def describe_pack_progress(progress: dict, *, bundled_tier: str | None = None,
     6.3.0 installer, None when nothing was bundled);
     `downloaded_tier` is the tier already in data/models, if any.
     Pure — safe to call from the GUI, the doctor and tests."""
+    if not isinstance(progress, dict):
+        progress = {}
     stages = progress.get("stages") or []
+    if not isinstance(stages, list):
+        stages = []
     ready = progress.get("ready") or {}
-    complete = bool(progress.get("complete"))
+    if not isinstance(ready, dict):
+        ready = {}
+    stage_failed = any(
+        isinstance(s, dict) and s.get("state") in ("failed", "error")
+        for s in stages)
+    ready_all = all(ready.get(s) is True
+                    for s in ("ears", "voice", "brain"))
+    complete = bool(progress.get("complete")) and ready_all \
+        and not stage_failed
     state = progress.get("state") or "idle"
+    if stage_failed and state not in ("failed", "error"):
+        state = "failed"
     stage_lines = [_stage_line(s) for s in stages]
-    overall_done = int(progress.get("overall_done_bytes") or 0)
-    overall_total = progress.get("overall_total_bytes")
-    overall_pct = progress.get("overall_pct")
+    overall_done = _clean_count(progress.get("overall_done_bytes"))
+    overall_total = _clean_count(progress.get("overall_total_bytes")) or None
+    if overall_total is not None:
+        overall_done = min(overall_done, overall_total)
+    overall_pct = _clean_pct(
+        progress.get("overall_pct"), overall_done, overall_total)
     overall_line = None
     if overall_total:
-        pct_text = (f" ({int(overall_pct)}%)"
+        pct_text = (f" ({overall_pct}%)"
                     if overall_pct is not None else "")
         overall_line = (f"Overall: {format_bytes(overall_done)} of "
-                        f"{format_bytes(int(overall_total))}{pct_text}")
+                        f"{format_bytes(overall_total)}{pct_text}")
     elif overall_done:
         overall_line = (f"Overall: {format_bytes(overall_done)} "
                         "downloaded so far (total size not known yet)")
     if complete:
         headline = "VYUK is fully set up."
     elif state in ("failed", "error"):
-        last_error = (progress.get("last_error") or "").strip()
+        last_error = _flat(progress.get("last_error"))
         headline = ("Setup couldn't finish — " +
-                    (last_error[:200] if last_error
+                    (last_error if last_error
                      else "check your connection and try again."))
     elif state == "paused":
         headline = "Setup paused — resume any time; nothing is lost."

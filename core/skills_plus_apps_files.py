@@ -736,25 +736,27 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
     drops what the filters exclude (the result says how many) and
     only then applies the limit — subject to the same time budget.
     """
-    pattern = (name_pattern or "").strip()
+    pattern = name_pattern.strip() \
+        if isinstance(name_pattern, str) else ""
     if not pattern:
         return "Finding files needs a name or pattern, like 'report' or '*.pdf'."
-    try:
-        min_bytes = max(0, int(min_size_kb)) * 1024
-    except (TypeError, ValueError):
-        min_bytes = 0
-    try:
-        max_bytes = max(0, int(max_size_kb)) * 1024
-    except (TypeError, ValueError):
-        max_bytes = 0
+    def _size_kb(value):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 0
+        return max(0, value) * 1024
+
+    min_bytes = _size_kb(min_size_kb)
+    max_bytes = _size_kb(max_size_kb)
     if isinstance(newest_first, str):
         newest = newest_first.strip().lower() in ("true", "1", "yes")
     else:
-        newest = bool(newest_first)
+        newest = newest_first is True
     size_filter = min_bytes > 0 or max_bytes > 0
     extended = size_filter or newest
     if not any(ch in pattern for ch in "*?["):
         pattern = f"*{pattern}*"
+    if root is not None and not isinstance(root, str):
+        return "The place to search must be given as text."
     root_key = (root or "home").strip().lower()
     explicit_root = root_key not in _FIND_ROOTS
     if root_key in _FIND_ROOTS:
@@ -770,10 +772,9 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         return f"That place doesn't exist on this PC: {base}"
     if not base.is_dir():
         return f"That's a file, not a folder to search in: {base}"
-    try:
-        cap = max(1, min(int(limit), 50))
-    except (TypeError, ValueError):
-        cap = 20
+    cap = limit if isinstance(limit, int) \
+        and not isinstance(limit, bool) else 20
+    cap = max(1, min(cap, 50))
     lowered = pattern.lower()
     results: list[Path] = []
     protected_skipped = 0
@@ -828,7 +829,10 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                 protected_skipped += 1
                 continue
             if fnmatch.fnmatchcase(filename.lower(), lowered):
-                results.append(Path(dirpath) / filename)
+                candidate = Path(dirpath) / filename
+                if not candidate.is_file():
+                    continue
+                results.append(candidate)
                 if not extended and len(results) >= cap:
                     stopped_at_result_limit = True
                     break
@@ -851,7 +855,8 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         budget_note = ""
     scope = (
         f"Search scope: {coverage} root {base} (requested root: {root_label}) "
-        f"for pattern '{pattern}' up to {max_depth} levels deep; "
+        f"for pattern '{' '.join(pattern.split())[:120]}' "
+        f"up to {max_depth} levels deep; "
         f"{skipped_dir_count} folder(s) were skipped by policy ({skipped_names}), "
         f"{protected_skipped} protected file(s)/folder(s) were never "
         "searched, and "
@@ -882,10 +887,10 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                 item[0].name.lower()))
         if not kept:
             if results and size_filter:
-                return (f"No files matching '{name_pattern}' under {root_label} "
+                return (f"No files matching '{' '.join(str(name_pattern).split())[:120]}' under {root_label} "
                         f"passed the size filter — it dropped all "
                         f"{dropped} match(es). {scope}")
-            return (f"No files matching '{name_pattern}' within {max_depth} levels "
+            return (f"No files matching '{' '.join(str(name_pattern).split())[:120]}' within {max_depth} levels "
                     f"under {root_label}. {scope}")
         truncated = len(kept) > cap
         shown = kept[:cap]
@@ -901,17 +906,18 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         ext_lines = []
         for hit, size, _mtime in shown:
             shown_size = _human_size(size) if size is not None else "?"
-            ext_lines.append(f"• {hit} ({shown_size})")
+            ext_lines.append(
+                f"• {' '.join(str(hit).split())} ({shown_size})")
         more = (" (showing the first "
                 f"{cap} — narrow the name or the filters to see more)"
                 if truncated else "")
-        body = (f"Found {len(shown)} file(s) matching '{name_pattern}' "
+        body = (f"Found {len(shown)} file(s) matching '{' '.join(str(name_pattern).split())[:120]}' "
                 f"under {root_label}{more}:\n" + "\n".join(ext_lines))
         if filter_note:
             body += f"\n{filter_note}"
         return body + f"\n{scope}"
     if not results:
-        return (f"No files matching '{name_pattern}' within {max_depth} levels "
+        return (f"No files matching '{' '.join(str(name_pattern).split())[:120]}' within {max_depth} levels "
                 f"under {root_label}. {scope}")
     results.sort(key=lambda p: (_find_rank(p.name, pattern),
                                 p.name.lower()))
@@ -921,7 +927,10 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
             size = _human_size(hit.stat().st_size)
         except OSError:
             size = "?"
-        lines.append(f"• {hit} ({size})")
-    more = " (stopped at the result limit — narrow the name to see more)" if stopped_at_result_limit else ""
-    return (f"Found {len(results)} file(s) matching '{name_pattern}' under {root_label}{more}:\n"
+        lines.append(f"• {' '.join(str(hit).split())} ({size})")
+    more = (" (stopped at the result limit, so these are the "
+            "first found, not the best across the whole root - "
+            "narrow the name to see more)"
+            if stopped_at_result_limit else "")
+    return (f"Found {len(results)} file(s) matching '{' '.join(str(name_pattern).split())[:120]}' under {root_label}{more}:\n"
             + "\n".join(lines) + f"\n{scope}")

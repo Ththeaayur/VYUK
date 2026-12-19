@@ -193,22 +193,49 @@ def phonetic_collision(candidate: str, existing: str) -> bool:
         return False
     if _normalise(candidate) == _normalise(existing):
         return True
+    if re.findall(r"\d+", candidate) \
+            != re.findall(r"\d+", existing):
+        return False
     return soundex(candidate) == soundex(existing)
 
 
 # ---------------------------------------------------------------- SKILL.md IO
 
+def _one_line(text, cap: int = 1000) -> str:
+    cleaned = " ".join(str(text).split())
+    return cleaned[:cap]
+
+
+def _clean_steps(steps) -> list[str]:
+    if isinstance(steps, (str, bytes)) \
+            or not isinstance(steps, (list, tuple)):
+        raise ValueError("Steps must be a list of text steps")
+    cleaned = []
+    for step in steps:
+        if not isinstance(step, str):
+            raise ValueError("Every step must be text")
+        cleaned.append(_one_line(step, cap=4000))
+    if not cleaned or any(not s for s in cleaned):
+        raise ValueError("A skill needs at least one non-empty step")
+    return cleaned
+
+
 def _render_skill_md(name: str, description: str, steps,
                      license_text: str = PERSONAL_LICENSE_STAMP,
                      extra_metadata: dict | None = None,
-                     allowed_tools=None) -> str:
-    lines = ["---", f"name: {name}",
-             f"description: {description}",
-             f"license: {license_text}"]
+                     allowed_tools=None, extra_frontmatter=None) -> str:
+    lines = ["---", f"name: {_one_line(name, cap=200)}",
+             f"description: {_one_line(description)}",
+             f"license: {_one_line(license_text, cap=200)}"]
+    if extra_frontmatter:
+        for key, value in extra_frontmatter.items():
+            lines.append(f"{_one_line(key, cap=100)}: "
+                         f"{_one_line(value)}")
     if extra_metadata:
         lines.append("metadata:")
         for key, value in extra_metadata.items():
-            lines.append(f"  {key}: {value}")
+            lines.append(f"  {_one_line(key, cap=100)}: "
+                         f"{_one_line(value)}")
     if allowed_tools is not None:
         tools_text = allowed_tools if isinstance(allowed_tools, str) \
             else " ".join(str(t) for t in allowed_tools)
@@ -220,7 +247,7 @@ def _render_skill_md(name: str, description: str, steps,
     lines.append("## Steps")
     lines.append("")
     for i, step in enumerate(steps, 1):
-        lines.append(f"{i}. {step}")
+        lines.append(f"{i}. {_one_line(step, cap=4000)}")
     lines.append("")
     return "\n".join(lines)
 
@@ -292,13 +319,57 @@ class PersonalLibrary:
                 json.dumps({"skills": []}, indent=2))
 
     # -- index (name/state/aliases/audit ONLY — never step text)
-    def _load_index(self) -> list[dict]:
+    def _read_index_raw(self):
+        if not self.index_path.exists():
+            return [], None
         try:
             data = json.loads(self.index_path.read_text(encoding="utf-8"))
-            entries = data.get("skills", [])
-            return entries if isinstance(entries, list) else []
         except Exception:
+            return [], "the skills index could not be read"
+        if not isinstance(data, dict) \
+                or not isinstance(data.get("skills"), list):
+            return [], "the skills index has an unexpected shape"
+        entries = []
+        for entry in data["skills"]:
+            if not isinstance(entry, dict) \
+                    or not isinstance(entry.get("name"), str) \
+                    or not entry.get("name"):
+                return [], "the skills index has a damaged entry"
+            entries.append(entry)
+        return entries, None
+
+    def index_status(self) -> dict:
+        entries, error = self._read_index_raw()
+        names = [e["name"] for e in entries]
+        return {"readable": error is None, "error": error,
+                "entries": len(entries),
+                "duplicate_names": len(names) - len(set(names))}
+
+    def _load_index(self) -> list[dict]:
+        entries, error = self._read_index_raw()
+        if error is not None:
             return []
+        rank = {"archived": 0, "quarantined": 1, "draft": 2,
+                "admitted": 3}
+        collapsed: dict[str, dict] = {}
+        order: list[str] = []
+        for entry in entries:
+            name = entry["name"]
+            if name not in collapsed:
+                collapsed[name] = dict(entry)
+                order.append(name)
+                continue
+            kept = collapsed[name]
+            aliases = list(kept.get("aliases") or [])
+            for alias in entry.get("aliases") or []:
+                if alias not in aliases:
+                    aliases.append(alias)
+            if rank.get(entry.get("state"), 2) \
+                    < rank.get(kept.get("state"), 2):
+                kept = dict(entry)
+                collapsed[name] = kept
+            kept["aliases"] = aliases
+        return [collapsed[name] for name in order]
 
     def _save_index(self, entries: list[dict]) -> None:
         for entry in entries:
@@ -322,6 +393,12 @@ class PersonalLibrary:
     def _remove_entry(self, name: str) -> None:
         self._save_index([e for e in self._load_index()
                           if e.get("name") != name])
+
+    def _sync_sidecar(self, skill_dir: Path, entry: dict) -> None:
+        sidecar = skill_dir / ".vyuk.json"
+        if sidecar.is_file() and not sidecar.is_symlink():
+            store_base.save_json_store(
+                sidecar, entry, expect=dict, indent=2)
 
     def _confined_dir(self, base: Path, name: str) -> Path | None:
         if (not isinstance(name, str) or not name
@@ -370,8 +447,24 @@ class PersonalLibrary:
             raise ValueError(
                 f"Invalid skill name {name!r}: "
                 + "; ".join(f.message for f in errors))
+        status = self.index_status()
+        if not status["readable"]:
+            raise ValueError(
+                "The skills index could not be read, so existing "
+                "skills cannot be ruled out; nothing was created "
+                "or deleted. Repair or remove index.json, then "
+                "try again")
         if self._entry(name) is not None:
             raise ValueError(f"A skill named {name!r} already exists")
+        for entry in self._load_index():
+            taken = [entry.get("name", "")] + list(
+                entry.get("aliases") or [])
+            for other in taken:
+                if isinstance(other, str) \
+                        and phonetic_collision(name, other):
+                    raise ValueError(
+                        f"Name {name!r} collides phonetically "
+                        f"with existing {other!r}")
         leftover = self.root / name
         if leftover.exists() or leftover.is_symlink():
             if self._is_orphan_dir(leftover):
@@ -390,24 +483,36 @@ class PersonalLibrary:
             names = [child.name for child in path.iterdir()]
         except OSError:
             return False
-        return all(
-            child_name in ("SKILL.md", ".vyuk.json", "SKILL.md.bak")
-            or child_name.startswith(".tmp-")
-            for child_name in names)
+        if not all(
+                child_name in ("SKILL.md", ".vyuk.json", "SKILL.md.bak")
+                or child_name.startswith(".tmp-")
+                for child_name in names):
+            return False
+        sidecar = path / ".vyuk.json"
+        if sidecar.is_file() and not sidecar.is_symlink():
+            try:
+                state = json.loads(
+                    sidecar.read_text(encoding="utf-8")).get("state")
+            except Exception:
+                return False
+            if state in ("admitted", "quarantined", "archived"):
+                return False
+        return True
 
     def _check_alias_available(self, alias: str) -> None:
-        if not alias or not str(alias).strip():
-            raise ValueError("Alias must not be empty")
+        if not isinstance(alias, str) or not alias.strip():
+            raise ValueError("Alias must be non-empty text")
         if _normalise(alias) in {_normalise(r) for r in RESERVED_NAMES} \
-                or str(alias).lower() in RESERVED_NAMES:
+                or alias.lower() in RESERVED_NAMES:
             raise ValueError(
                 f"Alias {alias!r} is a reserved safety name and may "
                 f"never be taken")
         for entry in self._load_index():
             taken = [entry.get("name", "")] + list(
-                entry.get("aliases", []))
+                entry.get("aliases") or [])
             for other in taken:
-                if phonetic_collision(alias, other):
+                if isinstance(other, str) \
+                        and phonetic_collision(alias, other):
                     raise ValueError(
                         f"Alias {alias!r} collides phonetically "
                         f"with existing {other!r}")
@@ -416,17 +521,34 @@ class PersonalLibrary:
     def create_draft(self, name: str, steps, description: str = "",
                      aliases=(), use_external_brain: bool = False,
                      disclosure_confirmed: bool = False) -> dict:
-        if use_external_brain and not disclosure_confirmed:
+        if use_external_brain is True \
+                and disclosure_confirmed is not True:
             raise ValueError(
                 "An external brain requires an explicit per-run "
                 "disclosure flag; pass disclosure_confirmed=True "
                 "to acknowledge it")
+        if not isinstance(description, str):
+            raise ValueError("Description must be text")
+        if isinstance(aliases, (str, bytes)) \
+                or not isinstance(aliases, (list, tuple)):
+            raise ValueError("Aliases must be a list of text aliases")
         self._check_name_available(name)
-        steps = [str(s).strip() for s in steps]
-        if not steps or any(not s for s in steps):
-            raise ValueError("A draft needs at least one non-empty step")
+        steps = _clean_steps(steps)
+        seen_aliases: list[str] = []
         for alias in aliases:
             self._check_alias_available(alias)
+            if phonetic_collision(alias, name):
+                raise ValueError(
+                    f"Alias {alias!r} collides phonetically with "
+                    f"the skill's own name {name!r}")
+            for other in seen_aliases:
+                if phonetic_collision(alias, other):
+                    raise ValueError(
+                        f"Alias {alias!r} collides phonetically "
+                        f"with alias {other!r}")
+            seen_aliases.append(alias)
+        aliases = seen_aliases
+        description = _one_line(description)
         skill_dir = self.root / name
         skill_dir.mkdir(parents=True, exist_ok=False)
         try:
@@ -449,8 +571,9 @@ class PersonalLibrary:
                  "aliases": list(aliases),
                  "description": description or f"Personal skill {name}.",
                  "allowed_tools_was_present": False,
-                 "use_external_brain": bool(use_external_brain),
-                 "disclosure_confirmed": bool(disclosure_confirmed),
+                 "use_external_brain": use_external_brain is True,
+                 "disclosure_confirmed":
+                     disclosure_confirmed is True,
                  "path": str(skill_dir)}
         store_base.save_json_store(
             skill_dir / ".vyuk.json", entry,
@@ -483,11 +606,9 @@ class PersonalLibrary:
         entry["state"] = "admitted"
         entry["admitted_content_sha256"] = self._content_pin(skill_dir)
         self._upsert_entry(entry)
-        sidecar = skill_dir / ".vyuk.json"
-        if sidecar.exists():
-            store_base.save_json_store(
-                sidecar, entry, expect=dict, indent=2)
-        return {"ok": True, "name": name, "state": "admitted"}
+        self._sync_sidecar(skill_dir, entry)
+        return {"ok": True, "name": name, "state": "admitted",
+                "content_pinned": True}
 
     def list_skills(self) -> list[dict]:
         return self._load_index()
@@ -515,13 +636,19 @@ class PersonalLibrary:
     def read_steps(self, name: str) -> list[str]:
         """Steps are readable for every state (including
         quarantined imports) — readability is not runnability."""
-        skill_dir = self._confined_dir(self.root, name)
-        if skill_dir is None or not skill_dir.is_dir():
-            archived = self._confined_dir(self.archive_dir, name)
-            if archived is not None and archived.is_dir():
-                skill_dir = archived
-            else:
-                raise ValueError(f"No such skill {name!r}")
+        entry = self._entry(name)
+        bases = (self.archive_dir, self.root) \
+            if entry is not None \
+            and entry.get("state") == "archived" \
+            else (self.root, self.archive_dir)
+        skill_dir = None
+        for base in bases:
+            candidate = self._confined_dir(base, name)
+            if candidate is not None and candidate.is_dir():
+                skill_dir = candidate
+                break
+        if skill_dir is None:
+            raise ValueError(f"No such skill {name!r}")
         text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
         return _parse_steps_from_md(text)
 
@@ -545,8 +672,14 @@ class PersonalLibrary:
     def infer_parameters(demo_a, demo_b) -> list[dict]:
         """Two-demo diffing: differences between two runs of the
         same steps become parameters."""
-        a = [str(s) for s in demo_a]
-        b = [str(s) for s in demo_b]
+        for demo in (demo_a, demo_b):
+            if isinstance(demo, (str, bytes)) \
+                    or not isinstance(demo, (list, tuple)) \
+                    or any(not isinstance(s, str) for s in demo):
+                raise ValueError(
+                    "Each demo must be a list of text steps")
+        a = list(demo_a)
+        b = list(demo_b)
         matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
         params: list[dict] = []
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -596,7 +729,16 @@ class PersonalLibrary:
     def apply_elicitation(questions, answers) -> dict:
         """Bind elicitation answers. Enforced in code: more than
         MAX_ELICITATION_QUESTIONS questions raises ValueError."""
+        if isinstance(questions, (str, bytes)) \
+                or not isinstance(questions, (list, tuple)) \
+                or isinstance(answers, (str, bytes)) \
+                or not isinstance(answers, (list, tuple)):
+            raise ValueError(
+                "Elicitation questions and answers must be lists")
         questions = list(questions)
+        if len(set(map(str, questions))) != len(questions):
+            raise ValueError(
+                "Elicitation questions must not repeat")
         if len(questions) > MAX_ELICITATION_QUESTIONS:
             raise ValueError(
                 f"At-capture elicitation is capped at "
@@ -624,13 +766,15 @@ class PersonalLibrary:
         if skill_file.is_symlink() or not skill_file.is_file():
             return {"ok": False, "name": name,
                     "error": "Skill has no SKILL.md"}
-        new_steps = [str(s).strip() for s in new_steps]
-        if not new_steps or any(not s for s in new_steps):
-            return {"ok": False, "name": name,
-                    "error": "New step list must be non-empty"}
+        try:
+            new_steps = _clean_steps(new_steps)
+        except ValueError as exc:
+            return {"ok": False, "name": name, "error": str(exc)}
         old_text = skill_file.read_text(encoding="utf-8")
         store_base.atomic_write(skill_dir / "SKILL.md.bak", old_text)
         front, _body, _findings = fmt.parse_frontmatter(old_text)
+        if not isinstance(front, dict):
+            front = {}
         description = front.get("description", "") \
             if isinstance(front.get("description"), str) else ""
         license_text = front.get("license", PERSONAL_LICENSE_STAMP) \
@@ -638,20 +782,31 @@ class PersonalLibrary:
             else PERSONAL_LICENSE_STAMP
         metadata = front.get("metadata") \
             if isinstance(front.get("metadata"), dict) else None
+        extra = {key: value for key, value in front.items()
+                 if key not in ("name", "description", "license",
+                                "metadata")
+                 and isinstance(value, (str, int, float, bool))}
+        dropped = sorted(key for key, value in front.items()
+                         if key not in ("name", "description",
+                                        "license", "metadata")
+                         and not isinstance(
+                             value, (str, int, float, bool)))
         new_text = _render_skill_md(name, description, new_steps,
                                     license_text=license_text,
-                                    extra_metadata=metadata)
+                                    extra_metadata=metadata,
+                                    extra_frontmatter=extra)
         store_base.atomic_write(skill_file, new_text)
+        repinned = False
         if entry.get("state") == "admitted":
             entry["admitted_content_sha256"] = self._content_pin(
                 skill_dir)
             self._upsert_entry(entry)
-            sidecar = skill_dir / ".vyuk.json"
-            if sidecar.exists():
-                store_base.save_json_store(
-                    sidecar, entry, expect=dict, indent=2)
+            repinned = True
+        self._sync_sidecar(skill_dir, entry)
         return {"ok": True, "name": name, "steps": len(new_steps),
-                "bak_written": True}
+                "bak_written": True, "state": entry.get("state"),
+                "content_repinned": repinned,
+                "frontmatter_dropped": dropped}
 
     # -- aliases (SK-5-7)
     def add_alias(self, name: str, alias: str) -> dict:
@@ -663,8 +818,13 @@ class PersonalLibrary:
             self._check_alias_available(alias)
         except ValueError as exc:
             return {"ok": False, "name": name, "error": str(exc)}
-        entry.setdefault("aliases", []).append(alias)
+        if not isinstance(entry.get("aliases"), list):
+            entry["aliases"] = []
+        entry["aliases"].append(alias)
         self._upsert_entry(entry)
+        skill_dir = self._confined_dir(self.root, name)
+        if skill_dir is not None:
+            self._sync_sidecar(skill_dir, entry)
         return {"ok": True, "name": name, "alias": alias,
                 "aliases": list(entry["aliases"])}
 
@@ -680,19 +840,17 @@ class PersonalLibrary:
                     "error": "Skill directory is missing"}
         prior_state = entry.get("state")
         dest = self.archive_dir / name
-        if dest.is_symlink() or dest.is_file():
-            dest.unlink()
-        elif dest.exists():
-            if self._confined_dir(self.archive_dir, name) is None:
-                return {"ok": False, "name": name,
-                        "error": "Archive destination is outside "
-                                 "the library"}
-            shutil.rmtree(dest)
+        if dest.exists() or dest.is_symlink():
+            return {"ok": False, "name": name,
+                    "error": "An archived copy already exists; "
+                             "restore or delete it first, nothing "
+                             "was overwritten"}
         shutil.move(str(skill_dir), str(dest))
         entry["state"] = "archived"
         entry["prior_state"] = prior_state
         entry["archived_on"] = date.today().isoformat()
         self._upsert_entry(entry)
+        self._sync_sidecar(dest, entry)
         return {"ok": True, "name": name, "state": "archived",
                 "archived_on": entry["archived_on"],
                 "prior_state": prior_state}
@@ -718,19 +876,18 @@ class PersonalLibrary:
         if src is None or not src.is_dir():
             return {"ok": False, "name": name,
                     "error": "Archived directory is missing"}
-        if dest.is_symlink() or dest.is_file():
-            dest.unlink()
-        elif dest.exists():
-            if self._confined_dir(self.root, name) is None:
-                return {"ok": False, "name": name,
-                        "error": "Restore destination is outside "
-                                 "the library"}
-            shutil.rmtree(dest)
+        if dest.exists() or dest.is_symlink():
+            return {"ok": False, "name": name,
+                    "error": "A folder with this name already "
+                             "exists in the library; move or "
+                             "delete it first, nothing was "
+                             "overwritten"}
         shutil.move(str(src), str(dest))
         entry["state"] = entry.get("prior_state") or "draft"
         entry.pop("archived_on", None)
         entry.pop("prior_state", None)
         self._upsert_entry(entry)
+        self._sync_sidecar(dest, entry)
         return {"ok": True, "name": name, "state": entry["state"]}
 
     def true_delete(self, name: str) -> dict:
@@ -741,6 +898,18 @@ class PersonalLibrary:
                 or "\\" in name or Path(name).name != name):
             return {"ok": False, "name": name, "deleted": False,
                     "error": "Not a skill name in this library"}
+        recorded = self._entry(name) is not None or any(
+            (base / name / ".vyuk.json").is_file()
+            for base in (self.root, self.archive_dir,
+                         self.cache_dir))
+        if not recorded and any(
+                (base / name).exists()
+                or (base / name).is_symlink()
+                for base in (self.root, self.archive_dir,
+                             self.cache_dir)):
+            return {"ok": False, "name": name, "deleted": False,
+                    "error": "That folder is not a recorded skill; "
+                             "nothing was deleted"}
         for base in (self.root, self.archive_dir, self.cache_dir):
             candidate = base / name
             if candidate.is_symlink() or candidate.is_file():
@@ -760,6 +929,8 @@ class PersonalLibrary:
         """Preview BEFORE admit: reads, never writes to the
         library. Imported allowed-tools is reported only as a
         boolean presence flag — the names are never carried."""
+        if not isinstance(source_dir, (str, Path)):
+            raise ValueError("Import source must be a folder path")
         source = Path(source_dir)
         result = fmt.validate_skill_dir(source)
         steps: list[str] = []
@@ -773,6 +944,13 @@ class PersonalLibrary:
             if skill_file.is_file() else ""
         _stripped, allowed_present = _strip_allowed_tools_line(raw_text) \
             if raw_text else ("", False)
+        dropped = []
+        if source.is_dir():
+            for path in sorted(source.rglob("*")):
+                rel = path.relative_to(source).as_posix()
+                if rel != "SKILL.md" and (path.is_file()
+                                          or path.is_symlink()):
+                    dropped.append(rel)
         return {
             "name": result.name or source.name,
             "description": result.description,
@@ -788,6 +966,8 @@ class PersonalLibrary:
             "allowed_tools_was_present": bool(allowed_present),
             "would_write": str(self.root / (result.name or source.name)),
             "would_state": "quarantined",
+            "dropped_files": dropped[:20],
+            "dropped_files_total": len(dropped),
         }
 
     def dry_run_import(self, source_dir) -> dict:
@@ -805,12 +985,20 @@ class PersonalLibrary:
             "No funnel tool declarations",
             "No allowed-tools grant of any kind",
         ]
+        if preview["dropped_files_total"]:
+            preview["does_not_write"].append(
+                f"{preview['dropped_files_total']} other file(s) "
+                "in the source folder are not copied: "
+                + ", ".join(preview["dropped_files"]))
         return preview
 
     def import_skill(self, source_dir) -> dict:
         """Import into quarantine: DISABLED until explicit
         admit(). Steps readable, runs refused. Imported
         allowed-tools is stripped from the written SKILL.md."""
+        if not isinstance(source_dir, (str, Path)):
+            return {"ok": False,
+                    "error": "Import source must be a folder path"}
         source = Path(source_dir)
         preview = self.preview_import(source)
         name = preview["name"]
@@ -844,7 +1032,11 @@ class PersonalLibrary:
         self._upsert_entry(entry)
         return {"ok": True, "name": name, "state": "quarantined",
                 "allowed_tools_was_present": bool(allowed_present),
-                "steps_readable": True, "can_run": False}
+                "steps_readable": True, "can_run": False,
+                "valid": preview["valid"],
+                "dropped_files": preview["dropped_files"],
+                "dropped_files_total":
+                    preview["dropped_files_total"]}
 
     # -- export
     def export_skill(self, name: str, dest_path) -> dict:
@@ -853,14 +1045,49 @@ class PersonalLibrary:
         if skill_dir is None or not skill_dir.is_dir():
             return {"ok": False, "name": name,
                     "error": "No such skill in this library"}
+        if not isinstance(dest_path, (str, Path)):
+            return {"ok": False, "name": name,
+                    "error": "Export destination must be a path"}
         dest = Path(dest_path)
+        if dest.is_dir():
+            return {"ok": False, "name": name,
+                    "error": "Export destination is a folder, "
+                             "not a zip file path"}
+        try:
+            if skill_dir.resolve() in dest.resolve().parents:
+                return {"ok": False, "name": name,
+                        "error": "Export destination is inside "
+                                 "the skill folder"}
+        except (OSError, RuntimeError):
+            return {"ok": False, "name": name,
+                    "error": "Export destination could not be "
+                             "resolved"}
+        replaced = dest.exists()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(dest, "w",
-                             compression=zipfile.ZIP_DEFLATED) as zf:
-            for path in sorted(skill_dir.rglob("*")):
-                if path.is_symlink():
+        excluded = []
+        included = []
+        for path in sorted(skill_dir.rglob("*")):
+            rel = path.relative_to(skill_dir).as_posix()
+            if path.is_symlink():
+                excluded.append(rel)
+                continue
+            if path.is_file():
+                if rel in (".vyuk.json", "SKILL.md.bak"):
+                    excluded.append(rel)
                     continue
-                if path.is_file():
-                    zf.write(path, path.relative_to(skill_dir))
+                included.append((path, rel))
+        tmp_dest = dest.with_name(dest.name + ".tmp-export")
+        try:
+            with zipfile.ZipFile(tmp_dest, "w",
+                                 compression=zipfile.ZIP_DEFLATED) as zf:
+                for path, rel in included:
+                    zf.write(path, rel)
+            tmp_dest.replace(dest)
+        except BaseException:
+            tmp_dest.unlink(missing_ok=True)
+            raise
         return {"ok": True, "name": name, "zip": str(dest),
-                "bytes": dest.stat().st_size}
+                "bytes": dest.stat().st_size,
+                "files": [rel for _path, rel in included],
+                "excluded_files": excluded,
+                "replaced_existing": replaced}

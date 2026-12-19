@@ -395,7 +395,8 @@ def machine_profile_sentence(profile: dict | None) -> str:
     cores_part = (f"{cores} core" + ("s" if cores != 1 else "")
                   if cores is not None else "cores unknown")
     gpu_raw = profile.get("gpu")
-    gpu = gpu_raw.strip() if isinstance(gpu_raw, str) else ""
+    gpu = " ".join(gpu_raw.split())[:60] \
+        if isinstance(gpu_raw, str) else ""
     gpu_part = (f"dedicated graphics ({gpu})" if gpu
                 else "no dedicated graphics")
     tier = profile.get("local_tier")
@@ -411,7 +412,11 @@ def explicit_model_file() -> str | None:
     the built-in default — the distinction that makes a file "their
     pick" rather than "the default"."""
     value = (config_spec.explicit("LOCAL_MODEL_FILE") or "").strip()
-    return value or None
+    if not value:
+        return None
+    if value != Path(value).name or value in (".", ".."):
+        return None
+    return value
 
 
 def _existing_tier_file() -> str | None:
@@ -497,7 +502,9 @@ def explicit_n_ctx() -> int | None:
         value = int(raw)
     except ValueError:
         return None
-    return value if value > 0 else None
+    if value <= 0:
+        return None
+    return min(max(value, 1024), 32768)
 
 
 def effective_n_ctx() -> int:
@@ -528,8 +535,16 @@ def effective_idle_unload_s() -> float:
 MIN_MODEL_BYTES = 1_000_000_000          # sanity floor: real tier GGUFs are 1.1 / 2.5 / 5.0 GB
 
 
+MIN_CUSTOM_MODEL_BYTES = 10_000_000
+
+
 def _gguf_plausible(path: Path) -> bool:
-    if _size(path) <= MIN_MODEL_BYTES:
+    floor = MIN_MODEL_BYTES
+    picked = explicit_model_file()
+    if picked and path.name == picked \
+            and model_tier_for(picked) is None:
+        floor = MIN_CUSTOM_MODEL_BYTES
+    if _size(path) <= floor:
         return False
     try:
         with open(path, "rb") as handle:

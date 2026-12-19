@@ -72,11 +72,14 @@ def _parse_report(text: str):
     to the parsed finding lines.
     """
     counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
+    summary = None
     findings = []
     current = None
     line_re = re.compile(r"^\[(PASS|WARN|FAIL)\]\s+(.*?)\s*$")
     for raw in text.splitlines():
         line = raw.strip()
+        if line.startswith("--- doctor diagnostics"):
+            break
         m = line_re.match(line)
         if m:
             status, rest = m.group(1), m.group(2)
@@ -102,9 +105,11 @@ def _parse_report(text: str):
             sm = re.search(r"(\d+)\s+PASS.*?(\d+)\s+WARN.*?(\d+)\s+FAIL",
                            line)
             if sm:
-                counts = {"PASS": int(sm.group(1)),
-                          "WARN": int(sm.group(2)),
-                          "FAIL": int(sm.group(3))}
+                summary = {"PASS": int(sm.group(1)),
+                           "WARN": int(sm.group(2)),
+                           "FAIL": int(sm.group(3))}
+    if summary is not None and summary == counts:
+        counts = summary
     return counts, findings
 
 
@@ -118,6 +123,8 @@ def _parse_check_counts(text: str):
     """
     for raw in text.splitlines():
         line = raw.strip()
+        if line.startswith("--- doctor diagnostics"):
+            break
         if line.startswith("CHECK_SUMMARY:"):
             sm = re.search(r"(\d+)\s+PASS.*?(\d+)\s+WARN.*?(\d+)\s+FAIL",
                            line)
@@ -269,6 +276,12 @@ class _DoctorWorker(QThread):
                     text += ("\n--- doctor diagnostics (stderr) ---\n"
                              + err)
                 counts, findings = _parse_report(text)
+                if not sum(counts.values()):
+                    return {"ok": False,
+                            "error": "the checks produced no "
+                                     "verdicts, so nothing was "
+                                     "actually checked",
+                            "text": text}
                 return {"ok": True, "text": text, "counts": counts,
                         "check_counts": _parse_check_counts(text),
                         "findings": findings}
@@ -302,6 +315,10 @@ class _DoctorWorker(QThread):
                 _cats = getattr(doctor_mod, "_CHECK_CATEGORIES", {})
                 checks = [c for c in checks
                           if _cats.get(c.__name__) in self._categories]
+            if not checks:
+                return {"ok": False,
+                        "error": "the selected checks matched no "
+                                 "Doctor check, so nothing ran"}
             # doctor._counts accumulates across runs in one process;
             # reset it so this run's SUMMARY line is its own.
             try:
@@ -340,6 +357,18 @@ class _DoctorWorker(QThread):
                         pass
                     try:
                         check()
+                        _outcomes = getattr(
+                            doctor_mod, "_check_outcomes", {})
+                        if check.__name__ not in _outcomes:
+                            doctor_mod.report(
+                                "FAIL",
+                                f"Doctor check: {check.__name__}",
+                                "the check finished without "
+                                "reporting a verdict, so its "
+                                "result is unknown",
+                                "restart VYUK and run Doctor "
+                                "again; if it keeps happening, "
+                                "contact vyuk.support@gmail.com")
                     except Exception as exc:  # noqa: BLE001
                         # v5.57.1 (item 4): same rule as doctor
                         # main() — a crashing check's verdict

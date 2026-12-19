@@ -138,7 +138,10 @@ def _match_from_result(result: dict, wake_words: list[str]) -> str | None:
     name. (A genuine phrase standing after a mumbled filler still
     matches through its later span, when that span is not itself
     glued to an "[unk]".)"""
-    text = (result.get("text") or "").lower()
+    if not isinstance(result, dict):
+        return None
+    raw_text = result.get("text")
+    text = raw_text.lower() if isinstance(raw_text, str) else ""
     tokens = text.split()
     if not tokens:
         return None
@@ -235,9 +238,21 @@ def _resample_int16(samples: np.ndarray, src_rate: int,
     """Linear-interp resample of an int16 mono buffer. The mic runs
     at 16 kHz by default — exactly the model's rate — so this is a
     pass-through unless SAMPLE_RATE_IN was changed."""
-    if src_rate == dst_rate or samples.size == 0:
+    if samples.size == 0:
         return samples
-    n_out = int(round(samples.size * dst_rate / src_rate))
+    try:
+        src = float(src_rate)
+        dst = float(dst_rate)
+    except (TypeError, ValueError):
+        return samples[:0]
+    if isinstance(src_rate, bool) or isinstance(dst_rate, bool) \
+            or not math.isfinite(src) or not math.isfinite(dst) \
+            or src < 1000 or dst < 1000 or src > 384000 or dst > 384000:
+        return samples[:0]
+    if src == dst:
+        return samples
+    n_out = int(round(samples.size * dst / src))
+    n_out = min(n_out, samples.size * 4)
     if n_out <= 0:
         return samples[:0]
     x_old = np.linspace(0.0, 1.0, num=samples.size)
@@ -288,9 +303,8 @@ class _VoskSpotter:
         # carry the "result" array _log_wake_confidences reads.
         self._recognizer.SetWords(True)
         if partial_fire is None:
-            partial_fire = bool(
-                getattr(config, "wake_partial_fire", False))
-        self._partial_fire = bool(partial_fire)
+            partial_fire = getattr(config, "wake_partial_fire", False)
+        self._partial_fire = partial_fire is True
         self._last_partial: str | None = None
 
     def reset(self) -> None:
@@ -397,9 +411,27 @@ class WakeWordDetector:
                     "extra wake phrase ignored: it contains no "
                     "matchable words")
             if alt and alt not in words:
-                words.append(alt)
+                try:
+                    from ..wake_enrolment import (
+                        validate_custom_wake_phrase)
+
+                    errors = validate_custom_wake_phrase(alt)
+                except Exception:
+                    errors = []
+                if errors:
+                    self.wake_phrase_alt_error = (
+                        "extra wake phrase ignored: "
+                        + "; ".join(errors))
+                else:
+                    words.append(alt)
+        elif isinstance(wake_words, str):
+            words = [wake_words]
+            self.wake_phrase_alt_error = ""
         else:
-            words = list(wake_words)
+            try:
+                words = list(wake_words)
+            except TypeError:
+                words = []
             self.wake_phrase_alt_error = ""
         normalized_words = []
         for word in words:
@@ -452,7 +484,7 @@ class WakeWordDetector:
 
     @enabled.setter
     def enabled(self, value) -> None:
-        value = bool(value)
+        value = value is True
         if value == bool(getattr(self, "_enabled", False)):
             self._enabled = value
             return
@@ -553,13 +585,25 @@ class WakeWordDetector:
 
     def take_post_wake_pcm(self, max_chunks: int = 40,
                            max_age_s: float = 3.0) -> list[bytes]:
+        if isinstance(max_chunks, bool) or not isinstance(max_chunks, int) \
+                or max_chunks <= 0:
+            return []
+        if isinstance(max_age_s, bool) \
+                or not isinstance(max_age_s, (int, float)) \
+                or not math.isfinite(float(max_age_s)) or max_age_s < 0:
+            return []
         with self._get_post_wake_lock():
             marker = getattr(self, "_post_wake_marker", None)
-            fired_at = float(getattr(self, "_post_wake_at", 0.0) or 0.0)
+            raw_fired_at = getattr(self, "_post_wake_at", 0.0)
             self.discard_post_wake()
-        if marker is None or max_chunks <= 0:
+        if marker is None:
             return []
-        if time.monotonic() - fired_at > max_age_s:
+        if isinstance(raw_fired_at, bool) \
+                or not isinstance(raw_fired_at, (int, float)) \
+                or not math.isfinite(float(raw_fired_at)):
+            return []
+        age = time.monotonic() - float(raw_fired_at)
+        if age < 0 or age > float(max_age_s):
             return []
         try:
             chunks = self._audio_manager.get_recent_mic_audio(
@@ -641,7 +685,14 @@ class WakeWordDetector:
                     or epoch != getattr(self, "_enable_epoch", None)):
                 return False
             self._note_wake_fire(marker)
-            self._cooldown_until = time.time() + cooldown_s
+            try:
+                cooldown = float(cooldown_s)
+            except (TypeError, ValueError):
+                cooldown = _WAKE_REFRACTORY_S
+            if isinstance(cooldown_s, bool) \
+                    or not math.isfinite(cooldown) or cooldown < 0:
+                cooldown = _WAKE_REFRACTORY_S
+            self._cooldown_until = time.monotonic() + min(cooldown, 60.0)
             on_wake = self.on_wake
         if on_wake:
             try:
@@ -652,9 +703,15 @@ class WakeWordDetector:
 
     def trigger_now(self):
         """Manually trigger wake-word activation."""
+        if not self.enabled:
+            return False
         self._note_wake_fire()
         if self.on_wake:
-            self.on_wake()
+            try:
+                self.on_wake()
+            except Exception:
+                pass
+        return True
 
     def _make_spotter(self):
         """(spotter, detail): builds the Vosk spotter, or (None,
@@ -712,7 +769,7 @@ class WakeWordDetector:
         # the model may land mid-run (a first-run download finishing
         # while this detector idles).
         spotter = self._arm_spotter()
-        last_arm_retry = time.time()
+        last_arm_retry = time.monotonic()
         fed_last = None  # newest ring-buffer chunk already fed to the spotter
 
         # Rolling history of energy levels to detect voice cadence
@@ -778,7 +835,7 @@ class WakeWordDetector:
                     except Exception:
                         pass
 
-            now = time.time()
+            now = time.monotonic()
             if now < self._cooldown_until:
                 time.sleep(0.1)
                 continue

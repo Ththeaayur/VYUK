@@ -1,3 +1,5 @@
+import time
+
 from PySide6.QtCore import QEvent, QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
@@ -12,16 +14,22 @@ MAX_TEXT_CHARS = 1000
 MAX_TIMER_MS = 15000
 
 
+def _plain_text(text):
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.split())
+
+
 def display_text(text):
-    clean = " ".join(str(text or "").split())
+    clean = _plain_text(text)
     if len(clean) > MAX_DISPLAY_CHARS:
         return clean[:MAX_DISPLAY_CHARS - 1].rstrip() + "…"
     return clean
 
 
 def timer_ms(text, attention=False):
-    extra = max(0, len(str(text or "")) - 60) * 40
-    total = TOAST_MS + extra + (3000 if attention else 0)
+    extra = max(0, len(_plain_text(text)) - 60) * 40
+    total = TOAST_MS + extra + (3000 if attention is True else 0)
     return min(total, MAX_TIMER_MS)
 
 
@@ -32,8 +40,11 @@ class HudToast(QWidget):
             Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint,
         )
         self._dismissed = False
-        self._attention = bool(attention)
-        self._full_text = " ".join(str(text or "").split())
+        self._attention = attention is True
+        self._full_text = _plain_text(text)
+        self._shown_at = None
+        self._lifetime_ms = 0
+        self._hover_started = None
         if len(self._full_text) > MAX_TEXT_CHARS:
             self._full_text = (
                 self._full_text[:MAX_TEXT_CHARS - 1].rstrip() + "…")
@@ -42,11 +53,12 @@ class HudToast(QWidget):
         self.setMaximumWidth(MAX_WIDTH)
         self.setStyleSheet(
             "background-color: %s; border: 1px solid %s; color: %s;"
-            " padding: 10px 14px;" % (SURFACE_L2, AMBER if attention else LINE_STRONG, TEXT)
+            " padding: 10px 14px;" % (SURFACE_L2, AMBER if self._attention else LINE_STRONG, TEXT)
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         self._label = QLabel(display_text(self._full_text))
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
         self._label.setAccessibleName(self._full_text)
         self._label.setWordWrap(True)
         self._label.setMaximumWidth(MAX_WIDTH - 48)
@@ -80,8 +92,22 @@ class HudToast(QWidget):
                 pass
 
     def restart(self) -> None:
-        if not self._dismissed and self.isVisible():
+        if self._dismissed or not self.isVisible():
+            return
+        remaining = self._remaining_lifetime_ms()
+        if remaining is None:
             self._timer.start()
+        elif remaining > 0:
+            self._timer.start(
+                min(self._timer.interval(), remaining))
+        else:
+            self.dismiss()
+
+    def _remaining_lifetime_ms(self):
+        if self._shown_at is None or not self._lifetime_ms:
+            return None
+        elapsed = (time.monotonic() - self._shown_at) * 1000
+        return int(self._lifetime_ms - elapsed)
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget() and not getattr(
@@ -101,11 +127,18 @@ class HudToast(QWidget):
 
     def enterEvent(self, event):
         self._timer.stop()
+        if self._hover_started is None:
+            self._hover_started = time.monotonic()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        if not self._dismissed and self.isVisible():
-            self._timer.start()
+        if self._hover_started is not None:
+            hovered = time.monotonic() - self._hover_started
+            self._hover_started = None
+            if self._shown_at is not None and self._lifetime_ms:
+                shift = min(hovered, self._lifetime_ms / 1000)
+                self._shown_at += shift
+        self.restart()
         super().leaveEvent(event)
 
     def set_theme(self, resolved: dict) -> None:
@@ -133,15 +166,32 @@ class HudToast(QWidget):
 
     def _place(self):
         parent = self.parentWidget()
-        width = min(self.sizeHint().width(), MAX_WIDTH)
+        width = min(max(self.sizeHint().width(), 1), MAX_WIDTH)
         if parent is not None:
             corner = parent.mapToGlobal(parent.rect().topRight())
-            self.move(corner.x() - width - 12, corner.y() + 12)
+            x = corner.x() - width - 12
+            y = corner.y() + 12
         else:
             screen = QApplication.primaryScreen()
-            if screen is not None:
-                avail = screen.availableGeometry()
-                self.move(avail.right() - width - 12, avail.top() + 12)
+            if screen is None:
+                return
+            avail = screen.availableGeometry()
+            x = avail.right() - width - 12
+            y = avail.top() + 12
+        screen = QApplication.screenAt(
+            parent.mapToGlobal(parent.rect().center())
+            if parent is not None else self.pos())
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            height = min(max(self.sizeHint().height(), 1),
+                         avail.height())
+            x = min(max(x, avail.left()),
+                    max(avail.left(), avail.right() - width + 1))
+            y = min(max(y, avail.top()),
+                    max(avail.top(), avail.bottom() - height + 1))
+        self.move(x, y)
 
     def show_at_parent_corner(self):
         if not self._full_text:
@@ -163,5 +213,7 @@ class HudToast(QWidget):
             self._animation.setStartValue(start)
             self._animation.setEndValue(self.pos())
             self._animation.start()
+        self._shown_at = time.monotonic()
+        self._lifetime_ms = self._timer.interval() * 2
         self._timer.start()
         return True

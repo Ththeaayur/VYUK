@@ -97,8 +97,8 @@ def _key_present(config_obj=None) -> bool:
     and this probe does none)."""
     try:
         if config_obj is not None:
-            key = getattr(config_obj, "api_key", "") or ""
-            return bool(str(key).strip())
+            key = getattr(config_obj, "api_key", "")
+            return isinstance(key, str) and bool(key.strip())
     except Exception:  # noqa: BLE001 — unreadable reads as absent
         pass
     return False
@@ -108,10 +108,9 @@ def _mic_inputs(audio_inputs=None) -> list:
     """Enumerated microphone inputs, or [] when enumeration is
     unavailable. The caller may inject a list for tests."""
     if audio_inputs is not None:
-        try:
+        if isinstance(audio_inputs, (list, tuple)):
             return list(audio_inputs)
-        except Exception:  # noqa: BLE001 — undListable reads as none
-            return []
+        return []
     try:
         from voice_assistant.core.gui_facade import audio_manager
 
@@ -134,8 +133,8 @@ def _voice_ready(config_obj=None) -> bool:
         pass
     try:
         if config_obj is not None:
-            name = getattr(config_obj, "voice_name", "") or ""
-            return bool(str(name).strip())
+            name = getattr(config_obj, "voice_name", "")
+            return isinstance(name, str) and bool(name.strip())
     except Exception:  # noqa: BLE001 — unreadable reads as unready
         pass
     return False
@@ -226,6 +225,14 @@ class FirstRunProgress:
     store: dict = field(default_factory=dict)
     stages: tuple[str, ...] = FIRST_RUN_STAGES
 
+    def __post_init__(self):
+        if isinstance(self.stages, (list, tuple)) and self.stages \
+                and all(isinstance(s, str) and s
+                        for s in self.stages):
+            self.stages = tuple(self.stages)
+        else:
+            self.stages = FIRST_RUN_STAGES
+
     def _state(self, stage: str) -> str:
         try:
             value = self.store.get(f"firstrun/stage/{stage}", "open")
@@ -291,7 +298,7 @@ def setup_incomplete(store=None) -> bool:
         except Exception:  # noqa: BLE001 — unreadable reads as fresh
             return False
     try:
-        onboarded = bool(store.get("onboarded", False))
+        onboarded = store.get("onboarded", False) is True
     except Exception:  # noqa: BLE001 — unreadable reads as fresh
         return False
     if not onboarded:
@@ -495,7 +502,7 @@ def run_coach_sequence(window, settings_get, settings_set,
         overlay_cls = CoachMarkOverlay
     state = {"outcome": "running", "callbacks": None}
     try:
-        if settings_get(COACH_SHOWN_KEY, False):
+        if settings_get(COACH_SHOWN_KEY, False) is True:
             state["outcome"] = "already-shown"
             return state
     except Exception:  # noqa: BLE001 — unreadable store reads as fresh

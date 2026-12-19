@@ -100,7 +100,8 @@ def is_version_bad(version: str | None,
             continue
         if want_sha is None:
             return True
-        if str(entry.get("sha256") or "").strip().lower() == want_sha:
+        entry_sha = str(entry.get("sha256") or "").strip().lower()
+        if not entry_sha or entry_sha == want_sha:
             return True
     return False
 
@@ -127,7 +128,7 @@ def mark_version_bad(version: str, sha256: str | None = None, *,
              "from_version": from_version,
              "marked_at": _now_iso()}
     entries.insert(0, entry)
-    if _write_json(_BAD_NAME, {"versions": entries}):
+    if _write_json(_BAD_NAME, {"versions": entries[:200]}):
         _log(f"update {version} marked bad "
              f"({entry['reason_code']}) — it will not be offered "
              f"again from the same feed state")
@@ -175,7 +176,8 @@ def write_startup_notice(text: str) -> bool:
     if not str(text or "").strip():
         return False
     return _write_json(_NOTICE_NAME,
-                       {"text": str(text).strip(), "at": _now_iso()})
+                       {"text": str(text).strip()[:2000],
+                        "at": _now_iso()})
 
 
 def read_startup_notice() -> str | None:

@@ -290,7 +290,14 @@ def set_autostart(
     applied=False rather than raising, so a caller can never
     mistake a failed off for a successful one.
     """
-    enabled = bool(enabled)
+    if not isinstance(enabled, bool):
+        adapter = adapter if adapter is not None else _default_adapter()
+        return AutostartResult(
+            applied=False,
+            message=("Auto-start needs a plain yes or no \u2014 "
+                     "nothing was changed."),
+            enabled=current_autostart_state(adapter),
+        )
     resolved = _resolve_data_dir(data_dir)
     adapter = adapter if adapter is not None else _default_adapter()
     if enabled and not get_autostart_consent(resolved):

@@ -101,6 +101,13 @@ class LocalLiveSessionBuiltinMixin:
         # See the section comment above _est_tokens for the overflow
         # this fixes (the legacy protocol alone was ~11,400 tokens).
         total_budget = local_assets.effective_n_ctx() - 512 - 128
+        _msg_cap = max(2000, int(total_budget * 0.5 * 3.2))
+        if isinstance(user_text, str) and len(user_text) > _msg_cap:
+            user_msg = {"role": "user", "content":
+                        user_text[:_msg_cap]
+                        + "\n[message trimmed to fit the on-device "
+                          "brain context]"}
+            self._history[-1] = user_msg
         # The system-prompt head (persona + language directive +
         # verbosity directive) — built by the shared helper the
         # probe calls directly; see local_client_guards.

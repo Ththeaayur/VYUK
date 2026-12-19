@@ -38,6 +38,7 @@ try:
     from . import lifecycle as _lifecycle
     from . import machine_doctor as _doctor
     from . import safemode as _safemode
+    from .plain_errors import plain_error_text as _plain_error_text
     from .config_spec import (
         ENV_KEY_FOR_FIELD as _ENV_KEY_FOR_FIELD,
         QSETTINGS_KEY_FOR_NAME as _QSETTINGS_KEY_FOR_NAME,
@@ -49,6 +50,8 @@ except Exception:  # noqa: BLE001 — direct-by-path import fallback
     from voice_assistant.core import lifecycle as _lifecycle
     from voice_assistant.core import machine_doctor as _doctor
     from voice_assistant.core import safemode as _safemode
+    from voice_assistant.core.plain_errors import (
+        plain_error_text as _plain_error_text)
     from voice_assistant.core.config_spec import (
         ENV_KEY_FOR_FIELD as _ENV_KEY_FOR_FIELD,
         QSETTINGS_KEY_FOR_NAME as _QSETTINGS_KEY_FOR_NAME,
@@ -80,8 +83,7 @@ _PORTABILITY_CONFIG_FIELDS = (
     "vyuk_cost_daily_cap_usd", "vyuk_cost_monthly_cap_usd",
     "vyuk_cost_per_turn_cap_usd",
     "wake_sensitivity", "wake_phrase_alt", "listen_timeout_s",
-    "ack_enabled", "private_mode", "feedback_reporting_enabled",
-    "pronunciations_json", "whisper_hours_enabled",
+    "ack_enabled", "pronunciations_json", "whisper_hours_enabled",
     "whisper_start", "whisper_end", "whisper_factor",
     "kokoro_speed", "transcription_profile",
 )
@@ -91,8 +93,8 @@ _PORTABILITY_QSETTINGS_FIELDS = (
     "appearance_follow_windows", "motion_reduced",
     "sounds_enabled", "sounds_volume", "suggestions_enabled",
     "presence_briefing_enabled", "presence_briefing_time",
-    "ears_ptt_mode", "skills_pinned", "telemetry_enabled",
-    "theme_pack_name", "calendar_view", "memory_view",
+    "ears_ptt_mode", "skills_pinned", "theme_pack_name",
+    "calendar_view", "memory_view",
 )
 CONFIG_BACKED_KEYS = tuple(
     _ENV_KEY_FOR_FIELD[f] for f in _PORTABILITY_CONFIG_FIELDS)
@@ -310,13 +312,20 @@ def backup_tick(now: datetime, data_dir: str, settings: dict) -> dict:
                 "the new backup did not verify after writing (%s) "
                 "- it was deleted and older backups were kept"
                 % _backup._verify_failure_reason(check))
-        _backup.prune_backups(backups_dir, BACKUP_RETENTION_COUNT,
-                              BACKUP_RETENTION_BYTES)
+        try:
+            report["prune"] = _backup.prune_backups(
+                backups_dir, BACKUP_RETENTION_COUNT,
+                BACKUP_RETENTION_BYTES)
+        except Exception as exc:
+            report["prune_error"] = _plain_error_text(exc)
         return report
 
     result = _backup.schedule_tick(record, now, _run)
     if result.get("ran"):
-        _backup.save_schedule_record(data_dir, result["record"])
+        try:
+            _backup.save_schedule_record(data_dir, result["record"])
+        except Exception as exc:
+            result["record_save_error"] = _plain_error_text(exc)
         key = os.path.abspath(data_dir)
         if result.get("ok"):
             _BACKUP_FAILED_ATTEMPTS.pop(key, None)
