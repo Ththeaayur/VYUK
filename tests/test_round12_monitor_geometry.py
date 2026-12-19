@@ -111,18 +111,17 @@ class CaptureGeometryTests(unittest.TestCase):
         backend, result = self.grab(
             LAYOUTS["right_portrait_offset"], (0, -400, 500, -100))
         self.assertFalse(result["ok"])
-        self.assertIn("not on any monitor", result["reason"])
+        self.assertIn("not fully on a monitor", result["reason"])
         self.assertEqual(backend.grabs, [])
         self.assertEqual(_ImageGrabFake.calls, [])
 
-    def test_single_monitor_spill_routes_virtual(self):
+    def test_single_monitor_spill_refused(self):
         backend, result = self.grab(
             LAYOUTS["right_portrait_offset"], (100, 1000, 500, 1300))
-        self.assertTrue(result["ok"], result["reason"])
+        self.assertFalse(result["ok"])
+        self.assertIn("not fully on a monitor", result["reason"])
         self.assertEqual(backend.grabs, [])
-        self.assertEqual(_ImageGrabFake.calls, [(100, 1000, 500, 1300)])
-        self.assertIsNone(result["monitor"])
-        self.assertEqual(result["region"], (100, 1000, 500, 1300))
+        self.assertEqual(_ImageGrabFake.calls, [])
 
     def test_negative_monitor_contained_region(self):
         backend, result = self.grab(
@@ -147,7 +146,7 @@ class CaptureGeometryTests(unittest.TestCase):
         backend, result = self.grab(
             LAYOUTS["stacked"], (0, 0, 200, 200))
         self.assertFalse(result["ok"])
-        self.assertIn("not on any monitor", result["reason"])
+        self.assertIn("not fully on a monitor", result["reason"])
 
     def test_whole_desktop_still_grabs_bounds(self):
         backend = _Backend(LAYOUTS["right_portrait_offset"])

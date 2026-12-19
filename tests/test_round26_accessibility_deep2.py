@@ -125,8 +125,9 @@ class DialogFocusTests(unittest.TestCase):
         seen = {}
 
         def probe():
+            dialog = self.app.activeModalWidget() or \
+                self.app.activeWindow()
             try:
-                dialog = self.app.activeWindow()
                 dialog._prompt_confirm_first.setText("abc")
                 dialog._prompt_confirm_second.setText("xyz")
                 dialog._buttons["ok"].click()
@@ -134,8 +135,7 @@ class DialogFocusTests(unittest.TestCase):
                 seen["error_visible"] = \
                     dialog._prompt_confirm_error.isVisible()
             finally:
-                QTest.keyClick(self.app.focusWidget(),
-                               Qt.Key.Key_Escape)
+                dialog.reject()
 
         QTimer.singleShot(400, probe)
         HudDialog.prompt_confirm(self.parent, "Set PIN", "Choose",

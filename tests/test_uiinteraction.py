@@ -457,6 +457,7 @@ class TestInteractionQt(unittest.TestCase):
         stub.chat_layout = layout
         stub._group_break = False
         stub._scroll_chat_to_bottom = lambda: None
+        stub._prune_chat_scrollback = lambda: None
         stub._show_page = lambda idx: shown.append(idx)
         # _notify delegates to the real _add_system; bind it onto
         # the stub so the test drives real code, not a fake.

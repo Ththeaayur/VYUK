@@ -258,6 +258,8 @@ class IndexFreshnessTests(unittest.TestCase):
         try:
             conn.execute("UPDATE files SET indexed_at = ?",
                          (time.time() - 3 * 86400,))
+            conn.execute("UPDATE index_meta SET value = ?",
+                         (time.time() - 3 * 86400,))
             conn.commit()
         finally:
             conn.close()

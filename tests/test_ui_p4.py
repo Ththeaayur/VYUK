@@ -204,14 +204,14 @@ class TestEffectLines(unittest.TestCase):
         from voice_assistant.core.gui_facade import settings_search as ss
         # UI Phase 5 (2026-11-27): the "Home hub" card joins the
         # effect table as instant (34 entries, 31 instant).
-        self.assertEqual(len(ss.CARD_EFFECT), 34)
+        self.assertEqual(len(ss.CARD_EFFECT), 37)
         nxt = {t for t, v in ss.CARD_EFFECT.items()
                if v == "Takes effect the next time you connect."}
         self.assertEqual(
             nxt, {"How VYUK thinks", "Voice", "Local brain"})
         inst = {t for t, v in ss.CARD_EFFECT.items()
                 if v == "Applies instantly."}
-        self.assertEqual(len(inst), 31)
+        self.assertEqual(len(inst), 34)
         # The two owed timings are absent, never guessed.
         self.assertEqual(ss.card_effect_line("Presence"), "")
         self.assertEqual(ss.card_effect_line("Your settings file"), "")
@@ -221,10 +221,11 @@ class TestEffectLines(unittest.TestCase):
     def test_effect_titles_are_real_cards(self):
         from voice_assistant.core.gui_facade import settings_search as ss
         titles = set()
-        for path in (ROOT / "gui").glob("window_*.py"):
+        for path in list((ROOT / "gui").glob("window_*.py")) + list(
+                (ROOT / "gui").glob("pf_*.py")):
             src = path.read_text(encoding="utf-8")
             for m in re.finditer(
-                    r"_settings_card\(\s*\n?\s*[^,]+,\s*\"([^\"]+)\"",
+                    r"_(?:settings_)?card\(\s*\n?\s*[^,]+,\s*\"([^\"]+)\"",
                     src):
                 titles.add(m.group(1))
         # The dynamic first-open card passes its title through a

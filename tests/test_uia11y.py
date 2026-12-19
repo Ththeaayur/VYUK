@@ -634,7 +634,7 @@ class TestBubbleMechanismPresent(unittest.TestCase):
                     "def _maybe_hide_actions",
                     "def _tab_tail",
                     "installEventFilter(self)",
-                    'setAccessibleName(f"Message from {who}")',
+                    'setAccessibleName(f"Message from {_who}")',
                     '"Copy message"',
                     '"Read aloud"',
                     'btn.setAccessibleName(acc_name)',

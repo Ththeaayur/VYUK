@@ -46,6 +46,16 @@ if _QT and "voice_assistant" not in sys.modules:
     sys.modules["voice_assistant"] = _pkg
     sys.modules["voice_assistant.core"] = _core
 
+_QS_TMP = None
+if _QT:
+    import tempfile as _tempfile
+
+    from PySide6.QtCore import QSettings as _QSettings
+
+    _QS_TMP = _tempfile.TemporaryDirectory()
+    _QSettings.setPath(_QSettings.Format.IniFormat,
+                       _QSettings.Scope.UserScope, _QS_TMP.name)
+
 if _QT:
     try:
         from gui.onboarding import OnboardingDialog
@@ -63,6 +73,30 @@ class FirstRunCutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = _QA.instance() or _QA([])
+
+    def setUp(self):
+        from PySide6.QtCore import QSettings as _QS
+
+        qs = _QS("NovaAI", "Nova")
+        stages = ("hello", "signin", "voice", "first_task",
+                  "interaction", "brain", "permissions",
+                  "first_mission")
+        keys = ["firstrun/stage/" + stage for stage in stages]
+        keys += ["setup/brain_choice", "onboarded"]
+        prior = {key: qs.value(key) for key in keys}
+        for key in keys:
+            qs.remove(key)
+        qs.sync()
+
+        def _restore():
+            for key, value in prior.items():
+                if value is None:
+                    qs.remove(key)
+                else:
+                    qs.setValue(key, value)
+            qs.sync()
+
+        self.addCleanup(_restore)
 
     def _dialog(self, **kwargs):
         dlg = OnboardingDialog(**kwargs)

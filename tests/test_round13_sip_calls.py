@@ -736,7 +736,7 @@ class TestOutboundLifecycle(StoreCase):
             trunk=self.trunk_json(peer), timeout_s=30,
             _store=self.store, _renderer=_renderer,
             _sock_factory=_sock_factory)
-        self.assertIn("transferred to 5559999", out)
+        self.assertIn("transfer accepted by the trunk for 5559999", out)
         self.assertIn("REFER", peer.methods())
 
     def test_no_recording_stored(self):

@@ -260,7 +260,7 @@ class RankWindowTests(WindowBase):
         # ("Connect a Home Assistant instance…") matches
         # "connect" the same way.
         self.assertEqual(self._result_set(),
-                         {"Sounds", "Permissions", "Screen watching",
+                         {"Sounds", "Permissions",
                           "Browser control", "Notices",
                           "How VYUK thinks", "Your world", "Presence",
                           "Local brain", "Help", "Power & network",

@@ -267,9 +267,9 @@ def test_platform_outputs_from_displays():
         bounds=(0, 0, 5759, 1799))
     be = _sc._PlatformBackend(stub)
     assert be.outputs() == [
-        {"index": 0, "x": 0, "y": 0, "width": 2880,
+        {"index": 1, "x": 0, "y": 0, "width": 2880,
          "height": 1800, "primary": True},
-        {"index": 1, "x": 2880, "y": 0, "width": 2880,
+        {"index": 2, "x": 2880, "y": 0, "width": 2880,
          "height": 1800, "primary": False},
     ]
 
@@ -306,7 +306,7 @@ def test_platform_grab_frame_crops_one_monitor():
         image=_two_display_image(), displays=_two_displays(),
         bounds=(0, 0, 5759, 1799))
     be = _sc._PlatformBackend(stub)
-    arr = be.grab_frame(1, (0, 0, 2880, 1800))
+    arr = be.grab_frame(2, (0, 0, 2880, 1800))
     assert arr.shape == (1800, 2880, 3)
     assert tuple(arr[10, 10]) == (0, 200, 0)
 

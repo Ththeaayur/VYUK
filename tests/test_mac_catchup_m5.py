@@ -149,7 +149,7 @@ class TestNewProtocolKinds:
         channel, ok, _msg = route.ensure_channel()
         assert ok
         try:
-            channel._note_handshake()
+            channel._note_handshake("mac-host")
             assert route.extension_probe()[0] is True
             from core.browser.browser_host_channel import rendezvous_path
             client_target = rendezvous_path()

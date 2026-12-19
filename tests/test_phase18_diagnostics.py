@@ -260,7 +260,9 @@ class DoctorDiagnosticsButtonTests(unittest.TestCase):
             stored = json.loads(saved[0].read_text(
                 encoding="utf-8"))
             self.assertTrue(fr.diagnostics_report_is_safe(stored))
-            self.assertEqual(stored["doctor"], DOCTOR)
+            self.assertEqual(stored["doctor"], DOCTOR + [
+                "Doctor summary is from a failed run and may "
+                "be partial."])
             self.assertEqual(recorded, [saved[0].name])
             self.assertIn(str(saved[0]), page.export_result.text())
 

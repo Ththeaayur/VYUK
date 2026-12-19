@@ -360,7 +360,7 @@ class TestBuild3Window(WindowBase):
         # screen now, so the title census walks every section's
         # content, not the one page content.
         self._show_settings()
-        self.assertEqual(len(self.window._settings_card_texts), 45)
+        self.assertEqual(len(self.window._settings_card_texts), 44)
         from PySide6.QtWidgets import QLabel
 
         titles = set()

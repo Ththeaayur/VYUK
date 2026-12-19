@@ -305,12 +305,14 @@ class TestRun29SettingsCards(WindowBase):
         # A slow Calendar read proves the GUI thread is not waiting.
         def _slow_events(*args, **kwargs):
             time.sleep(0.5)
-            return [{"id": "1", "title": "Standup"},
-                    {"id": "2", "title": "Review"}]
+            return {"ok": True,
+                    "events": [{"id": "1", "summary": "Standup"},
+                               {"id": "2", "summary": "Review"}],
+                    "report": {"complete": True}}
         t0 = time.monotonic()
         with mock.patch(
                 "voice_assistant.core.gui_facade"
-                ".google_services_calendar.next_events",
+                ".google_services_calendar.todays_schedule_data",
                 side_effect=_slow_events):
             with mock.patch(
                     "voice_assistant.core.gui_facade.unread_count",

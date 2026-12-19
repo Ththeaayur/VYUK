@@ -59,7 +59,7 @@ class TestPhotoIndex(_PhotoIndexCase):
         status = di.photo_index_status()
         self.assertIn("3 photo(s)", status)
         self.assertIn("3 with a usable date", status)
-        self.assertIn("visual captions are not built yet", status)
+        self.assertIn("none captioned yet", status)
         # The photo with no EXIF date falls back to its file date
         # (photo_organise's rule) — dated by mtime, and the match
         # reason says so, instead of the photo being dropped.

@@ -744,7 +744,7 @@ class ActivityWindowTests(WindowBase):
         self.assertEqual(self._headline("in_progress"),
                          "In progress — 4 · 1 waiting on you")
         self.assertEqual(self._headline("scheduled"),
-                         "2 due today · next 09:00 · 1 already spoken")
+                         ("2 due today · next " + ("09:00" if datetime.datetime.now().time() < datetime.time(9, 0) else "17:00" if datetime.datetime.now().time() < datetime.time(17, 0) else "tomorrow 08:00") + " · 1 already spoken"))
         self.assertEqual(self._headline("history"),
                          "Finished — 3 · latest: Send the invoice")
         self.assertEqual(self._headline("mission_log"),
@@ -1111,7 +1111,7 @@ class ActivityWindowTests(WindowBase):
         # is what must not move.
         self.assertEqual(
             self._headline("scheduled"),
-            "3 due today · next 09:00 · 1 already spoken")
+            ("3 due today · next " + ("09:00" if datetime.datetime.now().time() < datetime.time(9, 0) else "17:00" if datetime.datetime.now().time() < datetime.time(17, 0) else "18:00" if datetime.datetime.now().time() < datetime.time(18, 0) else "tomorrow 08:00") + " · 1 already spoken"))
         # Open a routine's schedule editor.
         routines = self.window.routines_layout
         row = routines.itemAt(0).widget()

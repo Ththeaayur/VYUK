@@ -305,11 +305,11 @@ class TestSkillPins(_QtTempStore):
 
     def test_corrupt_store_reads_as_empty(self):
         from gui.skill_pins import pinned_tools
-        from voice_assistant.core.gui_facade import qsettings_set
-        qsettings_set("skills/pinned", 42, settings=self.settings)
+        self.settings.setValue("skills/pinned", 42)
+        self.settings.sync()
         self.assertEqual(pinned_tools(settings=self.settings), [])
-        qsettings_set("skills/pinned", {"a": 1},
-                      settings=self.settings)
+        self.settings.setValue("skills/pinned", {"a": 1})
+        self.settings.sync()
         self.assertEqual(pinned_tools(settings=self.settings), [])
 
     def test_lone_string_reads_as_one_pin(self):
@@ -317,9 +317,8 @@ class TestSkillPins(_QtTempStore):
         # the normaliser accepts that form (it is the stored
         # shape of a single pin, not corruption).
         from gui.skill_pins import pinned_tools
-        from voice_assistant.core.gui_facade import qsettings_set
-        qsettings_set("skills/pinned", "send_email",
-                      settings=self.settings)
+        self.settings.setValue("skills/pinned", "send_email")
+        self.settings.sync()
         self.assertEqual(pinned_tools(settings=self.settings),
                          ["send_email"])
 

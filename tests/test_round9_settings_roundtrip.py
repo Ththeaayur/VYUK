@@ -144,7 +144,7 @@ class QSettingsRoundTripTests(unittest.TestCase):
         return cs.qsettings_store(self.path)
 
     def test_every_qsettings_setting_round_trips_and_resets(self):
-        self.assertEqual(len(cs.QSETTINGS_FIELDS), 114)
+        self.assertEqual(len(cs.QSETTINGS_FIELDS), 115)
         for name, key, typ, default in cs.QSETTINGS_FIELDS:
             with self.subTest(key=key):
                 self.assertEqual(

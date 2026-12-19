@@ -122,7 +122,7 @@ class ExportTests(unittest.TestCase):
 class ImportPlanTests(unittest.TestCase):
     def test_hostile_file_cannot_grant_consent_or_pollute(self):
         planned, skipped = sp.plan_import({
-            "theme": "Red",
+            "theme": "Rose",
             "suggestions/auto_act": True,
             "suggestions/auto_act_download_open": True,
             "privacy/continuous_display_choice": '{"choice": "always"}',
@@ -138,7 +138,7 @@ class ImportPlanTests(unittest.TestCase):
             "": "v",
             "Theme": "Blue",
         })
-        self.assertEqual(planned, {"theme": "Red"})
+        self.assertEqual(planned, {"theme": "Rose"})
         self.assertIn("suggestions/auto_act", skipped["state_or_consent"])
         self.assertIn("telemetry/enabled", skipped["state_or_consent"])
         self.assertIn("unknown/thing", skipped["unknown"])
@@ -167,13 +167,12 @@ class ImportPlanTests(unittest.TestCase):
             "voice/briefing_speed": 2,
             "theme": 7,
         })
-        self.assertEqual(skipped["invalid"], [])
+        self.assertEqual(skipped["invalid"], ["theme"])
         self.assertEqual(planned["sounds_enabled"], False)
         self.assertEqual(planned["appearance/font_scale"], 3.0)
         self.assertEqual(planned["sounds_volume"], 0.0)
         self.assertEqual(planned["pulse/refresh_ms"], 100)
         self.assertEqual(planned["voice/briefing_speed"], 2.0)
-        self.assertEqual(planned["theme"], "7")
 
     def test_round_trip_exact_for_travelling_choices(self):
         original = {
@@ -213,18 +212,18 @@ class ParseTests(unittest.TestCase):
     def test_older_and_unversioned_shapes_accepted(self):
         self.assertEqual(
             sp.parse_import_payload(
-                self._raw({"settings": {"theme": "Red"}}), "1.0.0"),
-            {"theme": "Red"})
+                self._raw({"settings": {"theme": "Rose"}}), "1.0.0"),
+            {"theme": "Rose"})
         self.assertEqual(
             sp.parse_import_payload(
                 self._raw({"app": "VYUK", "version": "0.9",
-                           "settings": {"theme": "Red"}}), "1.0.0"),
-            {"theme": "Red"})
+                           "settings": {"theme": "Rose"}}), "1.0.0"),
+            {"theme": "Rose"})
 
     def test_duplicates_nan_oversize_and_non_object_refused(self):
         with self.assertRaises(ValueError):
             sp.parse_import_payload(
-                b'{"app": "VYUK", "settings": {"theme": "Red",'
+                b'{"app": "VYUK", "settings": {"theme": "Rose",'
                 b' "theme": "Blue"}}', "1.0.0")
         with self.assertRaises(ValueError):
             sp.parse_import_payload(
@@ -245,8 +244,8 @@ class ApplyTests(unittest.TestCase):
         store = FakeStore({"theme": "Cyan", "orb_style": "Aura"})
         store.fail_on = "orb_style"
         with self.assertRaises(RuntimeError):
-            sp.apply_import(store, {"theme": "Red",
-                                    "orb_style": "Halo",
+            sp.apply_import(store, {"theme": "Rose",
+                                    "orb_style": "Aura",
                                     "home/city": "Pune"})
         self.assertEqual(
             store.d, {"theme": "Cyan", "orb_style": "Aura"})
@@ -274,7 +273,7 @@ class GuiMixinTests(unittest.TestCase):
             pathlib.Path(path).write_text(json.dumps({
                 "app": "VYUK", "version": "1.0.0",
                 "settings": {
-                    "theme": "Red",
+                    "theme": "Rose",
                     "suggestions/auto_act": True,
                     "api_key": "sk-x",
                     "unknown/thing": 1,
@@ -284,7 +283,7 @@ class GuiMixinTests(unittest.TestCase):
                     module.HudDialog, "pick_file",
                     staticmethod(lambda *a, **k: path)):
                 host._import_settings()
-        self.assertEqual(host.settings.d, {"theme": "Red"})
+        self.assertEqual(host.settings.d, {"theme": "Rose"})
         self.assertIn("Imported 1 settings", host.note)
         self.assertIn("must be made on this PC", host.note)
         self.assertIn("secret-shaped", host.note)
@@ -336,13 +335,13 @@ class DoctorResetTests(unittest.TestCase):
                 self.text = text
 
         host = types.SimpleNamespace(
-            settings=FakeStore({"theme": "Red", "onboarded": True}),
+            settings=FakeStore({"theme": "Rose", "onboarded": True}),
             _w10_doctor_status=FakeLabel())
         with mock.patch.object(module, "_TypedConfirmDialog", FakeDialog):
             module.PagesSystemMixin._w10_doctor_reset(host)
         self.assertEqual(host.settings.d, {})
         self.assertEqual(host.settings.synced, 1)
-        self.assertIn("voice, language and brain choices stay",
+        self.assertIn("calendar-quiet",
                       host._w10_doctor_status.text)
 
     def test_reset_dialog_names_env_contents_honestly(self):

@@ -593,14 +593,14 @@ class DoctorBuild6Tests(WindowBase):
                                                "FAIL": 0},
                        "check_counts": {"PASS": 37, "WARN": 0,
                                         "FAIL": 0},
-                       "findings": [], "text": ""})
+                       "findings": [], "text": "report"})
         self.assertEqual(page.hero_title.text(), "Healthy")
         self.assertIn("37 checks passed", page.hero_counts.text())
         page._on_done({"ok": True, "counts": {"PASS": 40, "WARN": 25,
                                                "FAIL": 3},
                        "check_counts": {"PASS": 30, "WARN": 5,
                                         "FAIL": 2},
-                       "findings": [], "text": ""})
+                       "findings": [], "text": "report"})
         self.assertEqual(page.hero_title.text(), "7 issues")
         self.assertIn("30 checks passed", page.hero_counts.text())
 

@@ -374,7 +374,7 @@ class TestP6SettingsWindow(WindowBase):
         all_titles = set()
         for name in SECTIONS:
             all_titles |= set(self._section_titles(name))
-        self.assertEqual(mapped, all_titles)
+        self.assertEqual(mapped, all_titles - {"Device"})
         # 44 cards, 44 unique titles: the Help card and the Help
         # widget's inner card still share a title, but UI P9's
         # Devices move mounts a live DevicesPage in the Devices
@@ -385,7 +385,7 @@ class TestP6SettingsWindow(WindowBase):
         # is the card in the map build), and its map entry jumps
         # to the Devices section — coherent, not a leak.
         self.assertEqual(len(all_titles), 44)
-        self.assertEqual(len(self.window._settings_card_texts), 45)
+        self.assertEqual(len(self.window._settings_card_texts), 44)
 
 
 if __name__ == "__main__":

@@ -464,6 +464,7 @@ class TestPerSiteQt(_DegradedReset):
         stub = SimpleNamespace(
             settings=self._readonly_store(),
             brain_choice="local",
+            _record_persist_failure=lambda label: None,
         )
         # _persist_brain_choice writes through the DEFAULT store
         # (no settings=) — make that store the read-only one.
@@ -480,6 +481,7 @@ class TestPerSiteQt(_DegradedReset):
         stub = SimpleNamespace(
             settings=self._readonly_store(),
             _sound_checkbox=SimpleNamespace(isChecked=lambda: True),
+            _record_persist_failure=lambda label: None,
         )
         patch_bare, patch_voice = self._readonly_default_store()
         with patch_bare, patch_voice:

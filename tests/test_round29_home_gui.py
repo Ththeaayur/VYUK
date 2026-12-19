@@ -381,7 +381,7 @@ class HomeGuiDeepTests(unittest.TestCase):
         self.host._home_greeting_worker = Worker
         self.host._on_home_greeting_done(Worker)
         self.assertEqual(self.host.home_greeting.text(),
-                         "Couldn't check your day just now.")
+                         "Couldn't check your day.")
 
     def test_greeting_counts_only_today(self):
         self.host.home_greeting = QLabel("old")

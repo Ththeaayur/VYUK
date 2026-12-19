@@ -90,6 +90,15 @@ class TestKokoroSessionRewire(unittest.TestCase):
                              "python": sys.executable}))
         session = LocalLiveSession()
         session._kokoro_child = child
+
+        class _Manager:
+            playback_queue = None
+            chunk_size = 1024
+
+            def enqueue_playback(self, pcm):
+                return 1 if pcm else 0
+
+        session._audio_manager = _Manager()
         return session, stack
 
     def test_session_synthesis_returns_pcm_through_child(self):

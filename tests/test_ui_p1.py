@@ -423,6 +423,11 @@ class TestUiP1Gui(WindowBase):
         _orig_records = dict(_ledger._records)
         _ledger._records.clear()
         _ledger._save()
+        import voice_assistant.core.google_services_calendar as _cal
+        _orig_today = _cal.todays_schedule_data
+        _cal.todays_schedule_data = lambda: {
+            "ok": True, "events": [],
+            "report": {"complete": True}}
         try:
             _show(self.window, 0)
             self.window.resize(1280, 800)
@@ -459,6 +464,7 @@ class TestUiP1Gui(WindowBase):
             _l._records.clear()
             _l._records.update(_orig_records)
             _l._save()
+            _cal.todays_schedule_data = _orig_today
 
     def test_memory_six_tabs_and_fact_cards(self):
         _show(self.window, 2)

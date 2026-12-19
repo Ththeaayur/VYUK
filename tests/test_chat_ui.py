@@ -556,6 +556,12 @@ class _Fake:
     def get_all_facts(self, *a, **k):
         return []
 
+    def get_all_reminders_with_epoch(self, *a, **k):
+        return []
+
+    def get_routines(self, *a, **k):
+        return []
+
     def search_facts(self, *a, **k):
         return []
 

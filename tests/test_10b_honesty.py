@@ -2175,6 +2175,8 @@ class GuiRenameGatingTests(unittest.TestCase):
             _refresh_memories=lambda: refreshes.append(True),
             _show_mem_undo=lambda rows, label=None: undos.append(
                 (rows, label)),
+            _mem_private_on=lambda: False,
+            _notify=lambda text: None,
         )
         return fake, undos, refreshes
 

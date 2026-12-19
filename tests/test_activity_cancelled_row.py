@@ -124,11 +124,12 @@ class TestCancelledRowMapping(unittest.TestCase):
 
     def test_history_placement_by_source_scan(self):
         src = _refresh_source()
-        # In progress = running/paused/verifying — the refresh now
-        # splits via TaskLedger().all_records() (Tier 8 fixes
-        # Group C: the old 'in ("running", "paused")' pin predates
-        # the verifying split); cancelled is not there.
-        self.assertIn('in ("running", "paused", "verifying")', src)
+        # In progress = everything not terminal (round 30:
+        # pending/unknown records were invisible there); the
+        # split is the negation of the terminal set, so
+        # cancelled is not there.
+        self.assertIn(
+            'not in ("completed", "failed", "cancelled")', src)
         # History = completed/failed/cancelled.
         self.assertIn('in ("completed", "failed", "cancelled")', src)
         # History rows render with NO live-gate hint passed: the

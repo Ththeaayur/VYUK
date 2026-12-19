@@ -532,14 +532,19 @@ class RoomWindowTests(WindowBase):
         from PySide6.QtTest import QTest
         import time as _time
         import voice_assistant.core.google_services as _gs
+        import voice_assistant.core.google_services_calendar as _cal
         _orig_conn = _gs.is_connected
         _orig_next = _gs.next_events
+        _orig_today = _cal.todays_schedule_data
         try:
             self.window._skip_boot_sequence()
         except Exception:  # noqa: BLE001 — the rule works either way
             pass
         _gs.is_connected = lambda: True
         _gs.next_events = lambda within_hours=24, limit=20: []
+        _cal.todays_schedule_data = lambda: {
+            "ok": True, "events": [],
+            "report": {"complete": True}}
         try:
             self.window.resize(1280, 800)
             self.window.show()
@@ -565,6 +570,7 @@ class RoomWindowTests(WindowBase):
         finally:
             _gs.is_connected = _orig_conn
             _gs.next_events = _orig_next
+            _cal.todays_schedule_data = _orig_today
 
     def test_briefing_summary_multi_clause_still_elides(self):
         """Finding 1, the guard: a real multi-clause schedule

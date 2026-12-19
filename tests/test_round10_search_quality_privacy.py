@@ -420,7 +420,7 @@ def test_photo_search_terms_ranking_and_stale(indexed, tmp_path):
             "INSERT INTO photos (path, name, taken_at, "
             "taken_source, mtime, size, caption_status, "
             "indexed_at) VALUES (?, ?, ?, 'exif', ?, ?, 'none', ?)",
-            (str(path), path.name, time.time(), time.time(), 3,
+            (str(path), path.name, time.time(), path.stat().st_mtime, 3,
              time.time()))
     conn.commit()
     conn.close()

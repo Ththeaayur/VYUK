@@ -280,7 +280,8 @@ class _WizardGuard:
         for key in self._QKEYS:
             self._saved_q[key] = s.value(key)
             s.remove(key)
-        for stage in STAGES:
+        for stage in STAGES + ("hello", "signin", "voice",
+                               "first_task"):
             key = f"firstrun/stage/{stage}"
             self._saved_q[key] = s.value(key)
             s.remove(key)

@@ -154,7 +154,7 @@ class CompletenessTests(_Base):
         manifest = json.loads(entries["manifest.json"])
         self.assertEqual(manifest["app_version"], VERSION)
         self.assertIn("grants", rep["sentence"])
-        self.assertIn("trust", rep["sentence"])
+        self.assertIn("always-allow", rep["sentence"])
 
     def test_wal_disk_index_snapshot_holds_uncheckpointed_rows(self):
         rep = B.export_my_data(data_dir=self.data)

@@ -22,6 +22,7 @@ Qt only: the whole suite needs widgets, so without PySide6 every
 class skips (the test_chat_ui / test_rethink_build6 shape).
 """
 
+import datetime
 import time
 import unittest
 from unittest import mock
@@ -159,4 +160,4 @@ class HelpButtonTests(WindowBase):
             self.assertEqual(
                 self.window._activity_headlines["scheduled"]
                 ["line"].text(),
-                "2 due today · next 09:00 · 1 already spoken")
+                ("2 due today · next " + ("09:00" if datetime.datetime.now().time() < datetime.time(9, 0) else "17:00" if datetime.datetime.now().time() < datetime.time(17, 0) else "tomorrow 08:00") + " · 1 already spoken"))

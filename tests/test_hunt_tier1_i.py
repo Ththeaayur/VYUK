@@ -42,6 +42,7 @@ def _install_facade_stub():
     facade.qsettings_get = lambda *args, **kwargs: None
     facade.qsettings_set = lambda *args, **kwargs: None
     facade.qsettings_set_noted = lambda *args, **kwargs: None
+    facade.qsettings_remove = lambda *args, **kwargs: None
     facade.live_session = SimpleNamespace(is_connected=False)
     for _name, _mod in (("voice_assistant", pkg),
                         ("voice_assistant.core", core_pkg),
