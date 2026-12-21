@@ -107,9 +107,9 @@ def _env_bool_value(raw: str | None, default: bool) -> bool:
     """1/true/yes/on is True, 0/false/no/off is False, anything else
     (unset or a typo) falls back to `default`."""
     text = (raw or "").strip().lower()
-    if text in ("1", "true", "yes", "on"):
+    if text in ("1", "true", "yes", "on", "enabled"):
         return True
-    if text in ("0", "false", "no", "off"):
+    if text in ("0", "false", "no", "off", "disabled"):
         return False
     return default
 
@@ -118,10 +118,10 @@ def _env_int_value(raw: str | None, default: int | None) -> int | None:
     """An integer value, or `default` when unset or unparseable."""
     if raw is None or not str(raw).strip():
         return default
-    try:
-        return int(str(raw).strip())
-    except (TypeError, ValueError):
+    text = str(raw).strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", text):
         return default
+    return int(text)
 
 
 def _env_float_value(raw: str | None, default: float | None) -> float | None:
@@ -130,10 +130,12 @@ def _env_float_value(raw: str | None, default: float | None) -> float | None:
     comparison downstream, so they heal like a typo)."""
     if raw is None or not str(raw).strip():
         return default
-    try:
-        value = float(str(raw).strip())
-    except (TypeError, ValueError):
+    text = str(raw).strip()
+    if not re.fullmatch(
+            r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?",
+            text):
         return default
+    value = float(text)
     return value if math.isfinite(value) else default
 
 
@@ -1074,7 +1076,16 @@ QSETTINGS_FIELDS: tuple[tuple[str, str, type, Any], ...] = (
 
 def qsettings_defaults() -> dict[str, Any]:
     """QSettings key -> default (the single home for these defaults)."""
-    return {key: default for _, key, _, default in QSETTINGS_FIELDS}
+    out = {}
+    for _, key, _, default in QSETTINGS_FIELDS:
+        if isinstance(default, list):
+            default = list(default)
+        elif isinstance(default, dict):
+            default = dict(default)
+        elif isinstance(default, set):
+            default = set(default)
+        out[key] = default
+    return out
 
 
 _QSETTINGS_BY_KEY: dict[str, tuple[str, type, Any]] = {
@@ -1165,12 +1176,10 @@ def _qsettings_coerce(raw, typ, default, key=None):
         if isinstance(raw, bool):
             return int(raw)
         if isinstance(raw, str):
-            if len(raw) > 32:
+            if len(raw) > 32 or not re.fullmatch(
+                    r"[+-]?[0-9]+", raw.strip()):
                 return default
-            try:
-                value = int(raw.strip())
-            except ValueError:
-                return default
+            value = int(raw.strip())
             bounds = _QSETTINGS_RANGES.get(key)
             return value if _in_range(value, bounds) else default
         if isinstance(raw, float) and (
@@ -1187,7 +1196,10 @@ def _qsettings_coerce(raw, typ, default, key=None):
     if typ is float:
         if isinstance(raw, bool):
             return default
-        if isinstance(raw, str) and len(raw) > 64:
+        if isinstance(raw, str) and (
+                len(raw) > 64 or not re.fullmatch(
+                    r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)"
+                    r"([eE][+-]?[0-9]+)?", raw.strip())):
             return default
         try:
             value = float(raw)
@@ -1199,6 +1211,14 @@ def _qsettings_coerce(raw, typ, default, key=None):
         return value if _in_range(value, bounds) else default
     if typ is str:
         if isinstance(raw, str):
+            if len(raw) > 1000000 or any(
+                    (ord(ch) < 32 and ch not in "\n\r\t")
+                    or 127 <= ord(ch) <= 159
+                    or "\u200b" <= ch <= "\u200f"
+                    or "\u202a" <= ch <= "\u202e"
+                    or "\u2066" <= ch <= "\u2069"
+                    or ch == "\ufeff" for ch in raw):
+                return default
             return raw
         if isinstance(raw, bool):
             return "true" if raw else "false"
@@ -1209,7 +1229,37 @@ def _qsettings_coerce(raw, typ, default, key=None):
         return default
     if typ is list:
         if isinstance(raw, (list, tuple)):
-            return list(raw[:10000])
+            out = []
+            for entry in raw[:10000]:
+                if isinstance(entry, dict):
+                    if len(entry) > 16 or any(
+                            not isinstance(k, str)
+                            or isinstance(v, bool) or v is None
+                            or isinstance(
+                                v, (dict, list, tuple, set))
+                            or (isinstance(v, str) and (
+                                len(v) > 10000
+                                or _qsettings_coerce(
+                                    v, str, None) is None))
+                            or (isinstance(v, float)
+                                and not math.isfinite(v))
+                            for k, v in entry.items()):
+                        return list(default) \
+                            if isinstance(default, list) else default
+                    out.append(dict(entry))
+                    continue
+                if isinstance(entry, bool) or entry is None \
+                        or isinstance(entry, (list, tuple, set)) \
+                        or (isinstance(entry, str) and (
+                            len(entry) > 10000
+                            or _qsettings_coerce(
+                                entry, str, None) is None)) \
+                        or (isinstance(entry, float)
+                            and not math.isfinite(entry)):
+                    return list(default) \
+                        if isinstance(default, list) else default
+                out.append(entry)
+            return out
         return raw
     try:
         if len(raw) > 65536:
@@ -1244,7 +1294,7 @@ def _qsettings_coerce_for_write(value, typ, key):
             number = int(value)
         elif isinstance(value, str):
             text = value.strip()
-            if not re.fullmatch(r"[+-]?\d+", text):
+            if not re.fullmatch(r"[+-]?[0-9]+", text):
                 raise ValueError(
                     f"cannot store {value!r} for QSettings key {key!r}: "
                     "not an int")
@@ -1272,7 +1322,7 @@ def _qsettings_coerce_for_write(value, typ, key):
                 f"cannot store {value!r} for QSettings key {key!r}: "
                 "not a float")
         if isinstance(value, str) and not re.fullmatch(
-                r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?",
+                r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?",
                 value.strip()):
             raise ValueError(
                 f"cannot store {value!r} for QSettings key {key!r}: "
@@ -1298,12 +1348,58 @@ def _qsettings_coerce_for_write(value, typ, key):
             raise ValueError(
                 f"cannot store {value!r} for QSettings key {key!r}: "
                 "not text")
+        if len(value) > 1000000 or "\x00" in value or any(
+                (ord(ch) < 32 and ch not in "\n\r\t")
+                or 127 <= ord(ch) <= 159
+                or "\u202a" <= ch <= "\u202e"
+                or "\u2066" <= ch <= "\u2069"
+                for ch in value):
+            raise ValueError(
+                f"cannot store text for QSettings key {key!r}: "
+                "too long or contains control characters")
         return value
     if typ is list:
         if not isinstance(value, (list, tuple)):
             raise ValueError(
                 f"cannot store {value!r} for QSettings key {key!r}: "
                 "not a list")
+        if len(value) > 10000:
+            raise ValueError(
+                f"cannot store list for QSettings key {key!r}: "
+                "more than 10000 entries")
+        for entry in value:
+            if isinstance(entry, dict):
+                if len(entry) > 16:
+                    raise ValueError(
+                        f"cannot store list for QSettings key "
+                        f"{key!r}: entries must be plain values")
+                for sub_key, sub in entry.items():
+                    if not isinstance(sub_key, str) \
+                            or isinstance(sub, bool) or sub is None \
+                            or isinstance(sub, (dict, list, tuple, set)) \
+                            or (isinstance(sub, str) and (
+                                len(sub) > 10000 or "\x00" in sub)) \
+                            or (isinstance(sub, float)
+                                and not math.isfinite(sub)):
+                        raise ValueError(
+                            f"cannot store list for QSettings key "
+                            f"{key!r}: entries must be plain values")
+                continue
+            if isinstance(entry, bool) or entry is None \
+                    or isinstance(entry, (list, tuple, set)):
+                raise ValueError(
+                    f"cannot store list for QSettings key "
+                    f"{key!r}: entries must be plain values")
+            if isinstance(entry, str) and (
+                    len(entry) > 10000 or "\x00" in entry):
+                raise ValueError(
+                    f"cannot store list for QSettings key "
+                    f"{key!r}: entry too long")
+            if isinstance(entry, float) \
+                    and not math.isfinite(entry):
+                raise ValueError(
+                    f"cannot store list for QSettings key "
+                    f"{key!r}: entry is not finite")
         return list(value)
     return value
 
@@ -1635,11 +1731,11 @@ def qsettings_get(key: str, settings=None):
     _name, typ, default = _QSETTINGS_BY_KEY[key]
     store = _qsettings_resolve(settings)
     if store is None:
-        return default
+        return list(default) if isinstance(default, list) else default
     _qsettings_check_corrupt(store)
     raw = store.value(key, None)
     if raw is None:
-        return default
+        return list(default) if isinstance(default, list) else default
     return _qsettings_coerce(raw, typ, default, key)
 
 

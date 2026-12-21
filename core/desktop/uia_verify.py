@@ -10,11 +10,19 @@ def _expect_corpus(snap) -> dict:
              "tree_hash": None, "all": ""}
     if not isinstance(snap, dict):
         return empty
-    fg = snap.get("fg")
-    focus = snap.get("focus")
-    windows = [str(w) for w in (snap.get("windows") or []) if str(w or "").strip()]
-    texts = [str(t) for t in (snap.get("texts") or []) if str(t or "").strip()]
-    ocr = str(snap.get("ocr_text") or snap.get("text") or "")
+    fg = snap.get("fg") if isinstance(snap.get("fg"), str) else None
+    focus = snap.get("focus") \
+        if isinstance(snap.get("focus"), str) else None
+    raw_windows = snap.get("windows")
+    windows = [w for w in raw_windows
+               if isinstance(w, str) and w.strip()] \
+        if isinstance(raw_windows, (list, tuple)) else []
+    raw_texts = snap.get("texts")
+    texts = [t for t in raw_texts
+             if isinstance(t, str) and t.strip()] \
+        if isinstance(raw_texts, (list, tuple)) else []
+    ocr_raw = snap.get("ocr_text") or snap.get("text") or ""
+    ocr = ocr_raw if isinstance(ocr_raw, str) else ""
     parts = [str(fg or ""), str(focus or ""), *windows, *texts, ocr]
     return {"fg": fg, "focus": focus, "windows": windows,
             "texts": texts, "tree_hash": snap.get("tree_hash"),
@@ -22,7 +30,15 @@ def _expect_corpus(snap) -> dict:
 
 
 def _corpus_contains(corpus_text: str, target: str) -> bool:
-    return target.lower() in str(corpus_text or "").lower()
+    import re
+
+    text = corpus_text if isinstance(corpus_text, str) else ""
+    want = target.strip() if isinstance(target, str) else ""
+    if not text or not want:
+        return False
+    pattern = (r"(?<![A-Za-z0-9])" + re.escape(want)
+               + r"(?![A-Za-z0-9])")
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _parse_expectation(text: str):
@@ -34,6 +50,10 @@ def _parse_expectation(text: str):
 
     t = " ".join(str(text or "").split()).strip().rstrip(".")
     if not t:
+        return None
+    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", " ", t)
+    if re.search(r"\b(?:not|never|n't|no longer)\b", unquoted,
+                 re.IGNORECASE):
         return None
 
     def _clean(raw):
@@ -123,8 +143,12 @@ def verify_expectation(expect_text, before, after, result_text="",
     result_text = str(result_text or "")
     parsed = _parse_expectation(expect_text)
     if parsed is None:
+        shown = "".join(
+            ch for ch in str(expect_text or "")
+            if ch.isprintable())
+        shown = " ".join(shown.split())[:120]
         return ("unverifiable",
-                f"the expectation '{expect_text}' names nothing this "
+                f"the expectation '{shown}' names nothing this "
                 "engine can ground — it understands shapes like "
                 "\"a dialog titled X appears\" and \"text X present\"; "
                 "no verdict was guessed.")
@@ -155,7 +179,7 @@ def verify_expectation(expect_text, before, after, result_text="",
     # "after" evidence is the snapshot alone, and "observed" is
     # snapshot observation alone — the narration must not ground a
     # "met" nor manufacture a "not-met" from an unobserved screen.
-    if result_is_ocr:
+    if result_is_ocr is True:
         after_all = a["all"] + ("\n" + result_text if result_text else "")
         observed = bool(a["fg"] or a["focus"] or a["windows"] or a["texts"]
                         or a["tree_hash"] is not None or result_text.strip())
@@ -199,13 +223,14 @@ def verify_expectation(expect_text, before, after, result_text="",
                 f"no window titled '{target}' could be checked — "
                 "neither snapshot observed a foreground window"
                 + (" and the result text does not mention it."
-                   if result_is_ocr else
+                   if result_is_ocr is True else
                    " (the action's result text is not screen "
                    "evidence)."))
     # kind == "text"
     if style == "present":
         if in_after:
-            via = ("the result text (OCR fallback)" if result_is_ocr
+            via = ("the result text (OCR fallback)"
+                   if result_is_ocr is True
                    and not _corpus_contains(a["all"], target)
                    else "the after snapshot")
             reason = f"text '{target}' is present in {via}."
@@ -215,7 +240,8 @@ def verify_expectation(expect_text, before, after, result_text="",
             return ("not-met",
                     f"text '{target}' is not present in the after "
                     "snapshot"
-                    + (" or the result text." if result_is_ocr else "."))
+                    + (" or the result text."
+                       if result_is_ocr is True else "."))
         return ("unverifiable",
                 f"text '{target}' could not be checked — no after "
                 "evidence was observed.")

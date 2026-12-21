@@ -59,10 +59,21 @@ def clipboard_notice(text: str) -> str:
     if not isinstance(text, str):
         text = ""
     n = len(text)
-    prefixes = ("sk-", "sk-proj-", "ghp_", "gho_", "ghu_",
-                "github_pat_", "AIza", "xoxb-", "xoxp-",
-                "xoxs-", "AKIA", "-----BEGIN")
-    if _looks_like_secret(text[:4096]) or any(
+    prefixes = ("sk-", "sk-proj-", "sk_live_", "sk_test_",
+                "rk_live_", "rk_test_", "whsec_", "ghp_", "gho_",
+                "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
+                "AIza", "xoxb-", "xoxp-", "xoxs-", "xoxa-", "xoxr-",
+                "AKIA", "ASIA", "npm_", "hf_", "dop_v1_", "SG.",
+                "-----BEGIN")
+    try:
+        from ..distribution_hardening import _contains_secret_shaped
+
+        scrubbed_secret = bool(_contains_secret_shaped(text))
+    except Exception:
+        scrubbed_secret = False
+    if scrubbed_secret or any(
+            _looks_like_secret(text[start:start + 4096])
+            for start in range(0, max(len(text), 1), 3072)) or any(
             marker in text for marker in prefixes):
         return (
             f"Copied {n} characters to the clipboard "
@@ -100,7 +111,7 @@ def clipboard_excluded_from_history() -> bool | None:
             result = _history_probe()
         except Exception:  # noqa: BLE001 — a broken probe is "unknown"
             return None
-        return None if result is None else bool(result)
+        return result if isinstance(result, bool) else None
     if not sys.platform.startswith("win"):
         return None
     try:
@@ -112,8 +123,7 @@ def clipboard_excluded_from_history() -> bool | None:
             unknown = False
             for flag_name in (
                     "ExcludeClipboardContentFromMonitorProcessing",
-                    "CanIncludeInClipboardHistory",
-                    "CanUploadToCloudClipboard"):
+                    "CanIncludeInClipboardHistory"):
                 fmt = user32.RegisterClipboardFormatW(flag_name)
                 if not fmt:
                     unknown = True
@@ -147,13 +157,14 @@ def clipboard_excluded_from_history() -> bool | None:
 class ClipboardMonitor:
     def __init__(self, min_length: int = 60, debounce_seconds: float = 1.5):
         if isinstance(min_length, bool) \
-                or not isinstance(min_length, int) or min_length < 0:
+                or not isinstance(min_length, int) or min_length < 0 \
+                or min_length > 1048576:
             min_length = 60
         if isinstance(debounce_seconds, bool) \
                 or not isinstance(debounce_seconds, (int, float)) \
                 or debounce_seconds != debounce_seconds \
                 or debounce_seconds in (float("inf"), float("-inf")) \
-                or debounce_seconds < 0.05:
+                or debounce_seconds < 0.05 or debounce_seconds > 60:
             debounce_seconds = 1.5
         self.min_length = min_length
         self.debounce_seconds = float(debounce_seconds)
@@ -175,7 +186,7 @@ class ClipboardMonitor:
         # Already running is a no-op (restart cleanly via stop()
         # then start()).
         if self._running:
-            return
+            return True
         self._running = True
         self._generation += 1
         generation = self._generation
@@ -183,13 +194,27 @@ class ClipboardMonitor:
             target=self._watch_loop, args=(generation,),
             daemon=True, name="ClipboardMonitor")
         self._thread = t
-        t.start()
+        try:
+            t.start()
+        except Exception:
+            self._running = False
+            self._thread = None
+            self._generation += 1
+            return False
+        return True
 
     def stop(self):
         self._running = False
         self._generation += 1
 
     def _watch_loop(self, generation=None):
+        try:
+            self._watch_loop_inner(generation)
+        finally:
+            if generation is None or generation == self._generation:
+                self._running = False
+
+    def _watch_loop_inner(self, generation=None):
         if generation is None:
             generation = self._generation
         # Lazy-import to avoid hard dependency
@@ -217,12 +242,9 @@ class ClipboardMonitor:
                 elif known_chars is not None:
                     self._last_huge_chars = None
                 digest = b""
-                if text and isinstance(text, str):
-                    sample = text if len(text) <= 131072 else (
-                        text[:65536] + "\x00" + str(len(text))
-                        + "\x00" + text[-65536:])
+                if text and isinstance(text, str) and len(text) <= 1048576:
                     digest = hashlib.blake2b(
-                        sample.encode("utf-8", "surrogatepass"),
+                        text.encode("utf-8", "surrogatepass"),
                         key=self._digest_key, digest_size=16).digest()
                 stripped_len = len(text.strip()) if (
                     isinstance(text, str) and len(text) <= 1048576
@@ -244,7 +266,6 @@ class ClipboardMonitor:
                     # means exclusion is decided once, at first
                     # sight. A genuinely NEW copy (different text)
                     # is probed and announced normally.
-                    self._last_digest = digest
                     # Tier 5 B-L22: only `is True` suppressed, so a
                     # None probe (clipboard busy / probe failed)
                     # announced — failing open to announce. A None
@@ -257,16 +278,20 @@ class ClipboardMonitor:
                     # leaks either way.
                     _excluded = clipboard_excluded_from_history()
                     if _excluded is True:
+                        self._last_digest = digest
                         self._last_excluded = True
-                        pass  # excluded: suppress the callback entirely
                     elif _excluded is None and self._last_excluded:
-                        pass  # unknown, previous poll proved exclusion
-                    elif self.on_new_content \
+                        pass
+                    elif callable(self.on_new_content) \
                             and generation == self._generation:
-                        self._last_excluded = False
                         self.on_new_content(
                             text.strip() if len(text) <= 1048576
                             else text)
+                        self._last_digest = digest
+                        self._last_excluded = False
+                    else:
+                        self._last_digest = digest
+                        self._last_excluded = False
             except Exception:  # noqa: BLE001, S110
                 pass
             time.sleep(self.debounce_seconds)

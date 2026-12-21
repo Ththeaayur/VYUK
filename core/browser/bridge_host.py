@@ -45,12 +45,15 @@ it is imported if present, else converts refuse with "conversion
 module unavailable". The conversion is NOT reimplemented here.
 """
 
+import collections
 import ctypes
 import http.client
 import json
 import os
+import math
 import queue
 import struct
+import time
 import sys
 import threading
 import uuid
@@ -79,6 +82,9 @@ _OVER_CAP_DRAIN_LIMIT = 16 * 1024 * 1024
 # element list past this is truncated with a flag, never sent
 # whole to the channel.
 _OBSERVATION_ELEMENT_CAP = 2000
+_OBSERVATION_FRAME_CAP = 512
+_TEXT_BOX_CAP = 64
+_CHANNEL_REPLY_CAP = 2 * 1024 * 1024
 
 
 def _app_data_dir() -> Path:
@@ -110,17 +116,40 @@ def read_rendezvous() -> dict:
     C-M10: a half-written rendezvous used to kill the host with a
     traceback)."""
     path = rendezvous_path()
+    def _no_dupes(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        if path.stat().st_size > 65536:
+            raise ValueError("rendezvous file is too large")
+        data = json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=_no_dupes)
         if not isinstance(data, dict):
             raise ValueError("rendezvous is not an object")
         port = data.get("port")
         if not isinstance(port, int) or isinstance(port, bool) \
-                or not 1 <= port <= 65535:
+                or not 49152 <= port <= 49252:
             raise ValueError("rendezvous port is not usable")
-        if not isinstance(data.get("token"), str) \
-                or not data["token"]:
+        token = data.get("token")
+        if not isinstance(token, str) or not token \
+                or len(token) > 256 or any(
+                    not (ch.isascii() and ch.isalnum())
+                    for ch in token):
             raise ValueError("rendezvous token is missing")
+        pid = data.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) \
+                or pid <= 0 or not _pid_alive(pid):
+            raise ValueError("rendezvous pid is not a live VYUK")
+        started = data.get("started")
+        if isinstance(started, bool) or not isinstance(
+                started, (int, float)) \
+                or not math.isfinite(started) or started <= 0 \
+                or started > time.time() + 300:
+            raise ValueError("rendezvous start time is not usable")
         return data
     except FileNotFoundError:
         raise FileNotFoundError(
@@ -132,6 +161,35 @@ def read_rendezvous() -> dict:
             "VYUK's browser rendezvous file is unreadable "
             f"({path}: {exc}) — restart VYUK so it writes a fresh one"
         ) from None
+
+
+def _pid_alive(pid) -> bool:
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                status = ctypes.c_ulong(0)
+                if not kernel32.GetExitCodeProcess(
+                        handle, ctypes.byref(status)):
+                    return False
+                return status.value == 259
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def detect_dpi_awareness() -> str:
@@ -268,7 +326,10 @@ class ChannelClient:
             raw = json.dumps(body).encode("utf-8") if body is not None else None
             conn.request(method, path, body=raw, headers=headers)
             resp = conn.getresponse()
-            data = resp.read()
+            data = resp.read(_CHANNEL_REPLY_CAP + 1)
+            if len(data) > _CHANNEL_REPLY_CAP:
+                raise http.client.HTTPException(
+                    "channel reply over the size cap")
             try:
                 payload = json.loads(data.decode("utf-8", "replace")) if data else {}
             except (ValueError, RecursionError):
@@ -340,7 +401,8 @@ class BridgeHost:
         client = ChannelClient(rendezvous)
         status, payload = client.handshake(
             self.host_id, self.extension_id, self.dpi_awareness)
-        if status != 200:
+        if status != 200 or type(payload.get("v")) is not int \
+                or payload.get("v") != 1:
             raise RuntimeError(
                 f"handshake refused ({status}): {payload.get('error', 'unknown reason')}")
         with self._client_lock:
@@ -409,8 +471,8 @@ class BridgeHost:
         obs_id = cmd.get("observation_pass_id")
         if not isinstance(obs_id, str) or not obs_id:
             return {"ok": False, "reason": "observation superseded — re-observe"}
-        if self.latest_pass_id is not None \
-                and obs_id != self.latest_pass_id:
+        if self.latest_pass_id is None \
+                or obs_id != self.latest_pass_id:
             return {"ok": False, "reason": "observation superseded — re-observe"}
         claimed = cmd.get("latest_pass_id")
         if claimed is not None and claimed != obs_id:
@@ -440,14 +502,30 @@ class BridgeHost:
     def _truncate_observation(obs):
         if not isinstance(obs, dict):
             return obs
-        stack = []
-        for record in (obs.get("observations") or []):
-            if not isinstance(record, dict):
-                continue
-            for frame in (record.get("frames") or []):
-                stack.append((frame, 0))
+        stack = collections.deque()
+        records = obs.get("observations")
+        if isinstance(records, list):
+            if len(records) > _OBSERVATION_FRAME_CAP:
+                obs["observations"] = records[:_OBSERVATION_FRAME_CAP]
+                obs["observations_truncated"] = True
+                records = obs["observations"]
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                frames = record.get("frames")
+                if isinstance(frames, list):
+                    for frame in frames:
+                        stack.append((frame, 0))
+        visited = 0
         while stack:
-            frame, depth = stack.pop()
+            frame, depth = stack.popleft()
+            visited += 1
+            if visited > _OBSERVATION_FRAME_CAP:
+                if isinstance(frame, dict):
+                    frame["elements"] = []
+                    frame["frames"] = []
+                    frame["frames_truncated"] = True
+                continue
             if not isinstance(frame, dict):
                 continue
             if depth > 32:
@@ -467,7 +545,14 @@ class BridgeHost:
                         el["name"] = text
                         if truncated:
                             el["name_truncated"] = True
-                    for box in (el.get("text_boxes") or []):
+                    boxes = el.get("text_boxes")
+                    if isinstance(boxes, list) \
+                            and len(boxes) > _TEXT_BOX_CAP:
+                        el["text_boxes"] = boxes[:_TEXT_BOX_CAP]
+                        el["text_boxes_truncated"] = True
+                        boxes = el["text_boxes"]
+                    for box in (boxes if isinstance(boxes, list)
+                                else []):
                         if isinstance(box, dict) and isinstance(
                                 box.get("text"), str):
                             text, truncated = truncate_element_text(
@@ -475,8 +560,10 @@ class BridgeHost:
                             box["text"] = text
                             if truncated:
                                 box["truncated"] = True
-            for sub in (frame.get("frames") or []):
-                stack.append((sub, depth + 1))
+            sub_frames = frame.get("frames")
+            if isinstance(sub_frames, list):
+                for sub in sub_frames:
+                    stack.append((sub, depth + 1))
         return obs
 
     def handle_native_message(self, message: dict):
@@ -664,6 +751,13 @@ class BridgeHost:
                                                 "reason": f"GET /events failed ({status})"},
                                       client))
                         return
+                    if type(payload.get("v")) is not int \
+                            or payload.get("v") != 1 \
+                            or "command" not in payload:
+                        events_q.put(("error", {"ok": False,
+                                                "reason": "GET /events answered oddly"},
+                                      client))
+                        return
                     cmd = payload.get("command")
                     if cmd is not None:
                         events_q.put(("command", cmd, client))
@@ -846,7 +940,18 @@ def main(argv=None):
     elif origin:
         print("bridge_host: unrecognised origin argument ignored",
               file=sys.stderr, flush=True)
-    host = BridgeHost()
+    extension_id = None
+    if origin and isinstance(origin, str):
+        for prefix in ("chrome-extension://", "moz-extension://"):
+            if origin.startswith(prefix):
+                candidate = origin[len(prefix):].strip("/")
+                if candidate and len(candidate) <= 128 and all(
+                        ch.isascii() and (ch.isalnum()
+                                          or ch in "@._-")
+                        for ch in candidate):
+                    extension_id = candidate
+                break
+    host = BridgeHost(extension_id=extension_id)
     status = host.run()
     if status.get("rotated") is True:
         print(f"bridge_host: rotated — goal pauses and re-gates: {status}",

@@ -34,6 +34,7 @@ import tempfile
 import threading
 
 from . import planner  # Phase 3 B2-remainder: planner now in core/brain/; B1b interim closed
+from .planner_routines import routine_disabled, routine_name_key
 
 try:
     from ..config import DATA_DIR as _CONFIG_DATA_DIR
@@ -74,8 +75,22 @@ def _load_state() -> dict:
     except (OSError, UnicodeError) as exc:
         raise RoutineStateError(
             f"could not read routine state {_STATE_PATH}: {exc}") from exc
+    def _merge_state_pairs(pairs):
+        merged = {}
+        for key, value in pairs:
+            if key not in merged:
+                merged[key] = value
+                continue
+            current = _parse_iso(merged[key])
+            candidate = _parse_iso(value)
+            if candidate is not None and (
+                    current is None
+                    or candidate.astimezone() >= current.astimezone()):
+                merged[key] = value
+        return merged
+
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=_merge_state_pairs)
     except json.JSONDecodeError as exc:
         raise RoutineStateError(
             f"routine state {_STATE_PATH} is corrupt JSON") from exc
@@ -105,16 +120,19 @@ def _save_state(state: dict) -> None:
 
 
 def _parse_iso(value) -> datetime.datetime | None:
-    if not value:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if not text[0].isascii() or not text[0].isdigit():
         return None
     try:
-        return datetime.datetime.fromisoformat(str(value))
+        return datetime.datetime.fromisoformat(text)
     except ValueError:
         return None
 
 
 def _state_key(name) -> str:
-    return str(name or "").strip().lower()
+    return routine_name_key(name)
 
 
 def forget_routine_state(name) -> bool:
@@ -173,38 +191,82 @@ class RoutineScheduler:
     """
 
     def __init__(self, on_fire, now_fn=None, interval_seconds: int = TICK_SECONDS):
+        if not callable(on_fire):
+            raise ValueError("routine scheduler needs a callable on_fire")
+        if now_fn is not None and not callable(now_fn):
+            raise ValueError("routine scheduler now_fn must be callable")
         self._on_fire = on_fire
         self._now_fn = now_fn or datetime.datetime.now
-        self._interval = interval_seconds
+        if isinstance(interval_seconds, bool) or not isinstance(
+                interval_seconds, (int, float)) \
+                or interval_seconds != interval_seconds \
+                or interval_seconds in (float("inf"), float("-inf")):
+            interval_seconds = TICK_SECONDS
+        self._interval = min(3600, max(1, interval_seconds))
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._lifecycle_lock = threading.Lock()
         # Interval routines that have never run anchor their first
         # fire one interval after the scheduler starts (see
         # planner.next_run's docstring) — tick() passes this as the
         # fallback last_run for them.
-        self.started_at = self._now_fn()
+        started = self._safe_now()
+        self.started_at = started if started is not None \
+            else datetime.datetime.now()
+
+    def _safe_now(self):
+        try:
+            value = self._now_fn()
+        except Exception as exc:
+            print(f"[RoutineScheduler] clock failed: {exc}")
+            return None
+        return value if isinstance(value, datetime.datetime) else None
+
+    def _stamp_started(self) -> None:
+        started = self._safe_now()
+        if started is not None:
+            self.started_at = started
 
     # -- lifecycle --------------------------------------------------------
 
     def start(self) -> None:
         with self._lifecycle_lock:
-            if self._thread is not None and self._thread.is_alive():
+            thread = self._thread
+            if thread is not None and thread.is_alive():
+                if not self._stop_event.is_set():
+                    return
+                if thread is threading.current_thread():
+                    self._stop_event.clear()
+                    return
+                self._stop_event.clear()
+                self._wake_event.set()
                 return
             self._stop_event = threading.Event()
-            self.started_at = self._now_fn()
+            self._wake_event.clear()
+            self._stamp_started()
             self._thread = threading.Thread(
                 target=self._loop, args=(self._stop_event,),
                 name="RoutineScheduler", daemon=True
             )
             self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         with self._lifecycle_lock:
             self._stop_event.set()
-            thread, self._thread = self._thread, None
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2)
+            self._wake_event.set()
+            thread = self._thread
+        if thread is None:
+            return True
+        if thread is threading.current_thread():
+            return False
+        thread.join(timeout=2)
+        if thread.is_alive():
+            return False
+        with self._lifecycle_lock:
+            if self._thread is thread:
+                self._thread = None
+        return True
 
     def _loop(self, stop_event=None) -> None:
         stop_event = stop_event or self._stop_event
@@ -213,7 +275,8 @@ class RoutineScheduler:
                 self.tick()
             except Exception as e:  # noqa: BLE001 — the loop must outlive any tick bug
                 print(f"[RoutineScheduler] tick failed: {e}")
-            stop_event.wait(self._interval)
+            self._wake_event.wait(self._interval)
+            self._wake_event.clear()
 
     # -- one scheduling pass ----------------------------------------------
 
@@ -224,7 +287,11 @@ class RoutineScheduler:
         so tests can drive the scheduler deterministically with an
         injected now_fn instead of waiting for the thread.
         """
-        now = self._now_fn()
+        now = self._safe_now()
+        if now is None:
+            print("[RoutineScheduler] clock returned no datetime; "
+                  "no routines fired this tick")
+            return []
         fired: list[str] = []
         to_fire: list[tuple[str, dict]] = []
         try:
@@ -252,36 +319,121 @@ class RoutineScheduler:
                               f"starting from empty state")
                         state = {}
                 if state is not None:
-                    for routine in planner.get_routines():
+                    seen_keys = set()
+                    try:
+                        routines = planner.get_routines()
+                    except Exception as exc:
+                        print(f"[RoutineScheduler] routines could "
+                              f"not be read; none fired this tick: "
+                              f"{exc}")
+                        routines = []
+                    if not isinstance(routines, (list, tuple)):
+                        print("[RoutineScheduler] routines read "
+                              "returned no list; none fired this tick")
+                        routines = []
+                    for routine in routines:
+                        if not isinstance(routine, dict):
+                            continue
                         schedule = routine.get("schedule")
                         if not isinstance(schedule, dict):
                             continue
-                        name = str(routine.get("name", "")).strip()
+                        raw_name = routine.get("name", "")
+                        name = raw_name.strip() if isinstance(
+                            raw_name, str) else ""
                         if not name:
                             continue
                         key = _state_key(name)
-                        stored_key = next(
-                            (k for k in state if _state_key(k) == key),
-                            None)
-                        if stored_key is not None:
-                            last_run = _parse_iso(state[stored_key])
-                            if last_run is None:
-                                # One bad timestamp must not block
-                                # every other routine this tick:
-                                # skip just this routine (its old
-                                # entry is kept) and carry on.
+                        if key in seen_keys:
+                            print(f"[RoutineScheduler] duplicate "
+                                  f"routine {name!r} ignored; the "
+                                  f"first record with that name wins")
+                            continue
+                        seen_keys.add(key)
+                        last_run = None
+                        saw_state_entry = False
+                        for stored_key in [k for k in state
+                                           if _state_key(k) == key]:
+                            saw_state_entry = True
+                            parsed = _parse_iso(state[stored_key])
+                            if parsed is None:
                                 print(f"[RoutineScheduler] routine "
                                       f"state has an invalid timestamp "
-                                      f"for {name!r}; skipping it this "
-                                      f"tick")
+                                      f"for {name!r}; ignoring that "
+                                      f"entry")
                                 continue
-                        else:
-                            last_run = None
-                        disabled = routine.get("enabled") is False
+                            if last_run is None or \
+                                    parsed.astimezone() > \
+                                    last_run.astimezone():
+                                last_run = parsed
+                        if saw_state_entry and last_run is None:
+                            for stale in [k for k in state
+                                          if _state_key(k) == key]:
+                                del state[stale]
+                            stamp = now if now.tzinfo is not None \
+                                else now.astimezone()
+                            state[key] = stamp.isoformat(
+                                timespec="seconds")
+                            _save_state(state)
+                            print(f"[RoutineScheduler] routine "
+                                  f"{name!r} state recovered; this "
+                                  f"slot is consumed without firing "
+                                  f"and the schedule resumes at the "
+                                  f"next slot")
+                            continue
+                        disabled = routine_disabled(routine)
                         probe = dict(routine)
                         probe["enabled"] = True
                         if schedule.get("kind") == "interval":
-                            anchor = last_run if last_run is not None else self.started_at
+                            if last_run is not None:
+                                anchor = last_run
+                            else:
+                                anchor = self.started_at
+                                created = _parse_iso(
+                                    routine.get("created_at"))
+                                if created is not None:
+                                    if created.tzinfo is not None \
+                                            and anchor.tzinfo is None:
+                                        anchor = anchor.astimezone()
+                                    elif created.tzinfo is None \
+                                            and anchor.tzinfo is not None:
+                                        created = created.replace(
+                                            tzinfo=anchor.tzinfo)
+                                    created_frame = created
+                                    if created_frame.tzinfo is not None \
+                                            and now.tzinfo is None:
+                                        created_frame = \
+                                            created_frame.replace(
+                                                tzinfo=None)
+                                    elif created_frame.tzinfo is None \
+                                            and now.tzinfo is not None:
+                                        created_frame = \
+                                            created_frame.replace(
+                                                tzinfo=now.tzinfo)
+                                    if created > anchor \
+                                            and created_frame <= now:
+                                        anchor = created
+                                if last_run is None:
+                                    if anchor.tzinfo is not None \
+                                            and now.tzinfo is None:
+                                        anchor = anchor.replace(
+                                            tzinfo=None)
+                                    elif anchor.tzinfo is None \
+                                            and now.tzinfo is not None:
+                                        anchor = anchor.replace(
+                                            tzinfo=now.tzinfo)
+                                    if anchor > now:
+                                        anchor = now
+                                        started = self.started_at
+                                        if started.tzinfo is not None \
+                                                and now.tzinfo is None:
+                                            started = started.replace(
+                                                tzinfo=None)
+                                        elif started.tzinfo is None \
+                                                and now.tzinfo is not None:
+                                            started = started.replace(
+                                                tzinfo=now.tzinfo)
+                                        if started > now:
+                                            self.started_at = now
                             due = planner.next_run(probe, now, anchor)
                         else:
                             due = planner.next_run(probe, now, last_run)
@@ -307,7 +459,6 @@ class RoutineScheduler:
                         _save_state(state)
                         if disabled:
                             continue
-                        fired.append(name)
                         payload = dict(routine)
                         payload["_due_at"] = due.isoformat(
                             timespec="seconds")
@@ -321,6 +472,7 @@ class RoutineScheduler:
         for fire_name, payload in to_fire:
             try:
                 self._on_fire(payload)
+                fired.append(fire_name)
             except Exception as e:  # noqa: BLE001
                 print(f"[RoutineScheduler] on_fire for routine '{fire_name}' failed: {e}")
         # Conversion pass (Wave 7, PF-22): the daily-alarm tick

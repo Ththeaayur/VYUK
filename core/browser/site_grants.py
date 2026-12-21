@@ -23,13 +23,15 @@ unchanged by this module).
 """
 
 import json
+import math
+import re
 import os
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 _VERSION = 1
 _FILENAME = "browser_site_grants.json"
@@ -42,6 +44,29 @@ _PUBLIC_SUFFIXES = frozenset({
     "com.pe", "com.ph", "com.pk", "com.pl", "com.sg", "com.tr",
     "com.tw", "com.ua", "com.ve", "com.vn", "gov.uk", "net.au",
     "org.au", "org.uk",
+    "github.io", "gitlab.io", "bitbucket.io", "sourceforge.io",
+    "readthedocs.io", "gitbook.io", "blogspot.com", "wordpress.com",
+    "tumblr.com", "herokuapp.com", "netlify.app", "vercel.app",
+    "pages.dev", "workers.dev", "firebaseapp.com", "web.app",
+    "azurewebsites.net", "cloudfront.net", "appspot.com",
+    "s3.amazonaws.com", "storage.googleapis.com", "co.com", "uk.com",
+    "eu.com", "de.com", "notion.site", "framer.website",
+    "webflow.io", "squarespace.com", "myshopify.com", "glitch.me",
+    "repl.co", "replit.dev", "codepen.io", "surge.sh", "onrender.com",
+    "railway.app", "fly.dev", "deno.dev", "supabase.co",
+    "streamlit.app", "hf.space", "pythonanywhere.com",
+    "000webhostapp.com", "infinityfreeapp.com", "epizy.com",
+    "gov.in", "ac.in", "net.in", "org.in", "firm.in", "ind.in",
+    "gen.in", "res.in", "sch.uk", "nhs.uk", "police.uk", "mod.uk",
+    "amazonaws.com", "googleapis.com", "firebaseio.com",
+    "cloudfunctions.net", "run.app", "azureedge.net",
+    "ngrok-free.app", "ngrok.app", "ngrok.io", "trycloudflare.com",
+    "loca.lt", "serveo.net", "nip.io", "sslip.io", "xip.io",
+    "gov.au", "edu.au", "ac.nz", "govt.nz", "gov.br", "edu.in",
+    "ac.jp", "go.jp", "ed.jp", "ne.jp", "or.jp", "co.id",
+    "co.il", "co.th", "sch.ae", "blob.core.windows.net",
+    "githubusercontent.com", "repl.it", "codesandbox.io",
+    "stackblitz.io", "gitpod.io", "home.arpa",
 })
 
 
@@ -82,6 +107,9 @@ def _normalise_domain(value: str) -> str:
         return ""
     if ":" in raw:  # host:port — keep only the host
         raw = raw.split(":", 1)[0]
+    raw = unquote(raw)
+    if any(ch in raw for ch in "/?#@\\ \t\r\n\x00"):
+        return ""
     raw = raw.rstrip(".").lstrip(".")
     if raw.startswith("*."):
         raw = raw[2:]
@@ -106,7 +134,7 @@ def _grantable_shape(host: str) -> bool:
     if host == "localhost":
         return True
     labels = host.split(".")
-    if len(labels) < 2 or labels[-1].isdigit():
+    if len(labels) < 2 or len(labels[-1]) < 2 or labels[-1].isdigit():
         return False
     return all(
         label and len(label) <= 63
@@ -118,8 +146,18 @@ def _grantable_shape(host: str) -> bool:
 
 def _read_file() -> dict:
     path = grants_path()
+    def _no_dupes(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        if path.is_symlink() or path.stat().st_size > 1048576:
+            return {"version": _VERSION, "grants": {}}
+        data = json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=_no_dupes)
     except FileNotFoundError:
         return {"version": _VERSION, "grants": {}}
     except (OSError, ValueError):
@@ -129,14 +167,24 @@ def _read_file() -> dict:
         return {"version": _VERSION, "grants": {}}
     if not isinstance(data, dict):
         return {"version": _VERSION, "grants": {}}
+    if "version" in data and data.get("version") is not _VERSION:
+        return {"version": _VERSION, "grants": {}}
     grants = data.get("grants") or {}
     if not isinstance(grants, dict):
         return {"version": _VERSION, "grants": {}}
     clean = {}
     for key, entry in grants.items():
         norm = _normalise_domain(key)
+        if not isinstance(entry, dict):
+            continue
+        stamp = entry.get("granted_at")
+        if stamp is not None and (
+                isinstance(stamp, bool)
+                or not isinstance(stamp, (int, float))
+                or not math.isfinite(stamp) or stamp < 0):
+            continue
         if norm and _grantable_shape(norm):
-            clean[norm] = entry if isinstance(entry, dict) else {}
+            clean[norm] = entry
         if len(clean) >= _MAX_GRANTS:
             break
     return {"version": _VERSION, "grants": clean}
@@ -150,8 +198,7 @@ def _write_file(grants: dict) -> None:
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".", dir=str(path.parent))
     try:
-        os.close(fd)
-        with open(tmp_name, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, indent=2) + "\n")
         os.replace(tmp_name, path)
     except BaseException:
@@ -196,6 +243,18 @@ def validate_grantable(host_or_url: str) -> str:
     :func:`grant_site` uses this; :func:`request_site_grant`
     calls it before asking the browser, so an unusable host
     fails before anything is stored."""
+    if isinstance(host_or_url, str):
+        authority = host_or_url.strip().lower()
+        if "://" in authority:
+            authority = authority.split("://", 1)[1]
+        authority = authority.split("/", 1)[0].split("?", 1)[0]
+        authority = authority.split("#", 1)[0].rsplit("@", 1)[-1]
+        if ":" in authority and not authority.startswith("["):
+            port = authority.rsplit(":", 1)[1]
+            if not port.isdigit() or not 1 <= int(port) <= 65535:
+                raise ValueError(
+                    "Not a usable site - the port in that address "
+                    "is not a real port, so nothing was granted")
     host = _normalise_domain(host_or_url)
     if not host:
         raise ValueError("Not a usable site - give a site like "
@@ -272,12 +331,18 @@ def site_grant_prompt(host_or_url: str) -> str:
         host = ""
     if not host:
         raw = host_or_url if isinstance(host_or_url, str) else ""
-        host = " ".join(raw.split())[:120] or "this site"
+        raw = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069"
+                     r"\ufeff\x00-\x1f\x7f-\x9f]", " ", raw)
+        cleaned = " ".join(raw.split())[:120]
+        host = cleaned if re.fullmatch(
+            r"[a-z0-9][a-z0-9.-]*", cleaned.lower()) else "this site"
     return (
-        f"Allow VYUK to work on {host}? She can only see the page "
-        "and click what you ask her to while you're on that site — "
-        "nothing else changes, and you can take it back any time "
-        "in Settings → Browser control.")
+        f"Allow VYUK to work on {host}? That covers the site and "
+        "its subdomains, and the "
+        "grant stays until you take it back in Settings, Browser "
+        "control. She can see the page and click what you ask her "
+        "to there; a grant never covers a password field, a "
+        "CAPTCHA, or sending a message.")
 
 
 def grant_site(host_or_url: str) -> dict:

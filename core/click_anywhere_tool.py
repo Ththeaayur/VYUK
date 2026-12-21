@@ -252,7 +252,9 @@ def _ocr_word_box(word):
 
 
 def _ocr_conf_ok(word):
-    if not isinstance(word, dict) or word.get("conf") is None:
+    if not isinstance(word, dict):
+        return False
+    if word.get("conf") is None:
         return True
     conf = _finite_coord(word.get("conf"))
     return conf is not None and 30.0 <= conf <= 100.0
@@ -465,18 +467,21 @@ def guard_click(*, name="", text="", role="", action_class="",
                 "cannot load the scope guard — refusing the click "
                 "rather than clicking unguarded (D-17/D-18)",
                 rule="scope-guard-unreadable")
-    if host and _scope.is_messaging_domain(host, path or ""):
+    if isinstance(host, str) and host \
+            and _scope.is_messaging_domain(host, path or ""):
         return False, _fail(
             "refused: %s is a messaging app (D-17) — VYUK never "
             "clicks Send on a messaging app; use social_send, "
             "which prepares the message and lets you send it"
-            % (host or "this site"),
+            % _clean_echo(host, 120),
             rule="D-17-messaging-domain")
     if dom_root is not None:
         verdict = _scope.composer_context_test(dom_root)
-        if verdict.get("messaging_send"):
+        if isinstance(verdict, dict) \
+                and verdict.get("messaging_send") is True:
             return False, _fail(
-                "refused: %s (D-17)" % verdict.get("reason", ""),
+                "refused: %s (D-17)"
+                % _clean_echo(verdict.get("reason", "")),
                 rule="D-17-composer-context")
     declared = str(action_class or "").strip().lower()
     if declared in ("navigation", "read-only"):
@@ -486,7 +491,8 @@ def guard_click(*, name="", text="", role="", action_class="",
                 "a consequential control (%s) was declared %s — "
                 "the picker mislabeled it, so the step pauses and "
                 "asks instead of clicking under a wrong label "
-                "(D-18 backstop)" % (hay.strip(), declared),
+                "(D-18 backstop)" % (_clean_echo(hay, 120),
+                                      declared),
                 rule="D-18-backstop")
     return True, {}
 
@@ -586,6 +592,19 @@ _LADDER_ORDER = {"dom_box": 0, "uia_name": 1, "mark": 2, "ocr": 3,
                  "raw": 4}
 
 
+def _clean_announce_label(value) -> str:
+    text = value if isinstance(value, str) else ""
+    text = "".join(ch for ch in text if ch.isprintable())
+    text = " ".join(text.split())[:80]
+    return text or "it"
+
+
+def _clean_echo(value, cap=200) -> str:
+    text = value if isinstance(value, str) else str(value or "")
+    text = "".join(ch for ch in text if ch.isprintable())
+    text = " ".join(text.split())
+    return text[:cap]
+
 def _ladder_tie_question(tied):
     """The clarification question for a tied top rung: plain
     words, speakable, no coordinates read aloud. ``tied`` are
@@ -594,8 +613,8 @@ def _ladder_tie_question(tied):
     labels are named."""
     _ORDINALS = ("first", "second", "third", "fourth", "fifth",
                  "sixth", "seventh", "eighth")
-    labels = [str(c.get("label") or c.get("name") or "it")
-              for c in tied]
+    labels = [_clean_announce_label(
+        c.get("label") or c.get("name")) for c in tied]
     count = len(tied)
     if len(set(labels)) == 1:
         ordinals = [_ORDINALS[i] if i < len(_ORDINALS)
@@ -728,21 +747,30 @@ def re_ground_mark(mark, observation):
     ``observation`` carries "stamp" and "foreground". Returns
     {"status": "ok", "point": (x, y)} or {"status": "re-observe",
     "reason": ...} — a stale mark re-observes, never clicks."""
-    stamp = (observation or {}).get("stamp")
-    mark_stamp = (mark or {}).get("stamp")
+    if not isinstance(mark, dict):
+        mark = {}
+    if not isinstance(observation, dict):
+        observation = {}
+    stamp = observation.get("stamp")
+    mark_stamp = mark.get("stamp")
     if mark_stamp is None or stamp is None:
         return {"status": "re-observe",
                 "reason": ("mark %s carries no observation stamp "
                            "to check against the fresh observation "
                            "— re-observe, never click an "
                            "unverifiable mark"
-                           % (mark or {}).get("number"))}
+                           % _clean_announce_label(
+                               str((mark or {}).get("number")
+                                   or "")))}
     if str(mark_stamp) != str(stamp):
         return {"status": "re-observe",
                 "reason": ("mark %s is stale — it was minted under "
                            "observation %s, the fresh observation is "
                            "%s; re-observe, never click a stale mark"
-                           % (mark.get("number"), mark_stamp, stamp))}
+                           % (_clean_announce_label(
+                               str(mark.get("number") or "")),
+                              _clean_announce_label(str(mark_stamp)),
+                              _clean_announce_label(str(stamp))))}
     stale = None
     try:
         from .desktop import uia_marks as _marks
@@ -752,12 +780,16 @@ def re_ground_mark(mark, observation):
     if stale:
         return {"status": "re-observe", "reason": stale}
     point = (mark.get("x"), mark.get("y"))
-    if _finite_coord(point[0]) is None or \
-            _finite_coord(point[1]) is None:
+    fx = _finite_coord(point[0])
+    fy = _finite_coord(point[1])
+    if fx is None or fy is None or abs(fx) > 100000 \
+            or abs(fy) > 100000:
         return {"status": "re-observe",
-                "reason": "mark %s carries no point — re-observe"
-                          % mark.get("number")}
-    return {"status": "ok", "point": point}
+                "reason": "mark %s carries no usable point - "
+                          "re-observe"
+                          % _clean_announce_label(
+                              str(mark.get("number") or ""))}
+    return {"status": "ok", "point": (round(fx), round(fy))}
 
 
 # ---------------------------------------------------------------------------
@@ -795,7 +827,7 @@ def get_last_conversion_terms():
     return dict(_LAST_CONVERSION) if _LAST_CONVERSION else None
 
 
-def _screen_snapshot_values(snapshot):
+def _screen_snapshot_values(snapshot, _depth=0):
     """Strip excluded values from a DOM snapshot (M-8): any node
     whose tag is input/textarea/select, or which is
     contenteditable, loses its value/text. Accepts the nested
@@ -809,8 +841,11 @@ def _screen_snapshot_values(snapshot):
     ``""`` was in the editable tuple — so nearly every node
     counted as editable and had its text blanked before
     ``pick_browser`` ever saw it."""
+    if _depth > 100:
+        return [] if isinstance(snapshot, list) else {}
     if isinstance(snapshot, list):
-        return [_screen_snapshot_values(item) for item in snapshot]
+        return [_screen_snapshot_values(item, _depth + 1)
+                for item in snapshot[:20000]]
     if not isinstance(snapshot, dict):
         return snapshot
     tag = str(snapshot.get("tag") or "").strip().lower()
@@ -829,13 +864,17 @@ def _screen_snapshot_values(snapshot):
             out["text"] = ""
         if "children" in snapshot:
             out["children"] = [
-                _screen_snapshot_values(c) for c in
-                (snapshot.get("children") or [])]
+                _screen_snapshot_values(c, _depth + 1) for c in
+                (snapshot.get("children")
+                       if isinstance(snapshot.get("children"),
+                                     (list, tuple)) else [])[:20000]]
         return out
     out = dict(snapshot)
     if "children" in snapshot:
-        out["children"] = [_screen_snapshot_values(c) for c in
-                           (snapshot.get("children") or [])]
+        out["children"] = [_screen_snapshot_values(c, _depth + 1) for c in
+                           (snapshot.get("children")
+                       if isinstance(snapshot.get("children"),
+                                     (list, tuple)) else [])[:20000]]
     return out
 
 
@@ -1043,8 +1082,15 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
                         "label": text.strip(),
                         "role": node.get("role") or "",
                         "name": text.strip()})
-    for mark in observation.get("marks") or []:
+    obs_stamp = observation.get("stamp") \
+        or observation.get("pass_id")
+    raw_marks = observation.get("marks")
+    for mark in raw_marks if isinstance(raw_marks,
+                                         (list, tuple)) else []:
         if not isinstance(mark, dict):
+            continue
+        if mark.get("stamp") is not None and obs_stamp is not None \
+                and str(mark.get("stamp")) != str(obs_stamp):
             continue
         label = str(mark.get("label") or "")
         if target_text.lower() in label.lower():
@@ -1055,7 +1101,8 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
                 == target_text.lower() else 0.75,
                 "label": label,
                 "mark": mark.get("number")})
-    for word in observation.get("ocr_words") or []:
+    raw_ocr = observation.get("ocr_words")
+    for word in raw_ocr if isinstance(raw_ocr, (list, tuple)) else []:
         text = word.get("text") if isinstance(word, dict) else str(word)
         if str(text or "").strip().lower() == target_text.lower() \
                 and _ocr_conf_ok(word):
@@ -1102,10 +1149,18 @@ def _walk_dom(node):
     """Yield (node, path) over a DOM-node dict tree."""
     if not isinstance(node, dict):
         return
-    yield node, []
-    for child in node.get("children") or []:
-        for sub, subpath in _walk_dom(child):
-            yield sub, [node] + subpath
+    stack = [(node, [], 0)]
+    seen = 0
+    while stack and seen < 20000:
+        current, path, depth = stack.pop()
+        if not isinstance(current, dict) or depth > 100:
+            continue
+        seen += 1
+        yield current, path
+        children = current.get("children")
+        if isinstance(children, (list, tuple)):
+            for child in reversed(children[:20000]):
+                stack.append((child, [current] + path, depth + 1))
 
 
 # ---------------------------------------------------------------------------
@@ -1156,6 +1211,8 @@ def desktop_observe(*, scope="", snapshot_fn=None, base_fn=None):
         base = base_fn()
     except Exception:  # noqa: BLE001 — base failure: still try adapter
         base = None
+    if not isinstance(base, dict):
+        base = {}
     if snapshot_fn is None:
         return {"kind": "desktop", "status": "paused",
                 "capture_status": "failed",
@@ -1163,48 +1220,68 @@ def desktop_observe(*, scope="", snapshot_fn=None, base_fn=None):
                            "adapter — the capture cannot run, so the "
                            "goal pauses (M-29)"),
                 "rule": "M-29-observe-death",
-                "foreground": (base or {}).get("fg") if base else None,
-                "focus": (base or {}).get("focus") if base else None}
+                "foreground": base.get("fg"),
+                "focus": base.get("focus")}
     try:
         snap = snapshot_fn(scope)
     except Exception as exc:  # noqa: BLE001 — capture failure: empty
         return {"kind": "desktop", "status": "paused",
                 "capture_status": "failed",
                 "reason": "capture failed (%s) — the goal pauses "
-                          "(M-29)" % exc,
+                          "(M-29)" % _clean_echo(exc),
                 "rule": "M-29-observe-death",
-                "foreground": (base or {}).get("fg") if base else None,
-                "focus": (base or {}).get("focus") if base else None}
+                "foreground": base.get("fg"),
+                "focus": base.get("focus")}
     if not isinstance(snap, dict):
         return {"kind": "desktop", "status": "paused",
                 "capture_status": "failed",
                 "reason": "the perception adapter returned no "
                           "snapshot — the goal pauses (M-29)",
                 "rule": "M-29-observe-death"}
-    status = snap.get("capture_status") or "ok"
+    raw_status = snap.get("capture_status")
+    if raw_status is None or (
+            isinstance(raw_status, str) and not raw_status.strip()):
+        status = "ok"
+    elif isinstance(raw_status, str):
+        status = raw_status.strip().lower()
+    else:
+        status = "unreadable"
+    if status not in ("ok", "denied", "failed"):
+        return {"kind": "desktop", "status": "paused",
+                "capture_status": "failed",
+                "reason": ("capture reported an unreadable status "
+                           "(%s) — the goal pauses (M-29)"
+                           % _clean_echo(raw_status, 80)),
+                "rule": "M-29-observe-death",
+                "foreground": base.get("fg"),
+                "focus": base.get("focus")}
     if status == "denied":
         return {"kind": "desktop", "status": "paused",
                 "capture_status": "denied",
                 "reason": ("denylisted foreground: %s — the goal "
                            "pauses with the denylist reason named"
-                           % (snap.get("capture_reason") or "denied")),
+                           % _clean_echo(
+                               snap.get("capture_reason")
+                               or "denied")),
                 "rule": "denylist-foreground",
-                "foreground": (base or {}).get("fg") if base else None,
-                "focus": (base or {}).get("focus") if base else None}
+                "foreground": base.get("fg"),
+                "focus": base.get("focus")}
     if status == "failed":
         return {"kind": "desktop", "status": "paused",
                 "capture_status": "failed",
                 "reason": ("capture failed: %s — the goal pauses "
                            "(M-29)"
-                           % (snap.get("capture_reason") or "failed")),
+                           % _clean_echo(
+                               snap.get("capture_reason")
+                               or "failed")),
                 "rule": "M-29-observe-death"}
     observation = {
         "kind": "desktop",
         "status": "ok",
         "pass_id": snap.get("stamp"),
         "stamp": snap.get("stamp"),
-        "foreground": (base or {}).get("fg") if base else None,
-        "focus": (base or {}).get("focus") if base else None,
+        "foreground": base.get("fg"),
+        "focus": base.get("focus"),
         "foreground_identity": snap.get("foreground_identity"),
         "bounds": snap.get("bounds"),
         "controls": snap.get("controls") or [],
@@ -1253,6 +1330,8 @@ def _control_usable(control):
         if any(_finite_coord(v) is None for v in rect):
             return False, "unreadable rect"
         left, top, right, bottom = rect
+        if any(abs(float(v)) > 100000 for v in rect):
+            return False, "unreadable rect"
         if right <= left or bottom <= top:
             return False, "zero-size"
     return True, ""
@@ -1280,10 +1359,24 @@ def _press_ok(result):
             return True, "pressed"
         if isinstance(result, str):
             if result.startswith("Pressed"):
-                return True, result
-            return False, result
-        if result:
-            return True, str(result)
+                return True, _clean_echo(result)
+            return False, _clean_echo(result)
+        if isinstance(result, dict):
+            if result.get("ok") is True:
+                return True, _clean_echo(
+                    result.get("message") or "pressed")
+            return False, _clean_echo(
+                result.get("error") or result.get("message")
+                or "press refused")
+        kind = getattr(result, "kind", None)
+        message = getattr(result, "message", None)
+        if isinstance(message, str) and kind in (
+                "verified", "unverified", "failed"):
+            if kind == "failed":
+                return False, _clean_echo(message)
+            if message.startswith("Pressed"):
+                return True, _clean_echo(message)
+            return False, _clean_echo(message)
         return False, "press returned no confirmation"
     except Exception:  # noqa: BLE001
         return False, "press result unreadable"
@@ -1391,18 +1484,25 @@ def try_adapter_shortcut(snapshot_or_foreground, target, *,
             if not matches:
                 return None
             entry = vocabulary[max(matches, key=len)]
-        quirk = (entry or {}).get("quirk")
+        if not isinstance(entry, dict):
+            return None
+        quirk = entry.get("quirk")
         if quirk is not None:
             quirk_record = (record.get("quirks") or {}).get(quirk) or {}
-            if quirk_record.get("working", True) is False:
+            working = quirk_record.get("working", True) \
+                if isinstance(quirk_record, dict) else True
+            if working is False or _flag_false(working):
                 return None  # the adapter says this action is
                 # broken — the ladder proceeds as today
         action = _adapters._entry_action(entry)
         if action in (record.get("confirm_actions") or []):
             return None  # a shortcut must never bypass confirmation
         combos = _adapters.shortcut_for(app_id, action)
-        if not combos:
+        if not isinstance(combos, (list, tuple)) or not combos \
+                or not all(isinstance(c, str) and c.strip()
+                           for c in combos):
             return None
+        combos = list(combos)
         press = press_fn
         if press is None:
             try:
@@ -1538,22 +1638,35 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                     "", target_text,
                     adapter_vocabulary=adapter_vocabulary),
                 "role": "", "name": target_text,
-                "shortcut": _shortcut.get("combos"),
-                "verified": bool(_shortcut.get("verified")),
-                "verification": _shortcut.get("verification") or "",
+                "shortcut": [c for c in (
+                    _shortcut.get("combos")
+                    if isinstance(_shortcut.get("combos"),
+                                  (list, tuple)) else [])
+                    if isinstance(c, str)],
+                "verified": _shortcut.get("verified") is True,
+                "verification": _clean_echo(
+                    _shortcut.get("verification") or ""),
                 "note": ("pressed %s — no click needed"
                          % " then ".join(
-                             _shortcut.get("combos") or []))}
+                             _clean_echo(c, 40) for c in (
+                                 _shortcut.get("combos")
+                                 if isinstance(
+                                     _shortcut.get("combos"),
+                                     (list, tuple)) else [])
+                             if isinstance(c, str)))}
     needle = _normalise_text(target_text)
-    wall = (snapshot.get("electron_wall") or snapshot.get("wall")
-            or {})
+    wall = snapshot.get("electron_wall") or snapshot.get("wall")
+    if not isinstance(wall, dict):
+        wall = {}
     wall_kind = str(wall.get("kind") or "").strip().lower()
     behind_wall = wall_kind in ("electron", "chrome",
                                 "chromium-unknown")
     candidates = []
     skipped = []
     if not behind_wall:
-        controls = snapshot.get("controls") or []
+        raw_controls = snapshot.get("controls")
+        controls = raw_controls if isinstance(
+            raw_controls, (list, tuple)) else []
         exact, partial = [], []
         for control in controls:
             if not isinstance(control, dict):
@@ -1574,10 +1687,12 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                                    "listing, never guessing: %s"
                                    % (tier_kind, target_text,
                                       "; ".join(
-                                          str(c.get("name")) for c in
-                                          usable))) ,
+                                          _clean_echo(c.get("name"), 80)
+                                          for c in usable[:10]))),
                         "rule": "ambiguous-tier",
-                        "candidates": [c.get("name") for c in usable]}
+                        "candidates": [
+                            _clean_echo(c.get("name"), 80)
+                            for c in usable[:10]]}
         for control in tier:
             ok, why = _control_usable(control)
             if not ok:
@@ -1601,7 +1716,9 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
     else:
         skipped.append("UIA tree is shallow behind the Electron wall "
                        "(%s) — falling back to mark/OCR rungs" % wall_kind)
-    for mark in snapshot.get("marks") or []:
+    raw_marks = snapshot.get("marks")
+    for mark in raw_marks if isinstance(raw_marks,
+                                         (list, tuple)) else []:
         if not isinstance(mark, dict):
             continue
         label = str(mark.get("label") or "")
@@ -1616,7 +1733,8 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                                "mark": mark.get("number")})
     ocr_hits = []
     seen_centres = set()
-    for word in snapshot.get("ocr_words") or []:
+    raw_ocr = snapshot.get("ocr_words")
+    for word in raw_ocr if isinstance(raw_ocr, (list, tuple)) else []:
         text = word.get("text") if isinstance(word, dict) else str(word)
         if _normalise_text(str(text or "")) == needle and needle \
                 and _ocr_conf_ok(word):
@@ -1634,12 +1752,17 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
         return {"status": "refuse",
                 "reason": ("several OCR boxes match %r — refusing "
                            "with the candidates named: %s"
-                           % (target_text, "; ".join(
-                               str(w.get("text") if isinstance(w, dict)
-                                   else w) for w in ocr_hits))),
+                           % (_clean_echo(target_text, 80),
+                              "; ".join(
+                                  _clean_echo(
+                                      w.get("text")
+                                      if isinstance(w, dict) else w, 80)
+                                  for w in ocr_hits[:10]))),
                 "rule": "ambiguous-ocr",
-                "candidates": [str(w.get("text") if isinstance(w, dict)
-                                   else w) for w in ocr_hits]}
+                "candidates": [
+                    _clean_echo(w.get("text")
+                                if isinstance(w, dict) else w, 80)
+                    for w in ocr_hits[:10]]}
     if len(ocr_hits) == 1:
         word = ocr_hits[0]
         box = _ocr_word_box(word)
@@ -1697,9 +1820,13 @@ def classify_desktop_action(control_type, name, *,
     if isinstance(vocab, dict):
         for entry_name, entry in vocab.items():
             if _normalise_text(str(entry_name)) == key and key:
-                if isinstance(entry, dict) and entry.get("confirm"):
-                    return "consequential"
-                return "navigation"
+                if isinstance(entry, dict):
+                    if _flag_true(entry.get("confirm")):
+                        return "consequential"
+                    if isinstance(entry.get("confirm"), bool):
+                        return "navigation"
+                    break
+                break
     try:
         from . import browser_scope as _scope
         hay = " ".join(str(v or "") for v in (control_type, name))
@@ -3062,6 +3189,10 @@ def _physical_to_viewport(x, y, conversion=None):
     if pair is None:
         return {"ok": False,
                 "reason": "the point is not a coordinate pair"}
+    if conversion is not None and not isinstance(conversion, dict):
+        return {"ok": False,
+                "reason": ("viewport conversion terms are unreadable "
+                           "— re-observe before clicking a point")}
     terms = dict(conversion) if conversion is not None \
         else get_last_conversion_terms()
     if not terms:
@@ -3142,13 +3273,13 @@ _DOWNLOAD_EXTS = (".exe", ".msi", ".dmg", ".pkg", ".zip", ".tgz",
 def _click_is_consequential(name="", text="", target=""):
     hay = " ".join(str(v or "") for v in (name, text, target))
     try:
-        from .desktop.browser_gates import _DANGEROUS_CLICK_RE
+        from .desktop.browser_gates import _dangerous_text
     except Exception:
         try:
-            from core.desktop.browser_gates import _DANGEROUS_CLICK_RE
+            from core.desktop.browser_gates import _dangerous_text
         except Exception:
             return True
-    return bool(_DANGEROUS_CLICK_RE.search(hay))
+    return _dangerous_text(hay)
 
 
 def _click_is_download(name="", text="", target=""):
@@ -3156,7 +3287,8 @@ def _click_is_download(name="", text="", target=""):
     if re.search(r"\bdownload\b", hay, re.IGNORECASE):
         return True
     lowered = hay.lower()
-    return any(ext in lowered for ext in _DOWNLOAD_EXTS)
+    return any(re.search(re.escape(ext) + r"(?![a-z0-9])", lowered)
+               for ext in _DOWNLOAD_EXTS)
 
 
 def _downloads_dir():
@@ -3182,7 +3314,7 @@ def _downloads_snapshot(directory):
 
 
 def _downloads_new_files(before, after):
-    if before is None or after is None:
+    if not isinstance(before, dict) or not isinstance(after, dict):
         return []
     return sorted(
         name for name, sig in after.items()
@@ -3199,6 +3331,12 @@ def _is_partial_download(name):
 
 
 def _downloads_wait_for_new(before, directory, timeout_s=2.0):
+    if isinstance(timeout_s, bool) \
+            or not isinstance(timeout_s, (int, float)) \
+            or timeout_s != timeout_s \
+            or timeout_s in (float("inf"), float("-inf")) \
+            or timeout_s < 0 or timeout_s > 30:
+        timeout_s = 2.0
     deadline = time.monotonic() + timeout_s
     while True:
         new = _downloads_new_files(
@@ -3212,6 +3350,11 @@ def _downloads_wait_for_new(before, directory, timeout_s=2.0):
 
 
 def _download_outcome(result, before, directory):
+    if not isinstance(result, dict):
+        result = {"report": "clicked it"}
+    if not isinstance(result.get("report"), str) \
+            or not result.get("report"):
+        result["report"] = "clicked it"
     new = _downloads_wait_for_new(before, directory)
     complete = [n for n in new if not _is_partial_download(n)]
     if complete:
@@ -3220,7 +3363,8 @@ def _download_outcome(result, before, directory):
         result["downloaded_file"] = complete[0]
         result["report"] = (
             (result.get("report") or "clicked it")
-            + " — the download finished: " + complete[0])
+            + " — the download finished: "
+            + _clean_echo(complete[0], 120))
         return result
     if new:
         result["effect_seen"] = True
@@ -3229,7 +3373,8 @@ def _download_outcome(result, before, directory):
         result["report"] = (
             (result.get("report") or "clicked it")
             + " — the download started but has not finished "
-              "yet (" + new[0] + " is still downloading), so "
+              "yet (" + _clean_echo(new[0], 120)
+              + " is still downloading), so "
               "the file is not ready to use")
         return result
     result["effect_seen"] = None
@@ -3272,13 +3417,16 @@ def resolve_click_point(x, y, *, space="physical", table_fn=None):
         return {"ok": False,
                 "reason": ("the point's coordinate space %r is not "
                            "one I can place — refusing rather than "
-                           "treating it as physical pixels" % (space,))}
+                           "treating it as physical pixels"
+                           % _clean_echo(space, 40))}
     if table_fn is None:
         table, _note = _default_monitor_table()
     else:
         try:
             table, _note = table_fn()
         except Exception:  # noqa: BLE001 — unreadable: unvalidated
+            table = []
+        if not isinstance(table, (list, tuple)):
             table = []
     if not table:
         return {"ok": True, "point": (x, y), "monitor": None,
@@ -3566,10 +3714,7 @@ def _page_text_signature(read_fn):
     except Exception:  # noqa: BLE001 — unreadable: unknown
         return None
     if not isinstance(text, str):
-        try:
-            text = str(text)
-        except Exception:  # noqa: BLE001 — unreadable: unknown
-            return None
+        return None
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
@@ -3580,10 +3725,14 @@ def _extension_page_signature():
     def _read():
         result = _extension_send({"action": "read", "query": "",
                                   "by": "dom"})
-        if not isinstance(result, dict) or not result.get("ok"):
+        if not isinstance(result, dict) \
+                or result.get("ok") is not True:
             raise RuntimeError(str((result or {}).get("error")
                                    or "the read failed"))
-        return str(result.get("report") or "")
+        report = result.get("report")
+        if not isinstance(report, str):
+            raise RuntimeError("the read returned no page text")
+        return report
 
     return _page_text_signature(_read)
 
@@ -3777,6 +3926,11 @@ def _verify_region_hash(x, y):
     hash answers "did this area change" without retaining
     pixels. None is never evidence either way — the caller
     falls back to the title check exactly as before."""
+    pair = _coord_pair(x, y)
+    if pair is None or abs(pair[0]) > 100000 \
+            or abs(pair[1]) > 100000:
+        return None
+    x, y = pair
     try:
         from .desktop import screen_capture as _sc
         import hashlib
@@ -3786,7 +3940,7 @@ def _verify_region_hash(x, y):
             x + _VERIFY_REGION_HALF_W, y + _VERIFY_REGION_HALF_H))
     except Exception:  # noqa: BLE001 — an ungrabbable region
         return None  # is "unknown", never a failure
-    if not isinstance(frame, dict) or not frame.get("ok", True):
+    if not isinstance(frame, dict) or frame.get("ok") is not True:
         return None
     try:
         arr = frame.get("frame")
@@ -4036,7 +4190,7 @@ def capture_grounding_shot(*, max_dim=_VISION_MAX_DIM, capture_fn=None):
         frame = _grab()
     except Exception as exc:  # noqa: BLE001 — grab failed
         return None, "the screenshot failed (%s)" % exc
-    if not isinstance(frame, dict) or not frame.get("ok"):
+    if not isinstance(frame, dict) or frame.get("ok") is not True:
         reason = (frame.get("reason") if isinstance(frame, dict)
                   else "no frame")
         return None, "the screenshot failed (%s)" % reason
@@ -4184,29 +4338,45 @@ def gemini_ground_call(image_bytes, target_text, *, opener=None):
         "\"y\": <0-1000>} for the centre of that element in this "
         "screenshot (x grows left to right, y grows top to "
         "bottom). If the element is not visible, reply "
-        "{\"x\": -1, \"y\": -1}." % str(target_text or "").strip())
+        "{\"x\": -1, \"y\": -1}." % _clean_echo(target_text, 120))
     text, error = _gemini_vision_text(
         image_bytes, prompt, opener=opener,
         purpose="last vision rung — to find what you asked for")
     if error is not None:
         return None, error
+    def _no_duplicates(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
+
     try:
-        point = json.loads(text)
+        point = json.loads(text, object_pairs_hook=_no_duplicates)
     except ValueError:
         return None, ("Gemini returned grounding that is not JSON "
-                      "(%s)" % text[:120])
+                      "(%s)" % _clean_echo(text, 120))
     if not isinstance(point, dict):
         return None, "Gemini returned grounding that is not an object"
     if isinstance(point.get("x"), bool) or \
             isinstance(point.get("y"), bool):
         return None, ("Gemini returned grounding without x/y "
-                      "(%s)" % text[:120])
+                      "(%s)" % _clean_echo(text, 120))
+    raw_x, raw_y = point.get("x"), point.get("y")
+    if isinstance(raw_x, float) and raw_x.is_integer():
+        raw_x = int(raw_x)
+    if isinstance(raw_y, float) and raw_y.is_integer():
+        raw_y = int(raw_y)
+    if not isinstance(raw_x, int) or not isinstance(raw_y, int):
+        return None, ("Gemini returned grounding without x/y "
+                      "(%s)" % _clean_echo(text, 120))
     try:
-        x = int(point["x"])
-        y = int(point["y"])
+        x = int(raw_x)
+        y = int(raw_y)
     except (KeyError, TypeError, ValueError, OverflowError):
         return None, ("Gemini returned grounding without x/y "
-                      "(%s)" % text[:120])
+                      "(%s)" % _clean_echo(text, 120))
     if x == -1 and y == -1:
         return None, None  # not visible — an answer, not an error
     if not (0 <= x <= 1000 and 0 <= y <= 1000):
@@ -4266,7 +4436,7 @@ def vision_ground_pick(target_text, *, capture_fn=None, call_fn=None,
             from core import gemini_oauth as _oauth
         signed_in_fn = _oauth.is_signed_in
     try:
-        signed_in = bool(signed_in_fn())
+        signed_in = signed_in_fn() is True
     except Exception:  # noqa: BLE001 — unreadable: treat as signed out
         signed_in = False
     if not signed_in:
@@ -4279,17 +4449,42 @@ def vision_ground_pick(target_text, *, capture_fn=None, call_fn=None,
     # on success and (None, reason) on failure — one tuple in
     # both cases, told apart by its first element.
     shot = capture_grounding_shot(capture_fn=capture_fn)
-    if shot[0] is None:
-        return {"status": "unavailable", "reason": shot[1]}
-    image_bytes, _width, _height, _region = shot
+    if not isinstance(shot, (list, tuple)) or not shot \
+            or shot[0] is None:
+        reason = shot[1] if isinstance(shot, (list, tuple)) \
+            and len(shot) > 1 else "the screenshot could not be taken"
+        return {"status": "unavailable",
+                "reason": _clean_echo(reason)}
+    if len(shot) < 4 or not isinstance(shot[0], (bytes, bytearray)) \
+            or not shot[0]:
+        return {"status": "unavailable",
+                "reason": "the screenshot could not be taken"}
+    image_bytes, _width, _height, _region = shot[:4]
     call = call_fn or gemini_ground_call
-    point, error = call(image_bytes, target)
+    try:
+        point, error = call(bytes(image_bytes), target)
+    except Exception as exc:
+        return {"status": "unavailable",
+                "reason": "vision grounding failed (%s)"
+                          % type(exc).__name__}
+    if error is not None and not isinstance(error, str):
+        error = "vision grounding unavailable"
+    if point is not None and (
+            not isinstance(point, dict)
+            or isinstance(point.get("x"), bool)
+            or isinstance(point.get("y"), bool)
+            or not isinstance(point.get("x"), int)
+            or not isinstance(point.get("y"), int)
+            or not 0 <= point["x"] <= 1000
+            or not 0 <= point["y"] <= 1000):
+        return {"status": "unavailable",
+                "reason": "vision grounding returned no usable point"}
     if error is not None:
         return {"status": "unavailable", "reason": error}
     if point is None:
         return {"status": "unavailable",
                 "reason": ("Gemini could not see %r on screen"
-                           % target)}
+                           % _clean_echo(target, 120))}
     resolved = resolve_click_point(point["x"], point["y"],
                                    space="norm1000")
     if not resolved["ok"]:
@@ -4333,12 +4528,24 @@ def _flatten_observation_frame(frame):
     elements = []
     if not isinstance(frame, dict):
         return elements
-    for el in (frame.get("elements") or []):
-        if isinstance(el, dict):
-            elements.append(el)
-    for sub in (frame.get("frames") or []):
-        elements.extend(_flatten_observation_frame(sub))
-    return elements
+    stack = [(frame, 0)]
+    seen_ids = set()
+    while stack and len(elements) < 20000:
+        current, depth = stack.pop()
+        if not isinstance(current, dict) or depth > 100 \
+                or id(current) in seen_ids:
+            continue
+        seen_ids.add(id(current))
+        raw_elements = current.get("elements")
+        if isinstance(raw_elements, (list, tuple)):
+            for el in raw_elements[:20000]:
+                if isinstance(el, dict):
+                    elements.append(el)
+        raw_frames = current.get("frames")
+        if isinstance(raw_frames, (list, tuple)):
+            for sub in reversed(raw_frames[:20000]):
+                stack.append((sub, depth + 1))
+    return elements[:20000]
 
 
 def _extension_observe():

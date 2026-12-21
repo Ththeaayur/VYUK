@@ -56,6 +56,7 @@ import os
 import sys
 import secrets
 import socket
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -80,6 +81,8 @@ _MAX_QUEUED_COMMANDS = 256
 _MAX_DISPATCHED_ACTS = 1024
 _DISPATCHED_ACT_TTL_S = 300.0
 _MAX_GOAL_BYTES = 32 * 1024
+_MAX_RESULTS = 1024
+_MAX_COMMAND_BYTES = 256 * 1024
 _LINK_LIVE_MAX_AGE_S = 90.0
 
 # DPI-awareness levels, weakest first. "unknown" is not a Windows
@@ -366,8 +369,23 @@ class BrowserHostChannel:
             self.last_handshake_at = None
             self.last_host_activity_at = None
             self._stopped = False
-            thread.start()
-            self._write_rendezvous()
+            try:
+                thread.start()
+                self._write_rendezvous()
+            except Exception as exc:
+                self.server = None
+                self.thread = None
+                self.port = None
+                self.token = None
+                self._stopped = True
+                try:
+                    server.shutdown()
+                    server.server_close()
+                except Exception:
+                    pass
+                return False, (
+                    "Could not start the browser host channel "
+                    f"({exc}) - nothing is listening.")
             return True, f"listening on 127.0.0.1:{bound_port}"
 
     def stop(self):
@@ -444,8 +462,12 @@ class BrowserHostChannel:
             "pid": os.getpid(),
             "started": self.started_at,
         }
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=path.name + ".", dir=str(path.parent))
+        tmp = Path(tmp_name)
+        _restrict_file_owner_only(tmp)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2) + "\n")
         # Tier 5 C-L8: the rendezvous file carries the per-start
         # channel token — owner-only permissions (0600). On
         # Windows the same intent is a current-user-only DACL
@@ -463,12 +485,18 @@ class BrowserHostChannel:
         after a later restart."""
         if not isinstance(cmd, dict):
             return False
+        try:
+            encoded = json.dumps(cmd)
+        except (TypeError, ValueError, RecursionError):
+            return False
+        if len(encoded.encode("utf-8")) > _MAX_COMMAND_BYTES:
+            return False
         with self._cond:
             if self._stopped:
                 return False
             if len(self._commands) >= _MAX_QUEUED_COMMANDS:
                 return False
-            self._commands.append(cmd)
+            self._commands.append(json.loads(encoded))
             self._cond.notify_all()
             return True
 
@@ -481,10 +509,22 @@ class BrowserHostChannel:
         if not isinstance(cmd, dict):
             return False
         cmd = dict(cmd)
-        command_id = str(cmd.get("command_id") or _secrets.token_hex(8))
-        cmd["command_id"] = command_id
-        if not self.queue_command(cmd):
+        command_id = cmd.get("command_id")
+        if command_id is None or command_id == "":
+            command_id = _secrets.token_hex(8)
+        if not isinstance(command_id, str) or len(command_id) > 128:
             return False
+        cmd["command_id"] = command_id
+        with self._cond:
+            if command_id in self._dispatched_acts \
+                    or command_id in self._results:
+                return False
+            for queued in self._commands:
+                if isinstance(queued, dict) \
+                        and queued.get("command_id") == command_id:
+                    return False
+            if not self.queue_command(cmd):
+                return False
         return command_id
 
     def cancel_act_command(self, command_id):
@@ -530,12 +570,17 @@ class BrowserHostChannel:
         self.touch_goal()
         with self._results_cond:
             self.last_host_activity_at = time.time()
+            if command_id in self._results:
+                return False
             self._results[command_id] = (time.monotonic(), result)
             cutoff = time.monotonic() - 2 * _ACT_RESULT_TTL_S
             for key in [k for k, (when, _r) in self._results.items()
                         if when < cutoff]:
                 self._results.pop(key, None)
+            while len(self._results) > _MAX_RESULTS:
+                self._results.pop(next(iter(self._results)))
             self._results_cond.notify_all()
+            return True
 
     def wait_for_act_result(self, command_id, timeout=30.0):
         """Wait up to ``timeout`` seconds for the act answer with
@@ -631,9 +676,7 @@ class BrowserHostChannel:
         last host goes, act/observation waiters wake at once
         instead of sleeping out their timeout on a dead link."""
         with self._cond:
-            if host_id is None:
-                self._hosts = {}
-            elif isinstance(host_id, str) and host_id:
+            if isinstance(host_id, str) and host_id:
                 self._hosts.pop(host_id, None)
             else:
                 return len(self._hosts)
@@ -673,6 +716,8 @@ class BrowserHostChannel:
                             del goal_dict[field]
                         else:
                             goal_dict[field] = min(parsed, now)
+                if goal_dict.get("state") == "paused":
+                    goal_dict.setdefault("updated_at", now)
             self._goal = dict(goal_dict) if goal_dict is not None else None
             if goal_dict is None:
                 self._latest_pass_id = None
@@ -802,8 +847,16 @@ class _ChannelHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b""
         if not raw:
             return {}
+        def _no_dupes(pairs):
+            out = {}
+            for key, value in pairs:
+                if key in out:
+                    raise ValueError("duplicate key")
+                out[key] = value
+            return out
         try:
-            data = json.loads(raw.decode("utf-8", "replace"))
+            data = json.loads(raw.decode("utf-8", "replace"),
+                              object_pairs_hook=_no_dupes)
         except (ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
@@ -838,13 +891,16 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"v": 1, "error": "handshake needs a host_id"})
                 return
             extension_id = body.get("extension_id")
-            if extension_id is not None and (
-                    not isinstance(extension_id, str)
-                    or len(extension_id) > 128):
-                self._send_json(400, {"v": 1, "error": "extension_id must be short text"})
+            if not isinstance(extension_id, str) or not extension_id \
+                    or len(extension_id) > 128 or any(
+                        not (ch.isascii() and (ch.isalnum()
+                                               or ch in "@._-"))
+                        for ch in extension_id):
+                self._send_json(400, {"v": 1, "error": "handshake needs an extension_id"})
                 return
             level = body.get("dpi_awareness")
-            if not level or level not in _DPI_LEVELS_ACCEPTED:
+            if not isinstance(level, str) \
+                    or level not in _DPI_LEVELS_ACCEPTED:
                 self._send_json(403, {
                     "v": 1,
                     "error": (
@@ -862,6 +918,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 "scope": (goal or {}).get("scope") if goal else None,
                 "state_version": channel.state_version,
                 "dpi_awareness": level,
+                "latest_pass_id": channel.latest_pass_id,
             })
             return
         if self.path == "/act-result":
@@ -938,10 +995,9 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"v": 1, "error": "disconnect v must be 1"})
                 return
             host_id = body.get("host_id")
-            if host_id is not None and (
-                    not isinstance(host_id, str) or not host_id
-                    or len(host_id) > 128):
-                self._send_json(400, {"v": 1, "error": "host_id must be short text"})
+            if not isinstance(host_id, str) or not host_id \
+                    or len(host_id) > 128:
+                self._send_json(400, {"v": 1, "error": "disconnect needs a host_id"})
                 return
             channel.note_disconnect(host_id)
             self._send_json(200, {"v": 1, "disconnected": True})

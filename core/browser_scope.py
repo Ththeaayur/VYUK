@@ -54,18 +54,43 @@ def host_of(url_or_host) -> str:
 
     A bare host ("resobin.gymkhana.iitb.ac.in") parses as a path,
     so a string without "://" is treated as a host directly. A
-    port is stripped; a userinfo prefix is never a host."""
-    text = str(url_or_host or "").strip().lower()
+    port is stripped; a userinfo prefix is never a host. A
+    trailing dot names the same host and is stripped, and
+    percent-encoded or unicode labels normalise to punycode so
+    one host has one spelling in every guard."""
+    if not isinstance(url_or_host, str):
+        return ""
+    text = url_or_host.strip().lower()
     if not text:
         return ""
-    if "://" not in text:
-        host = text.split("/")[0].split(":")[0]
-        return host
-    try:
-        host = urlparse(text).hostname or ""
-    except Exception:  # noqa: BLE001 — unparseable: no host
+    if "://" in text or text.startswith("//"):
+        try:
+            host = urlparse(text).hostname or ""
+        except Exception:
+            return ""
+    else:
+        host = text.split("/")[0].split("?")[0].split("#")[0]
+        if "@" in host:
+            host = host.rsplit("@", 1)[1]
+        if host.startswith("["):
+            return host.split("]")[0].lstrip("[")
+        host = host.split(":")[0]
+    host = host.strip().rstrip(".").lstrip(".")
+    if not host:
         return ""
-    return host
+    from urllib.parse import unquote
+    try:
+        host = unquote(host, errors="strict")
+    except Exception:
+        return ""
+    if any(ch.isspace() or ch in "/?#@\\" for ch in host):
+        return ""
+    try:
+        return ".".join(
+            label.encode("idna").decode("ascii")
+            for label in host.rstrip(".").split("."))
+    except (UnicodeError, ValueError):
+        return ""
 
 
 def site_scope(host: str):
@@ -113,6 +138,12 @@ _CONFUSABLE_FOLD = str.maketrans({
     "\u043d": "h", "\u0442": "t", "\u0432": "b",
     "\u03b1": "a", "\u03b5": "e", "\u03bf": "o", "\u03c1": "p",
     "\u03c4": "t", "\u03bd": "v", "\u03ba": "k", "\u03c7": "x",
+    "\u0410": "a", "\u0415": "e", "\u041e": "o", "\u0420": "p",
+    "\u0421": "c", "\u0425": "x", "\u0423": "y", "\u0406": "i",
+    "\u0408": "j", "\u04ba": "h", "\u041a": "k", "\u041c": "m",
+    "\u041d": "h", "\u0422": "t", "\u0412": "b",
+    "\u0391": "a", "\u0395": "e", "\u039f": "o", "\u03a1": "p",
+    "\u03a4": "t", "\u039d": "v", "\u039a": "k", "\u03a7": "x",
     "\u200b": "", "\u200c": "", "\u200d": "", "\u200e": "",
     "\u200f": "", "\ufeff": "", "\u00ad": "",
 })
@@ -132,6 +163,16 @@ _D18_RE = re.compile(
     re.IGNORECASE)
 
 
+def _fold_variants(text: str):
+    base = _fold_for_d18(text)
+    spaced = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069"
+                    r"\ufeff\u00ad]", " ", _fold_for_d18(
+                        text.replace("\u200b", " ")
+                        .replace("\u200c", " ")
+                        .replace("\u200d", " ")))
+    return (base, spaced)
+
+
 def matches_d18_words(text) -> bool:
     """True when the text matches a D-18 word (whole-word,
     case-insensitive). An empty/absent text matches nothing —
@@ -139,7 +180,7 @@ def matches_d18_words(text) -> bool:
     picker's problem, not the backstop's (§2.5 residual)."""
     if not isinstance(text, str) or not text.strip():
         return False
-    return _D18_RE.search(_fold_for_d18(text)) is not None
+    return any(_D18_RE.search(v) for v in _fold_variants(text))
 
 
 # -- Click-anywhere Batch 1 (Plan 9 §4): D-17 messaging guard, ----------
@@ -179,7 +220,7 @@ def matches_backstop_words(text) -> bool:
     (whole-word, case-insensitive). Empty/absent matches nothing."""
     if not isinstance(text, str) or not text.strip():
         return False
-    return _BACKSTOP_RE.search(_fold_for_d18(text)) is not None
+    return any(_BACKSTOP_RE.search(v) for v in _fold_variants(text))
 
 
 def is_messaging_domain(host: str, path: str = "") -> bool:
@@ -246,13 +287,26 @@ def _node_text(node) -> str:
 
 
 def _walk(node):
-    """Yield (node, path) with path = ancestor list, root first."""
-    if not isinstance(node, dict):
-        return
-    yield node, []
-    for child in node.get("children") or []:
-        for sub, subpath in _walk(child):
-            yield sub, [node] + subpath
+    """Yield (node, path) with path = ancestor list, root first.
+
+    Bounded and cycle-safe: a hostile or corrupt DOM tree with a
+    cycle or extreme depth stops instead of hanging the guard."""
+    stack = [(node, [])]
+    count = 0
+    while stack:
+        current, path = stack.pop()
+        if not isinstance(current, dict):
+            continue
+        if len(path) > 64 or any(id(current) == id(a) for a in path):
+            continue
+        count += 1
+        if count > 20000:
+            return
+        yield current, path
+        children = current.get("children")
+        if isinstance(children, (list, tuple)):
+            for child in reversed(children):
+                stack.append((child, path + [current]))
 
 
 def _is_text_input(node) -> bool:
@@ -263,20 +317,24 @@ def _is_text_input(node) -> bool:
     if tag == "input":
         itype = str(attrs.get("type") or "text").strip().lower()
         return itype in ("text", "search", "email", "tel", "url", "")
-    return str(attrs.get("contenteditable") or "").strip().lower() in (
-        "true", "")
+    if "contenteditable" not in attrs:
+        return _node_role(node) == "textbox"
+    return str(attrs.get("contenteditable")).strip().lower() in (
+        "true", "", "plaintext-only")
 
 
 def _is_send_button(node) -> bool:
     tag = _node_tag(node)
-    if tag not in ("button", "input"):
-        return False
+    attrs = _node_attrs(node)
     if tag == "input":
-        itype = str(_node_attrs(node).get("type") or "").strip().lower()
-        if itype not in ("submit", "button"):
+        itype = str(attrs.get("type") or "").strip().lower()
+        if itype not in ("submit", "button", "image"):
             return False
-    text = (_node_text(node) + " "
-            + str(_node_attrs(node).get("aria-label") or "")).strip().lower()
+    elif tag != "button" and _node_role(node) != "button":
+        return False
+    text = " ".join(str(attrs.get(k) or "") for k in
+                    ("aria-label", "value", "title", "alt"))
+    text = (_node_text(node) + " " + text).strip().lower()
     return bool(re.search(r"\bsend\b", text))
 
 
@@ -291,9 +349,12 @@ def _is_thread_signal(node) -> bool:
 
 
 def _is_landmark(node) -> bool:
-    return _node_role(node) in (
-        "region", "main", "navigation", "complementary", "banner",
-        "contentinfo", "form", "search", "dialog", "alertdialog")
+    if _node_role(node) in (
+            "region", "main", "navigation", "complementary", "banner",
+            "contentinfo", "form", "search", "dialog", "alertdialog"):
+        return True
+    return _node_tag(node) in (
+        "main", "nav", "header", "footer", "aside", "form", "search")
 
 
 def _nearest_common_ancestor(path_a, path_b):
@@ -425,23 +486,31 @@ def is_login_wall(*, url="", title="", has_password_field=False,
                   has_sso_button=False) -> bool:
     """True when the page is a login wall: the URL host is the SSO
     host, OR a password field + SSO button are present, OR the
-    page title contains "Sign in". A wall means stop — never type
-    a password."""
-    if host_of(url) == SSO_HOST or host_of(url).endswith("." + SSO_HOST):
+    page title names signing in. A wall means stop, never type
+    a password. Only a real True counts for the field flags."""
+    host = host_of(url)
+    if host == SSO_HOST or host.endswith("." + SSO_HOST):
         return True
-    if has_password_field and has_sso_button:
+    if has_password_field is True and has_sso_button is True:
         return True
-    return "sign in" in str(title or "").lower()
+    text = str(title or "").lower().replace("\u2019", "'")
+    return bool(re.search(
+        r"\b(sign[\s-]?in|log[\s-]?in|login)\b", text))
 
 
 def is_captcha_text(text) -> bool:
     """True when page text names a captcha challenge. A captcha
-    means stop — never solve."""
+    means stop, never solve."""
     if not isinstance(text, str):
         return False
-    lowered = text.lower()
-    return ("captcha" in lowered or "i'm not a robot" in lowered
-            or "verify you are human" in lowered)
+    lowered = text.lower().replace("\u2019", "'")
+    lowered = re.sub(r"[\u200b-\u200f\ufeff]", "", lowered)
+    return bool(re.search(
+        r"captcha|hcaptcha|turnstile|i'?m not a robot|"
+        r"are you a robot|verify you(?:'re| are) human|"
+        r"prove you(?:'re| are) human|human verification|"
+        r"complete the security check|security check to continue",
+        lowered))
 
 
 # -- Password rule (M-38): DOM type path ---------------------------------

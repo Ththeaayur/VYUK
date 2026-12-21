@@ -3,7 +3,7 @@
 import re
 
 from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _read_snapshot, _NO_ACTIVE_PAGE, _dialog_count, _dialogs_since, _page_closed)  # GAPS-18: narrowed to the 7 used names
-from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result, _element_kind, _file_input_verdict)
+from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_text, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result, _element_kind, _file_input_verdict)
 from .browser_read import (_FIELDS_JS, _LINKS_JS, _EXTRACT_LIMITS_NOTE, _page_text_usage, _page_text, _fields_payload, _field_lines, _impl_read_text, _impl_read_find, _impl_read_links, _impl_read_fields, _impl_read_elements)
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
 
@@ -95,8 +95,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
         # identity cannot be read. Hover is exempt: hovering cannot
         # pay, submit or delete anything — at worst it opens a menu,
         # and the click that follows is gated then.
-        if (_DANGEROUS_CLICK_RE.search(identity)
-                or _DANGEROUS_CLICK_RE.search(ask)):
+        if _dangerous_text(identity) or _dangerous_text(ask):
             verdict = _dangerous_click_verdict(ask, identity or ask,
                                                confirm)
             if verdict is not None:

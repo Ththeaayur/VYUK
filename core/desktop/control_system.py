@@ -415,6 +415,21 @@ def power_control(action: str, confirm: bool = False) -> str:
         return f"Could not {action}: {e}"
 
 
+def _clipboard_preview_text(text: str) -> str:
+    cleaned = "".join(
+        ch for ch in text
+        if not (ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F
+                or 0x202A <= ord(ch) <= 0x202E
+                or 0x2066 <= ord(ch) <= 0x2069
+                or ord(ch) in (0x200B, 0x200C, 0x200D, 0xFEFF)))
+    return " ".join(cleaned.split())
+
+
+def _clipboard_error_text(error) -> str:
+    return _clipboard_preview_text(
+        " ".join(str(error).split()))[:200]
+
+
 def write_clipboard(text: str, exclude_history: bool = False) -> str:
     if text is None:
         return "Nothing to copy: no text was given."
@@ -425,11 +440,17 @@ def write_clipboard(text: str, exclude_history: bool = False) -> str:
     if not text:
         return ("Nothing to copy: the text is empty, so your "
                 "clipboard was left unchanged.")
+    if "\x00" in text or any(
+            0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return ("Nothing to copy: the text contains a NUL or "
+                "broken character, which would cut the copied "
+                "text short, so your clipboard was left "
+                "unchanged.")
     if len(text) > 1000000:
         return (f"Nothing was copied: {len(text)} characters is "
                 "over the 1000000-character clipboard cap. "
                 "Copy it in smaller pieces or save it to a file.")
-    collapsed = " ".join(text[:400].split())
+    collapsed = _clipboard_preview_text(text[:400])
     try:
         from ..confirm_gate import _looks_like_secret
         from ..distribution_hardening import (
@@ -440,7 +461,8 @@ def write_clipboard(text: str, exclude_history: bool = False) -> str:
             _looks_like_secret(text)) or _contains_secret_shaped(text)
         collapsed = scrubbed
     except Exception:
-        secret_shaped = False
+        secret_shaped = True
+        collapsed = ""
     history_note = ""
     placed_excluded = False
     if secret_shaped or exclude_history:
@@ -463,13 +485,14 @@ def write_clipboard(text: str, exclude_history: bool = False) -> str:
                     " The history-exclusion flag could not be set, "
                     "so it may be in clipboard history and cloud "
                     "clipboard sync.")
-            elif exclude_history:
+            elif exclude_history or secret_shaped:
                 history_note = (
                     " Clipboard-history exclusion is not available "
                     "on this system, so it may be in clipboard "
                     "history and cloud clipboard sync.")
         except Exception as e:
-            return f"Could not write to the clipboard: {e}"
+            return ("Could not write to the clipboard: "
+                    f"{_clipboard_error_text(e)}")
     if not placed_excluded:
         try:
             import pyperclip
@@ -478,14 +501,15 @@ def write_clipboard(text: str, exclude_history: bool = False) -> str:
         except ImportError:
             return "Clipboard writing isn't available in this build of VYUK \u2014 the clipboard part didn't make it into the package."
         except Exception as e:
-            return f"Could not write to the clipboard: {e}"
+            return ("Could not write to the clipboard: "
+                    f"{_clipboard_error_text(e)}")
     current = None
     read_back = False
     try:
         if placed_excluded:
             from .desktop_clipboard import read_clipboard_text_prefix
 
-            current = read_clipboard_text_prefix(len(text))
+            current = read_clipboard_text_prefix(len(text) + 1)
         else:
             import pyperclip
 

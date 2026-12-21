@@ -4,14 +4,29 @@ from .control_base import (_DATA_DIR, _is_windows, _routed_backend, _truncate, _
 from .control_gesture import (_GESTURE_TAKEOVER_PX, _GESTURE_POLL_S, _GESTURE_REASON, _gesture_lock, _gesture_depth, _gesture_expected, _gesture_watcher, _gesture_position_reader, _gesture_trip_fn, _read_gesture_mouse_pos, _trip_for_gesture, gesture_active, _note_synthetic_mouse_pos, check_gesture_takeover, _gesture_watch_loop, _begin_assistant_gesture, _end_assistant_gesture, assistant_gesture, _foreground_title, _foreground_elevated, _foreground_is_shell, _note_input_pressed, _note_input_released, _expected_lock, _expected_foreground, _foreground_identity_fn, _foreground_identity, note_expected_foreground, get_expected_foreground, clear_expected_foreground, set_expected_foreground, _foreground_label, _foreground_matches, _expectation_refusal, _last_input_tick, _tick_is_newer)
 
 
+_HIDDEN_CHARS = frozenset(chr(c) for c in (0x00ad, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff))
+
+
+def _win32_flag(value):
+    if value is True or (type(value) is int and value != 0):
+        return True
+    if value is False or (type(value) is int and value == 0):
+        return False
+    return None
+
+
 def _is_listable_window(user32, dwmapi, hwnd) -> bool:
     try:
-        if not user32.IsWindowVisible(hwnd):
+        visible = user32.IsWindowVisible(hwnd)
+        if visible is not True and not (
+                type(visible) is int and visible != 0):
             return False
     except Exception:
         return False
     try:
         exstyle = user32.GetWindowLongW(hwnd, -20)
+        if type(exstyle) is not int:
+            return False
         if exstyle & 0x00000080 and not exstyle & 0x00040000:
             return False
     except Exception:
@@ -21,9 +36,10 @@ def _is_listable_window(user32, dwmapi, hwnd) -> bool:
             import ctypes
 
             cloaked = ctypes.c_int(0)
-            if dwmapi.DwmGetWindowAttribute(
-                    hwnd, 14, ctypes.byref(cloaked),
-                    ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+            result = dwmapi.DwmGetWindowAttribute(
+                hwnd, 14, ctypes.byref(cloaked),
+                ctypes.sizeof(cloaked))
+            if type(result) is int and result == 0 and cloaked.value:
                 return False
         except Exception:
             pass
@@ -93,9 +109,20 @@ def _window_title(user32, hwnd) -> str:
 
 def _clean_title(title) -> str:
     text = "".join(
-        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
         for ch in str(title or ""))
     return " ".join(text.split())[:200]
+
+def _match_key(text) -> str:
+    import unicodedata
+
+    cleaned = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127
+        and not 128 <= ord(ch) <= 159
+        and ch not in _HIDDEN_CHARS else " "
+        for ch in str(text or ""))
+    return " ".join(
+        unicodedata.normalize("NFC", cleaned).casefold().split())
 
 
 def virtual_desktop(action: str, title_substring: str = "") -> str:
@@ -117,7 +144,7 @@ def virtual_desktop(action: str, title_substring: str = "") -> str:
 
         return _desktop_v559.desktop_action(action, title_substring)
     except Exception as e:  # noqa: BLE001
-        return f"Virtual desktop control failed: {e}"
+        return f"Virtual desktop control failed: {_clean_title(e)}"
 
 
 def _window_geometry_args(action, left, top, width, height):
@@ -131,15 +158,18 @@ def _window_geometry_args(action, left, top, width, height):
     def _as_int(name, value):
         if isinstance(value, bool):
             return None, (f"Window '{action}' needs whole-number "
-                          f"coordinates — {name} {value!r} is not "
-                          "a number.")
+                          f"coordinates — {name} is not a number.")
         if isinstance(value, int):
+            if abs(value) > 65536:
+                return None, (f"Window '{action}' {name} must be "
+                              "between -65536 and 65536.")
             return value, None
-        if isinstance(value, float) and value.is_integer():
+        if isinstance(value, float) and value.is_integer() \
+                and abs(value) <= 65536:
             return int(value), None
         return None, (f"Window '{action}' needs whole-number "
-                      f"coordinates — {name} {value!r} is not "
-                      "a number.")
+                      f"coordinates — {name} "
+                      f"{_clean_title(value)!r} is not a number.")
 
     left_v, top_v, width_v, height_v = None, None, None, None
     if action == "move":
@@ -247,7 +277,23 @@ def window_control(action: str, title_substring: str = "",
     try:
         import ctypes
 
-        windows = _enum_windows()
+        raw_windows = _enum_windows()
+        windows = []
+        seen_hwnds = set()
+        if isinstance(raw_windows, (list, tuple)):
+            for entry in raw_windows:
+                try:
+                    entry_hwnd, entry_title = entry
+                except Exception:
+                    continue
+                if type(entry_hwnd) is not int or entry_hwnd <= 0:
+                    continue
+                if not isinstance(entry_title, str):
+                    continue
+                if entry_hwnd in seen_hwnds:
+                    continue
+                seen_hwnds.add(entry_hwnd)
+                windows.append((entry_hwnd, entry_title))
         if action == "list":
             if not windows:
                 return "No visible windows with titles were found."
@@ -264,10 +310,10 @@ def window_control(action: str, title_substring: str = "",
             lines = []
             for _hwnd, title in windows[:50]:
                 marks = []
-                if list_fg is not None and _hwnd == list_fg:
+                if type(list_fg) is int and _hwnd == list_fg:
                     marks.append("currently focused")
                 try:
-                    if list_user32 is not None and list_user32.IsIconic(_hwnd):
+                    if list_user32 is not None and _win32_flag(list_user32.IsIconic(_hwnd)) is True:
                         marks.append("minimized")
                 except Exception:
                     pass
@@ -287,7 +333,7 @@ def window_control(action: str, title_substring: str = "",
         if blocked:
             return blocked
 
-        needle = (title_substring or "").strip().lower()
+        needle = _match_key(title_substring)
         needle_echo = _clean_title(title_substring)
         if not needle:
             return f"Window '{action}' needs a title_substring to match a window."
@@ -309,8 +355,8 @@ def window_control(action: str, title_substring: str = "",
 
         # H1: enumerate first. Exact-title matches win over substring
         # matches; anything beyond a single candidate is a refusal.
-        exact = [(h, t) for h, t in windows if t.lower() == needle]
-        partial = [(h, t) for h, t in windows if needle in t.lower()]
+        exact = [(h, t) for h, t in windows if _match_key(t) == needle]
+        partial = [(h, t) for h, t in windows if needle in _match_key(t)]
         candidates = exact if exact else partial
         if not candidates:
             return f"No window found with title containing '{needle_echo}'."
@@ -318,10 +364,10 @@ def window_control(action: str, title_substring: str = "",
             lines = []
             for i, (h, t) in enumerate(candidates[:20], 1):
                 marks = []
-                if h == fg_hwnd:
+                if type(fg_hwnd) is int and h == fg_hwnd:
                     marks.append("currently focused")
                 try:
-                    if user32 is not None and user32.IsIconic(h):
+                    if user32 is not None and _win32_flag(user32.IsIconic(h)) is True:
                         marks.append("minimized")
                 except Exception:
                     pass
@@ -376,10 +422,20 @@ def window_control(action: str, title_substring: str = "",
             else:
                 result = _pw.resize(hwnd, geometry["width"],
                                     geometry["height"])
-            if not result.get("ok"):
+            if not isinstance(result, dict) \
+                    or result.get("ok") is not True:
+                reason = (result.get("reason")
+                          if isinstance(result, dict) else None)
                 return (f"Could not {action} '{title}': "
-                        f"{result.get('reason') or 'unknown error'}.")
-            g = result["geometry"]
+                        f"{_clean_title(reason) or 'unknown error'}.")
+            g = result.get("geometry")
+            if not isinstance(g, dict) or not all(
+                    type(g.get(k)) is int
+                    and abs(g[k]) <= 1000000
+                    for k in ("left", "top", "width", "height")):
+                return (f"Sent {action} to '{title}', but its "
+                        "position could not be read back to "
+                        "confirm it landed there.")
             placed = (f"({g['left']}, {g['top']}, "
                       f"{g['width']}x{g['height']})")
             verb = "Moved" if action == "move" else "Resized"
@@ -389,14 +445,15 @@ def window_control(action: str, title_substring: str = "",
             was_iconic = None
             was_zoomed = None
             try:
-                was_iconic = bool(user32.IsIconic(hwnd))
+                was_iconic = _win32_flag(user32.IsIconic(hwnd))
             except Exception:  # noqa: BLE001
                 was_iconic = None
             try:
-                was_zoomed = bool(user32.IsZoomed(hwnd))
+                was_zoomed = _win32_flag(user32.IsZoomed(hwnd))
             except Exception:  # noqa: BLE001
                 was_zoomed = None
-            if fg_hwnd == hwnd and was_iconic is False:
+            if type(fg_hwnd) is int and fg_hwnd == hwnd \
+                    and was_iconic is False:
                 return (f"'{title}' is already the focused "
                         f"window{match_note}.")
             if was_iconic or (was_iconic is None
@@ -443,6 +500,23 @@ def window_control(action: str, title_substring: str = "",
                     "confirm it landed there — focus is unverified, "
                     "not confirmed."
                 )
+            iconic_now = None
+            try:
+                iconic_now = _win32_flag(user32.IsIconic(hwnd))
+            except Exception:  # noqa: BLE001
+                iconic_now = None
+            if iconic_now is True:
+                return (
+                    f"Focus was sent to '{title}', but it is "
+                    "still minimized, so it is not in front of "
+                    "you — clicking its taskbar button will "
+                    "restore it.")
+            if iconic_now is None:
+                return (
+                    f"Sent focus request to '{title}', but the "
+                    "minimized state could not be read back to "
+                    "confirm it is in front of you — focus is "
+                    "unverified, not confirmed.")
             # v5.48 (programme item 22): focus is VERIFIED here —
             # record this foreground as the expectation the next
             # type_text / press_hotkey checks against.
@@ -453,7 +527,7 @@ def window_control(action: str, title_substring: str = "",
         if action == "minimize":
             was_iconic = None
             try:
-                was_iconic = bool(user32.IsIconic(hwnd))
+                was_iconic = _win32_flag(user32.IsIconic(hwnd))
             except Exception:  # noqa: BLE001
                 was_iconic = None
             if was_iconic:
@@ -462,7 +536,7 @@ def window_control(action: str, title_substring: str = "",
             user32.ShowWindow(hwnd, SW_MINIMIZE)
             iconic = None
             try:
-                iconic = bool(user32.IsIconic(hwnd))
+                iconic = _win32_flag(user32.IsIconic(hwnd))
             except Exception:  # noqa: BLE001
                 iconic = None
             if iconic is False:
@@ -474,29 +548,41 @@ def window_control(action: str, title_substring: str = "",
             return f"Minimized window: {title}{match_note}"
         if action == "maximize":
             was_zoomed = None
+            was_iconic = None
             try:
-                was_zoomed = bool(user32.IsZoomed(hwnd))
+                was_zoomed = _win32_flag(user32.IsZoomed(hwnd))
             except Exception:  # noqa: BLE001
                 was_zoomed = None
-            if was_zoomed:
+            try:
+                was_iconic = _win32_flag(user32.IsIconic(hwnd))
+            except Exception:  # noqa: BLE001
+                was_iconic = None
+            if was_zoomed and was_iconic is False:
                 return (f"'{title}' is already "
                         f"maximized{match_note}.")
+            if was_iconic:
+                user32.ShowWindow(hwnd, SW_RESTORE)
             user32.ShowWindow(hwnd, SW_MAXIMIZE)
             zoomed = None
+            iconic = None
             try:
-                zoomed = bool(user32.IsZoomed(hwnd))
+                zoomed = _win32_flag(user32.IsZoomed(hwnd))
             except Exception:  # noqa: BLE001
                 zoomed = None
-            if zoomed is False:
+            try:
+                iconic = _win32_flag(user32.IsIconic(hwnd))
+            except Exception:  # noqa: BLE001
+                iconic = None
+            if zoomed is False or iconic is True:
                 return f"Sent maximize to '{title}', but it does not appear maximized."
-            if zoomed is None:
+            if zoomed is None or iconic is None:
                 return (f"Sent maximize to '{title}', but the "
                         "maximized state could not be read back "
                         "to confirm it took.")
             return f"Maximized window: {title}{match_note}"
         # close
         posted = user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-        if posted == 0:
+        if _win32_flag(posted) is not True:
             return f"Could not send the close request to '{title}' — the window did not accept it."
         # H2: WM_CLOSE is a request, not a result — poll briefly to
         # learn whether the window actually went away.
@@ -506,13 +592,14 @@ def window_control(action: str, title_substring: str = "",
         hidden = False
         try:
             for _ in range(12):
-                if not user32.IsWindow(hwnd):
+                if _win32_flag(user32.IsWindow(hwnd)) is False:
                     gone = True
                     break
                 time.sleep(0.15)
-            if not gone and user32.IsWindow(hwnd):
+            if not gone and _win32_flag(
+                    user32.IsWindow(hwnd)) is True:
                 try:
-                    hidden = not bool(user32.IsWindowVisible(hwnd))
+                    hidden = _win32_flag(user32.IsWindowVisible(hwnd)) is False
                 except Exception:  # noqa: BLE001
                     hidden = False
         except Exception:  # noqa: BLE001 — unverifiable; say "sent"
@@ -530,4 +617,4 @@ def window_control(action: str, title_substring: str = "",
             "still open, so the app may be asking about unsaved changes."
         )
     except Exception as e:  # noqa: BLE001
-        return f"Window control failed: {e}"
+        return f"Window control failed: {_clean_title(e)}"

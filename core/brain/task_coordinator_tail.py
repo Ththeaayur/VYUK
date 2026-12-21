@@ -44,9 +44,10 @@ def default_routine_steps(name: str):
     """Routine actions for a name, or None."""
     try:
         from .planner import get_routines  # Phase 3 B2-remainder: planner now in core/brain/; B1a-2 interim closed
-        wanted = str(name).strip().lower()
+        from .planner_routines import routine_name_key
+        wanted = routine_name_key(name)
         for routine in get_routines():
-            if str(routine.get("name", "")).strip().lower() == wanted:
+            if routine_name_key(routine.get("name", "")) == wanted:
                 return list(routine.get("actions", []) or [])
         return None
     except Exception:  # noqa: BLE001 — resolver failure becomes a task failure

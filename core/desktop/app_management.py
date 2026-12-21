@@ -246,13 +246,27 @@ def _clean_version(row: dict) -> str:
     return tokens[0] if tokens else ""
 
 
+def _clean_package_text(value, cap=200):
+    text = "".join(
+        ch for ch in str(value or "")
+        if ch not in "\u200b\u200c\u200d\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch >= " " or ch in "\t\n\r")
+        and not "\x7f" <= ch <= "\x9f")
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap - 3] + "..."
+    return text
+
+
 def _package_dict(row: dict) -> dict:
     """One package as the wrapper reports it — id + source + version."""
     return {
-        "name": row.get("Name", ""),
-        "id": row.get("Id", ""),
-        "version": _clean_version(row),
-        "source": row.get("Source", ""),
+        "name": _clean_package_text(row.get("Name", "")),
+        "id": _clean_package_text(row.get("Id", "")),
+        "version": _clean_package_text(_clean_version(row), 60),
+        "source": _clean_package_text(row.get("Source", ""), 60),
     }
 
 
@@ -480,6 +494,11 @@ class AppManagement:
                 "ok": False, "candidates": [],
                 "reason": "search needs the name or package id of an app, e.g. 'VLC' or 'VideoLAN.VLC'",
             }
+        if len(wanted) > 200:
+            return {
+                "ok": False, "candidates": [],
+                "reason": "that app search is too long - keep it under 200 characters and try again.",
+            }
         try:
             be = self._backend_or_real()
         except _EngineUnavailable as exc:
@@ -490,11 +509,14 @@ class AppManagement:
         if not rows:
             return {
                 "ok": False, "candidates": [],
-                "reason": f"winget has no package matching '{wanted}'. Check the name and try again.",
+                "reason": "winget has no package matching '"
+                          + _clean_package_text(wanted, 120)
+                          + "'. Check the name and try again.",
             }
         return {
             "ok": True,
-            "candidates": [_package_dict(row) for row in rows],
+            "candidates": [_package_dict(row)
+                           for row in rows[:50]],
             "reason": "",
         }
 

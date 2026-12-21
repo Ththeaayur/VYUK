@@ -99,6 +99,7 @@ from .planner_plans import (
     _is_unknown_outcome,
     _failure_reason,
     _eval_when,
+    _eval_when_status,
     _parse_steps,
     _next_plan_id,
     _find_plan,
@@ -124,6 +125,8 @@ from .planner_plans import (
 from .planner_routines import (
     _parse_actions,
     _find_routine,
+    routine_name_key,
+    routine_disabled,
     get_routines,
     _SCHEDULE_HINT,
     _parse_hhmm,

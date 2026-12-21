@@ -279,9 +279,25 @@ def is_always_allow_utterance(text: str) -> bool:
                 "don't always", "do not always", "not always",
                 "never always", "no always")):
             return False
-        return "always" in low and any(
-            w in low for w in ("allow", "remember", "never ask",
-                               "don't ask", "dont ask", "do not ask"))
+        words = set(low.replace(",", " ").split())
+        if "always" in words and (
+                words & {"allow", "remember"}
+                or any(w in low for w in (
+                    "never ask", "don't ask", "dont ask",
+                    "do not ask"))):
+            return True
+        pairs = (
+            ("siempre", ("permite", "permita", "autoriza")),
+            ("toujours", ("autorise", "autoriser", "permets")),
+            ("sempre", ("permita", "consenti", "permetti")),
+            ("हमेशा", ("अनुमति",)),
+            ("いつも", ("許可",)),
+            ("总是", ("允许",)),
+            ("永远", ("允许",)),
+        )
+        return any(always in low and any(
+            verb in low for verb in verbs)
+            for always, verbs in pairs)
     except Exception:  # noqa: BLE001 — undecidable: not one
         return False
 

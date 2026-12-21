@@ -23,6 +23,7 @@ import logging
 import os
 import tempfile
 import threading
+import unicodedata
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,71 @@ def _now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+_HIDDEN_CHARS = frozenset(
+    "\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064"
+    "\u2066\u2067\u2068\u2069\ufeff")
+
+
+def has_hidden_or_control(value, *, allow_tab=False):
+    if not isinstance(value, str):
+        return True
+    for ch in value:
+        if ch in _HIDDEN_CHARS:
+            return True
+        code = ord(ch)
+        if code == 127 or 128 <= code <= 159:
+            return True
+        if code < 32 and not (allow_tab and ch == "\t"):
+            return True
+    return False
+
+
+def clean_echo(value):
+    text = unicodedata.normalize("NFC", str(value or ""))
+    text = "".join(ch for ch in text if ch not in _HIDDEN_CHARS)
+    return " ".join(text.split())
+
+
+def _strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def loads_strict(raw):
+    return json.loads(raw, object_pairs_hook=_strict_object)
+
+
+def args_shape_error(args):
+    stack = [args]
+    seen = 0
+    while stack:
+        value = stack.pop()
+        seen += 1
+        if seen > 10000:
+            return "args has too many values"
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    return "args keys must be text"
+                stack.append(item)
+        elif isinstance(value, list):
+            stack.extend(value)
+        elif isinstance(value, float):
+            if value != value or value in (float("inf"), float("-inf")):
+                return "args numbers must be finite"
+        elif value is None or isinstance(value, (str, int, bool)):
+            continue
+        else:
+            return "args values must be JSON values"
+    return None
+
+
+
 def _load_list(path: Path) -> list:
     """Read a JSON list from disk. Missing/wrong-type -> [].
 
@@ -73,7 +139,7 @@ def _load_list(path: Path) -> list:
     so a caller can say so instead of reporting "none saved"."""
     try:
         raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = loads_strict(raw)
         if isinstance(data, list):
             return data
         _note_corrupt(path, "not a JSON list")
@@ -162,7 +228,7 @@ def _file_problem(path: Path) -> str | None:
     except OSError as exc:
         return f"unreadable ({exc})"
     try:
-        data = json.loads(raw)
+        data = loads_strict(raw)
     except ValueError as exc:
         return f"not valid JSON ({exc})"
     if not isinstance(data, list):
@@ -319,17 +385,36 @@ def _valid_routine(entry) -> bool:
     phantom action count."""
     if not isinstance(entry, dict):
         return False
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip() \
+            or len(name.strip()) > MAX_ROUTINE_NAME_CHARS \
+            or has_hidden_or_control(name):
+        return False
     actions = entry.get("actions", [])
-    if not isinstance(actions, list):
+    if not isinstance(actions, list) \
+            or len(actions) > MAX_ROUTINE_ACTIONS:
         return False
     for action in actions:
         if not isinstance(action, dict):
             return False
+        if set(action) - {"tool", "args", "check", "expect",
+                          "expect_contains", "expect_status",
+                          "contains", "status", "when", "on_fail"}:
+            return False
+        tool = action.get("tool")
+        if not isinstance(tool, str) or not tool.strip() \
+                or len(tool.strip()) > 200 \
+                or any(ch.isspace() for ch in tool.strip()) \
+                or has_hidden_or_control(tool):
+            return False
         if not isinstance(action.get("args", {}), dict):
+            return False
+        if args_shape_error(action.get("args", {})):
             return False
         # v5.49 (programme item 32): when/on_fail conditionals —
         # malformed conditional fields make the record damaged.
-        if not _conditional_fields_valid(action, len(actions)):
+        if not _conditional_fields_valid(action, len(actions),
+                                         flat_status_alias=True):
             return False
     return True
 
@@ -352,7 +437,7 @@ def _load_records(path: Path, validator) -> tuple[list, int]:
 
 def _short(text: str, limit: int = 140) -> str:
     """Collapse a tool result to one short line for summaries."""
-    one_line = " ".join(str(text).split())
+    one_line = clean_echo(text)
     if len(one_line) <= limit:
         return one_line
     return one_line[: limit - 1] + "…"
@@ -364,7 +449,7 @@ def _json_args(args):
     parsed dict, or None when the text is not a JSON object."""
     if isinstance(args, str) and args.strip().startswith("{"):
         try:
-            parsed = json.loads(args)
+            parsed = loads_strict(args)
             return parsed if isinstance(parsed, dict) else None
         except ValueError:
             return None
@@ -414,6 +499,10 @@ def _normalise_when(raw) -> tuple[dict | None, str | None]:
     tool = raw.get("tool")
     if not tool or not isinstance(tool, str):
         return None, "invalid 'when' — it needs a 'tool' name"
+    if any(ch.isspace() for ch in tool.strip()) \
+            or has_hidden_or_control(tool):
+        return None, (f"invalid 'when' — tool name {tool!r} "
+                      "contains spaces or hidden characters")
     args = raw.get("args", {})
     if args is None:
         args = {}
@@ -421,29 +510,65 @@ def _normalise_when(raw) -> tuple[dict | None, str | None]:
         args = _json_args(args)
     if not isinstance(args, dict):
         return None, f"invalid 'when' for '{tool}' — 'args' must be an object"
+    shape_error = args_shape_error(args)
+    if shape_error:
+        return None, f"invalid 'when' for '{tool}' — {shape_error}"
+    try:
+        encoded_args = json.dumps(args)
+    except (TypeError, ValueError, RecursionError):
+        return None, (f"invalid 'when' for '{tool}' — 'args' "
+                      "cannot be stored as JSON")
+    if len(encoded_args) > 65536:
+        return None, (f"invalid 'when' for '{tool}' — 'args' over "
+                      "the 65536-character routine limit")
+    depth = 0
+    stack = [(args, 1)]
+    while stack:
+        value, level = stack.pop()
+        depth = max(depth, level)
+        if isinstance(value, dict):
+            stack.extend((v, level + 1) for v in value.values())
+        elif isinstance(value, list):
+            stack.extend((v, level + 1) for v in value)
+    if depth > 20:
+        return None, (f"invalid 'when' for '{tool}' — 'args' nested "
+                      "deeper than 20 levels")
     when: dict = {"tool": tool.strip(), "args": args}
-    contains = raw.get("expect_contains") or raw.get("contains")
+    contains_values = [raw.get("expect_contains"), raw.get("contains")]
+    contains_values = [v for v in contains_values
+                       if v is not None and v != ""]
+    if len(set(map(repr, contains_values))) > 1:
+        return None, (f"invalid 'when' for '{tool}' — "
+                      "'expect_contains' and 'contains' disagree")
+    contains = contains_values[0] if contains_values else None
+    if contains is not None and not isinstance(contains, str):
+        return None, f"invalid 'when' for '{tool}' — 'expect_contains' must be text"
     if isinstance(contains, str) and contains:
+        if len(contains) > 1000:
+            return None, (f"invalid 'when' for '{tool}' — "
+                          "'expect_contains' is over 1000 characters")
         when["expect_contains"] = contains
-    status = raw.get("expect_status") or raw.get("status")
-    if status is not None and status != "":
-        if not isinstance(status, str) or status.strip().lower() not in {
+    status_values = [raw.get("expect_status"), raw.get("status")]
+    status_values = [v.strip().lower() if isinstance(v, str) else v
+                     for v in status_values
+                     if v is not None and v != ""]
+    if len(set(map(repr, status_values))) > 1:
+        return None, (f"invalid 'when' for '{tool}' — "
+                      "'expect_status' and 'status' disagree")
+    status = status_values[0] if status_values else None
+    if status is not None:
+        if not isinstance(status, str) or status not in {
                 "success", "error", "failure", "refused", "cancelled",
                 "timeout", "unknown"}:
             return None, (f"invalid 'when' for '{tool}' — "
                           "'expect_status' must be success, error, "
                           "failure, refused, cancelled, timeout or unknown")
-        when["expect_status"] = status.strip().lower()
-    contains_raw = raw.get("expect_contains")
-    if contains_raw is None:
-        contains_raw = raw.get("contains")
-    if contains_raw is not None and contains_raw != "" \
-            and not isinstance(contains_raw, str):
-        return None, f"invalid 'when' for '{tool}' — 'expect_contains' must be text"
+        when["expect_status"] = status
     return when, None
 
 
-def _conditional_fields_valid(item: dict, total: int | None = None) -> bool:
+def _conditional_fields_valid(item: dict, total: int | None = None,
+                              flat_status_alias: bool = False) -> bool:
     """Load-boundary validation for when/on_fail (v5.49, item 32):
     present-but-malformed conditional fields (including a goto
     past the end of the step list) mark the record damaged."""
@@ -465,7 +590,8 @@ def _conditional_fields_valid(item: dict, total: int | None = None) -> bool:
             return False
         contains = check.get("contains")
         if contains is not None and not (isinstance(contains, str)
-                                         and contains):
+                                         and contains
+                                         and len(contains) <= 1000):
             return False
         status = check.get("status")
         if status is not None and (not isinstance(status, str)
@@ -474,6 +600,61 @@ def _conditional_fields_valid(item: dict, total: int | None = None) -> bool:
                                        "refused", "cancelled", "timeout",
                                        "unknown"}):
             return False
+    expect = item.get("expect")
+    if expect is not None:
+        if isinstance(expect, dict):
+            if set(expect) - {"contains", "status"}:
+                return False
+            nested = {"check": expect}
+            if not _conditional_fields_valid(nested, total):
+                return False
+        elif not isinstance(expect, str) or len(expect) > 1000:
+            return False
+    flat_contains = [item.get("expect_contains"), item.get("contains")]
+    flat_contains = [v for v in flat_contains
+                     if v is not None and v != ""]
+    if any(not isinstance(v, str) or len(v) > 1000
+           for v in flat_contains):
+        return False
+    if len(set(flat_contains)) > 1:
+        return False
+    flat_status = [item.get("expect_status")]
+    if flat_status_alias:
+        flat_status.append(item.get("status"))
+    flat_status = [v.strip().lower() if isinstance(v, str) else v
+                   for v in flat_status if v is not None and v != ""]
+    if any(not isinstance(v, str) or v not in {
+            "success", "error", "failure", "refused", "cancelled",
+            "timeout", "unknown"} for v in flat_status):
+        return False
+    if len(set(flat_status)) > 1:
+        return False
+    nested_contains = None
+    nested_status = None
+    if isinstance(check, dict):
+        nested_contains = check.get("contains")
+        nested_status = check.get("status")
+        if isinstance(nested_status, str):
+            nested_status = nested_status.strip().lower()
+    if isinstance(expect, dict):
+        if nested_contains is not None \
+                and expect.get("contains") is not None \
+                and nested_contains != expect.get("contains"):
+            return False
+        expect_status = expect.get("status")
+        if isinstance(expect_status, str):
+            expect_status = expect_status.strip().lower()
+        if nested_status is not None and expect_status is not None \
+                and nested_status != expect_status:
+            return False
+        nested_contains = nested_contains or expect.get("contains")
+        nested_status = nested_status or expect_status
+    if flat_contains and nested_contains is not None \
+            and flat_contains[0] != nested_contains:
+        return False
+    if flat_status and nested_status is not None \
+            and flat_status[0] != nested_status:
+        return False
     return True
 
 

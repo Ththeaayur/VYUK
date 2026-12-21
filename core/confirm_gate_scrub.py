@@ -65,13 +65,18 @@ FULL_FIDELITY_KEYS = frozenset({
     "art_dir", "wav_dir", "files_root", "folder_a", "folder_b",
     "path_a", "path_b", "cancel_url", "licence_url",
     "snapshot_url", "success_url", "paths", "folders", "urls",
+    "from", "cc", "subject", "body", "attachments",
+    "thread_id", "in_reply_to",
 })
 
 _NONCRITICAL_CLIP = 30
 
 _KNOWN_SECRET_PREFIXES = (
-    "sk-", "sk-proj-", "ghp_", "gho_", "ghu_", "github_pat_",
-    "AIza", "xoxb-", "xoxp-", "xoxs-", "AKIA", "-----BEGIN",
+    "sk-", "sk-proj-", "sk_live_", "sk_test_", "rk_live_",
+    "rk_test_", "whsec_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+    "github_pat_", "glpat-", "AIza", "xoxb-", "xoxp-", "xoxs-",
+    "xoxa-", "xoxr-", "AKIA", "ASIA", "npm_", "hf_", "dop_v1_",
+    "SG.", "-----BEGIN",
     "eyJ",  # base64 JSON — a JWT's header segment
 )
 

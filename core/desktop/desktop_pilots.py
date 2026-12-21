@@ -56,6 +56,9 @@ PILOT_STATUS = {
 }
 
 
+_HIDDEN_CHARS = frozenset(chr(c) for c in (0x00ad, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff))
+
+
 def pilot_status() -> dict:
     """{item: status} for every Wave 4 desktop-track item, plus
     the licence table. Never raises."""
@@ -115,6 +118,12 @@ def _parse_desktop_target(spec, desktops):
         if spec is not None:
             return None, ("A desktop target must be a number or a "
                           "name — nothing was switched or moved.")
+    if isinstance(spec, int) and abs(spec) > 1000000000:
+        return None, ("That desktop target is too long to be a "
+                      "number or a name - nothing was switched "
+                      "or moved.")
+    if not isinstance(desktops, (list, tuple)):
+        desktops = []
     raw = str(spec or "").strip()
     if len(raw) > 200:
         return None, ("That desktop target is too long to be a "
@@ -127,42 +136,75 @@ def _parse_desktop_target(spec, desktops):
     except (TypeError, ValueError):
         number = None
     if number is not None:
-        for desk in desktops:
-            try:
-                if int(desk.number) == number:
-                    return desk, None
-            except Exception:  # noqa: BLE001 — a desk without a
-                continue  # readable number can't be this target
+        found = [d for d in desktops
+                 if _desk_number(d) == number]
+        if len(found) == 1:
+            return found[0], None
         names = ", ".join(_desk_label(d) for d in desktops) or "none"
+        if len(found) > 1:
+            return None, (f"More than one desktop is numbered "
+                          f"{number}: {names} — give a name "
+                          "instead.")
         return None, (f"There is no virtual desktop {number} "
                       f"(desktops: {names}).")
-    needle = raw.lower()
+    needle = _match_key(raw)
     exact = [d for d in desktops
-             if str(_desk_name(d) or "").strip().lower() == needle]
+             if _match_key(_desk_name(d)) == needle]
     if len(exact) == 1:
         return exact[0], None
     if len(exact) > 1:
         names = ", ".join(_desk_label(d) for d in exact)
-        return None, (f"More than one desktop is named '{raw}': {names} "
+        return None, (f"More than one desktop is named '{_clean_text(raw)}': {names} "
                       "— give a number instead.")
     matches = [d for d in desktops
-               if needle in str(_desk_name(d) or "").lower()]
+               if needle in _match_key(_desk_name(d))]
     if len(matches) == 1:
         return matches[0], None
     if len(matches) > 1:
         names = ", ".join(_desk_label(d) for d in matches)
-        return None, (f"More than one desktop matches '{raw}': {names} "
+        return None, (f"More than one desktop matches '{_clean_text(raw)}': {names} "
                       "— give a more specific name or a number.")
     names = ", ".join(_desk_label(d) for d in desktops) or "none"
-    return None, (f"No virtual desktop matches '{raw}' "
+    return None, (f"No virtual desktop matches '{_clean_text(raw)}' "
                   f"(desktops: {names}).")
 
 
-def _clean_text(text) -> str:
+def _match_key(text) -> str:
+    import unicodedata
+
     cleaned = "".join(
-        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        ch if ord(ch) >= 32 and ord(ch) != 127
+        and not 128 <= ord(ch) <= 159
+        and ch not in _HIDDEN_CHARS else " "
         for ch in str(text or ""))
+    return " ".join(
+        unicodedata.normalize("NFC", cleaned).casefold().split())
+
+
+def _clean_text(text) -> str:
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        try:
+            text = str(text)
+        except Exception:
+            return type(text).__name__
+        if len(text) > 1000:
+            text = text[:1000]
+    cleaned = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
+        for ch in text)
     return " ".join(cleaned.split())[:200]
+
+
+def _desk_number(desk):
+    try:
+        number = desk.number
+    except Exception:
+        return None
+    if type(number) is int and 1 <= number <= 1000:
+        return number
+    return None
 
 
 def _desk_name(desk) -> str:
@@ -176,10 +218,7 @@ def _desk_name(desk) -> str:
 
 
 def _desk_label(desk) -> str:
-    try:
-        number = int(desk.number)
-    except Exception:  # noqa: BLE001
-        number = None
+    number = _desk_number(desk)
     name = _desk_name(desk)
     if number is not None and name:
         return f"{number} ('{name}')"
@@ -201,26 +240,28 @@ def virtual_desktop_list() -> str:
             current = mod.VirtualDesktop(current=True)
         except Exception:  # noqa: BLE001 — current is best-effort
             current = None
-        cur_number = None
-        if current is not None:
-            try:
-                cur_number = int(current.number)
-            except Exception:  # noqa: BLE001
-                cur_number = None
+        if not isinstance(desktops, (list, tuple)):
+            return "Could not list virtual desktops: the desktop list could not be read."
+        cur_number = _desk_number(current) \
+            if current is not None else None
+        numbers = [_desk_number(desk) for desk in desktops]
         lines = []
-        for desk in desktops:
-            try:
-                desk_number = int(desk.number)
-            except Exception:  # noqa: BLE001
-                desk_number = None
-            mark = " (current)" if (cur_number is not None
-                                    and desk_number == cur_number) else ""
+        for desk, desk_number in zip(desktops, numbers):
+            mark = " (current)" if (
+                cur_number is not None
+                and desk_number == cur_number
+                and numbers.count(cur_number) == 1) else ""
             lines.append(f"• Desktop {_desk_label(desk)}{mark}")
         if not lines:
             return "No virtual desktops were found."
-        return f"Virtual desktops ({len(lines)}):\n" + "\n".join(lines)
+        header = f"Virtual desktops ({len(lines)}):"
+        if len(lines) > 50:
+            header = (f"Virtual desktops ({len(lines)}, "
+                      "showing first 50):")
+            lines = lines[:50]
+        return header + "\n" + "\n".join(lines)
     except Exception as e:  # noqa: BLE001
-        return f"Could not list virtual desktops: {e}"
+        return f"Could not list virtual desktops: {_clean_text(e)}"
 
 
 def _current_desktop_number(mod):
@@ -228,7 +269,7 @@ def _current_desktop_number(mod):
     cannot be read back (the read-back for a switch)."""
     try:
         current = mod.VirtualDesktop(current=True)
-        return int(current.number)
+        return _desk_number(current)
     except Exception:  # noqa: BLE001 — unreadable is not a number
         return None
 
@@ -243,10 +284,7 @@ def virtual_desktop_switch(spec) -> str:
         desk, err = _parse_desktop_target(spec, desktops)
         if err:
             return err
-        try:
-            target_number = int(desk.number)
-        except Exception:
-            target_number = None
+        target_number = _desk_number(desk)
         if (target_number is not None
                 and _current_desktop_number(mod) == target_number):
             return (f"Already on virtual desktop "
@@ -255,10 +293,7 @@ def virtual_desktop_switch(spec) -> str:
         # Tier 5 L26: read the current desktop back — desk.go()
         # not raising is not proof the switch took (pyvda calls
         # can no-op silently on COM quirks).
-        try:
-            target_number = int(desk.number)
-        except Exception:  # noqa: BLE001
-            target_number = None
+        target_number = _desk_number(desk)
         current = _current_desktop_number(mod)
         if current is None:
             return (f"Sent switch to virtual desktop "
@@ -277,7 +312,7 @@ def virtual_desktop_switch(spec) -> str:
                     f"is still {current} — the switch did not take.")
         return f"Switched to virtual desktop {_desk_label(desk)}."
     except Exception as e:  # noqa: BLE001
-        return f"Could not switch virtual desktops: {e}"
+        return f"Could not switch virtual desktops: {_clean_text(e)}"
 
 
 def _valid_hwnd(hwnd):
@@ -299,6 +334,18 @@ def virtual_desktop_move(hwnd, spec) -> str:
         if err:
             return err
         view = mod.AppView(hwnd=int(hwnd))
+        try:
+            pinned = view.is_pinned()
+        except Exception:
+            return ("The window's pinned state could not be "
+                    "read, so it was not moved.")
+        if pinned is True:
+            return ("The window is pinned so it already shows "
+                    "on all virtual desktops — unpin it first "
+                    "if you want it on one desktop only.")
+        if pinned is not None and not isinstance(pinned, bool):
+            return ("The window's pinned state could not be "
+                    "read, so it was not moved.")
         before = None
         try:
             getter = getattr(view, "get_desktop", None)
@@ -309,14 +356,8 @@ def virtual_desktop_move(hwnd, spec) -> str:
         except Exception:
             before = None
         if before is not None:
-            try:
-                before_number = int(before.number)
-            except Exception:
-                before_number = None
-            try:
-                target_number = int(desk.number)
-            except Exception:
-                target_number = None
+            before_number = _desk_number(before)
+            target_number = _desk_number(desk)
             if (before_number is not None
                     and before_number == target_number):
                 return (f"The window is already on virtual desktop "
@@ -337,14 +378,8 @@ def virtual_desktop_move(hwnd, spec) -> str:
         except Exception:  # noqa: BLE001 — no read-back available
             read_back = None
         if read_back is not None:
-            try:
-                moved_number = int(read_back.number)
-            except Exception:  # noqa: BLE001
-                moved_number = None
-            try:
-                target_number = int(desk.number)
-            except Exception:  # noqa: BLE001
-                target_number = None
+            moved_number = _desk_number(read_back)
+            target_number = _desk_number(desk)
             if moved_number is None or target_number is None:
                 return (f"Sent the window to virtual desktop "
                         f"{_desk_label(desk)}, but the window's "
@@ -364,7 +399,7 @@ def virtual_desktop_move(hwnd, spec) -> str:
                 "window-to-desktop read-back is available), so it "
                 "is unverified, not confirmed.")
     except Exception as e:  # noqa: BLE001
-        return f"Could not move the window to another desktop: {e}"
+        return f"Could not move the window to another desktop: {_clean_text(e)}"
 
 
 def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
@@ -381,7 +416,9 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
     try:
         view = mod.AppView(hwnd=int(hwnd))
         try:
-            already = bool(view.is_pinned())
+            already = view.is_pinned()
+            if not isinstance(already, bool):
+                already = None
         except Exception:
             already = None
         if already is not None and already == pin:
@@ -397,7 +434,9 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
         # Tier 5 L26: read the pinned state back via the
         # AppView.is_pinned() the module header documents.
         try:
-            pinned_now = bool(view.is_pinned())
+            pinned_now = view.is_pinned()
+            if not isinstance(pinned_now, bool):
+                pinned_now = None
         except Exception:  # noqa: BLE001 — unreadable is unverified
             pinned_now = None
         if pinned_now is None:
@@ -413,7 +452,7 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
             return "Pinned the window so it shows on all virtual desktops."
         return "Unpinned the window — it now shows only on its own desktop."
     except Exception as e:  # noqa: BLE001
-        return f"Could not {'pin' if pin else 'unpin'} the window: {e}"
+        return f"Could not {'pin' if pin else 'unpin'} the window: {_clean_text(e)}"
 
 
 # ---------------------------------------------------------------------------
@@ -458,18 +497,27 @@ def _split_move_target(title_substring: str, desktops=None):
 def _match_window(windows, needle):
     """(hwnd, title, refusal) — identify-first, like
     control.window_control. refusal is None on a unique match."""
-    needle = (needle or "").strip().lower()
+    needle = _match_key(needle) if isinstance(needle, str) else ""
     if not needle:
         return None, None, "A window title is needed to match a window."
     pairs = []
-    for entry in windows or []:
-        try:
-            h, t = entry
-        except Exception:
-            continue
-        pairs.append((h, str(t or "")))
-    exact = [(h, t) for h, t in pairs if t.strip().lower() == needle]
-    partial = [(h, t) for h, t in pairs if needle in t.lower()]
+    seen_hwnds = set()
+    if isinstance(windows, (list, tuple)):
+        for entry in windows:
+            try:
+                h, t = entry
+            except Exception:
+                continue
+            if type(h) is not int or h <= 0:
+                continue
+            if not isinstance(t, str):
+                continue
+            if h in seen_hwnds:
+                continue
+            seen_hwnds.add(h)
+            pairs.append((h, t))
+    exact = [(h, t) for h, t in pairs if _match_key(t) == needle]
+    partial = [(h, t) for h, t in pairs if needle in _match_key(t)]
     candidates = exact if exact else partial
     if not candidates:
         return None, None, f"No window found with title containing '{_clean_text(needle)}'."
@@ -539,6 +587,20 @@ def desktop_action(action: str, title_substring: str = "",
             except Exception:  # noqa: BLE001 — no list: unsplit check below still applies
                 _desktops = None
         title, spec = _split_move_target(title_substring, _desktops)
+        if spec is not None:
+            full_hwnd, _full_title, full_refusal = _match_window(
+                windows, str(title_substring or "").strip())
+            head_hwnd, _head_title, head_refusal = _match_window(
+                windows, title)
+            if (full_refusal is None and head_refusal is None
+                    and full_hwnd != head_hwnd):
+                return (
+                    f"'{_clean_text(title_substring)}' is the "
+                    f"exact title of one window, and '{_clean_text(title)}' "
+                    f"matches another, so the ' @{_clean_text(spec)}' "
+                    "could be part of the title or the desktop "
+                    "to move to - nothing was moved. Rename one "
+                    "window or focus the right one first.")
         if spec is None:
             return ("desktop_move needs a desktop: give the window as "
                     "'Window title @2' (desktop number) or "
@@ -551,12 +613,13 @@ def desktop_action(action: str, title_substring: str = "",
     window_title = _clean_text(window_title)
     if act == "desktop_move":
         result = virtual_desktop_move(hwnd, spec)
-        if result.startswith("Moved the window"):
+        if result.startswith("Moved the window to virtual desktop "):
             return (f"Moved '{window_title}' to virtual desktop "
-                    f"{_clean_text(spec)}.")
-        if result.startswith("The window is already"):
+                    + result.split("virtual desktop ", 1)[1])
+        if result.startswith("The window is already on virtual desktop "):
             return (f"'{window_title}' is already on virtual "
-                    f"desktop {_clean_text(spec)} — nothing to move.")
+                    "desktop "
+                    + result.split("virtual desktop ", 1)[1])
         return result
     if act == "desktop_pin":
         result = virtual_desktop_pin(hwnd, True)

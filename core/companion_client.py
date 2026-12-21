@@ -125,16 +125,20 @@ class CompanionClient:
             return False, "No target host given.", None
         if not self.port:
             return False, "That port is not usable.", None
-        if any(ch in self.host for ch in "/@\\?# \t\r\n"):
-            return False, "%r is not a plain host." % self.host, None
+        shown_host = self._reason_text(self.host, "that host")
+        if len(self.host) > 255 or any(
+                ch in self.host for ch in "/@\\?# \t\r\n"):
+            return False, "%s is not a plain host." % shown_host, None
         try:
             infos = socket.getaddrinfo(
                 self.host, self.port, proto=socket.IPPROTO_TCP)
         except Exception as exc:
-            return False, ("Could not resolve %r (%s) — is it on "
-                           "this network?" % (self.host, exc)), None
+            return False, self._reason_text(
+                "Could not resolve %s (%s) — is it on this "
+                "network?" % (shown_host, exc),
+                "Could not resolve that host."), None
         if not infos:
-            return False, "Could not resolve %r." % self.host, None
+            return False, "Could not resolve %s." % shown_host, None
         networks = (
             ipaddress.ip_network("10.0.0.0/8"),
             ipaddress.ip_network("172.16.0.0/12"),
@@ -149,15 +153,26 @@ class CompanionClient:
             try:
                 address = ipaddress.ip_address(info[4][0])
             except ValueError:
-                return False, "%r is not an IP address." % self.host, None
+                return False, "%s is not an IP address." % shown_host, None
             if not any(address in net for net in networks):
                 return False, (
                     "%s (%s) is not a private LAN address — "
                     "PC-to-PC control is LAN-only, so I will "
-                    "not contact it." % (self.host, address)), None
+                    "not contact it." % (shown_host, address)), None
             if pinned is None:
                 pinned = str(address)
         return True, "", pinned
+
+    @staticmethod
+    def _reason_text(value, fallback):
+        if not isinstance(value, str) or not value.strip():
+            return fallback
+        text = "".join(
+            ch if ch.isprintable() else " " for ch in value)
+        text = " ".join(text.split())
+        if len(text) > 500:
+            text = text[:500] + "..."
+        return text or fallback
 
     def _request(self, method, path, body=None, auth=True):
         """(True, (status, headers, body-bytes)) or (False, reason)."""
@@ -179,18 +194,38 @@ class CompanionClient:
                 method, "http://%s:%d%s" % (authority, self.port, path),
                 payload, headers)
         except CompanionError as exc:
-            return False, str(exc)
+            return False, self._reason_text(
+                str(exc), "Could not reach the other PC.")
         except Exception as exc:  # noqa: BLE001 — a broken transport
-            return False, "Could not reach %s (%s)." % (
-                self.base_url, exc)
-        return True, (status, resp_headers, raw)
+            return False, self._reason_text(
+                "Could not reach the other PC (%s)." % exc,
+                "Could not reach the other PC.")
+        if not isinstance(status, int) or isinstance(status, bool) \
+                or not 100 <= status <= 599 \
+                or not isinstance(resp_headers, dict) \
+                or not isinstance(raw, (bytes, bytearray)):
+            return False, ("The other PC answered in a way I "
+                           "couldn't read.")
+        if auth and status == 401:
+            self._token = None
+        return True, (status, resp_headers, bytes(raw))
 
     @staticmethod
     def _json(raw):
         if not isinstance(raw, (bytes, bytearray)) or len(raw) > 1048576:
             return None
+        def no_duplicates(pairs):
+            obj = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError("duplicate key")
+                obj[key] = value
+            return obj
+
         try:
-            parsed = json.loads(raw.decode("utf-8"))
+            parsed = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=no_duplicates)
         except Exception:  # noqa: BLE001
             return None
         return parsed if isinstance(parsed, dict) else None
@@ -205,10 +240,10 @@ class CompanionClient:
         if payload is None:
             return False, ("The other PC answered in a way I "
                            "couldn't read (HTTP %d)." % status)
-        if status >= 400:
-            return False, str(payload.get("error") or
-                              "The other PC refused (HTTP %d)."
-                              % status)
+        if status != 200:
+            return False, self._reason_text(
+                payload.get("error"),
+                "The other PC refused (HTTP %d)." % status)
         return True, payload
 
     # -- pairing ------------------------------------------------------
@@ -219,9 +254,9 @@ class CompanionClient:
             return False, ("Give the PIN as the 6 digits shown "
                            "on the other PC's companion screen.")
         pin = pin.strip()
-        if not pin:
-            return False, ("No PIN given — read the 6-digit PIN off "
-                           "the other PC's companion screen.")
+        if len(pin) != 6 or not pin.isascii() or not pin.isdigit():
+            return False, ("Give the PIN as the 6 digits shown "
+                           "on the other PC's companion screen.")
         ok, result = self._request(
             "POST", "/api/pair", {"pin": pin}, auth=False)
         if not ok:
@@ -235,16 +270,20 @@ class CompanionClient:
             return False, ("Wrong PIN — check the 6 digits on the "
                            "other PC's screen and try again.")
         if status != 200 or (payload or {}).get("paired") is not True:
-            return False, str((payload or {}).get("error") or
+            return False, self._reason_text((payload or {}).get("error"),
                               "Pairing failed (HTTP %d)." % status)
         cookie_header = ""
         for key, value in (headers or {}).items():
-            if str(key).lower() == "set-cookie":
-                cookie_header = value or ""
+            if str(key).lower() == "set-cookie" \
+                    and isinstance(value, str):
+                cookie_header = value
                 break
         cookie = SimpleCookie(cookie_header)
         morsel = cookie.get(_COOKIE_NAME)
-        if morsel is None or not morsel.value:
+        if morsel is None or not morsel.value \
+                or len(morsel.value) > 256 \
+                or any(not (ch.isascii() and (ch.isalnum()
+                        or ch in "-_=")) for ch in morsel.value):
             return False, ("The other PC paired but sent no session "
                            "token — try again.")
         self._token = morsel.value
@@ -273,13 +312,19 @@ class CompanionClient:
         status, headers, raw = result
         if status != 200:
             payload = self._json(raw) or {}
-            return False, str(payload.get("error") or
+            return False, self._reason_text(payload.get("error"),
                               "Screen unavailable (HTTP %d)." % status)
+        content_type = ""
         for key, value in (headers or {}).items():
-            if str(key).lower() == "content-type" and \
-                    "image/" not in str(value or "").lower():
-                return False, ("The other PC sent something that "
-                               "is not a screen image.")
+            if str(key).lower() == "content-type" \
+                    and isinstance(value, str):
+                content_type = value.lower()
+                break
+        if not content_type.strip().startswith("image/") \
+                or not raw \
+                or len(raw) > 16 * 1024 * 1024:
+            return False, ("The other PC sent something that "
+                           "is not a screen image.")
         return True, raw
 
     def clipboard_get(self):
@@ -293,7 +338,7 @@ class CompanionClient:
         """(True, {"path", "parent", "entries"}) or (False, reason)."""
         from urllib.parse import quote
 
-        if not isinstance(path, str):
+        if not isinstance(path, str) or len(path) > 4096:
             return False, "Give the folder path as text."
         query = "?path=%s" % quote(path) if path else ""
         return self._call("GET", "/api/files" + query)
@@ -303,7 +348,8 @@ class CompanionClient:
         Download-only; the 50 MB cap is enforced by the server."""
         from urllib.parse import quote
 
-        if not isinstance(path, str) or not path:
+        if not isinstance(path, str) or not path \
+                or len(path) > 4096:
             return False, "Give the file path as text."
         ok, result = self._request(
             "GET", "/api/files/download?path=%s" % quote(path))
@@ -312,28 +358,62 @@ class CompanionClient:
         status, headers, raw = result
         if status != 200:
             payload = self._json(raw) or {}
-            return False, str(payload.get("error") or
+            return False, self._reason_text(payload.get("error"),
                               "Download failed (HTTP %d)." % status)
         content_type = ""
         for key, value in (headers or {}).items():
-            if str(key).lower() == "content-type":
-                content_type = str(value or "").lower()
+            if str(key).lower() == "content-type" \
+                    and isinstance(value, str):
+                content_type = value.lower()
                 break
-        if "application/json" in content_type:
+        if content_type.strip().startswith("application/json"):
             payload = self._json(raw) or {}
-            return False, str(payload.get("error") or
+            return False, self._reason_text(payload.get("error"),
                               "Download failed (HTTP %d)." % status)
+        if len(raw) > 50 * 1024 * 1024:
+            return False, ("The other PC sent more data than "
+                           "the 50 MB download cap.")
         disposition = ""
         for key, value in (headers or {}).items():
-            if str(key).lower() == "content-disposition":
-                disposition = str(value or "")
+            if str(key).lower() == "content-disposition" \
+                    and isinstance(value, str):
+                disposition = value
                 break
         filename = ""
         if 'filename="' in disposition:
             filename = disposition.split('filename="', 1)[1].split(
                 '"', 1)[0]
-        filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
-        return True, (filename or path.rsplit("/", 1)[-1], raw)
+        def clean_name(value):
+            name = value.replace("\\", "/").rsplit("/", 1)[-1]
+            name = "".join(
+                ch if ch.isprintable() and ch not in ':*?"<>|'
+                and not (0x200B <= ord(ch) <= 0x200F)
+                and not (0x202A <= ord(ch) <= 0x202E)
+                and not (0x2066 <= ord(ch) <= 0x2069)
+                and ord(ch) != 0xFEFF
+                else "_" for ch in name).strip().rstrip(". ")
+            stem = name.split(".", 1)[0].upper()
+            if stem in ("CON", "PRN", "AUX", "NUL") or (
+                    len(stem) == 4 and stem[:3] in ("COM", "LPT")
+                    and stem[3].isdigit()):
+                name = "_" + name
+            if name.startswith("."):
+                name = "_" + name
+            if len(name) > 200:
+                suffix = ""
+                if "." in name[1:]:
+                    suffix = "." + name.rsplit(".", 1)[1]
+                    if len(suffix) > 20:
+                        suffix = ""
+                name = name[:200 - len(suffix)].rstrip(". ") + suffix
+            return name
+
+        filename = clean_name(filename)
+        if filename in ("", ".", ".."):
+            filename = clean_name(path)
+        if filename in ("", ".", ".."):
+            filename = "download"
+        return True, (filename, raw)
 
     # -- actions ------------------------------------------------------
     def touch(self, action, dx=None, dy=None, fx=None, fy=None,
@@ -358,7 +438,11 @@ class CompanionClient:
             if value is None:
                 continue
             if isinstance(value, bool) or not isinstance(
-                    value, (int, float)) or not math.isfinite(value):
+                    value, (int, float)) \
+                    or (isinstance(value, int)
+                        and abs(value) > 1000000) \
+                    or (isinstance(value, float)
+                        and not math.isfinite(value)):
                 return False, f"{name} must be a finite number."
             if whole and float(value) != int(value):
                 return False, f"{name} must be a whole number."
@@ -369,6 +453,8 @@ class CompanionClient:
             return False, "Give either dx/dy or fx/fy, not both."
         if act == "scroll" and ("dx" in body or "dy" in body):
             return False, "Scroll takes an amount, not dx/dy."
+        if act != "scroll" and "amount" in body:
+            return False, "Only scroll takes an amount."
         if body.get("amount") == 0:
             return False, "Scroll amount must not be 0."
         for name in ("dx", "dy"):
@@ -382,25 +468,35 @@ class CompanionClient:
         ok, payload = self._call("POST", "/api/touch", body)
         if not ok:
             return False, payload
-        return True, str(payload.get("result") or "Done.")
+        return True, self._reason_text(payload.get("result"), "Done.")
 
     def type_text(self, text):
         if not isinstance(text, str):
             return False, "Give that as text."
+        if not text:
+            return False, "Nothing to type."
+        if len(text) > 2000:
+            return False, ("Text is %d characters — the limit "
+                           "is 2000 per send." % len(text))
         ok, payload = self._call(
             "POST", "/api/type", {"text": text})
         if not ok:
             return False, payload
-        return True, str(payload.get("result") or "Typed.")
+        return True, self._reason_text(payload.get("result"), "Typed.")
 
     def press_key(self, keys):
         if not isinstance(keys, str):
             return False, "Give that as text."
+        if not keys.strip() or len(keys.strip()) > 100 or any(
+                ord(ch) < 32 for ch in keys):
+            return False, ("Keys must be one short combination, "
+                           "like 'ctrl+c'.")
+        keys = keys.strip()
         ok, payload = self._call(
             "POST", "/api/key", {"keys": keys})
         if not ok:
             return False, payload
-        return True, str(payload.get("result") or "Pressed.")
+        return True, self._reason_text(payload.get("result"), "Pressed.")
 
     def media(self, action=None, percent=None):
         if (action is None) == (percent is None):
@@ -408,7 +504,9 @@ class CompanionClient:
         body = {}
         if percent is not None:
             if isinstance(percent, bool) or not isinstance(
-                    percent, (int, float)):
+                    percent, (int, float)) \
+                    or (isinstance(percent, int)
+                        and not 0 <= percent <= 100):
                 return False, "percent must be a whole number 0..100."
             as_float = float(percent)
             if as_float != as_float or as_float in (
@@ -427,16 +525,19 @@ class CompanionClient:
         ok, payload = self._call("POST", "/api/media", body)
         if not ok:
             return False, payload
-        return True, str(payload.get("result") or "Done.")
+        return True, self._reason_text(payload.get("result"), "Done.")
 
     def clipboard_set(self, text):
         if not isinstance(text, str):
             return False, "Give that as text."
+        if len(text) > 60000:
+            return False, ("Text is %d characters — the limit "
+                           "is 60000." % len(text))
         ok, payload = self._call(
             "POST", "/api/clipboard", {"text": text})
         if not ok:
             return False, payload
-        return True, str(payload.get("result") or "Clipboard set.")
+        return True, self._reason_text(payload.get("result"), "Clipboard set.")
 
     def notify(self, text):
         """Set the banner the target's companion shows (its status
@@ -444,6 +545,12 @@ class CompanionClient:
         session is active. (True, '') or (False, reason)."""
         if not isinstance(text, str):
             return False, "Give the banner text as text."
+        if not text.strip():
+            return False, "Tell me what to show on the phone first."
+        if len(text) > 280:
+            return False, ("That message is too long for a phone "
+                           "banner (%d characters; the limit is "
+                           "280)." % len(text))
         ok, payload = self._call(
             "POST", "/api/notify", {"text": text})
         if not ok:
@@ -457,10 +564,15 @@ class CompanionClient:
         desktop confirmation."""
         if not isinstance(action, str):
             return False, "Give the power action as text."
-        body = {"action": action.strip().lower()}
+        act = action.strip().lower()
+        if act not in ("lock", "sleep", "shutdown", "restart"):
+            return False, self._reason_text(
+                "Unknown power action: %s." % act,
+                "Unknown power action.")
+        body = {"action": act}
         if body["action"] in ("shutdown", "restart"):
             body["confirm"] = confirm is True
         ok, payload = self._call("POST", "/api/power", body)
         if not ok:
             return False, payload
-        return True, str(payload.get("result") or "Done.")
+        return True, self._reason_text(payload.get("result"), "Done.")

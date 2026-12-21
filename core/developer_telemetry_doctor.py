@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 
 class DoctorError(ValueError):
@@ -52,16 +53,69 @@ def _read_text_file(path):
         return None
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            return handle.read()
+            return handle.read(1_000_001)
     except OSError:
         return None
+
+def _strip_jsonc(text):
+    out = []
+    i = 0
+    in_string = False
+    escaped = False
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == chr(34):
+                in_string = False
+            i += 1
+            continue
+        if ch == chr(34):
+            in_string = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and nxt == "/":
+            while i < len(text) and text[i] not in "\r\n":
+                i += 1
+        elif ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < len(text) and text[i:i + 2] != "*/":
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    return re.sub(r",\s*([}\]])", r"\1", cleaned)
+
+
+def _read_jsonc_file(path):
+    text = _read_text_file(path)
+    if text is None:
+        return None
+    try:
+        return json.loads(_strip_jsonc(text))
+    except ValueError:
+        return None
+
+
+def _env_flag(env, name):
+    value = env.get(name) if isinstance(env, dict) else None
+    if not isinstance(value, str):
+        return None
+    return value.strip().lower() or None
 
 
 def vscode_telemetry_level(settings_path):
     """Report the editor's telemetryLevel. Returns the level string
     (e.g. "all"/"error"/"crash"/"off"), or "unknown" when the file
     or the key is absent. Never writes, never changes."""
-    data = _read_json_file(settings_path)
+    data = _read_jsonc_file(settings_path)
     if not isinstance(data, dict):
         return "unknown"
     level = data.get("telemetry.telemetryLevel")
@@ -69,7 +123,10 @@ def vscode_telemetry_level(settings_path):
         # Vendor default is the permissive level; say so, do not
         # claim the user chose it.
         return "unknown (vendor default is permissive)"
-    return str(level)
+    if isinstance(level, str) and level.strip().lower() in (
+            "all", "error", "crash", "off"):
+        return level.strip().lower()
+    return "unknown (unrecognised telemetryLevel value)"
 
 
 def gh_telemetry_state(env, config_path=None):
@@ -79,15 +136,26 @@ def gh_telemetry_state(env, config_path=None):
     compliant state; anything else is reported as-is, never fixed
     here (the fix is the spawn construction in dv_drive_v577).
     """
-    env = env or {}
-    state = {"gh_telemetry_env": env.get("GH_TELEMETRY"),
-             "do_not_track": env.get("DO_NOT_TRACK"),
+    env = env if isinstance(env, dict) else {}
+    gh_value = _env_flag(env, "GH_TELEMETRY")
+    dnt_value = _env_flag(env, "DO_NOT_TRACK")
+    state = {"gh_telemetry_env": gh_value,
+             "do_not_track": dnt_value,
              "config_disabled": None}
     text = _read_text_file(config_path)
-    if text is not None and "telemetry" in text.lower():
-        state["config_disabled"] = "disabled" in text.lower()
-    forced = (env.get("GH_TELEMETRY") == "false"
-              or env.get("DO_NOT_TRACK") == "true"
+    if text is not None:
+        for line in text.splitlines():
+            stripped = line.strip().lower()
+            if stripped.startswith("#") or "telemetry" not in stripped:
+                continue
+            match = re.search(
+                r"telemetry\s*[:=]\s*(disabled|enabled|false|true|off|on)\b",
+                stripped)
+            if match:
+                state["config_disabled"] = match.group(1) in (
+                    "disabled", "false", "off")
+    forced = (gh_value in ("false", "0", "no", "off")
+              or dnt_value in ("true", "1", "yes", "on")
               or state["config_disabled"] is True)
     state["forced_off"] = bool(forced)
     return state
@@ -100,13 +168,17 @@ def platformio_telemetry_state(env, settings_output=None):
     The forced-off spawn environment is the compliant state; a
     default-on that can reset on update is reported, not assumed.
     """
-    env = env or {}
-    forced = env.get("PLATFORMIO_SETTING_ENABLE_TELEMETRY") == "No"
+    env = env if isinstance(env, dict) else {}
+    forced = _env_flag(
+        env, "PLATFORMIO_SETTING_ENABLE_TELEMETRY") in ("no", "false", "0", "off")
     proof = None
-    if settings_output is not None:
-        lowered = str(settings_output).lower()
-        if "enable_telemetry" in lowered:
-            proof = ("no" in lowered or "false" in lowered)
+    if isinstance(settings_output, str):
+        for line in settings_output.splitlines():
+            match = re.search(
+                r"enable_telemetry\b[^a-z0-9]*(yes|no|true|false|on|off)\b",
+                line.strip().lower())
+            if match:
+                proof = match.group(1) in ("no", "false", "off")
     return {"env_forced_off": bool(forced), "settings_proof_off": proof}
 
 
@@ -120,7 +192,21 @@ def aider_analytics_state(analytics_path):
     data = _read_json_file(analytics_path)
     if data is None:
         return {"persisted": False, "state": "absent"}
-    return {"persisted": True, "state": data}
+    opted = None
+    if isinstance(data, dict):
+        for key in ("opted_in", "opt_in", "analytics", "enabled"):
+            if isinstance(data.get(key), bool):
+                opted = data[key]
+                break
+    elif isinstance(data, bool):
+        opted = data
+    if opted is True:
+        state = "opted in"
+    elif opted is False:
+        state = "opted out"
+    else:
+        state = "present, opt-in state unrecognised"
+    return {"persisted": True, "state": state}
 
 
 def cline_telemetry_note():
@@ -161,7 +247,9 @@ def posture_report(home_dir, env=None):
     that do not exist report "unknown"/"absent" — never an invented
     state, never a silent fix.
     """
-    env = env or dict(os.environ)
+    if not isinstance(home_dir, (str, os.PathLike)) or not str(home_dir):
+        home_dir = os.path.expanduser("~")
+    env = env if isinstance(env, dict) else dict(os.environ)
     vscode_path = os.path.join(
         home_dir, "AppData", "Roaming", "Code", "User", "settings.json")
     aider_path = os.path.join(home_dir, ".aider", "analytics.json")

@@ -21,6 +21,7 @@ from .planner_storage import (
     _save_list,
     _short,
     corrupt_note,
+    loads_strict,
     store_lock,
     take_quarantine_notice,
 )
@@ -74,43 +75,63 @@ _CHECK_STATUSES = {"success", "error", "failure", "refused",
 
 
 def check_error(item: dict) -> str | None:
+    contains_values = []
+    status_values = []
     for key in ("check", "expect"):
         raw = item.get(key)
-        if isinstance(raw, dict):
-            unknown = sorted(set(raw) - {"contains", "expect_contains",
-                                          "substring", "status",
-                                          "expect_status"})
-            if unknown:
-                return (f"invalid 'check' — unknown field(s) "
-                        f"{', '.join(repr(k) for k in unknown)}; use "
-                        "contains or status")
-            for field in ("contains", "expect_contains", "substring"):
-                value = raw.get(field)
-                if value is not None and value != "" \
-                        and not isinstance(value, str):
-                    return "invalid 'check' — 'contains' must be text"
-            for field in ("status", "expect_status"):
-                value = raw.get(field)
-                if value is not None and value != "" and (
-                        not isinstance(value, str)
-                        or value.strip().lower() not in _CHECK_STATUSES):
-                    return ("invalid 'check' — 'status' must be success, "
-                            "error, failure, refused, cancelled, timeout "
-                            "or unknown")
-            break
-    for field in ("expect_contains",):
+        if raw is None:
+            continue
+        if key == "check" and not isinstance(raw, dict):
+            return "invalid 'check' — it must be an object"
+        if key == "expect" and not isinstance(raw, (dict, str)):
+            return "invalid 'expect' — it must be text or an object"
+        if isinstance(raw, str):
+            if len(raw) > 1000:
+                return "invalid 'expect' — it is over 1000 characters"
+            continue
+        unknown = sorted(set(raw) - {"contains", "expect_contains",
+                                      "substring", "status",
+                                      "expect_status"})
+        if unknown:
+            return (f"invalid 'check' — unknown field(s) "
+                    f"{', '.join(repr(k) for k in unknown)}; use "
+                    "contains or status")
+        for field in ("contains", "expect_contains", "substring"):
+            value = raw.get(field)
+            if value is not None and value != "":
+                contains_values.append(value)
+        for field in ("status", "expect_status"):
+            value = raw.get(field)
+            if value is not None and value != "":
+                status_values.append(value)
+    for field in ("expect_contains", "contains"):
         value = item.get(field)
-        if value is not None and value != "" \
-                and not isinstance(value, str):
-            return "invalid 'expect_contains' — it must be text"
-    for field in ("expect_status",):
+        if value is not None and value != "":
+            contains_values.append(value)
+    for field in ("expect_status", "status"):
         value = item.get(field)
-        if value is not None and value != "" and (
-                not isinstance(value, str)
-                or value.strip().lower() not in _CHECK_STATUSES):
-            return ("invalid 'expect_status' — it must be success, "
-                    "error, failure, refused, cancelled, timeout or "
-                    "unknown")
+        if value is not None and value != "":
+            status_values.append(value)
+    for value in contains_values:
+        if not isinstance(value, str):
+            return "invalid 'check' — 'contains' must be text"
+        if len(value) > 1000:
+            return ("invalid 'check' — 'contains' is over "
+                    "1000 characters")
+    if len(set(contains_values)) > 1:
+        return ("invalid 'check' — the contains fields disagree; "
+                "keep one")
+    normalised_status = []
+    for value in status_values:
+        if not isinstance(value, str) \
+                or value.strip().lower() not in _CHECK_STATUSES:
+            return ("invalid 'check' — 'status' must be success, "
+                    "error, failure, refused, cancelled, timeout "
+                    "or unknown")
+        normalised_status.append(value.strip().lower())
+    if len(set(normalised_status)) > 1:
+        return ("invalid 'check' — the status fields disagree; "
+                "keep one")
     return None
 
 
@@ -133,9 +154,14 @@ def check_result(check: dict | None, result) -> tuple[bool, str]:
     expected_status = check.get("status")
     if expected_status is not None and not isinstance(expected_status, str):
         return False, "the declared result check has a non-text status"
-    if expected_status and status.lower() != expected_status.strip().lower():
-        return False, (f"expected status '{expected_status}', "
-                       f"got '{status or 'unknown'}'")
+    if expected_status:
+        expected = expected_status.strip().lower()
+        actual = status.strip().lower()
+        equivalent = {"error", "failure"}
+        if actual != expected and not (
+                actual in equivalent and expected in equivalent):
+            return False, (f"expected status '{expected_status}', "
+                           f"got '{status or 'unknown'}'")
     contains = check.get("contains")
     if contains is not None and not isinstance(contains, str):
         return False, "the declared result check has a non-text contains"
@@ -489,17 +515,24 @@ def nested_dispatch_reason(tool, args=None, *, probe=False):
 
 
 def _eval_when(when: dict, known_tools) -> tuple[bool, str]:
-    """Evaluate a `when` probe through tools.execute (v5.49,
-    item 32) — all gates intact, exactly like an action. Passes
-    iff the probe tool succeeds (no refusal) AND every declared
-    expect_contains / expect_status holds."""
+    passed, reason, _status = _eval_when_status(when, known_tools)
+    return passed, reason
+
+
+def _eval_when_status(when: dict, known_tools) -> tuple[bool, str, str]:
     tool = when.get("tool", "")
     if known_tools is not None and tool not in known_tools:
-        return False, f"the 'when' tool '{tool}' is not a registered tool"
+        return False, f"the 'when' tool '{tool}' is not a registered tool", ""
     nested = nested_dispatch_reason(tool, when.get("args") or {}, probe=True)
     if nested:
-        return False, f"the 'when' tool '{tool}' refused: {nested}"
+        return False, f"the 'when' tool '{tool}' refused: {nested}", ""
     result = _execute_tool(tool, when.get("args") or {})
+    status = ""
+    if isinstance(result, dict):
+        status = str(result.get("status") or "").strip().lower()
+    if status == "cancelled":
+        return False, (f"the 'when' probe '{tool}' was cancelled "
+                       "at the user's request"), status
     check: dict = {}
     if when.get("expect_contains"):
         check["contains"] = when["expect_contains"]
@@ -509,17 +542,17 @@ def _eval_when(when: dict, known_tools) -> tuple[bool, str]:
     if expected_status and expected_status != "success":
         passed, reason = check_result(check, result)
         if not passed:
-            return False, f"the 'when' probe '{tool}' result check failed ({reason})"
+            return False, f"the 'when' probe '{tool}' result check failed ({reason})", status
         text = ""
         if isinstance(result, dict):
             text = str(result.get("result") or result.get("message") or "")
-        return True, _short(text, 100)
+        return True, _short(text, 100), status
     if not _execution_succeeded(result):
-        return False, f"the 'when' probe '{tool}' did not succeed ({_failure_reason(result)})"
+        return False, f"the 'when' probe '{tool}' did not succeed ({_failure_reason(result)})", status
     passed, reason = check_result(check or None, result)
     if not passed:
-        return False, f"the 'when' probe '{tool}' result check failed ({reason})"
-    return True, _short(str(result.get("result", "") if isinstance(result, dict) else result or ""), 100)
+        return False, f"the 'when' probe '{tool}' result check failed ({reason})", status
+    return True, _short(str(result.get("result", "") if isinstance(result, dict) else result or ""), 100), status
 
 
 
@@ -530,7 +563,7 @@ def _parse_steps(steps) -> tuple[list[dict], str | None]:
         return [], "No steps were given — a plan needs at least one step."
     if isinstance(steps, str):
         try:
-            steps = json.loads(steps)
+            steps = loads_strict(steps)
         except Exception:  # noqa: BLE001
             steps = [steps]  # a bare string is one plain-text step
     if not isinstance(steps, list) or not steps:

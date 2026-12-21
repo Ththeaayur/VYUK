@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 _VERSION = 1
 _FILENAME = "browser_denylist.json"
@@ -74,15 +74,21 @@ def _normalise_domain(value: str) -> str:
         return ""
     if ":" in raw:  # host:port — keep only the host
         raw = raw.split(":", 1)[0]
+    raw = unquote(raw)
+    if any(ch in raw for ch in "/?#@\\ \t\r\n\x00"):
+        return ""
     raw = raw.rstrip(".").lstrip(".")
     if raw.startswith("*."):
         raw = raw[2:]
     if not raw:
         return ""
+    labels = [label for label in raw.split(".") if label]
+    if not labels:
+        return ""
     try:
         return ".".join(
             label.encode("idna").decode("ascii")
-            for label in raw.split("."))
+            for label in labels)
     except (UnicodeError, ValueError):
         return ""
 
@@ -103,8 +109,16 @@ def _host_of(value: str) -> str:
 
 def _read_file() -> dict:
     path = denylist_path()
+    def _no_dupes(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=_no_dupes)
     except FileNotFoundError:
         return {"version": _VERSION, "domains": []}
     except (OSError, ValueError, RecursionError) as exc:
@@ -114,8 +128,12 @@ def _read_file() -> dict:
     if isinstance(data, list):
         domains = data
     elif isinstance(data, dict):
+        if "version" in data and data.get("version") is not _VERSION:
+            raise ValueError(
+                "the browser denylist file is unreadable - "
+                "refusing to treat it as empty")
         domains = data.get("domains", [])
-        if not isinstance(domains, list):
+        if not isinstance(domains, list) or len(domains) > 1000:
             raise ValueError(
                 "the browser denylist file is unreadable - "
                 "refusing to treat it as empty")
@@ -123,10 +141,29 @@ def _read_file() -> dict:
         raise ValueError(
             "the browser denylist file is unreadable - refusing "
             "to treat it as empty")
+    if len(domains) > 1000:
+        raise ValueError(
+            "the browser denylist file is unreadable - "
+            "refusing to treat it as empty")
     clean = []
     for item in domains:
-        norm = _normalise_domain(str(item))
-        if norm and norm not in clean:
+        if not isinstance(item, str):
+            raise ValueError(
+                "the browser denylist file is unreadable - "
+                "refusing to treat it as empty")
+        norm = _normalise_domain(item)
+        labels = norm.split(".") if norm else []
+        if not norm or len(norm) > 253 or not all(
+                label and len(label) <= 63
+                and not label.startswith("-")
+                and not label.endswith("-")
+                and all(ch.isascii() and (ch.isalnum() or ch == "-")
+                        for ch in label)
+                for label in labels):
+            raise ValueError(
+                "the browser denylist file is unreadable - "
+                "refusing to treat it as empty")
+        if norm not in clean:
             clean.append(norm)
     return {"version": _VERSION, "domains": sorted(clean)}
 
@@ -138,8 +175,7 @@ def _write_file(domains: list) -> None:
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".", dir=str(path.parent))
     try:
-        os.close(fd)
-        with open(tmp_name, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, indent=2) + "\n")
         os.replace(tmp_name, path)
     except BaseException:

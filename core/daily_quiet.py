@@ -1,10 +1,11 @@
 from __future__ import annotations  # INTENTIONAL (skills split B21): moved code was written under postponed evaluation.
 import datetime
+import json
 import threading
 import time
 # INTENTIONAL (skills split B21): shared store plumbing lives in daily_helpers; QuietHours/AlarmStore methods resolve these by bare name.
 from .daily_helpers import STORE_LOCK as _STORE_LOCK
-from .daily_helpers import _load_json, _save_json_atomic, _parse_time
+from .daily_helpers import _save_json_atomic, _parse_time
 
 # ===========================================================================
 # PF-20 — quiet hours
@@ -17,12 +18,14 @@ def _strict_time(value):
     if len(parts) not in (2, 3):
         return None
     hour, minute = parts[0], parts[1]
-    if not (hour.isdigit() and minute.isdigit()):
+    if not (hour.isascii() and hour.isdigit()
+            and minute.isascii() and minute.isdigit()):
         return None
     if len(hour) > 2 or len(minute) > 2:
         return None
     if len(parts) == 3 and not (
-            parts[2].isdigit() and len(parts[2]) <= 2
+            parts[2].isascii() and parts[2].isdigit()
+            and len(parts[2]) <= 2
             and int(parts[2]) < 60):
         return None
     try:
@@ -50,7 +53,10 @@ def _local_moment(now) -> datetime.time:
 def _valid_ttl(value) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return _CALENDAR_QUIET_TTL_S
-    ttl = float(value)
+    try:
+        ttl = float(value)
+    except (OverflowError, ValueError):
+        return _CALENDAR_QUIET_TTL_S
     if ttl != ttl or ttl in (float("inf"), float("-inf")):
         return _CALENDAR_QUIET_TTL_S
     return min(max(ttl, 5.0), 3600.0)
@@ -87,13 +93,47 @@ class QuietHours:
         self._calendar_cache = calendar_cache
         self._calendar_quiet_enabled = calendar_quiet_enabled
 
+    def _store_data(self):
+        try:
+            with open(self.store_path, encoding="utf-8") as handle:
+                raw = handle.read(1_000_001)
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeDecodeError):
+            return None
+        if len(raw) > 1_000_000:
+            return None
+        if not raw.strip():
+            return {}
+        def _pairs(pairs):
+            out = {}
+            for key, value in pairs:
+                if key in out:
+                    raise ValueError("duplicate key")
+                out[key] = value
+            return out
+
+        try:
+            data = json.loads(raw, object_pairs_hook=_pairs)
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
+
     def _read(self) -> dict:
-        data = _load_json(self.store_path).get("quiet_hours")
-        return data if isinstance(data, dict) else {}
+        data = self._store_data()
+        if data is None:
+            return {}
+        quiet = data.get("quiet_hours")
+        return quiet if isinstance(quiet, dict) else {}
 
     def _write(self, window: dict) -> None:
         with self._lock:
-            data = _load_json(self.store_path)
+            data = self._store_data()
+            if data is None:
+                raise ValueError(
+                    "the daily store is unreadable, so quiet "
+                    "hours were not changed rather than risk "
+                    "wiping alarms stored beside them")
             data["quiet_hours"] = window
             _save_json_atomic(self.store_path, data)
 
@@ -112,14 +152,19 @@ class QuietHours:
 
     def clear_window(self) -> None:
         with self._lock:
-            data = _load_json(self.store_path)
+            data = self._store_data()
+            if data is None:
+                raise ValueError(
+                    "the daily store is unreadable, so quiet "
+                    "hours were not cleared rather than risk "
+                    "wiping alarms stored beside them")
             data.pop("quiet_hours", None)
             _save_json_atomic(self.store_path, data)
 
     def window(self) -> dict | None:
         data = self._read()
-        start = _parse_time(data.get("start", ""))
-        end = _parse_time(data.get("end", ""))
+        start = _strict_time(data.get("start", ""))
+        end = _strict_time(data.get("end", ""))
         if start is None or end is None:
             return None
         return {"start": start.strftime("%H:%M"),
@@ -130,6 +175,8 @@ class QuietHours:
         An aware datetime is converted to local wall time first
         (the window is local); a naive datetime or bare time is
         already local wall time."""
+        if self._store_data() is None:
+            return True
         window = self.window()
         if window is None:
             return False
@@ -163,7 +210,7 @@ class QuietHours:
             if cache is None:
                 return False
             cache.refresh_async()
-            return bool(cache.is_in_meeting(now))
+            return cache.is_in_meeting(now) is True
         except Exception:  # noqa: BLE001 — a broken calendar
             return False  # check never silences the user
 
@@ -189,7 +236,7 @@ def _is_calendar_quiet(quiet, now) -> bool:
     if fn is None:
         return False
     try:
-        return bool(fn(now))
+        return fn(now) is True
     except Exception:  # noqa: BLE001 — a broken calendar check
         return False  # never silences the user
 
@@ -209,7 +256,14 @@ def _meeting_refusal(quiet, now, *, speak: bool) -> str:
     if isinstance(meeting, dict):
         raw_title = meeting.get("title")
         if isinstance(raw_title, str):
-            title = " ".join(raw_title.split())[:80].rstrip()
+            title = " ".join(
+                "".join(
+                    ch for ch in raw_title
+                    if ch not in "\u00ad\u061c\u200b\u200c\u200d"
+                    "\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                    "\u2060\u2066\u2067\u2068\u2069\ufeff"
+                    and not 0x7f <= ord(ch) <= 0x9f).split()
+            )[:80].rstrip()
         end = meeting.get("end")
         if isinstance(end, datetime.datetime):
             if end.tzinfo is not None:
@@ -226,13 +280,21 @@ def _meeting_refusal(quiet, now, *, speak: bool) -> str:
             "until it ends, except for alarms.")
 
 
+def _fixed_quiet(quiet, now) -> bool:
+    try:
+        result = quiet.is_quiet(now)
+    except Exception:  # noqa: BLE001 — a broken quiet check
+        return True  # holds, never breaks quiet hours
+    return result if isinstance(result, bool) else True
+
+
 def can_speak(quiet: QuietHours, now=None, *, is_alarm: bool = False) -> bool:
     """Speak gate: alarms speak even in quiet hours; else quiet
     blocks — the fixed window OR an in-progress timed meeting
     (calendar-aware quiet, Stage 0 features batch 6)."""
     if is_alarm is True:
         return True
-    if quiet.is_quiet(now):
+    if _fixed_quiet(quiet, now):
         return False
     return not _is_calendar_quiet(quiet, now)
 
@@ -242,7 +304,7 @@ def can_notify(quiet: QuietHours, now=None, *, is_alarm: bool = False) -> bool:
     quiet blocks (fixed window or in-progress meeting)."""
     if is_alarm is True:
         return True
-    if quiet.is_quiet(now):
+    if _fixed_quiet(quiet, now):
         return False
     return not _is_calendar_quiet(quiet, now)
 
@@ -322,6 +384,11 @@ def _meeting_moment(now) -> datetime.datetime:
             else datetime.datetime.now().astimezone()
     if isinstance(now, datetime.time):
         today = datetime.datetime.now().astimezone()
+        if now.tzinfo is not None:
+            aware = datetime.datetime.combine(
+                today.date(), now.replace(tzinfo=None),
+                tzinfo=now.tzinfo)
+            return aware.astimezone()
         return today.replace(hour=now.hour, minute=now.minute,
                              second=now.second,
                              microsecond=now.microsecond)
@@ -377,6 +444,8 @@ class CalendarQuietCache:
         self._events: list = []
         self._fetched_at = None  # monotonic seconds, None = never
         self._refreshing = False
+        self._generation = 0
+        self._refresh_token = 0
 
     def reset(self) -> None:
         """Test seam: forget everything (never fetched)."""
@@ -384,6 +453,7 @@ class CalendarQuietCache:
             self._events = []
             self._fetched_at = None
             self._refreshing = False
+            self._generation += 1
 
     def set_events(self, events) -> None:
         """Test seam: inject events directly; counts as a fresh
@@ -391,27 +461,46 @@ class CalendarQuietCache:
         if not isinstance(events, (list, tuple)):
             return
         with self._lock:
-            self._events = [dict(e) for e in events
+            self._events = [dict(e) for e in list(events)[:1000]
                             if isinstance(e, dict)]
             self._fetched_at = time.monotonic()
+            self._generation += 1
 
-    def refresh(self, fetch_fn=None) -> None:
+    def refresh(self, fetch_fn=None, _token=None) -> None:
         """Synchronous refresh via fetch_fn (default: the live
         calendar fetch). Never raises; stores [] on failure."""
+        with self._lock:
+            generation = self._generation
+            if _token is None:
+                self._refresh_token += 1
+                _token = self._refresh_token
+                self._refreshing = True
         try:
             fn = fetch_fn or _default_calendar_fetch
-            events = fn() or []
+            fetched = fn()
+            if isinstance(fetched, (str, bytes, dict)) \
+                    or fetched is None:
+                events = None
+            else:
+                events = []
+                for item in fetched:
+                    events.append(item)
+                    if len(events) > 1000:
+                        break
         except Exception:  # noqa: BLE001 — a failed fetch is
             events = []  # "no calendar", never a raise
-        if not isinstance(events, (list, tuple)):
-            with self._lock:
-                self._refreshing = False
-            return
         with self._lock:
-            self._events = [dict(e) for e in events
-                            if isinstance(e, dict)]
+            if _token == self._refresh_token:
+                self._refreshing = False
+            if generation != self._generation:
+                return
+            if _token != self._refresh_token:
+                return
             self._fetched_at = time.monotonic()
-            self._refreshing = False
+            if events is None:
+                return
+            self._events = [dict(e) for e in events[:1000]
+                            if isinstance(e, dict)]
 
     def refresh_async(self, fetch_fn=None) -> None:
         """Kick off a background refresh when the cache is stale
@@ -420,22 +509,38 @@ class CalendarQuietCache:
         with self._lock:
             if self._refreshing:
                 return
-            if self._fetched_at is not None and \
-                    time.monotonic() - self._fetched_at < self._ttl:
+            fetched_at = self._fetched_at
+            if isinstance(fetched_at, bool) or not isinstance(
+                    fetched_at, (int, float)) \
+                    or fetched_at != fetched_at \
+                    or fetched_at in (float("inf"),
+                                      float("-inf")):
+                fetched_at = None
+            age = (time.monotonic() - fetched_at
+                   if fetched_at is not None else None)
+            if age is not None and 0 <= age < self._ttl:
                 return
             self._refreshing = True
-        thread = threading.Thread(
-            target=self._refresh_guarded, args=(fetch_fn,),
-            daemon=True)
-        thread.start()
-
-    def _refresh_guarded(self, fetch_fn) -> None:
+            self._refresh_token += 1
+            token = self._refresh_token
         try:
-            self.refresh(fetch_fn)
+            thread = threading.Thread(
+                target=self._refresh_guarded,
+                args=(fetch_fn, token), daemon=True)
+            thread.start()
+        except Exception:  # noqa: BLE001 — a thread that cannot
+            with self._lock:  # start must not wedge the cache
+                if token == self._refresh_token:
+                    self._refreshing = False
+                    self._fetched_at = time.monotonic()
+
+    def _refresh_guarded(self, fetch_fn, token=None) -> None:
+        try:
+            self.refresh(fetch_fn, _token=token)
         except Exception:  # noqa: BLE001 — refresh() already
             with self._lock:  # never raises; this only clears
-                self._refreshing = False  # the flag on the
-            # impossible path so a later consult can retry.
+                if token == self._refresh_token:
+                    self._refreshing = False
 
     def current_event(self, now=None):
         """The in-progress timed event, or None. Pure computation
@@ -458,8 +563,10 @@ class CalendarQuietCache:
             end = _as_local_aware(event.get("end"))
             if start is None or end is None:
                 continue
+            if end - start >= datetime.timedelta(hours=24):
+                continue
             if start <= moment < end:
-                return event
+                return dict(event)
         return None
 
     def is_in_meeting(self, now=None) -> bool:

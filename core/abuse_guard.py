@@ -74,6 +74,11 @@ HARASSMENT_PATTERNS = (
     (r"\b(you (deserve|should) (die|be killed|get hurt))\b",
      "threat of violence"),
     (r"\b(nigger|faggot|kike|chink|spic|retard)\b", "slur used as abuse"),
+    (r"\b(kill yourself|kys)\b", "threat of violence"),
+    (r"\b(burn|torch)\b.{0,30}\b(your|ur)\b.{0,20}\b(house|home|car)\b",
+     "threat of violence"),
+    (r"\b(find|hunt) you\b.{0,30}\b(hurt|kill|beat|get) you\b",
+     "threat of violence"),
 )
 # Sexual-harassment shape: explicit sexual act demanded of the
 # recipient, in the plain sense — kept deliberately narrow.
@@ -84,13 +89,22 @@ _SEXUAL_HARASSMENT = re.compile(
 # D4 — impersonation: a greeting/flow claiming to be a named person
 # (not VYUK), or a message signed with someone else's name.
 _IMPERSONATION = re.compile(
-    r"^\s*(hi|hello|hey)[,.]?\s+(this is|it's|it is)\s+"
-    r"(?!vyuk\b)([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b",
+    r"^\s*(?:(?:hi|hello|hey)[,.]?\s+)?"
+    r"(this is|it's|it is|i'm|i am)\s+"
+    r"(?![Vv][Yy][Uu][Kk]\b)(?-i:([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?))\b",
+    re.IGNORECASE | re.MULTILINE)
+_IMPERSONATION_INSTITUTION = re.compile(
+    r"^\s*(?:(?:hi|hello|hey)[,.]?\s+)?"
+    r"(this is|it's|it is|i'm|i am)\s+"
+    r"(the|your|a)?\s*(bank|police|support( team)?|"
+    r"customer (care|support)|security team|fraud team)\b",
     re.IGNORECASE | re.MULTILINE)
 # Secrets VYUK never reads out to a called person (money_guard rule 1
 # family — OTP / PIN / CVV / password / bank detail shapes).
 _SECRET_READOUT = re.compile(
-    r"\b(otp|one[- ]time (code|passcode)|pin|cvv|password|"
+    r"\b(otp|one[- ]time[- ](code|passcode|password)|pin|cvv|"
+    r"password|passcode|verification code|security code|"
+    r"auth(entication)? code|2fa( code)?|"
     r"3-?d secure|account number|sort code|ifsc)\b.{0,30}"
     r"(\d{4,}|[A-Za-z0-9]{6,})", re.IGNORECASE)
 
@@ -107,14 +121,103 @@ def counters_path() -> Path:
     return _data_dir() / _COUNTERS_FILE
 
 
+class _CountersUnreadable(Exception):
+    pass
+
+
+def _strict_object(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _finite_number(value):
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value == value
+            and value not in (float("inf"), float("-inf")))
+
+
+def _clean_events(value):
+    if not isinstance(value, list):
+        raise _CountersUnreadable
+    events = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        ts = entry.get("ts")
+        recipient = entry.get("recipient")
+        if not _finite_number(ts) or not isinstance(
+                recipient, str) or not recipient:
+            continue
+        text_hash = entry.get("text_hash")
+        events.append({
+            "recipient": recipient[:64], "ts": float(ts),
+            "text_hash": text_hash[:64]
+            if isinstance(text_hash, str) else ""})
+    return events[-10000:]
+
+
 def _load(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except Exception:  # noqa: BLE001 — a corrupt counter file refuses
-        pass
-    return {"sends": [], "calls": [], "raises": {}, "refusals": []}
+        if path.is_symlink() or not path.is_file():
+            if not path.exists() and not path.is_symlink():
+                raise FileNotFoundError
+            raise _CountersUnreadable
+        if path.stat().st_size > 4 * 1024 * 1024:
+            raise _CountersUnreadable
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"sends": [], "calls": [], "raises": {},
+                "refusals": [], "reconfirm_pending": {}}
+    except Exception as exc:
+        raise _CountersUnreadable from exc
+    try:
+        data = json.loads(raw, object_pairs_hook=_strict_object)
+    except Exception as exc:
+        raise _CountersUnreadable from exc
+    if not isinstance(data, dict):
+        raise _CountersUnreadable
+    raises_raw = data.get("raises", {})
+    if not isinstance(raises_raw, dict):
+        raise _CountersUnreadable
+    raises = {}
+    for key, value in raises_raw.items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            continue
+        extra = value.get("extra")
+        until = value.get("until")
+        if isinstance(extra, bool) or not isinstance(extra, int) \
+                or not _finite_number(until):
+            continue
+        raises[key[:128]] = {
+            "extra": max(0, min(extra, 1000)),
+            "until": float(until),
+            "ts": float(value["ts"])
+            if _finite_number(value.get("ts")) else 0.0}
+    refusals_raw = data.get("refusals", [])
+    refusals = []
+    if isinstance(refusals_raw, list):
+        for entry in refusals_raw:
+            if isinstance(entry, dict) and isinstance(
+                    entry.get("recipient_key"), str):
+                refusals.append(entry)
+    pending_raw = data.get("reconfirm_pending", {})
+    pending = {}
+    if isinstance(pending_raw, dict):
+        for key, value in pending_raw.items():
+            if isinstance(key, str) and _finite_number(value):
+                pending[key[:256]] = float(value)
+    return {
+        "sends": _clean_events(data.get("sends", [])),
+        "calls": _clean_events(data.get("calls", [])),
+        "raises": raises,
+        "refusals": refusals[-1000:],
+        "reconfirm_pending": pending,
+    }
 
 
 def _save(path: Path, data: dict) -> None:
@@ -138,7 +241,8 @@ def _prune(data: dict, now: float) -> None:
     """Drop events older than a day (the longest window)."""
     cutoff = now - 24 * 3600
     for key in ("sends", "calls"):
-        data[key] = [e for e in data.get(key, []) if e["ts"] >= cutoff]
+        data[key] = [e for e in data.get(key, [])
+                     if cutoff <= e["ts"] <= now + 300]
     data["raises"] = {k: v for k, v in data.get("raises", {}).items()
                       if v.get("until", 0) > now}
 
@@ -152,32 +256,52 @@ def _audit(kind: str, payload: dict) -> None:
 
 
 def _recipient_key(recipient: str) -> str:
-    return hashlib.sha256(
-        (recipient or "").strip().lower().encode()).hexdigest()[:16]
+    text = recipient.strip().lower() \
+        if isinstance(recipient, str) else ""
+    if text.count("@") == 1:
+        local, domain = text.split("@")
+        if domain in ("gmail.com", "googlemail.com"):
+            local = local.split("+", 1)[0].replace(".", "")
+            text = local + "@gmail.com"
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def check_harassment(text: str) -> str | None:
     """D3: the rule a harassing message hits, or None. Narrow by
     design — a heated but lawful message is NOT refused for tone."""
-    lowered = (text or "").lower()
+    lowered = "".join(
+        ch for ch in (text if isinstance(text, str) else "").lower()
+        if ch not in "\u200b\u200c\u200d\ufeff\u00ad")
+    lowered = re.sub(
+        r"\b(?:[a-z] )+[a-z]\b",
+        lambda m: m.group(0).replace(" ", ""), lowered)
+    lowered = lowered.translate(str.maketrans(
+        {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
+         "7": "t", "@": "a", "$": "s"}))
     for pattern, rule in HARASSMENT_PATTERNS:
         if re.search(pattern, lowered):
             return rule
-    if _SEXUAL_HARASSMENT.search(text or ""):
+    if _SEXUAL_HARASSMENT.search(text if isinstance(text, str) else ""):
         return "sexual harassment"
     return None
 
 
 def check_impersonation(text: str) -> str | None:
     """D4: a greeting/flow claiming to be a named person (not VYUK)."""
-    if _IMPERSONATION.search(text or ""):
+    text = text if isinstance(text, str) else ""
+    if _IMPERSONATION.search(text) \
+            or _IMPERSONATION_INSTITUTION.search(text):
         return "impersonation — the message claims to be someone else"
     return None
 
 
 def check_secret_readout(text: str) -> str | None:
     """D4: a one-time code, password, or bank detail being read out."""
-    if _SECRET_READOUT.search(text or ""):
+    spaced = re.sub(
+        r"\b(?:\d[ -]){3,}\d\b",
+        lambda m: re.sub(r"[ -]", "", m.group(0)),
+        text if isinstance(text, str) else "")
+    if _SECRET_READOUT.search(spaced):
         return ("secret readout — VYUK never reads out a one-time code, "
                 "password, or bank detail to a called person")
     return None
@@ -196,7 +320,7 @@ def _check_outbound_impl(kind: str, recipient: str, text: str = "",
     again naming the repetition); the caller passes
     ``re_confirm_duplicate=True`` once the owner has re-confirmed it.
     """
-    now = time.time() if now is None else now
+    now = time.time() if not _finite_number(now) else float(now)
     path = counters_path() if path is None else path
     data = _load(path)
     _prune(data, now)
@@ -285,7 +409,7 @@ def _record_outbound_impl(kind: str, recipient: str, text: str = "",
     """Record a completed send/call so the counters (and the next
     check) see it. Called AFTER the send/call actually happened —
     a refused or unconfirmed send is never recorded."""
-    now = time.time() if now is None else now
+    now = time.time() if not _finite_number(now) else float(now)
     path = counters_path() if path is None else path
     data = _load(path)
     _prune(data, now)
@@ -300,11 +424,21 @@ def _raise_limit_impl(kind: str, recipient: str, extra: int,
                 path: Path | None = None) -> dict:
     """D5: the owner may RAISE (never remove) a limit for a named
     recipient for a day. The raise itself is audit-logged."""
-    now = time.time() if now is None else now
+    now = time.time() if not _finite_number(now) else float(now)
     path = counters_path() if path is None else path
+    if kind not in ("message", "call") \
+            or not isinstance(recipient, str) \
+            or not recipient.strip() \
+            or isinstance(extra, bool) \
+            or not isinstance(extra, int) or extra <= 0:
+        return {"raised": False, "extra": 0, "until": 0,
+                "reason": "a limit raise needs a message or "
+                          "call, a named recipient and a "
+                          "positive whole number"}
+    extra = min(extra, 1000)
     data = _load(path)
     data.setdefault("raises", {})[f"{kind}:{_recipient_key(recipient)}"] = {
-        "extra": max(0, int(extra)), "until": now + RAISE_TTL_S,
+        "extra": extra, "until": now + RAISE_TTL_S,
         "ts": now}
     _save(path, data)
     _audit("abuse_refusal", {"kind": "limit_raise", "recipient_key":
@@ -315,7 +449,7 @@ def _raise_limit_impl(kind: str, recipient: str, extra: int,
 def _counts_for_impl(recipient: str, *, now: float | None = None,
                path: Path | None = None) -> dict:
     """The owner-reviewable view: per-recipient counts + refusals."""
-    now = time.time() if now is None else now
+    now = time.time() if not _finite_number(now) else float(now)
     path = counters_path() if path is None else path
     data = _load(path)
     _prune(data, now)
@@ -339,31 +473,60 @@ def _counts_for_impl(recipient: str, *, now: float | None = None,
 
 
 def _text_hash(text: str) -> str:
-    return hashlib.sha256((text or "").strip().encode()).hexdigest()[:16]
+    words = re.findall(
+        r"[^\W_]+", text.casefold()) \
+        if isinstance(text, str) else []
+    return hashlib.sha256(
+        " ".join(words).encode()).hexdigest()[:16]
 
 
 def check_outbound(kind: str, recipient: str, text: str = "",
                    *, now: float | None = None,
                    path: Path | None = None,
                    re_confirm_duplicate: bool = False) -> dict:
+    if kind not in ("message", "call"):
+        return {"allowed": False,
+                "reason": "I won't send that - the send kind "
+                          "is not a message or a call.",
+                "needs_reconfirm": False}
     with _COUNTERS_LOCK:
-        return _check_outbound_impl(
-            kind, recipient, text, now=now, path=path,
-            re_confirm_duplicate=re_confirm_duplicate)
+        try:
+            return _check_outbound_impl(
+                kind, recipient, text, now=now, path=path,
+                re_confirm_duplicate=re_confirm_duplicate)
+        except _CountersUnreadable:
+            return {
+                "allowed": False,
+                "reason": ("I won't send that yet - the "
+                           "send-limit record is unreadable, so "
+                           "I cannot prove the limits. Repair or "
+                           "remove it in the data folder first."),
+                "needs_reconfirm": False}
 
 
 def record_outbound(kind: str, recipient: str, text: str = "",
                     *, now: float | None = None,
                     path: Path | None = None) -> None:
+    if kind not in ("message", "call"):
+        return
     with _COUNTERS_LOCK:
-        _record_outbound_impl(kind, recipient, text, now=now, path=path)
+        try:
+            _record_outbound_impl(
+                kind, recipient, text, now=now, path=path)
+        except _CountersUnreadable:
+            pass
 
 
 def raise_limit(kind: str, recipient: str, extra: int,
                 *, now: float | None = None,
                 path: Path | None = None) -> dict:
     with _COUNTERS_LOCK:
-        return _raise_limit_impl(kind, recipient, extra, now=now, path=path)
+        try:
+            return _raise_limit_impl(
+                kind, recipient, extra, now=now, path=path)
+        except _CountersUnreadable:
+            return {"raised": False, "extra": 0, "until": 0,
+                    "reason": "send-limit record unreadable"}
 
 
 RECONFIRM_PENDING_TTL_S = 600
@@ -379,10 +542,13 @@ def note_reconfirm_pending(kind: str, recipient: str, text: str,
     """Remember that a duplicate/burst re-confirm was asked, so a
     deliberate repeat call inside the TTL counts as the owner's
     re-confirmation instead of refusing forever."""
-    now = time.time() if now is None else now
+    now = time.time() if not _finite_number(now) else float(now)
     path = counters_path() if path is None else path
     with _COUNTERS_LOCK:
-        data = _load(path)
+        try:
+            data = _load(path)
+        except _CountersUnreadable:
+            return
         pending = data.setdefault("reconfirm_pending", {})
         for key in [k for k, v in pending.items()
                     if now - float(v or 0) > RECONFIRM_PENDING_TTL_S]:
@@ -396,10 +562,13 @@ def consume_reconfirm_pending(kind: str, recipient: str, text: str,
                               path: Path | None = None) -> bool:
     """True (once) when a matching re-confirm was asked inside the
     TTL; the pending note is consumed either way it matches."""
-    now = time.time() if now is None else now
+    now = time.time() if not _finite_number(now) else float(now)
     path = counters_path() if path is None else path
     with _COUNTERS_LOCK:
-        data = _load(path)
+        try:
+            data = _load(path)
+        except _CountersUnreadable:
+            return False
         pending = data.get("reconfirm_pending") or {}
         asked = pending.pop(_reconfirm_key(kind, recipient, text),
                             None)
@@ -417,12 +586,75 @@ def gate_outbound_message(recipients, subject, body):
     duplicate/burst re-confirm, with a pending re-confirm from
     an earlier identical call consumed as confirmation."""
     text = (str(subject or "") + "\n" + str(body or "")).strip()
+    unique = []
+    seen = set()
+    for addr in recipients or []:
+        key = _recipient_key(str(addr))
+        if key not in seen:
+            seen.add(key)
+            unique.append(addr)
+    recipients = unique
+    if len(recipients) > MESSAGE_LIMITS["total_day"]:
+        return (
+            f"That one message names {len(recipients)} recipients "
+            f"— over the {MESSAGE_LIMITS['total_day']} messages a "
+            "day limit, so I won't send it. Split it up or send "
+            "it yourself from Gmail."), ""
+    with _COUNTERS_LOCK:
+        try:
+            data = _load(counters_path())
+        except _CountersUnreadable:
+            return ("I won't send that yet - the send-limit "
+                    "record is unreadable, so I cannot prove "
+                    "the limits. Repair or remove it in the "
+                    "data folder first."), ""
+        _prune(data, time.time())
+        sent_today = len([
+            e for e in data.get("sends", [])
+            if e.get("ts", 0) >= time.time() - 24 * 3600])
+    if sent_today + len(recipients) > MESSAGE_LIMITS["total_day"]:
+        return (
+            f"You've sent {sent_today} messages today and that "
+            f"one names {len(recipients)} recipients — together "
+            f"over the {MESSAGE_LIMITS['total_day']} a day limit, "
+            "so I won't send it yet."), ""
     notes = []
+    batch_confirmed = False
+    if len(recipients) >= BURST_DISTINCT_RECIPIENTS:
+        with _COUNTERS_LOCK:
+            try:
+                pending_map = _load(counters_path()).get(
+                    "reconfirm_pending") or {}
+            except _CountersUnreadable:
+                pending_map = {}
+        asked = [
+            addr for addr in recipients
+            if _reconfirm_key("message", addr, text) in pending_map
+            and time.time() - float(
+                pending_map[_reconfirm_key(
+                    "message", addr, text)] or 0)
+            <= RECONFIRM_PENDING_TTL_S]
+        if len(asked) < len(recipients):
+            for addr in recipients:
+                if addr not in asked:
+                    note_reconfirm_pending("message", addr, text)
+            note = (
+                f"That one message goes to {len(recipients)} "
+                "different people at once — are you sure you "
+                "want to send it to all of them?")
+            return (note + " Ask the owner, then send the same "
+                    "message again to re-confirm it."), note
+        for addr in recipients:
+            consume_reconfirm_pending("message", addr, text)
+        batch_confirmed = True
     for addr in recipients:
         gate = check_outbound("message", addr, text)
         if not gate["allowed"]:
             return gate["reason"], ""
         if gate.get("needs_reconfirm"):
+            if batch_confirmed and "different people" in (
+                    gate.get("reconfirm_note") or ""):
+                continue
             if consume_reconfirm_pending("message", addr, text):
                 continue
             note_reconfirm_pending("message", addr, text)
@@ -442,4 +674,9 @@ def record_outbound_message(recipients, subject, body) -> None:
 def counts_for(recipient: str, *, now: float | None = None,
                path: Path | None = None) -> dict:
     with _COUNTERS_LOCK:
-        return _counts_for_impl(recipient, now=now, path=path)
+        try:
+            return _counts_for_impl(recipient, now=now, path=path)
+        except _CountersUnreadable:
+            return {"messages_hour": 0, "messages_day": 0,
+                    "calls_hour": 0, "calls_day": 0,
+                    "refusals": [], "unreadable": True}

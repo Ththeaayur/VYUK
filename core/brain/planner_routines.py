@@ -9,6 +9,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 from .planner_storage import (
     MAX_ROUTINE_ACTIONS,
     MAX_ROUTINE_NAME_CHARS,
@@ -20,7 +21,11 @@ from .planner_storage import (
     _now,
     _save_list,
     _short,
+    args_shape_error,
+    clean_echo,
     corrupt_note,
+    has_hidden_or_control,
+    loads_strict,
     store_lock,
     take_quarantine_notice,
 )
@@ -29,7 +34,9 @@ from .planner_storage import (
 from .planner_plans import (
     _EXPECT_STRIKE_LIMIT,
     _eval_when,
+    _eval_when_status,
     _expect_text,
+    _is_unknown_outcome,
     _normalise_check,
     _probe_snapshot,
     _runtime_on_fail,
@@ -58,7 +65,7 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
         return [], "No actions were given."
     if isinstance(actions, str):
         try:
-            actions = json.loads(actions)
+            actions = loads_strict(actions)
         except Exception as e:  # noqa: BLE001
             return [], f"Actions must be a JSON list of {{\"tool\": ..., \"args\": {{...}}}} objects — could not parse: {e}"
     if not isinstance(actions, list) or not actions:
@@ -69,17 +76,31 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
     for i, item in enumerate(actions):
         if not isinstance(item, dict):
             return [], f"Action {i + 1} is not an object: {item!r}"
+        unknown = sorted(set(item) - {"tool", "args", "check", "expect",
+                                       "expect_contains", "expect_status",
+                                       "contains", "status", "when",
+                                       "on_fail"})
+        if unknown:
+            return [], (f"Action {i + 1} has unknown field(s) "
+                        f"{', '.join(repr(k) for k in unknown)}; use "
+                        "tool, args, check, expect, when or on_fail")
         tool = item.get("tool")
         if not tool or not isinstance(tool, str):
             return [], f"Action {i + 1} has no 'tool' name."
-        if any(ch.isspace() for ch in tool.strip()):
+        if any(ch.isspace() for ch in tool.strip()) \
+                or has_hidden_or_control(tool) \
+                or len(tool.strip()) > 200:
             return [], (f"Action {i + 1} has an invalid 'tool' name "
-                        f"{tool!r} — tool names contain no spaces.")
+                        f"{clean_echo(tool)!r} — tool names contain "
+                        "no spaces or hidden characters.")
         args = item.get("args", {})
         if args is None:
             args = {}
         if not isinstance(args, dict):
             return [], f"Action {i + 1} ('{tool}') has non-object 'args'."
+        shape_error = args_shape_error(args)
+        if shape_error:
+            return [], f"Action {i + 1} ('{tool}'): {shape_error}."
         try:
             encoded_args = json.dumps(args)
         except (TypeError, ValueError, RecursionError):
@@ -132,13 +153,37 @@ def _parse_actions(actions) -> tuple[list[dict], str | None]:
 
 
 def _clean_label(value) -> str:
-    return " ".join(str(value or "").split())
+    return clean_echo(value)[:200]
+
+
+def routine_name_key(name) -> str:
+    if not isinstance(name, str):
+        return ""
+    return clean_echo(name).casefold()
+
+
+def routine_disabled(routine) -> bool:
+    if not isinstance(routine, dict):
+        return False
+    value = routine.get("enabled")
+    if value is None or value is True:
+        return False
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() not in (
+            "true", "yes", "on", "enabled", "1")
+    if isinstance(value, (int, float)):
+        return value == 0 or value != value
+    return True
 
 
 def _find_routine(routines: list, name) -> dict | None:
-    wanted = str(name).strip().lower()
+    wanted = routine_name_key(name)
+    if not wanted:
+        return None
     for r in routines:
-        if str(r.get("name", "")).lower() == wanted:
+        if routine_name_key(r.get("name", "")) == wanted:
             return r
     return None
 
@@ -152,7 +197,7 @@ MAX_ROUTINE_CHAIN_DEPTH = 4
 
 
 def claim_routine_run(name, reenter=False):
-    key = str(name or "").strip().lower()
+    key = routine_name_key(name)
     if not key:
         return None
     owner = threading.get_ident()
@@ -194,7 +239,7 @@ def release_routine_run(key) -> None:
 
 
 def routine_already_running_text(name) -> str:
-    return (f"Routine '{name}' is already running - the second run "
+    return (f"Routine '{_clean_label(name)}' is already running - the second run "
             "was not started, so its steps do not run twice at once.")
 
 
@@ -203,7 +248,7 @@ def routine_claim_refusal_text(name) -> str:
     with _ROUTINE_RUN_LOCK:
         reason = _ROUTINE_REFUSAL.pop(owner, "already_running")
     if reason == "chain_too_deep":
-        return (f"Routine '{name}' was not started: routines are "
+        return (f"Routine '{_clean_label(name)}' was not started: routines are "
                 f"already chained {MAX_ROUTINE_CHAIN_DEPTH} deep, and "
                 "a deeper chain is refused so routines cannot loop "
                 "through each other.")
@@ -240,10 +285,15 @@ _MAX_INTERVAL_MINUTES = 525600
 
 def _parse_hhmm(text: str) -> str:
     """Validate an 'HH:MM' string, returning it normalised. Raises ValueError."""
+    if not isinstance(text, str) \
+            or not re.fullmatch(r"[0-9]{1,2}:[0-9]{2}", text.strip()):
+        raise ValueError(
+            f"'{clean_echo(text)[:80]}' is not a valid time of day. "
+            f"{_SCHEDULE_HINT}")
     try:
-        parsed = datetime.datetime.strptime(text, "%H:%M")
+        parsed = datetime.datetime.strptime(text.strip(), "%H:%M")
     except ValueError:
-        raise ValueError(f"'{text}' is not a valid time of day. {_SCHEDULE_HINT}") from None
+        raise ValueError(f"'{clean_echo(text)[:80]}' is not a valid time of day. {_SCHEDULE_HINT}") from None
     return parsed.strftime("%H:%M")
 
 
@@ -264,7 +314,9 @@ def parse_schedule(text) -> dict | None:
     """
     if text is None:
         return None
-    cleaned = " ".join(str(text).strip().lower().split())
+    if not isinstance(text, str):
+        raise ValueError(f"Could not understand the schedule. {_SCHEDULE_HINT}")
+    cleaned = " ".join(text.strip().lower().split())
     if not cleaned:
         return None
     head, _, rest = cleaned.partition(" ")
@@ -272,9 +324,13 @@ def parse_schedule(text) -> dict | None:
     if head == "daily":
         return {"kind": "daily", "time": _parse_hhmm(rest)}
     if head == "interval":
-        match = re.fullmatch(r"(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)", rest)
+        match = re.fullmatch(r"([0-9]+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)", rest)
         if not match:
             raise ValueError(f"'{text}' is not a valid interval. {_SCHEDULE_HINT}")
+        if len(match.group(1)) > 9:
+            raise ValueError(
+                f"An interval must be at most 1 year "
+                f"({_MAX_INTERVAL_MINUTES} minutes). {_SCHEDULE_HINT}")
         amount = int(match.group(1))
         minutes = amount * 60 if match.group(2).startswith("h") else amount
         if minutes <= 0:
@@ -285,13 +341,29 @@ def parse_schedule(text) -> dict | None:
                 f"({_MAX_INTERVAL_MINUTES} minutes). {_SCHEDULE_HINT}")
         return {"kind": "interval", "minutes": minutes}
     if head == "once":
+        if not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}",
+                rest):
+            raise ValueError(f"'{clean_echo(text)[:80]}' is not a valid one-off date/time. {_SCHEDULE_HINT}")
         try:
             moment = datetime.datetime.strptime(rest, "%Y-%m-%d %H:%M")
         except ValueError:
-            raise ValueError(f"'{text}' is not a valid one-off date/time. {_SCHEDULE_HINT}") from None
+            raise ValueError(f"'{clean_echo(text)[:80]}' is not a valid one-off date/time. {_SCHEDULE_HINT}") from None
         return {"kind": "once", "at": moment.strftime("%Y-%m-%d %H:%M")}
-    raise ValueError(f"Could not understand the schedule '{text}'. {_SCHEDULE_HINT}")
+    raise ValueError(f"Could not understand the schedule '{clean_echo(text)[:80]}'. {_SCHEDULE_HINT}")
 
+
+
+def _daily_time_parts(value):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"([0-9]{1,2}):([0-9]{2})", value.strip())
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return None
+    return hour, minute
 
 
 def _schedule_readable(sched) -> bool:
@@ -299,25 +371,27 @@ def _schedule_readable(sched) -> bool:
         return False
     kind = sched.get("kind")
     if kind == "daily":
-        try:
-            hour, minute = (int(part) for part in
-                            str(sched.get("time", "")).split(":"))
-        except (TypeError, ValueError):
-            return False
-        return 0 <= hour <= 23 and 0 <= minute <= 59
+        return _daily_time_parts(sched.get("time")) is not None
     if kind == "interval":
         minutes = sched.get("minutes")
         return isinstance(minutes, int) and not isinstance(minutes, bool) \
-            and minutes > 0
+            and 0 < minutes <= _MAX_INTERVAL_MINUTES
     if kind == "once":
         return _parse_once_at(sched.get("at")) is not None
     return False
 
 
 def _parse_once_at(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}"
+            r"(?::[0-9]{2})?", text):
+        return None
     for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
         try:
-            return datetime.datetime.strptime(str(value), fmt)
+            return datetime.datetime.strptime(text, fmt)
         except ValueError:
             continue
     return None
@@ -330,7 +404,8 @@ def _schedule_suffix(routine: dict) -> str:
         if not _schedule_readable(sched):
             suffix = " — schedule unreadable (will not run)"
         elif sched.get("kind") == "daily":
-            suffix = f" — runs daily at {sched.get('time')}"
+            hour, minute = _daily_time_parts(sched.get("time"))
+            suffix = f" — runs daily at {hour:02d}:{minute:02d}"
         elif sched.get("kind") == "interval":
             minutes = sched.get("minutes", 0)
             every = (f"{minutes // 60}h"
@@ -338,7 +413,7 @@ def _schedule_suffix(routine: dict) -> str:
             suffix = f" — runs every {every}"
         elif sched.get("kind") == "once":
             suffix = f" — runs once at {sched.get('at')}"
-    if routine.get("enabled") is False:
+    if routine_disabled(routine):
         suffix += " — disabled (schedule will not fire)"
     return suffix
 
@@ -362,6 +437,31 @@ def _same_frame(value: datetime.datetime,
     if value.tzinfo is None:
         return value.replace(tzinfo=reference.tzinfo)
     return value.replace(tzinfo=None)
+
+
+def _attach_wall(wall: datetime.datetime, tzinfo):
+    if tzinfo is None:
+        return wall
+    candidate = wall.replace(tzinfo=tzinfo)
+    back = candidate.astimezone(datetime.timezone.utc).astimezone(tzinfo)
+    if back.replace(tzinfo=None) == wall:
+        return candidate
+    low = int(wall.replace(tzinfo=tzinfo, fold=1).timestamp())
+    high = int(candidate.timestamp())
+    if low > high:
+        low, high = high, low
+    offset = datetime.datetime.fromtimestamp(
+        low, datetime.timezone.utc).astimezone(tzinfo).utcoffset()
+    while high - low > 1:
+        middle = (low + high) // 2
+        current = datetime.datetime.fromtimestamp(
+            middle, datetime.timezone.utc).astimezone(tzinfo).utcoffset()
+        if current == offset:
+            low = middle
+        else:
+            high = middle
+    return datetime.datetime.fromtimestamp(
+        high, datetime.timezone.utc).astimezone(tzinfo)
 
 
 def next_run(routine: dict, now: datetime.datetime,
@@ -392,32 +492,50 @@ def next_run(routine: dict, now: datetime.datetime,
 
     A routine with no (or an unparseable) schedule returns None.
     """
-    if isinstance(routine, dict) and routine.get("enabled") is False:
+    if routine_disabled(routine):
         return None
     sched = (routine or {}).get("schedule") if isinstance(routine, dict) else None
     if not isinstance(sched, dict):
+        return None
+    if not isinstance(now, datetime.datetime):
+        return None
+    if last_run is not None \
+            and not isinstance(last_run, datetime.datetime):
         return None
     if last_run is not None and last_run.tzinfo is not None \
             and now.tzinfo is None:
         now = now.astimezone()
     if last_run is not None:
         last_run = _same_frame(last_run, now)
-        if last_run > now + datetime.timedelta(days=1):
+        try:
+            far_future = last_run > now + datetime.timedelta(days=1)
+        except OverflowError:
+            far_future = False
+        if far_future:
             last_run = None
     kind = sched.get("kind")
     if kind == "daily":
+        parts = _daily_time_parts(sched.get("time"))
+        if parts is None:
+            return None
+        hour, minute = parts
         try:
-            hour, minute = (int(part) for part in str(sched.get("time", "")).split(":"))
-            slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        except (TypeError, ValueError):
+            wall = now.replace(hour=hour, minute=minute, second=0,
+                               microsecond=0, tzinfo=None)
+            slot = _attach_wall(wall, now.tzinfo)
+        except (TypeError, ValueError, OverflowError, OSError):
             return None
         if last_run is not None and last_run >= slot:
-            return slot + datetime.timedelta(days=1)
+            try:
+                return _attach_wall(wall + datetime.timedelta(days=1),
+                                    now.tzinfo)
+            except (TypeError, ValueError, OverflowError, OSError):
+                return None
         return slot
     if kind == "interval":
         minutes = sched.get("minutes")
         if not isinstance(minutes, int) or isinstance(minutes, bool) \
-                or minutes <= 0:
+                or minutes <= 0 or minutes > _MAX_INTERVAL_MINUTES:
             return None
         anchor = last_run if last_run is not None else now
         try:
@@ -431,12 +549,28 @@ def next_run(routine: dict, now: datetime.datetime,
         parsed = _parse_once_at(sched.get("at"))
         if parsed is None:
             return None
-        moment = _same_frame(parsed, now)
+        moment = _attach_wall(parsed, now.tzinfo)
         if last_run is not None and last_run >= moment:
             return None
         return moment
     return None
 
+
+
+def _schedule_text(sched) -> str:
+    if not _schedule_readable(sched):
+        return ""
+    kind = sched.get("kind")
+    if kind == "daily":
+        parts = _daily_time_parts(sched.get("time"))
+        if parts is None:
+            return ""
+        return f"daily {parts[0]:02d}:{parts[1]:02d}"
+    if kind == "interval":
+        return f"interval {sched.get('minutes')}m"
+    if kind == "once":
+        return f"once {sched.get('at')}"
+    return ""
 
 
 def _save_provenance() -> dict:
@@ -522,12 +656,14 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
     save path could honestly see. Re-saving replaces the record
     (it describes THIS save, not the routine's first creation).
     """
-    name = str(name or "").strip()
+    if not isinstance(name, str):
+        return "Cannot save a routine without a name."
+    if has_hidden_or_control(name):
+        return ("Cannot save a routine whose name contains line "
+                "breaks, hidden or control characters.")
+    name = clean_echo(name)
     if not name:
         return "Cannot save a routine without a name."
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
-        return ("Cannot save a routine whose name contains line "
-                "breaks or control characters.")
     if len(name) > MAX_ROUTINE_NAME_CHARS:
         return (f"Cannot save a routine with a name over "
                 f"{MAX_ROUTINE_NAME_CHARS} characters.")
@@ -551,21 +687,39 @@ def _save_routine_locked(name, parsed, schedule, schedule_dict) -> str:
     # (see _save_provenance) — additive key, old files unaffected.
     record = {"name": name, "created_at": _now(), "actions": parsed,
               "provenance": _save_provenance()}
+    if existing is not None and isinstance(
+            existing.get("created_at"), str) \
+            and existing["created_at"].strip():
+        record["created_at"] = existing["created_at"]
+    streak_reset = False
     if existing is not None:
         if existing.get("verified_replays"):
-            record["verified_replays"] = existing.get("verified_replays")
-        if isinstance(existing.get("enabled"), bool):
-            record["enabled"] = existing["enabled"]
+            if existing.get("actions") == parsed:
+                record["verified_replays"] = existing.get(
+                    "verified_replays")
+            else:
+                streak_reset = True
+        if existing.get("enabled") is not None:
+            record["enabled"] = not routine_disabled(existing)
     if schedule_dict is not None:
         record["schedule"] = schedule_dict
         record["schedule_text"] = str(schedule).strip()
     elif existing is not None:
         if existing.get("schedule"):
             record["schedule"] = existing["schedule"]
-        if existing.get("schedule_text"):
-            record["schedule_text"] = existing["schedule_text"]
+            stored_text = existing.get("schedule_text")
+            try:
+                matches = parse_schedule(stored_text) == existing["schedule"]
+            except (TypeError, ValueError):
+                matches = False
+            if matches:
+                record["schedule_text"] = stored_text
+            elif _schedule_readable(existing["schedule"]):
+                record["schedule_text"] = _schedule_text(
+                    existing["schedule"])
     duplicates = [r for r in routines
-                  if str(r.get("name", "")).strip().lower() == name.lower()]
+                  if routine_name_key(r.get("name", ""))
+                  == routine_name_key(name)]
     if existing is not None:
         routines = [r for r in routines if r not in duplicates]
         routines.append(record)
@@ -579,6 +733,11 @@ def _save_routine_locked(name, parsed, schedule, schedule_dict) -> str:
     suffix = f" It runs on a schedule: '{record['schedule_text']}'." if record.get("schedule_text") else ""
     result = f"Routine '{name}' {verb} with {len(parsed)} action(s): {tool_list}.{suffix}"
     notes = []
+    if streak_reset:
+        notes.append(
+            "Note: the actions changed, so the verified-replay "
+            "streak was reset; graduation needs two verified "
+            "replays of these actions.")
     if len(duplicates) > 1:
         notes.append(
             f"Note: {len(duplicates) - 1} duplicate record(s) with the "
@@ -681,11 +840,11 @@ def _run_routine_as_task_claimed(name: str, verify_expect=None) -> str:
     routines, damaged = _load_routines()
     routine = _find_routine(routines, name)
     if routine is None:
-        msg = f"No routine named '{name}'. Use list_routines to see saved routines."
+        msg = f"No routine named '{_clean_label(name)}'. Use list_routines to see saved routines."
         return f"{msg}\n{_damaged_note(damaged)}" if damaged else msg
     actions = routine.get("actions", [])[:MAX_ROUTINE_ACTIONS]
     if not actions:
-        return f"Routine '{routine.get('name')}' has no actions."
+        return f"Routine '{_clean_label(routine.get('name'))}' has no actions."
     # Lazy imports (same circularity reason as run_routine's
     # registry import above): the coordinator + plan-approval
     # modules are reached through the facade at call time.
@@ -742,7 +901,7 @@ def _run_routine_as_task_claimed(name: str, verify_expect=None) -> str:
                         _legacy_steps.append(None)
                 _legacy_task = _NS(
                     id=_uuid.uuid4().hex,
-                    title=f"Routine '{routine.get('name')}'",
+                    title=f"Routine '{_clean_label(routine.get('name'))}'",
                     steps=_legacy_steps)
                 _hook_result = _plan_hook(_legacy_task, None)
                 if isinstance(_hook_result, dict):
@@ -805,7 +964,7 @@ def _run_routine_as_task_claimed(name: str, verify_expect=None) -> str:
                 f"{result.get('error') or 'no receipt'}.")
     lines = [f"Running routine '{_clean_label(routine.get('name'))}' "
              f"({len(actions)} action(s)) as a task:"]
-    if routine.get("enabled") is False:
+    if routine_disabled(routine):
         lines.append("Note: this routine is disabled, so its schedule "
                      "will not fire; this manual run still runs.")
     lines.append(format_receipt(receipt))
@@ -889,12 +1048,23 @@ def _note_routine_replay_locked(name, *, task_id, verified,
         routine = _find_routine(routines, name)
         if routine is None:
             return {"graduated": False, "replays": 0,
-                    "proof": "", "reason": f"no routine named {name!r}"}
-        streak = [str(x) for x in (routine.get("verified_replays") or [])
-                  if str(x)]
+                    "proof": "", "reason": f"no routine named {_clean_label(name)!r}"}
+        stored_streak = routine.get("verified_replays")
+        streak = []
+        if isinstance(stored_streak, list):
+            for entry in stored_streak:
+                if isinstance(entry, str) and entry.strip() \
+                        and (not streak or streak[-1] != entry):
+                    streak.append(entry)
+        verified = verified is True
+        if verified and not (isinstance(task_id, str)
+                             and task_id.strip()):
+            return {"graduated": False, "replays": len(streak),
+                    "proof": "",
+                    "reason": "verified replay carried no task id"}
         if verified:
-            if task_id and (not streak or streak[-1] != str(task_id)):
-                streak.append(str(task_id))
+            if not streak or streak[-1] != task_id:
+                streak.append(task_id)
             streak = streak[-_ROUTINE_GRADUATION_REPLAYS:]
         else:
             streak = []
@@ -910,11 +1080,21 @@ def _note_routine_replay_locked(name, *, task_id, verified,
                                f"{_ROUTINE_GRADUATION_REPLAYS} verified "
                                f"replays" if verified else
                                "replay was not verified — streak reset")}
-        proof = (f"routine:{name}:{streak[-2]}+{streak[-1]}")
+        stored_name = str(routine.get("name") or name)
+        proof = (f"routine:{stored_name}:{streak[-2]}+{streak[-1]}")
+        routine_tools = {
+            str(action.get("tool"))
+            for action in (routine.get("actions", []) or [])
+            if isinstance(action, dict) and action.get("tool")}
         steps = []
         for action in (actions if actions is not None
                        else routine.get("actions", []) or []):
             if isinstance(action, dict) and action.get("tool"):
+                if str(action.get("tool")) not in routine_tools:
+                    return {"graduated": False, "replays": len(streak),
+                            "proof": proof,
+                            "reason": ("replay actions do not match "
+                                       "the routine's actions")}
                 steps.append({
                     "tool": str(action.get("tool")),
                     "args": dict(action.get("args") or {}),
@@ -934,7 +1114,7 @@ def _note_routine_replay_locked(name, *, task_id, verified,
         from .task_learning import record_task_lesson
 
         result = record_task_lesson(
-            playbook, name=name, steps=steps, outcome="completed",
+            playbook, name=stored_name, steps=steps, outcome="completed",
             goal_verdict={"verdict": "met",
                           "reason": ("routine verified twice: "
                                      f"{streak[-2]}, {streak[-1]}")},
@@ -963,6 +1143,16 @@ def run_routine(name: str, verify_expect=None, cancel_token=None,
             cancel_token=cancel_token, plan_approval=plan_approval)
     finally:
         release_routine_run(claim)
+
+
+def _user_stopped(cancel_token) -> bool:
+    if cancel_token is None:
+        return False
+    try:
+        return cancel_token.cancelled is True and str(
+            cancel_token.cancelled_by or "").strip().lower() == "stop"
+    except Exception:
+        return False
 
 
 def _run_routine_claimed(name: str, verify_expect=None,
@@ -1014,11 +1204,11 @@ def _run_routine_claimed(name: str, verify_expect=None,
     routines, damaged = _load_routines()
     routine = _find_routine(routines, name)
     if routine is None:
-        msg = f"No routine named '{name}'. Use list_routines to see saved routines."
+        msg = f"No routine named '{_clean_label(name)}'. Use list_routines to see saved routines."
         return f"{msg}\n{_damaged_note(damaged)}" if damaged else msg
     actions = routine.get("actions", [])[:MAX_ROUTINE_ACTIONS]
     if not actions:
-        return f"Routine '{routine.get('name')}' has no actions."
+        return f"Routine '{_clean_label(routine.get('name'))}' has no actions."
     # B23: the approved plan as StepDefs, aligned with
     # ``actions`` by index — a step that fails to build
     # becomes None and never matches (fail-closed: it asks).
@@ -1048,14 +1238,14 @@ def _run_routine_claimed(name: str, verify_expect=None,
         return f"Could not run routine: the tool registry is unavailable ({e})."
 
     def _halt(i: int, label: str, detail: str) -> str:
-        lines.append(f"  ✗ {label} — halted: {detail}")
+        lines.append(f"  ✗ {label} — halted: {_short(detail, 500)}")
         lines.append(f"Routine stopped at step {i + 1} of {len(actions)}. Steps after it did not run.")
         if i > 0:
             lines.append("Re-running this routine starts again from step 1, so steps that already completed will run again.")
         return "\n".join(lines)
 
     lines = [f"Running routine '{_clean_label(routine.get('name'))}' ({len(actions)} action(s)):"]
-    if routine.get("enabled") is False:
+    if routine_disabled(routine):
         lines.append("Note: this routine is disabled, so its schedule "
                      "will not fire; this manual run still runs.")
     jumps = 0
@@ -1070,11 +1260,10 @@ def _run_routine_claimed(name: str, verify_expect=None,
         # reason "deadline", and that step's own on_fail
         # (skip / goto / halt) already decided what happens
         # next — the deadline must not masquerade as a stop.
-        if cancel_token is not None and cancel_token.cancelled \
-                and cancel_token.cancelled_by == "stop":
+        if _user_stopped(cancel_token):
             from ..funnel.tool_result import cancelled_result
             return cancelled_result(
-                f"Routine '{routine.get('name')}' stopped at step "
+                f"Routine '{_clean_label(routine.get('name'))}' stopped at step "
                 f"{i + 1} of {len(actions)} at the user's request. "
                 f"Steps after it did not run.")
         action = actions[i]
@@ -1117,7 +1306,20 @@ def _run_routine_claimed(name: str, verify_expect=None,
         if when_error:
             return _halt(i, label, f"the step's 'when' is invalid ({when_error})")
         if when is not None:
-            passed_when, when_reason = _eval_when(when, known_tools)
+            passed_when, when_reason, when_status = _eval_when_status(
+                when, known_tools)
+            when_reason = _short(when_reason, 300)
+            if when_status == "cancelled":
+                from ..funnel.tool_result import cancelled_result
+                lines.append(
+                    f"  ⦸ {label} — cancelled at the user's request")
+                lines.append(
+                    f"Routine stopped at step {i + 1} of "
+                    f"{len(actions)}. Steps after it did not run.")
+                return cancelled_result(
+                    f"Routine '{_clean_label(routine.get('name'))}' "
+                    f"stopped at step {i + 1} of {len(actions)} at "
+                    f"the user's request: {when_reason}")
             if not passed_when:
                 decision = on_fail if on_fail is not None else "skip"
                 if decision == "skip":
@@ -1139,6 +1341,17 @@ def _run_routine_claimed(name: str, verify_expect=None,
         strikes = 0
         next_i = None
         while True:
+            if _user_stopped(cancel_token):
+                from ..funnel.tool_result import cancelled_result
+                lines.append(
+                    f"  ⦸ {label} — cancelled at the user's request")
+                lines.append(
+                    f"Routine stopped at step {i + 1} of "
+                    f"{len(actions)}. Steps after it did not run.")
+                return cancelled_result(
+                    f"Routine '{_clean_label(routine.get('name'))}' "
+                    f"stopped at step {i + 1} of {len(actions)} at "
+                    f"the user's request. Steps after it did not run.")
             before_snap = _probe_snapshot() if expect_text else None
             started = time.perf_counter()
             # B20: the sub-step gets the routine's token — a
@@ -1182,8 +1395,15 @@ def _run_routine_claimed(name: str, verify_expect=None,
                     except Exception:  # noqa: BLE001 — teardown never breaks a step
                         pass
             elapsed = f"({time.perf_counter() - started:.1f}s)"
+            if not isinstance(result, dict):
+                result = {
+                    "status": "failure",
+                    "message": ("the tool returned no result record, "
+                                "so the step is not counted as done"),
+                }
+            result_status = str(result.get("status") or "").strip().lower()
             after_snap = _probe_snapshot() if expect_text else None
-            if result.get("status") == "cancelled":
+            if result_status == "cancelled":
                 # B20: a sub-step stopped by the user ends the
                 # whole routine as cancelled — never as a
                 # failure (nothing failed), never skipped (a
@@ -1201,11 +1421,28 @@ def _run_routine_claimed(name: str, verify_expect=None,
                     f"Routine stopped at step {i + 1} of "
                     f"{len(actions)}. Steps after it did not run.")
                 return cancelled_result(
-                    f"Routine '{routine.get('name')}' stopped at step "
+                    f"Routine '{_clean_label(routine.get('name'))}' stopped at step "
                     f"{i + 1} of {len(actions)} at the user's request: "
-                    f"{result.get('message', '') or 'cancelled'}")
-            if result.get("status") != "success":
-                reason = result.get("message", "unknown error")
+                    f"{_short(str(result.get('message', '') or 'cancelled'), 300)}")
+            if _is_unknown_outcome(result):
+                reason = _short(
+                    str(result.get("message", "")
+                        or result.get("result", "")
+                        or "the outcome is unknown"), 500)
+                lines.append(
+                    f"  ✗ {label} — halted: outcome unknown "
+                    f"({reason}) {elapsed}")
+                lines.append(
+                    f"Routine stopped at step {i + 1} of "
+                    f"{len(actions)}. The step may already have "
+                    "landed, so later steps did not run and the "
+                    "step was not retried, skipped or jumped past. "
+                    "Check whether it landed before re-running.")
+                return "\n".join(lines)
+            if result_status != "success":
+                reason = _short(
+                    str(result.get("message", "unknown error")
+                        or "unknown error"), 500)
                 if on_fail == "skip":
                     lines.append(f"  – {label} — skipped after failure: {reason} {elapsed}")
                     next_i = i + 1
@@ -1255,6 +1492,7 @@ def _run_routine_claimed(name: str, verify_expect=None,
             # v5.49 (programme item 32): the step's on_fail may
             # override that halt with skip/goto.
             passed, reason = check_result(action.get("check"), result)
+            reason = _short(reason, 500)
             if not passed:
                 if on_fail == "skip":
                     lines.append(f"  – {label} — skipped: result check failed ({reason}) {elapsed}")
@@ -1282,6 +1520,7 @@ def _run_routine_claimed(name: str, verify_expect=None,
             if expect_text:
                 verdict, vreason = _verify_sync(
                     verify_expect, expect_text, before_snap, after_snap, result)
+                vreason = _short(vreason, 300)
                 if verdict == "not-met":
                     strikes += 1
                     if strikes < _EXPECT_STRIKE_LIMIT:
@@ -1298,7 +1537,7 @@ def _run_routine_claimed(name: str, verify_expect=None,
                         lines.append(f"  ↪ {label} — verification not met three times ({vreason}) {elapsed}; jumping to step {on_fail['goto']}")
                         next_i = on_fail["goto"] - 1
                         break
-                    return _halt(i, label, f"verification not met three times (three-strikes): the step's expect was \"{expect_text}\" — {vreason}")
+                    return _halt(i, label, f"verification not met three times (three-strikes): the step's expect was \"{_short(expect_text, 200)}\" — {vreason}")
                 lines.append(f"  ✓ {label} — {_short(result_text)} {elapsed} [expect {verdict}]")
             else:
                 lines.append(f"  ✓ {label} — {_short(result_text)} {elapsed}")
@@ -1328,7 +1567,7 @@ def _run_routine_claimed(name: str, verify_expect=None,
     not_run = len(actions) - len(attempted_steps)
     if (len(completed_steps) == len(actions) and not skipped_steps
             and not failed_attempts and not not_run):
-        lines.append(f"Routine '{routine.get('name')}' finished: all {len(actions)} action(s) completed.")
+        lines.append(f"Routine '{_clean_label(routine.get('name'))}' finished: all {len(actions)} action(s) completed.")
     else:
         parts = [f"{len(completed_steps)} of {len(actions)} action(s) completed"]
         if skipped_steps:
@@ -1338,7 +1577,7 @@ def _run_routine_claimed(name: str, verify_expect=None,
         if not_run:
             parts.append(f"{not_run} did not run")
         lines.append(
-            f"Routine '{routine.get('name')}' finished: "
+            f"Routine '{_clean_label(routine.get('name'))}' finished: "
             + ", ".join(parts) + ".")
     return "\n".join(lines)
 
@@ -1352,7 +1591,7 @@ def _delete_routine_locked(name: str) -> str:
     routines, damaged = _load_routines()
     routine = _find_routine(routines, name)
     if routine is None:
-        msg = f"No routine named '{name}'. Use list_routines to see saved routines."
+        msg = f"No routine named '{_clean_label(name)}'. Use list_routines to see saved routines."
         notes = []
         if damaged:
             notes.append(_damaged_note(damaged))
@@ -1366,9 +1605,9 @@ def _delete_routine_locked(name: str) -> str:
         from .. import tool_outcome as _outcome  # R1b: seam wiring
         text = f"{msg}\n" + "\n".join(notes) if notes else msg
         return _outcome.failed(text, "routine missing")
-    wanted = str(name or "").strip().lower()
+    wanted = routine_name_key(name)
     routines = [r for r in routines
-                if str(r.get("name", "")).strip().lower() != wanted]
+                if routine_name_key(r.get("name", "")) != wanted]
     if not _save_list(_ROUTINES_PATH, routines):
         return "Could not delete the routine: failed to write data/routines.json."
     try:
@@ -1376,6 +1615,6 @@ def _delete_routine_locked(name: str) -> str:
         forget_routine_state(routine.get("name"))
     except Exception:  # noqa: BLE001 — state cleanup never breaks delete
         pass
-    result = f"Routine '{routine.get('name')}' deleted."
+    result = f"Routine '{_clean_label(routine.get('name'))}' deleted."
     qnote = take_quarantine_notice(_ROUTINES_PATH)
     return f"{result}\n{qnote}" if qnote else result

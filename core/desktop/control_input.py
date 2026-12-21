@@ -174,8 +174,14 @@ def type_text(text: str) -> str:
             # short or aborted batch reports exactly how much
             # landed — the loop never claims the whole batch.
             outcome = _sendinput_type(batch)
-            typed_count += outcome.chars_sent
-            if outcome.aborted:
+            sent_now = getattr(outcome, "chars_sent", None)
+            if isinstance(sent_now, bool) \
+                    or not isinstance(sent_now, (int, float)) \
+                    or sent_now != sent_now \
+                    or sent_now in (float("inf"), float("-inf")):
+                sent_now = 0
+            typed_count += max(0, min(len(batch), int(sent_now)))
+            if getattr(outcome, "aborted", None) is True:
                 return (
                     "Typing stopped part-way because the focused "
                     "window changed: "
@@ -183,7 +189,7 @@ def type_text(text: str) -> str:
                     "had been typed before the stop; the rest "
                     "was not typed."
                 )
-            if not outcome.completed:
+            if getattr(outcome, "completed", None) is not True:
                 if typed_count == 0:
                     return ("Could not type text (SendInput did not "
                             "accept the keystrokes on this system).")
@@ -221,8 +227,12 @@ def type_text(text: str) -> str:
         from .. import tool_outcome as _outcome  # R1b: seam wiring
 
         result = f"Typed {len(text)} character(s) into the focused app."
-        if destination:
-            result += f" It went to: {destination}."
+        if isinstance(destination, str) and destination.strip():
+            shown = "".join(ch for ch in destination
+                            if ch.isprintable())
+            shown = " ".join(shown.split())[:120]
+            if shown:
+                result += f" It went to: {shown}."
         return _outcome.hands_landing_check(
             "type", text,
             result + " (Sent as keystrokes; whether the text landed "

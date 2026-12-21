@@ -122,7 +122,8 @@ _ALIASES = {
     "on-device voice": "local_voice", "kokoro_voice": "local_voice",
     "reply language": "language", "locale": "language",
     "preferred_language": "language", "preferred language": "language",
-    "sounds": "earcons", "interface sounds": "earcons",
+    "sounds": "earcons", "earcon": "earcons",
+    "suggestion": "suggestions", "interface sounds": "earcons",
     "sound effects": "earcons",
     "suggestion chips": "suggestions",
     "tts loudness standard": "tts_loudness",
@@ -215,6 +216,8 @@ _CAP_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
 #: The canonical cap keys (the settings_voice validator reads
 #: this — a cap value is a dollar amount, never on/off).
 CAP_KEYS: frozenset[str] = frozenset(_CAP_PROVIDERS)
+CAP_MIN_USD = 0.01
+CAP_MAX_USD = 1000000.0
 
 #: The settable allowlist, in display order:
 #: key -> (label, one-line apply note used in results).
@@ -339,6 +342,16 @@ _THEME_COLOUR_WORDS = {
 }
 
 
+def _shown(value) -> str:
+    text = re.sub(
+        "[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]",
+        "", str(value))
+    text = "".join(
+        ch for ch in text
+        if ord(ch) >= 32 and not 127 <= ord(ch) <= 159)
+    return " ".join(text.split())[:80]
+
+
 def _qsettings():
     """The window's own settings store — the spec's single
     construction site. Lazy (Qt lives in the app process);
@@ -349,17 +362,42 @@ def _qsettings():
 def _canonical_key(raw: str) -> str:
     key = (raw or "").strip().lower().replace("-", "_")
     key = re.sub(r"\s+", " ", key.replace("_", " ")).strip()
+    key = key.strip(" .!?")
+    for _ in range(2):
+        if key.startswith("please "):
+            key = key[len("please "):].strip()
+        if key.endswith(" please"):
+            key = key[:-len(" please")].strip()
+    for prefix in ("the ", "my "):
+        if key.startswith(prefix):
+            key = key[len(prefix):].strip()
+            break
     if key in SETTINGS:
         return key
     flat = key.replace(" ", "_")
     if flat in SETTINGS:
         return flat
-    return _ALIASES.get(key, _ALIASES.get(flat, ""))
+    found = _ALIASES.get(key, _ALIASES.get(flat, ""))
+    if found:
+        return found
+    if key.endswith("s") and len(key) > 3:
+        singular = key[:-1]
+        if singular in SETTINGS:
+            return singular
+        return _ALIASES.get(
+            singular, _ALIASES.get(singular.replace(" ", "_"), ""))
+    return ""
 
 
 def _is_excluded(raw: str) -> bool:
-    text = (raw or "").strip().lower()
-    return any(word in text for word in _EXCLUSION_WORDS)
+    text = (raw or "").strip().lower() \
+        if isinstance(raw, str) else ""
+    text = re.sub(r"[-_/]+", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return any(
+        re.search(r"(?<![a-z0-9])" + re.escape(word)
+                  + r"(?:s|es)?(?![a-z0-9])", text)
+        for word in _EXCLUSION_WORDS)
 
 
 def _themes() -> list[str]:
@@ -528,19 +566,26 @@ def _current(key: str) -> str:
         return options.get(provider, "Gemini")
 
     if key == "theme":
-        return migrate_theme_name(str(_qs_get("theme")))
+        stored = migrate_theme_name(str(_qs_get("theme") or ""))
+        themes = _themes()
+        for theme in themes:
+            if theme.lower() == stored.strip().lower():
+                return theme
+        return themes[0] if themes else "Cyan"
     if key == "orb":
         return migrate_orb_style(_qs_get("orb_style"))
     if key == "live_voice":
-        return str(getattr(config, "voice_name", "Charon"))
+        return _shown(getattr(config, "voice_name", "Charon")) \
+            or "Charon"
     if key == "local_voice":
-        return str(getattr(config, "kokoro_voice", "bm_george"))
+        return _shown(getattr(config, "kokoro_voice", "bm_george")) \
+            or "bm_george"
     if key == "language":
         from .languages import language_by_code
 
         entry = language_by_code(
             str(getattr(config, "preferred_language", "en-gb")))
-        return entry.label if entry else str(
+        return entry.label if entry else _shown(
             getattr(config, "preferred_language", "en-gb"))
     if key == "earcons":
         return "on" if bool(_qs_get("sounds_enabled")) else "off"
@@ -561,9 +606,9 @@ def _current(key: str) -> str:
         return "on" if bool(
             _qs_get("presence/briefing_enabled")) else "off"
     if key == "briefing_time":
-        # Wave 4b (W-54): the presence key, canonical "HH:MM"
-        # (spec default "07:30" when unset).
-        return str(_qs_get("presence/briefing_time") or "07:30")
+        stored = str(_qs_get("presence/briefing_time") or "")
+        parsed = _parse_briefing_time(stored)
+        return parsed if parsed is not None else "07:30"
     if key == "show_boot":
         return "on" if bool(_qs_get("boot/show_boot")) else "off"
     if key == "private_mode":
@@ -577,7 +622,7 @@ def _current(key: str) -> str:
         # the field's own reader already consults.
         _pid, _display, field, _env = _CAP_PROVIDERS[key]
         raw = getattr(config, field, None)
-        if raw in (None, ""):
+        if isinstance(raw, bool) or raw in (None, ""):
             return "no cap set"
         try:
             value = float(raw)
@@ -590,7 +635,7 @@ def _current(key: str) -> str:
 def get_settings(setting: str = "") -> str:
     """action=get: one setting, or the whole panel."""
     if setting is not None and not isinstance(setting, str):
-        return _unknown_setting(repr(setting))
+        return _unknown_setting(type(setting).__name__)
     raw = (setting or "").strip()
     if raw:
         if _is_excluded(raw):
@@ -599,15 +644,22 @@ def get_settings(setting: str = "") -> str:
         if not key:
             return _unknown_setting(raw)
         label = SETTINGS[key][0]
-        return f"{label}: {_current(key)}."
+        try:
+            return f"{label}: {_current(key)}."
+        except Exception:
+            return f"{label}: unavailable (could not read it)."
     lines = ["Her settings right now:"]
     for key, (label, _note) in SETTINGS.items():
-        lines.append(f"- {key} ({label}): {_current(key)}")
+        try:
+            shown = _current(key)
+        except Exception:
+            shown = "unavailable (could not read it)"
+        lines.append(f"- {key} ({label}): {shown}")
     return "\n".join(lines)
 
 
 def _exclusion_refusal(raw: str) -> str:
-    raw = " ".join(str(raw).split())[:120]
+    raw = _shown(raw)[:120]
     return (
         f"'{raw}' is not changeable from chat — security-shaped "
         "settings (confirmation policy, the failsafe, injection "
@@ -618,7 +670,7 @@ def _exclusion_refusal(raw: str) -> str:
 
 
 def _unknown_setting(raw: str) -> str:
-    raw = " ".join(str(raw).split())[:120]
+    raw = _shown(raw)[:120]
     names = ", ".join(SETTINGS.keys())
     return (f"I don't have a chat-settable setting called "
             f"'{raw}'. The ones I can get or set are: {names}. "
@@ -627,10 +679,21 @@ def _unknown_setting(raw: str) -> str:
 
 
 def _parse_bool(value: str) -> bool | None:
-    text = (value or "").strip().lower()
-    if text in ("on", "true", "yes", "enable", "enabled", "1"):
+    text = re.sub(r"\s+", " ", (value or "").strip().lower())
+    text = text.strip(" .!")
+    for _ in range(2):
+        if text.startswith("please "):
+            text = text[len("please "):].strip()
+        if text.endswith(" please"):
+            text = text[:-len(" please")].strip()
+    if text in ("on", "true", "yes", "enable", "enabled", "1",
+                "turn on", "switch on", "enable it", "on please",
+                "yes please", "turn it on", "switch it on"):
         return True
-    if text in ("off", "false", "no", "disable", "disabled", "0"):
+    if text in ("off", "false", "no", "disable", "disabled", "0",
+                "turn off", "switch off", "disable it",
+                "off please", "no please", "turn it off",
+                "switch it off"):
         return False
     return None
 
@@ -645,7 +708,42 @@ def _parse_briefing_time(value: str) -> str | None:
     it instead of guessing a time the briefing would then fire at.
     """
     text = re.sub(r"\s+", " ", (value or "").strip().lower())
-    match = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", text)
+    text = text.replace("a.m.", "am").replace("p.m.", "pm")
+    text = text.replace("a.m", "am").replace("p.m", "pm")
+    text = text.strip(" .!")
+    text = re.sub(r"\s*o'clock\b", "", text).strip()
+    if text in ("noon", "midday"):
+        return "12:00"
+    if text == "midnight":
+        return "00:00"
+    spoken = re.fullmatch(
+        r"([a-z]+) ([a-z]+)(?: (am|pm))?", text)
+    if spoken is not None \
+            and spoken.group(1) in _NUMBER_WORDS \
+            and spoken.group(2) in _NUMBER_WORDS \
+            and _NUMBER_WORDS[spoken.group(2)] < 60:
+        hour = _NUMBER_WORDS[spoken.group(1)]
+        minute = _NUMBER_WORDS[spoken.group(2)]
+        meridiem = spoken.group(3)
+        if meridiem:
+            if hour < 1 or hour > 12:
+                return None
+            if meridiem == "pm" and hour != 12:
+                hour += 12
+            if meridiem == "am" and hour == 12:
+                hour = 0
+        if hour > 23:
+            return None
+        return "%02d:%02d" % (hour, minute)
+    for suffix, meridiem_word in (
+            (" in the morning", "am"), (" in the evening", "pm"),
+            (" in the afternoon", "pm"), (" at night", "pm"),
+            (" in the night", "pm"), (" tonight", "pm")):
+        if text.endswith(suffix):
+            text = text[:-len(suffix)].strip() + " " + meridiem_word
+            break
+    match = re.fullmatch(
+        r"([0-9]{1,2})(?:[:.]([0-9]{2}))?\s*(am|pm)?", text)
     hour = minute = None
     meridiem = None
     if match is not None:
@@ -697,9 +795,20 @@ def _words_to_number(text: str) -> float | None:
     tries those first."""
     words = [w for w in re.split(r"[\s\-]+", (text or "").strip()
                                  .lower()) if w]
-    if not words or any(w not in _NUMBER_WORDS and w != "hundred"
-                        for w in words):
+    if not words or any(
+            w not in _NUMBER_WORDS
+            and w not in ("hundred", "thousand")
+            for w in words):
         return None
+    if "thousand" in words:
+        at = words.index("thousand")
+        head, tail = words[:at], words[at + 1:]
+        head_value = _words_to_number(" ".join(head)) if head else 1.0
+        rest = _words_to_number(" ".join(tail)) if tail else 0.0
+        if head_value is None or rest is None \
+                or not 1 <= head_value < 1000 or rest >= 1000:
+            return None
+        return head_value * 1000.0 + rest
     if "hundred" in words:
         at = words.index("hundred")
         head, tail = words[:at], words[at + 1:]
@@ -726,17 +835,40 @@ def parse_dollars(value: str) -> float | None:
     "twenty-five dollars". Rejects anything without a number
     (so "no cap" / "remove it" never parses as $0 — the caller
     handles removal separately)."""
-    text = (value or "").strip().lower()
+    text = (value or "").strip().lower().strip(" .!")
+    for _ in range(2):
+        if text.startswith("please "):
+            text = text[len("please "):].strip()
+        if text.endswith(" please"):
+            text = text[:-len(" please")].strip()
+    compound = re.fullmatch(
+        r"(.+?) dollars? (?:and )?(.+?) cents?", text)
+    if compound is not None:
+        whole = parse_dollars(compound.group(1) + " dollars")
+        part = parse_dollars(compound.group(2) + " cents")
+        if whole is None or part is None or part >= 1:
+            return None
+        return whole + part
+    if text in ("a dollar", "one dollar"):
+        return 1.0
+    if text.startswith("a hundred"):
+        text = "one hundred" + text[len("a hundred"):]
+    if text.startswith("hundred"):
+        text = "one " + text
     text = text.replace("$", " ")
-    text = re.sub(r"\b(dollars?|usd|bucks?)\b", " ", text).strip()
+    cents = bool(re.search(r"\bcents?\b", text))
+    text = re.sub(r"\b(dollars?|usd|bucks?|cents?)\b", " ",
+                  text).strip()
     if not text:
         return None
     from .number_parse import parse_number
 
     amount = parse_number(text)
-    if amount is not None:
-        return amount
-    return _words_to_number(text)
+    if amount is None:
+        amount = _words_to_number(text)
+    if amount is None:
+        return None
+    return amount / 100.0 if cents else amount
 
 
 def _cap_text(value: float | None) -> str:
@@ -746,7 +878,16 @@ def _cap_text(value: float | None) -> str:
     the write."""
     if value is None:
         return "no cap set"
-    return "$%g" % float(value)
+    if isinstance(value, bool):
+        return "no cap set"
+    amount = float(value)
+    if amount != amount or amount in (float("inf"), float("-inf")):
+        return "no cap set"
+    if abs(amount) >= 1000000000000:
+        return "$%.3g" % amount
+    text = "%.2f" % amount
+    text = text.rstrip("0").rstrip(".")
+    return "$" + text
 
 
 def _save_env(key: str, value: str) -> None:
@@ -774,12 +915,12 @@ def _confirm_set(key: str, expected: str, message: str):
         message, "setting reads back as %s" % expected)
 
 
-def set_setting(setting: str, value: str) -> str:
+def _set_setting_apply(setting: str, value: str) -> str:
     """action=set: validate against the allowlist, write
     through the GUI's own store, and answer with the verified
     apply semantics. Ambiguity lists the choices — no guess."""
     if setting is not None and not isinstance(setting, str):
-        return _unknown_setting(repr(setting))
+        return _unknown_setting(type(setting).__name__)
     if value is not None and not isinstance(value, str):
         return ("That value is not text, so nothing was changed. "
                 "Tell me the new value in words.")
@@ -806,7 +947,7 @@ def set_setting(setting: str, value: str) -> str:
     if key == "orb":
         wanted = _match_name(value, ORB_STYLES)
         if wanted is None:
-            return (f"'{value}' isn't an orb style I know. "
+            return (f"'{_shown(value)}' isn't an orb style I know. "
                     f"Choices: {', '.join(ORB_STYLES)}. "
                     f"The orb is {_current('orb')} — unchanged.")
         _qs_set("orb_style", wanted)
@@ -818,7 +959,7 @@ def set_setting(setting: str, value: str) -> str:
             config, "available_voices", [])]
         wanted = _match_name(value, offered)
         if wanted is None:
-            return (f"'{value}' isn't one of the Live voices "
+            return (f"'{_shown(value)}' isn't one of the Live voices "
                     f"Google offers her ({', '.join(offered)}). "
                     f"The Live voice is {_current('live_voice')} "
                     "— unchanged.")
@@ -844,7 +985,7 @@ def set_setting(setting: str, value: str) -> str:
             wanted = value.lower()
         if wanted is None:
             names = ", ".join(v for v, _ in roster)
-            return (f"'{value}' isn't a Kokoro voice I know. "
+            return (f"'{_shown(value)}' isn't a Kokoro voice I know. "
                     f"Choices: {names}. Her on-device voice is "
                     f"{_current('local_voice')} — unchanged.")
         config.kokoro_voice = wanted
@@ -865,7 +1006,7 @@ def set_setting(setting: str, value: str) -> str:
         # chat set refuses a keyless provider too.
         matched = _match_cloud_provider(value)
         if matched is None:
-            return (f"'{value}' isn't a brain I know. Choices: "
+            return (f"'{_shown(value)}' isn't a brain I know. Choices: "
                     f"{_choices_for('cloud_provider')}. The cloud "
                     f"brain is {_current('cloud_provider')} — "
                     "unchanged.")
@@ -874,15 +1015,34 @@ def set_setting(setting: str, value: str) -> str:
         if refusal is not None:
             return refusal
         if pid == "local":
-            config.brain_engine = "local"
-            _save_env("BRAIN_ENGINE", "local")
+            old_engine = config.brain_engine
+            try:
+                config.brain_engine = "local"
+                _save_env("BRAIN_ENGINE", "local")
+            except Exception:
+                config.brain_engine = old_engine
+                raise
         else:
-            config.cloud_provider = pid
-            _save_env("CLOUD_PROVIDER", pid)
-            if str(getattr(config, "brain_engine", "local")
-                   ).strip().lower() == "local":
-                config.brain_engine = "gemini"
-                _save_env("BRAIN_ENGINE", "gemini")
+            old_engine = config.brain_engine
+            old_provider = config.cloud_provider
+            try:
+                config.cloud_provider = pid
+                _save_env("CLOUD_PROVIDER", pid)
+                if str(getattr(config, "brain_engine", "local")
+                       ).strip().lower() == "local":
+                    config.brain_engine = "gemini"
+                    _save_env("BRAIN_ENGINE", "gemini")
+            except Exception:
+                config.cloud_provider = old_provider
+                config.brain_engine = old_engine
+                try:
+                    _save_env("CLOUD_PROVIDER",
+                              str(old_provider or ""))
+                    _save_env("BRAIN_ENGINE",
+                              str(old_engine or ""))
+                except Exception:
+                    pass
+                raise
         return _confirm_set(
             "cloud_provider", display,
             f"Cloud brain set to {display} — {note}.")
@@ -893,7 +1053,7 @@ def set_setting(setting: str, value: str) -> str:
         # there is no second store to drift from.
         wanted = _parse_briefing_time(value)
         if wanted is None:
-            return (f"'{value}' isn't a time I can set the briefing "
+            return (f"'{_shown(value)}' isn't a time I can set the briefing "
                     f"to — tell me a time like 8 am or 07:30. The "
                     f"briefing time is {_current(key)} — unchanged.")
         _qs_set("presence/briefing_time", wanted)
@@ -931,13 +1091,15 @@ def set_setting(setting: str, value: str) -> str:
                 key, "no cap set",
                 f"Cap removed for {display}.")
         amount = parse_dollars(value)
-        if amount is None or amount <= 0 or amount != amount \
-                or amount == float("inf"):
-            return (f"'{value}' isn't a dollar amount — tell me "
-                    f"a cap like $10. The {display} cap is "
+        if amount is None or amount != amount \
+                or not CAP_MIN_USD <= amount <= CAP_MAX_USD:
+            return (f"'{_shown(value)}' isn't a dollar amount I can "
+                    f"store — tell me a cap between $0.01 and "
+                    f"$1000000, like $10. The {display} cap is "
                     f"{_current(key)} — unchanged.")
-        setattr(config, field, float(amount))
-        _save_env(env_key, "%g" % float(amount))
+        amount = round(float(amount), 2)
+        setattr(config, field, amount)
+        _save_env(env_key, "%.2f" % amount)
         return _confirm_set(
             key, _cap_text(amount),
             f"Cap set to {_cap_text(amount)} for {display} — "
@@ -965,10 +1127,22 @@ def set_setting(setting: str, value: str) -> str:
             # read, and _current above) and the ConfigSpec
             # field + .env (the gate's live read) — so the two
             # can never drift through any supported path.
-            _qs_set("quiet/calendar_quiet_enabled", bool(wanted))
-            config.calendar_quiet_enabled = bool(wanted)
-            _save_env("VYUK_CALENDAR_QUIET_ENABLED",
-                      "true" if wanted else "false")
+            old_qs = _qs_get("quiet/calendar_quiet_enabled")
+            old_field = config.calendar_quiet_enabled
+            try:
+                _qs_set("quiet/calendar_quiet_enabled",
+                        bool(wanted))
+                config.calendar_quiet_enabled = bool(wanted)
+                _save_env("VYUK_CALENDAR_QUIET_ENABLED",
+                          "true" if wanted else "false")
+            except Exception:
+                config.calendar_quiet_enabled = old_field
+                try:
+                    _qs_set("quiet/calendar_quiet_enabled",
+                            bool(old_qs))
+                except Exception:
+                    pass
+                raise
         elif key == "briefing_enabled":
             # Wave 4b (W-54): one store only — the QSettings key
             # IS the live read for the fire path (the config_spec
@@ -1045,7 +1219,7 @@ def _set_theme(value: str, label: str, note: str) -> str:
         if colour and colour in themes:
             wanted = colour
     if wanted is None:
-        return (f"'{value}' doesn't name one theme unambiguously. "
+        return (f"'{_shown(value)}' doesn't name one theme unambiguously. "
                 f"Choices: {', '.join(themes)}. The theme is "
                 f"{_current('theme')} — unchanged; I won't guess "
                 "a colour.")
@@ -1062,7 +1236,7 @@ def _set_language(value: str, label: str, note: str) -> str:
     entry = language_by_name(value)
     if entry is None:
         names = ", ".join(e.label for e in LANGUAGES)
-        return (f"'{value}' doesn't name one language "
+        return (f"'{_shown(value)}' doesn't name one language "
                 f"unambiguously. Choices: {names}. Her reply "
                 f"language is {_current('language')} — unchanged.")
     applied = set_preferred_language(entry.code)
@@ -1082,11 +1256,41 @@ def _set_language(value: str, label: str, note: str) -> str:
         f"{entry.display} voice.)")
 
 
+def set_setting(setting: str, value: str) -> str:
+    if not isinstance(setting, str) or not isinstance(value, str) \
+            or not setting.strip() or not value.strip() \
+            or _is_excluded(setting):
+        return _set_setting_apply(setting, value)
+    key = _canonical_key(setting)
+    if not key:
+        return _set_setting_apply(setting, value)
+    label = SETTINGS[key][0]
+    try:
+        old = _current(key)
+    except Exception:
+        old = None
+    try:
+        return _set_setting_apply(setting, value)
+    except Exception:
+        try:
+            now = _current(key)
+        except Exception:
+            now = None
+        if now is not None and old is not None and now != old:
+            return (f"{label} is now {now} for this session "
+                    "only - saving it failed, so it may revert "
+                    "on restart.")
+        stays = old if old is not None else "as it was"
+        return (f"Couldn't save {label} - nothing was "
+                f"changed; it stays {stays}.")
+
+
 def app_settings(action: str, setting: str = "",
                  value: str = "") -> str:
     """The tool handler: get/set over the allowlist above."""
     if action is not None and not isinstance(action, str):
-        return (f"Unknown app_settings action: '{action}'. Use "
+        return ("Unknown app_settings action: "
+                f"'{type(action).__name__}'. Use "
                 "'get' (one setting, or all when setting is empty) "
                 "or 'set' with a setting and a value.")
     act = (action or "").strip().lower()
@@ -1094,6 +1298,6 @@ def app_settings(action: str, setting: str = "",
         return get_settings(setting)
     if act == "set":
         return set_setting(setting, value)
-    return (f"Unknown app_settings action: '{action}'. Use "
+    return (f"Unknown app_settings action: '{_shown(action)}'. Use "
             "'get' (one setting, or all when setting is empty) "
             "or 'set' with a setting and a value.")

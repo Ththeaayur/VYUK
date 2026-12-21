@@ -66,6 +66,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -236,12 +237,28 @@ def _record_refresh(conn, key):
 
 
 def _last_refresh(conn, key, fallback_query):
+    import math
+
+    def _sane(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            stamp = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(stamp) or stamp <= 0 \
+                or stamp > time.time() + 300:
+            return None
+        return stamp
+
     row = conn.execute(
         "SELECT value FROM index_meta WHERE key = ?",
         (key,)).fetchone()
     if row is not None:
-        return row[0]
-    return conn.execute(fallback_query).fetchone()[0]
+        stamp = _sane(row[0])
+        if stamp is not None:
+            return stamp
+    return _sane(conn.execute(fallback_query).fetchone()[0])
 
 
 def _roots_state():
@@ -297,8 +314,10 @@ def _under_prefixes(path, prefixes) -> bool:
                for prefix in prefixes)
 
 
-def _fingerprint_match(stored_ctime, stored_ino, stat) -> bool:
-    if stored_ctime is not None and stored_ctime != stat.st_ctime:
+def _fingerprint_match(stored_ctime, stored_ino, stat,
+                       ctime_tolerance=0.0) -> bool:
+    if stored_ctime is not None and abs(
+            stored_ctime - stat.st_ctime) > ctime_tolerance:
         return False
     if stored_ino and stat.st_ino and stored_ino != stat.st_ino:
         return False
@@ -418,11 +437,17 @@ def remove_photo_root(root: str) -> int:
 
 
 def _decode_text_bytes(raw: bytes):
+    if raw.startswith(b"\xff\xfe\x00\x00") \
+            or raw.startswith(b"\x00\x00\xfe\xff"):
+        text = raw.decode("utf-32", errors="replace")
+        return None if "\x00" in text[:_INDEX_PROBE_BYTES] else text
     if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
         text = raw.decode("utf-16", errors="replace")
         return None if "\x00" in text[:_INDEX_PROBE_BYTES] else text
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
+    raw = re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]", b"", raw)
+    raw = re.sub(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", raw)
     probe = raw[:_INDEX_PROBE_BYTES]
     if b"\x00" in probe:
         sample = probe[:len(probe) - len(probe) % 2]
@@ -496,7 +521,14 @@ def _valid_limit(value, default, cap=50):
 
 
 def _clean_echo(value, cap=120):
-    text = " ".join(str(value).split())
+    text = "".join(
+        ch for ch in str(value)
+        if ch not in "\u200b\u200c\u200d\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch >= " " or ch in "\t\n\r")
+        and not "\x7f" <= ch <= "\x9f")
+    text = " ".join(text.split())
     if len(text) > cap:
         text = text[:cap - 3] + "..."
     return text
@@ -1019,6 +1051,10 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
         return ("Nothing is indexed yet — index a folder first with "
                 "index_files, or use search_file_contents for a live "
                 "scan of a folder.")
+    if isinstance(limit, int) and not isinstance(limit, bool) \
+            and limit <= 0:
+        return ("No indexed files shown - the limit was "
+                f"{limit}, so nothing was searched.")
     cap = _valid_limit(limit, 10)
     lines: list[str] = []
     dead = 0
@@ -1072,7 +1108,7 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
                                 ctime, ino, stat)) \
                             and len(lines) < cap:
                         stale += 1
-                    snippet = " ".join((snip or "").split())
+                    snippet = _clean_echo(snip or "", 300)
                     shown_path = _clean_echo(path, 300)
                     lines.append(
                         f"{shown_path} — {snippet}"
@@ -1176,8 +1212,15 @@ def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
     Never raises."""
     from datetime import datetime as _dt
 
+    if isinstance(limit, int) and not isinstance(limit, bool) \
+            and limit <= 0:
+        return []
     cap = _valid_limit(limit, 20)
     try:
+        if getattr(start, "tzinfo", None) is not None:
+            start = start.astimezone().date()
+        if getattr(end, "tzinfo", None) is not None:
+            end = end.astimezone().date()
         lo = _dt(start.year, start.month, start.day).timestamp()
         hi = _dt(end.year, end.month, end.day).timestamp() + 86400
     except (AttributeError, TypeError, ValueError, OSError,
@@ -1401,6 +1444,7 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
         _ensure_schema(conn)
         if _coerce_bool(rebuild):
             conn.execute("DELETE FROM photos")
+            conn.execute("DELETE FROM photo_captions")
             conn.commit()
         new = updated = unchanged = no_date = unreadable = 0
         skipped_link = 0
@@ -1468,7 +1512,7 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                     if (row[0] == stat.st_mtime
                             and row[1] == stat.st_size
                             and _fingerprint_match(
-                                row[2], row[3], stat)):
+                                row[2], row[3], stat, 2.0)):
                         if row[2] is None or row[3] is None:
                             conn.execute(
                                 "UPDATE photos SET ctime = ?, "
@@ -1526,7 +1570,8 @@ def index_photos(folders: str = "", rebuild: bool = False) -> str:
                     conn.execute(
                         "UPDATE photos SET name=?, taken_at=?, "
                         "taken_source=?, gps_lat=?, gps_lon=?, "
-                        "location=?, mtime=?, size=?, indexed_at=?, "
+                        "location=?, mtime=?, size=?, "
+                        "caption_status='none', indexed_at=?, "
                         "ctime=?, ino=? "
                         "WHERE path=?",
                         (record["name"], record["taken_at"],
@@ -1601,11 +1646,11 @@ def _photo_dict(row):
             taken = None
     return {
         "kind": "photo",
-        "path": row[0], "name": row[1],
+        "path": row[0], "name": _clean_echo(row[1] or "", 200),
         "taken_at": taken,
         "taken_source": row[3] or "none",
         "gps_lat": row[4], "gps_lon": row[5],
-        "location": row[6] or "",
+        "location": _clean_echo(row[6] or "", 200),
         "mtime": row[7], "size": row[8],
         "caption_status": row[9] or "none",
     }
@@ -1634,10 +1679,13 @@ def _photo_visible_counts(conn):
 
 
 def _photo_rows(conn, select, where, params, order, cap,
-                order_params=()):
+                order_params=(), caption_hash_index=None):
     """Photo rows until `cap` visible results: protected and
     vanished photos are skipped inside the fetch and never
-    consume a slot. Returns (rows, stale_dropped)."""
+    consume a slot. Returns (rows, stale_dropped, truncated):
+    truncated says the 1000-entry scan bound stopped the search
+    before the matches ran out, so an empty page is never
+    presented as proof that nothing matches."""
     rows = []
     stale = 0
     offset = 0
@@ -1661,20 +1709,38 @@ def _photo_rows(conn, select, where, params, order, cap,
             except OSError:
                 stale += 1
                 continue
-            if stat.st_mtime != row[7] or stat.st_size != row[8]:
+            if stat.st_mtime != row[7] or stat.st_size != row[8] \
+                    or not _fingerprint_match(
+                        row[-2] if len(row) > 10 else None,
+                        row[-1] if len(row) > 10 else None, stat,
+                        2.0):
                 stale += 1
                 continue
+            if caption_hash_index is not None:
+                stored_hash = row[caption_hash_index]
+                if stored_hash:
+                    try:
+                        digest = hashlib.sha256(
+                            Path(row[0]).read_bytes()).hexdigest()
+                    except OSError:
+                        stale += 1
+                        continue
+                    if digest != stored_hash:
+                        stale += 1
+                        continue
             rows.append(row)
             if len(rows) >= cap:
                 break
         if len(batch) < batch_size:
             break
-    return rows, stale
+    truncated = len(rows) < cap and offset >= 1000
+    return rows, stale, truncated
 
 
 _PHOTO_SELECT = (
     "SELECT path, name, taken_at, taken_source, gps_lat, "
-    "gps_lon, location, mtime, size, caption_status FROM photos ")
+    "gps_lon, location, mtime, size, caption_status, ctime, ino "
+    "FROM photos ")
 
 
 @_serialize_index_operation
@@ -1696,10 +1762,16 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
                 "no_exif_date": 0, "available": False,
                 "reason": "no photos are indexed yet — index a photo "
                           "folder first"}
+    import math
+
     try:
         start_ts = float(start.timestamp())
         end_ts = float(end.timestamp())
-    except (AttributeError, TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError, OverflowError,
+            OSError):
+        start_ts = end_ts = float("nan")
+    if not math.isfinite(start_ts) or not math.isfinite(end_ts) \
+            or end_ts < start_ts:
         return {"results": [], "checked": 0, "roots": roots,
                 "no_exif_date": 0, "available": False,
                 "reason": "the date window could not be read"}
@@ -1712,7 +1784,7 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
         mid = (start_ts + end_ts) / 2.0
         from .memory.knowledge import _escape_like
 
-        rows, stale = _photo_rows(
+        rows, stale, truncated = _photo_rows(
             conn, _PHOTO_SELECT,
             "WHERE taken_at IS NOT NULL AND taken_at >= ? AND "
             "taken_at <= ? ",
@@ -1732,14 +1804,18 @@ def search_photos_by_date(start, end, *, limit=10, name_hint=""):
         if photo["taken_source"] == "mtime":
             why += " (file date, not EXIF — the photo carries no EXIF date)"
         if hint and hint in photo["name"].lower():
-            why += "; filename contains %r" % hint
+            why += "; filename contains %r" % _clean_echo(hint)
         if photo["location"]:
             why += "; near %s" % photo["location"]
         photo["why_it_matched"] = why
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
-            "no_exif_date": no_date, "available": True, "reason": "",
-            "stale_dropped": stale}
+            "no_exif_date": no_date, "available": True,
+            "reason": ("the search stopped after checking 1000 "
+                       "matching entries, so live matches may "
+                       "exist beyond them - refresh the photo "
+                       "index" if truncated else ""),
+            "stale_dropped": stale, "scan_truncated": truncated}
 
 
 @_serialize_index_operation
@@ -1787,10 +1863,11 @@ def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
         _ensure_schema(conn)
         total, no_date, _captioned = _photo_visible_counts(conn)
         placeholders = ",".join("?" for _ in candidates)
-        rows, stale = _photo_rows(
+        rows, stale, truncated = _photo_rows(
             conn, _PHOTO_SELECT,
             "WHERE taken_at IS NOT NULL AND "
-            "strftime('%m-%d', taken_at, 'unixepoch') IN ("
+            "strftime('%m-%d', taken_at, 'unixepoch', "
+            "'localtime') IN ("
             + placeholders + ") ",
             tuple(sorted(candidates)),
             "ORDER BY taken_at DESC",
@@ -1812,9 +1889,13 @@ def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
             photo["why_it_matched"] += "; near %s" % photo["location"]
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
-            "no_exif_date": no_date, "available": True, "reason": "",
+            "no_exif_date": no_date, "available": True,
+            "reason": ("the search stopped after checking 1000 "
+                       "matching entries, so live matches may "
+                       "exist beyond them - refresh the photo "
+                       "index" if truncated else ""),
             "birthday": (month, day), "window_days": window,
-            "stale_dropped": stale}
+            "stale_dropped": stale, "scan_truncated": truncated}
 
 
 @_serialize_index_operation
@@ -1855,7 +1936,7 @@ def search_photos_by_name(pattern, *, limit=10):
     try:
         _ensure_schema(conn)
         total, no_date, _captioned = _photo_visible_counts(conn)
-        rows, stale = _photo_rows(
+        rows, stale, truncated = _photo_rows(
             conn, _PHOTO_SELECT,
             "WHERE " + " AND ".join(clauses) + " ",
             tuple(params),
@@ -1870,16 +1951,22 @@ def search_photos_by_name(pattern, *, limit=10):
     for row in rows:
         photo = _photo_dict(row)
         if all(term in photo["name"].lower() for term in terms):
-            photo["why_it_matched"] = "filename contains %r" % needle
+            photo["why_it_matched"] = (
+                "filename contains %r" % _clean_echo(needle))
         else:
-            photo["why_it_matched"] = "folder path contains %r" % needle
+            photo["why_it_matched"] = (
+                "folder path contains %r" % _clean_echo(needle))
         if photo["taken_at"] is not None:
             photo["why_it_matched"] += ("; taken %s"
                                         % photo["taken_at"].strftime("%d %B %Y"))
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
-            "no_exif_date": no_date, "available": True, "reason": "",
-            "stale_dropped": stale}
+            "no_exif_date": no_date, "available": True,
+            "reason": ("the search stopped after checking 1000 "
+                       "matching entries, so live matches may "
+                       "exist beyond them - refresh the photo "
+                       "index" if truncated else ""),
+            "stale_dropped": stale, "scan_truncated": truncated}
 
 
 # ---------------------------------------------------------------------------
@@ -1992,37 +2079,43 @@ def search_photos_by_caption(query, *, limit=10):
     try:
         _ensure_schema(conn)
         total, no_date, captioned = _photo_visible_counts(conn)
-        rows, stale = _photo_rows(
+        rows, stale, truncated = _photo_rows(
             conn,
             "SELECT p.path, p.name, p.taken_at, p.taken_source, "
             "p.gps_lat, p.gps_lon, p.location, p.mtime, p.size, "
-            "p.caption_status, c.caption FROM photos p "
+            "p.caption_status, c.caption, c.content_hash, "
+            "p.ctime, p.ino "
+            "FROM photos p "
             "JOIN photo_captions c ON c.photo_path = p.path ",
             "WHERE " + " AND ".join(clauses) + " ",
             tuple(params),
             "ORDER BY p.taken_at IS NULL, p.taken_at DESC",
-            _valid_limit(limit, 10))
+            _valid_limit(limit, 10), caption_hash_index=11)
     finally:
         conn.close()
     results = []
     for row in rows:
         photo = _photo_dict(row[:10])
-        photo["caption"] = row[10] or ""
+        photo["caption"] = _clean_echo(row[10] or "", 500)
         photo["why_it_matched"] = (
-            "caption contains %r" % needle)
+            "caption contains %r" % _clean_echo(needle))
         if photo["taken_at"] is not None:
             photo["why_it_matched"] += ("; taken %s"
                                         % photo["taken_at"].strftime(
                                             "%d %B %Y"))
         results.append(photo)
     reason = ""
-    if not results and captioned == 0:
+    if truncated:
+        reason = ("the search stopped after checking 1000 "
+                  "matching entries, so live matches may exist "
+                  "beyond them - refresh the photo index")
+    if not results and captioned == 0 and not truncated:
         reason = ("no photos have captions yet — say 'caption my "
                   "photos' first, then search again")
     return {"results": results, "checked": total, "roots": roots,
             "no_exif_date": no_date, "available": True,
             "reason": reason, "captioned": captioned,
-            "stale_dropped": stale}
+            "stale_dropped": stale, "scan_truncated": truncated}
 
 
 @_serialize_index_operation

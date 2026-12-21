@@ -23,6 +23,7 @@ from .planner_plans import (
     _EXPECT_STRIKE_LIMIT,
     _RESUMABLE_STATUSES,
     _eval_when,
+    _eval_when_status,
     _execute_tool,
     _execution_succeeded,
     _expect_strikes,
@@ -492,7 +493,14 @@ async def _run_plan_claimed(plan_id: str, pick_tool=None, emit=None, verify_expe
                 _say(f"Plan stopped at step {idx + 1} of {len(steps)}. Steps after it did not run.")
                 return "\n".join(lines)
             if when is not None:
-                passed_when, when_reason = _eval_when(when, known_tools)
+                passed_when, when_reason, when_status = \
+                    _eval_when_status(when, known_tools)
+                if when_status == "cancelled":
+                    step["status"] = "pending"
+                    _persist()
+                    _say(f"  ⦸ {label} — cancelled at the user's request")
+                    _say(f"Plan stopped at step {idx + 1} of {len(steps)}. Steps after it did not run.")
+                    return "\n".join(lines)
                 if not passed_when:
                     decision = on_fail if on_fail is not None else "skip"
                     nxt = _follow_on_fail(decision, f"'when' condition not met ({when_reason})")

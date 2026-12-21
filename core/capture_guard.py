@@ -168,6 +168,13 @@ _CAPTURE_KIND_TOOLS = {
 
 _POLICIES = frozenset({"ask-once", "always-ask", "pre-allowed"})
 
+_CAPTURE_KINDS = frozenset(_CAPTURE_KIND_LABELS)
+
+
+def _normalise_kind(kind) -> str:
+    text = str(kind or "").strip().lower()
+    return "_".join(text.replace("-", " ").split())
+
 
 class CaptureBlockedError(RuntimeError):
     """Raised by capture entries (core.desktop.vision) when the
@@ -213,6 +220,18 @@ def capture_policy() -> str:
     return raw if raw in _POLICIES else "ask-once"
 
 
+def _denylist_additions(configured) -> frozenset:
+    if isinstance(configured, str):
+        entries = [configured]
+    elif isinstance(configured, (list, tuple, set, frozenset)):
+        entries = list(configured)[:1000]
+    else:
+        entries = [configured]
+    return frozenset(
+        entry.strip().lower()[:500] for entry in entries
+        if isinstance(entry, str) and entry.strip())
+
+
 def _denylist_processes() -> frozenset:
     # Phase 19 item 10 (D5, R-19-10a): user config may ADD to the
     # denylist, never replace it. The old replacement semantics let
@@ -222,12 +241,7 @@ def _denylist_processes() -> frozenset:
     configured = _config_value("capture_denylist_processes", None)
     if configured is None:
         return DEFAULT_DENYLIST_PROCESSES
-    try:
-        additions = frozenset(
-            str(p).strip().lower() for p in configured if str(p).strip())
-    except TypeError:
-        additions = frozenset({str(configured).strip().lower()})
-    return DEFAULT_DENYLIST_PROCESSES | additions
+    return DEFAULT_DENYLIST_PROCESSES | _denylist_additions(configured)
 
 
 def _denylist_title_keywords() -> frozenset:
@@ -235,12 +249,8 @@ def _denylist_title_keywords() -> frozenset:
     configured = _config_value("capture_denylist_title_keywords", None)
     if configured is None:
         return DEFAULT_DENYLIST_TITLE_KEYWORDS
-    try:
-        additions = frozenset(
-            str(k).strip().lower() for k in configured if str(k).strip())
-    except TypeError:
-        additions = frozenset({str(configured).strip().lower()})
-    return DEFAULT_DENYLIST_TITLE_KEYWORDS | additions
+    return (DEFAULT_DENYLIST_TITLE_KEYWORDS
+            | _denylist_additions(configured))
 
 
 def denylist_config_status() -> dict:
@@ -250,12 +260,21 @@ def denylist_config_status() -> dict:
     reported, not silently migrated — the defaults were kept."""
     proc = _config_value("capture_denylist_processes", None)
     titles = _config_value("capture_denylist_title_keywords", None)
+    def _shown(value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [entry for entry in value
+                    if isinstance(entry, str)]
+        return []
+
     return {
         "additive_only": True,
         "defaults_intact": True,
-        "configured_processes": list(proc) if proc is not None else [],
-        "configured_title_keywords": list(titles)
-        if titles is not None else [],
+        "configured_processes": _shown(proc),
+        "configured_title_keywords": _shown(titles),
         "effective_processes": sorted(_denylist_processes()),
         "effective_title_keywords": sorted(_denylist_title_keywords()),
     }
@@ -325,21 +344,101 @@ def foreground_info():
     if result is None:
         return None, None
     if isinstance(result, dict):
-        return (result.get("process") or result.get("process_name"),
-                result.get("title"))
-    try:
-        proc, title = result
-    except (TypeError, ValueError):
+        proc = result.get("process") or result.get("process_name")
+        title = result.get("title")
+        return (proc if isinstance(proc, str) else None,
+                title if isinstance(title, str) else None)
+    if isinstance(result, (str, bytes, dict)) \
+            or not isinstance(result, (list, tuple)) \
+            or len(result) != 2:
         return None, None
-    return proc, title
+    proc, title = result
+    return (proc if isinstance(proc, str) else None,
+            title if isinstance(title, str) else None)
+
+
+_CONFUSABLES = {
+    "\u0430": "a", "\u0435": "e", "\u043e": "o",
+    "\u0440": "p", "\u0441": "c", "\u0445": "x",
+    "\u0443": "y", "\u0456": "i", "\u0458": "j",
+    "\u0455": "s", "\u04bb": "h", "\u043a": "k",
+    "\u043c": "m", "\u043d": "h", "\u0442": "t",
+    "\u0432": "b", "\u03b1": "a", "\u03b5": "e",
+    "\u03bf": "o", "\u03c1": "p", "\u03c4": "t",
+    "\u03bd": "v", "\u03ba": "k", "\u03c7": "x",
+    "\u0454": "e", "\u0433": "r", "\u0434": "d",
+    "\u0437": "3", "\u0451": "e",
+}
+
+
+def _fold_text(text) -> str:
+    import unicodedata
+
+    cleaned = unicodedata.normalize("NFKD", text)
+    cleaned = "".join(
+        ch for ch in cleaned
+        if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
+    return "".join(_CONFUSABLES.get(ch, ch)
+                   for ch in cleaned.casefold())
 
 
 def _normalise_process(name) -> str:
-    text = str(name or "").strip().lower().replace("\\", "/")
-    text = text.rsplit("/", 1)[-1]
-    if text.endswith(".exe"):
-        text = text[:-4]
+    if not isinstance(name, str):
+        return ""
+    text = _fold_text(name)
+    text = text.strip().strip('"').strip()
+    text = text.replace("\\", "/").rsplit("/", 1)[-1]
+    text = text.strip().rstrip(". ")
+    while text.endswith(".exe"):
+        text = text[:-4].rstrip(". ")
     return text
+
+
+def _normalise_title(text) -> str:
+    if not isinstance(text, str):
+        return ""
+    return " ".join(_fold_text(text).split())
+
+
+def _flat_echo(text, cap=80) -> str:
+    import unicodedata
+
+    cleaned = "".join(
+        ch for ch in str(text)
+        if unicodedata.category(ch) not in ("Cf", "Cc", "Cs"))
+    return " ".join(cleaned.split())[:cap]
+
+
+def _compact_text(text: str) -> str:
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+_DENYLIST_NORMALISED: dict = {}
+
+
+def _normalised_denylist():
+    processes = _denylist_processes()
+    keywords = _denylist_title_keywords()
+    key = (processes, keywords)
+    cached = _DENYLIST_NORMALISED.get(key)
+    if cached is not None:
+        return cached
+    proc_entries = []
+    for entry in processes:
+        known = _normalise_process(entry)
+        compact_known = "".join(
+            ch for ch in known if ch not in "-_ .()")
+        proc_entries.append((entry, known, compact_known))
+    keyword_entries = []
+    for keyword in keywords:
+        needle = _normalise_title(keyword)
+        keyword_entries.append(
+            (keyword, needle, _compact_text(needle)))
+    cached = (proc_entries, keyword_entries)
+    if len(_DENYLIST_NORMALISED) >= 4:
+        _DENYLIST_NORMALISED.clear()
+    _DENYLIST_NORMALISED[key] = cached
+    return cached
 
 
 def window_capture_block(process_name=None, title=None) -> str | None:
@@ -351,31 +450,45 @@ def window_capture_block(process_name=None, title=None) -> str | None:
     OCRing one candidate rect at a time) checks each candidate
     through here instead of only the foreground."""
     try:
+        proc_entries, keyword_entries = _normalised_denylist()
         proc = _normalise_process(process_name)
         if proc:
-            for entry in _denylist_processes():
-                if proc == _normalise_process(entry):
+            compact_proc = "".join(
+                ch for ch in proc if ch not in "-_ .()")
+            for entry, known, compact_known in proc_entries:
+                if proc == known or (
+                        compact_known
+                        and compact_proc.startswith(compact_known)
+                        and (len(compact_proc) == len(compact_known)
+                             or compact_proc[
+                                 len(compact_known)].isalpha()
+                             or compact_proc[
+                                 len(compact_known)].isdigit())):
                     return (
                         f"capture refused — the window belongs to "
-                        f"'{process_name}', which is on the "
+                        f"'{_flat_echo(process_name)}', which is on the "
                         "sensitive-window denylist (password managers, "
                         "authenticators and banking apps are never "
                         "captured).")
-        window_title = str(title or "").strip()
-        if window_title:
-            lowered = window_title.lower()
-            for keyword in _denylist_title_keywords():
-                if keyword and keyword in lowered:
+        lowered = _normalise_title(title)
+        if lowered:
+            compact_title = _compact_text(lowered)
+            for keyword, needle, compact_needle in keyword_entries:
+                if needle and (needle in lowered or (
+                        len(compact_needle) >= 4
+                        and compact_needle in compact_title)):
                     return (
                         f"capture refused — the window "
-                        f"('{window_title[:80]}') matches the "
+                        f"('{_flat_echo(title)}') matches the "
                         "sensitive-window denylist keyword "
-                        f"'{keyword}' (private browsing, password "
-                        "vaults and banking pages are never "
+                        f"'{_flat_echo(keyword)}' (private browsing, "
+                        "password vaults and banking pages are never "
                         "captured).")
         return None
-    except Exception:  # noqa: BLE001 — a broken denylist never blocks
-        return None
+    except Exception:  # noqa: BLE001
+        return ("capture refused — VYUK could not check the "
+                "sensitive-window denylist, so it will not "
+                "capture until that check works again.")
 
 
 _windows_probe = None
@@ -409,15 +522,15 @@ def _default_windows_probe():
         windows = _enum_windows()
     except Exception:  # noqa: BLE001 — unavailable, not empty
         return None
-    if windows is None:
+    if windows is None or not isinstance(windows, (list, tuple)):
         return None
     out = []
     for item in windows:
-        try:
-            hwnd, title = item
-        except (TypeError, ValueError):
-            continue
-        out.append((_window_process_name(hwnd), title,
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        hwnd, title = item
+        out.append((_window_process_name(hwnd),
+                    title if isinstance(title, str) else None,
                     _window_rect(hwnd)))
     return out
 
@@ -461,56 +574,99 @@ def _window_rect(hwnd):
         return None
 
 
+def _probe_windows():
+    probe = _windows_probe
+    try:
+        result = probe() if probe is not None \
+            else _default_windows_probe()
+    except Exception:  # noqa: BLE001
+        return None
+    if result is None or not isinstance(result, (list, tuple)):
+        return None
+    return result
+
+
+def _window_entry(item, with_rect):
+    if isinstance(item, dict):
+        proc = item.get("process") or item.get("process_name")
+        title = item.get("title")
+        rect = item.get("rect") if with_rect else None
+    elif isinstance(item, (list, tuple)) and len(item) >= 2:
+        proc, title = item[0], item[1]
+        rect = item[2] if with_rect and len(item) > 2 else None
+    else:
+        return None
+    if proc is not None and not isinstance(proc, str):
+        proc = None
+    if title is not None and not isinstance(title, str):
+        title = None
+    if with_rect:
+        return proc, title, _clean_rect(rect)
+    return proc, title
+
+
+def _clean_rect(rect):
+    if rect is None or isinstance(rect, (str, bytes, dict)) \
+            or not isinstance(rect, (list, tuple)) \
+            or len(rect) != 4:
+        return None
+    values = []
+    for value in rect:
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or value != value \
+                or value in (float("inf"), float("-inf")):
+            return None
+        values.append(value)
+    if values[2] <= values[0] or values[3] <= values[1]:
+        return None
+    return tuple(values)
+
+
 def visible_windows_info():
     """[(process_name | None, title | None)] across all
     monitors via the active probe, or None when enumeration is
     unavailable. Never raises."""
-    probe = _windows_probe
-    try:
-        result = probe() if probe is not None \
-            else _default_windows_probe()
-    except Exception:  # noqa: BLE001 — a broken probe is unavailable
-        return None
+    result = _probe_windows()
     if result is None:
         return None
     out = []
     for item in result:
-        if isinstance(item, dict):
-            out.append((item.get("process")
-                        or item.get("process_name"),
-                        item.get("title")))
-            continue
-        try:
-            proc, title = item[:2]
-        except (TypeError, ValueError):
-            continue
-        out.append((proc, title))
+        entry = _window_entry(item, with_rect=False)
+        if entry is None:
+            return None
+        out.append(entry)
     return out
 
 
 def visible_windows_rects_info():
-    probe = _windows_probe
-    try:
-        result = probe() if probe is not None \
-            else _default_windows_probe()
-    except Exception:
-        return None
+    result = _probe_windows()
     if result is None:
         return None
     out = []
     for item in result:
-        if isinstance(item, dict):
-            out.append((item.get("process")
-                        or item.get("process_name"),
-                        item.get("title"), item.get("rect")))
-            continue
-        try:
-            proc, title = item[:2]
-            rect = item[2] if len(item) > 2 else None
-        except (TypeError, ValueError):
-            continue
-        out.append((proc, title, rect))
+        entry = _window_entry(item, with_rect=True)
+        if entry is None:
+            return None
+        out.append(entry)
     return out
+
+
+def _clean_bbox(bbox):
+    if isinstance(bbox, (str, bytes, dict)) \
+            or not isinstance(bbox, (list, tuple)) \
+            or len(bbox) != 4:
+        return None
+    values = []
+    for value in bbox:
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or value != value \
+                or value in (float("inf"), float("-inf")):
+            return None
+        values.append(value)
+    return (min(values[0], values[2]), min(values[1], values[3]),
+            max(values[0], values[2]), max(values[1], values[3]))
 
 
 def foreground_capture_block(full_screen: bool = False,
@@ -547,17 +703,25 @@ def foreground_capture_block(full_screen: bool = False,
             "sensitive-window denylist before this "
             "capture. Bring the window you want captured to "
             "the front and try again.")
+    clean_bbox = _clean_bbox(bbox) if bbox is not None else None
     for proc, title, rect in windows:
         if not full_screen and bbox is not None \
-                and rect is not None:
-            try:
-                overlaps = not (
-                    rect[2] <= bbox[0] or rect[0] >= bbox[2]
-                    or rect[3] <= bbox[1] or rect[1] >= bbox[3])
-            except Exception:
-                overlaps = True
+                and rect is not None and clean_bbox is not None:
+            overlaps = not (
+                rect[2] <= clean_bbox[0]
+                or rect[0] >= clean_bbox[2]
+                or rect[3] <= clean_bbox[1]
+                or rect[1] >= clean_bbox[3])
             if not overlaps:
                 continue
+        if not _normalise_process(proc) \
+                and not _normalise_title(title):
+            return (
+                "capture refused \u2014 VYUK could not tell "
+                "what one of the open windows is, so it cannot "
+                "check the sensitive-window denylist before "
+                "this capture. Bring the window you want "
+                "captured to the front and try again.")
         blocked = window_capture_block(proc, title)
         if blocked is not None:
             scope = ("a full-screen capture" if full_screen
@@ -605,7 +769,7 @@ reset_session = note_new_session
 def is_capture_approved(kind: str) -> bool:
     """True when `kind` already holds a session approval."""
     with _lock:
-        return str(kind) in _approved_kinds
+        return _normalise_kind(kind) in _approved_kinds
 
 
 def revoke_capture_approval(kind: str) -> bool:
@@ -619,7 +783,7 @@ def revoke_capture_approval(kind: str) -> bool:
     Returns True when an approval was actually present.
     """
     with _lock:
-        kind = str(kind)
+        kind = _normalise_kind(kind)
         if kind in _approved_kinds:
             _approved_kinds.discard(kind)
             return True
@@ -678,7 +842,7 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
         (the next capture asks again — see the module docstring).
     `message` is "" when allowed, else the honest refusal text in
     the caller's own voice."""
-    kind = str(kind or "").strip().lower()
+    kind = _normalise_kind(kind)
     # Tier 4: the sensitive-window denylist is honoured FIRST, as
     # the docstring states — the durable-grant pre-checks below
     # used to run before it, so a denylisted foreground yielded a
@@ -687,6 +851,10 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
     blocked = foreground_capture_block()
     if blocked is not None:
         return False, blocked
+    if kind not in _CAPTURE_KINDS:
+        return False, (
+            "capture refused - VYUK does not recognise that "
+            "kind of capture, so nothing was captured.")
     if kind == "camera":
         # PF-18 batch 2: durable camera denial refuses at the guard
         # too, consistent with the funnel refusal. Lazy import: the
@@ -863,7 +1031,8 @@ def active_captures() -> frozenset:
 
 def is_capture_active(kind: str) -> bool:
     with _lock:
-        return int(_active_counts.get(str(kind), 0)) > 0
+        return int(_active_counts.get(
+            _normalise_kind(kind), 0)) > 0
 
 
 def _fire_indicator(kind: str, active: bool) -> None:
@@ -881,7 +1050,7 @@ def note_capture_started(kind: str) -> None:
     Nested/overlapping captures of the same kind are counted —
     the kind stays active until the matching number of
     note_capture_ended calls. Never raises."""
-    kind = str(kind)
+    kind = _normalise_kind(kind)
     with _lock:
         _was_active = int(_active_counts.get(kind, 0)) > 0
         _active_counts[kind] = int(_active_counts.get(kind, 0)) + 1
@@ -898,7 +1067,7 @@ def note_capture_ended(kind: str) -> None:
     another overlapping capture of the same kind is live).
     Never raises; an unmatched end is a no-op beyond the
     notification floor at zero."""
-    kind = str(kind)
+    kind = _normalise_kind(kind)
     with _lock:
         _was_active = int(_active_counts.get(kind, 0)) > 0
         remaining = int(_active_counts.get(kind, 0)) - 1
@@ -1207,8 +1376,10 @@ _ONE_TASK_EXCEPTIONS: set[str] = set()
 def grant_one_task_exception(scope: str) -> bool:
     """Grant one read of `scope` (a denylisted process/title, or a
     sensitive class). Returns False on an empty scope."""
-    scope = (scope or "").strip().lower()
-    if not scope:
+    if not isinstance(scope, str):
+        return False
+    scope = _normalise_title(scope)
+    if not scope or len(scope) > 200:
         return False
     _ONE_TASK_EXCEPTIONS.add(scope)
     return True
@@ -1217,7 +1388,9 @@ def grant_one_task_exception(scope: str) -> bool:
 def consume_one_task_exception(scope: str) -> bool:
     """Consume the one-task exception for `scope`, if one was
     granted. True exactly once per grant."""
-    scope = (scope or "").strip().lower()
+    if not isinstance(scope, str):
+        return False
+    scope = _normalise_title(scope)
     if scope in _ONE_TASK_EXCEPTIONS:
         _ONE_TASK_EXCEPTIONS.discard(scope)
         return True
@@ -1240,11 +1413,12 @@ def denylisted_foreground_scope() -> str | None:
         for entry in _denylist_processes():
             if proc_norm == _normalise_process(entry):
                 return proc_norm
-    lowered = str(title or "").strip().lower()
+    lowered = _normalise_title(title)
     if lowered:
         for keyword in _denylist_title_keywords():
-            if keyword and keyword in lowered:
-                return keyword
+            needle = _normalise_title(keyword)
+            if needle and needle in lowered:
+                return needle
     return None
 
 

@@ -126,10 +126,13 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import secrets
 import socket
+import stat
 import sys
 import threading
+import unicodedata
 
 from . import store_base
 from .plain_errors import plain_error_text
@@ -187,6 +190,18 @@ _COOKIE_NAME = "vyuk-companion"
 # after 5 minutes so a stale banner never lingers.
 _NOTIFY_MAX_CHARS = 280
 _NOTIFY_TTL_S = 5 * 60
+
+
+def _finite_stamp(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
 
 # Mac Phase 6 (Group C) — the macOS firewall prompt (plan loophole
 # L-M3). Binding a LAN port makes macOS ask once whether VYUK may
@@ -585,6 +600,7 @@ class _CompanionSession:
         self.screen_on = False
         self.screen_reason = ""
         self.files_root: Path | None = None
+        self.files_root_id: tuple[int, int] | None = None
         self.tokens: dict[str, dict] = {}
         self.pin_failures: dict[str, list[float]] = {}
         self.pin_failure_total = 0
@@ -660,13 +676,24 @@ class _CompanionSession:
         return self.pin
 
     def pin_expired(self) -> bool:
-        if self.pin is None or self.pin_minted_at is None:
+        if not isinstance(self.pin, str) \
+                or len(self.pin) != _PIN_LENGTH \
+                or not self.pin.isascii() or not self.pin.isdigit():
             return True
-        age = time.time() - self.pin_minted_at
+        minted = _finite_stamp(self.pin_minted_at)
+        if minted is None:
+            return True
+        age = time.time() - minted
         return age < -_CLOCK_SKEW_S or age > _PIN_TTL_S
 
     def _pin_locked(self, ip: str) -> bool:
-        until = self.locked_until.get(ip, 0.0)
+        if not isinstance(self.locked_until, dict):
+            self.locked_until = {}
+            return False
+        until = _finite_stamp(self.locked_until.get(ip, 0.0))
+        if until is None:
+            self.locked_until.pop(ip, None)
+            return False
         now = time.time()
         if until - now > _PIN_LOCKOUT_S + _CLOCK_SKEW_S:
             self.locked_until.pop(ip, None)
@@ -676,41 +703,67 @@ class _CompanionSession:
     def _record_pin_failure(self, ip: str) -> bool:
         with self._lock:
             now = time.time()
+            if not isinstance(self.locked_until, dict):
+                self.locked_until = {}
+            if not isinstance(self.pin_failures, dict):
+                self.pin_failures = {}
             for old_ip in [k for k, v in self.locked_until.items()
-                           if v <= now
-                           or v - now > _PIN_LOCKOUT_S + _CLOCK_SKEW_S]:
+                           if _finite_stamp(v) is None
+                           or _finite_stamp(v) <= now
+                           or _finite_stamp(v) - now
+                           > _PIN_LOCKOUT_S + _CLOCK_SKEW_S]:
                 del self.locked_until[old_ip]
-            for old_ip in [k for k, v in self.pin_failures.items()
-                           if not v or now - max(v) >= _PIN_WINDOW_S]:
-                del self.pin_failures[old_ip]
+            for old_ip in list(self.pin_failures):
+                stamps = self.pin_failures[old_ip]
+                if not isinstance(stamps, list):
+                    del self.pin_failures[old_ip]
+                    continue
+                clean = [t for t in stamps
+                         if _finite_stamp(t) is not None
+                         and -_CLOCK_SKEW_S <= now - float(t)
+                         < _PIN_WINDOW_S]
+                if clean:
+                    self.pin_failures[old_ip] = clean
+                else:
+                    del self.pin_failures[old_ip]
             if ip not in self.pin_failures \
                     and len(self.pin_failures) >= 256:
                 oldest_ip = min(
                     self.pin_failures,
                     key=lambda k: max(self.pin_failures[k]))
                 del self.pin_failures[oldest_ip]
-            failures = [t for t in self.pin_failures.get(ip, [])
-                        if -_CLOCK_SKEW_S <= now - t < _PIN_WINDOW_S]
+            failures = list(self.pin_failures.get(ip, []))
             failures.append(now)
             self.pin_failures[ip] = failures
             if len(failures) >= _PIN_LOCKOUT_AFTER:
+                while ip not in self.locked_until \
+                        and len(self.locked_until) >= 256:
+                    earliest = min(
+                        self.locked_until,
+                        key=lambda k: float(self.locked_until[k]))
+                    del self.locked_until[earliest]
                 self.locked_until[ip] = now + _PIN_LOCKOUT_S
                 self.pin_failures[ip] = []
+            if not isinstance(self.pin_failure_total, int) \
+                    or isinstance(self.pin_failure_total, bool) \
+                    or self.pin_failure_total < 0:
+                self.pin_failure_total = 0
             self.pin_failure_total += 1
             if self.pin_failure_total < _PIN_ROTATE_AFTER:
                 return False
             self.pin_failure_total = 0
-            self.pin_failures = {}
-            self.locked_until = {}
             if self.pin is not None:
                 self._mint_pin()
             return True
 
     def _prune_expired_tokens(self) -> None:
+        if not isinstance(self.tokens, dict):
+            self.tokens = {}
+            return
         now = time.time()
         for tok in [t for t, e in self.tokens.items()
-                    if not isinstance(e.get("created"), (int, float))
-                    or isinstance(e.get("created"), bool)
+                    if not isinstance(e, dict)
+                    or _finite_stamp(e.get("created")) is None
                     or now - float(e["created"]) < -_CLOCK_SKEW_S
                     or now - float(e["created"]) > _SESSION_TTL_S]:
             del self.tokens[tok]
@@ -718,7 +771,6 @@ class _CompanionSession:
     def issue_token(self, ip: str) -> str:
         with self._lock:
             self._prune_expired_tokens()
-            self.pin_failure_total = 0
             for old in [tok for tok, entry in self.tokens.items()
                         if entry.get("ip") == ip]:
                 del self.tokens[old]
@@ -748,7 +800,9 @@ class _CompanionSession:
             well_formed = (
                 isinstance(pin, str) and len(pin) == _PIN_LENGTH
                 and pin.isascii() and pin.isdigit())
-            if not well_formed or not secrets.compare_digest(
+            if not well_formed:
+                return "malformed", None, ()
+            if not secrets.compare_digest(
                     pin.encode("ascii"), self.pin.encode("ascii")):
                 rotated = self._record_pin_failure(ip)
                 if rotated:
@@ -763,31 +817,42 @@ class _CompanionSession:
 
     def valid_token(self, token: str | None,
                     ip: str | None = None) -> bool:
-        if not token:
+        if not isinstance(token, str) or not token:
             return False
         with self._lock:
             entry = self.tokens.get(token)
             if entry is None:
                 return False
-            now = time.time()
-            created = entry.get("created")
-            if not isinstance(created, (int, float)) \
-                    or isinstance(created, bool) \
-                    or now - float(created) < -_CLOCK_SKEW_S \
-                    or now - float(created) > _SESSION_TTL_S:
+            if not isinstance(entry, dict):
                 del self.tokens[token]
                 return False
-            if ip and entry.get("ip") and entry["ip"] != ip:
-                if now - float(entry.get("last_seen") or 0) \
+            now = time.time()
+            created = _finite_stamp(entry.get("created"))
+            if created is None \
+                    or now - created < -_CLOCK_SKEW_S \
+                    or now - created > _SESSION_TTL_S:
+                del self.tokens[token]
+                return False
+            if ip and entry.get("ip") != ip:
+                last_seen = entry.get("last_seen")
+                changes = entry.get("ip_changes", 0)
+                if not isinstance(entry.get("ip"), str) \
+                        or not isinstance(last_seen, (int, float)) \
+                        or isinstance(last_seen, bool) \
+                        or last_seen != last_seen \
+                        or last_seen in (float("inf"), float("-inf")) \
+                        or not isinstance(changes, int) \
+                        or isinstance(changes, bool) or changes < 0:
+                    del self.tokens[token]
+                    return False
+                if now - float(last_seen) \
                         < _TOKEN_REBIND_SILENCE_S:
                     return False
-                if int(entry.get("ip_changes") or 0) \
-                        >= _MAX_TOKEN_IP_CHANGES:
+                if changes >= _MAX_TOKEN_IP_CHANGES:
                     del self.tokens[token]
                     return False
                 entry["ip"] = ip
-                entry["ip_changes"] = \
-                    int(entry.get("ip_changes") or 0) + 1
+                entry["ip_changes"] = changes + 1
             # Every authenticated request (the phone page polls
             # /api/status every 2 s) refreshes the sighting.
             entry["last_seen"] = now
@@ -799,13 +864,15 @@ class _CompanionSession:
         A LAN sighting only — never a location."""
         with self._lock:
             self._prune_expired_tokens()
-            seen = [e.get("last_seen") for e in self.tokens.values()
-                    if isinstance(e.get("last_seen"), (int, float))
-                    and not isinstance(e.get("last_seen"), bool)
-                    and e.get("last_seen")]
+            seen = [float(e["last_seen"])
+                    for e in self.tokens.values()
+                    if isinstance(e, dict)
+                    and _finite_stamp(e.get("last_seen")) is not None
+                    and float(e["last_seen"]) > 0]
             return min(max(seen), time.time()) if seen else None
 
-    def notify(self, text: str) -> tuple[bool, str]:
+    def notify(self, text: str, token: str | None = None,
+               ip: str | None = None) -> tuple[bool, str]:
         """Phase 16 (16e) Route B: set the banner the phone page
         shows on its next poll. PC -> phone on the same LAN +
         PIN + token auth — no new transport, no cloud push.
@@ -814,7 +881,13 @@ class _CompanionSession:
         _NOTIFY_TTL_S. Never raises."""
         if not isinstance(text, str):
             return False, "Tell me what to show on the phone first."
-        text = text.strip()
+        text = "".join(
+            " " if ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F
+            or 0xD800 <= ord(ch) <= 0xDFFF
+            or (unicodedata.category(ch) == "Cf"
+                and ch not in ("\u200c", "\u200d"))
+            else ch for ch in text)
+        text = " ".join(text.split())
         if not text:
             return False, "Tell me what to show on the phone first."
         if len(text) > _NOTIFY_MAX_CHARS:
@@ -822,6 +895,8 @@ class _CompanionSession:
                            "banner (%d characters; the limit is %d)."
                            % (len(text), _NOTIFY_MAX_CHARS))
         with self._lock:
+            if token is not None and not self.valid_token(token, ip):
+                return False, "Not paired — enter the PIN first."
             if not self.is_running():
                 return False, ("The companion is not running — start "
                                "it first, pair the phone, and the "
@@ -840,23 +915,40 @@ class _CompanionSession:
         one locally by id)."""
         with self._lock:
             note = self._notify
-            if note is None:
+            if not isinstance(note, dict):
+                self._notify = None
                 return None
-            age = time.time() - float(note.get("at") or 0)
+            at = _finite_stamp(note.get("at"))
+            if at is None or not isinstance(note.get("id"), str) \
+                    or not note["id"] or len(note["id"]) > 64 \
+                    or not isinstance(note.get("text"), str) \
+                    or not note["text"] \
+                    or len(note["text"]) > _NOTIFY_MAX_CHARS \
+                    or any(0xD800 <= ord(ch) <= 0xDFFF
+                           or (unicodedata.category(ch) == "Cf"
+                               and ch not in ("\u200c", "\u200d"))
+                           for ch in note["text"]):
+                self._notify = None
+                return None
+            age = time.time() - at
             if age < -_CLOCK_SKEW_S or age > _NOTIFY_TTL_S:
                 self._notify = None
                 return None
-            return dict(note)
+            return {"id": note["id"], "text": note["text"],
+                    "at": at}
 
     def revoke_token(self, token: str | None) -> None:
-        if not token:
+        if not isinstance(token, str) or not token:
             return
         with self._lock:
             self.tokens.pop(token, None)
 
     # -- lifecycle ----------------------------------------------------
     def is_running(self) -> bool:
-        return self.server is not None
+        if self.server is None:
+            return False
+        thread = self.thread
+        return thread is None or thread.is_alive()
 
     def _start_impl(self, port: int = 0, files_root: str = "") -> tuple[bool, str]:
         if isinstance(port, bool) or not isinstance(port, int) \
@@ -874,6 +966,30 @@ class _CompanionSession:
                 return False, (
                     f"The companion is already running at {self.url}. "
                     "Stop it first (stop_companion) before starting again.")
+            if self.server is not None:
+                dead_server = self.server
+                self._generation += 1
+                self.server = None
+                self.thread = None
+                self.pin = None
+                self.pin_minted_at = None
+                self.url = None
+                self.port = None
+                self.qr_path = None
+                self.started_at = None
+                self.screen_on = False
+                self.screen_reason = ""
+                self.files_root = None
+                self.files_root_id = None
+                self.tokens = {}
+                self._notify = None
+                self.last_frame = None
+                self.frame_size = None
+                self.frame_rect = None
+                try:
+                    dead_server.server_close()
+                except Exception:
+                    pass
             address = self._lan_address()
             if address is None:
                 return False, (
@@ -896,8 +1012,20 @@ class _CompanionSession:
                     "another service is using them. Free one and try again.")
             root: Path | None = None
             if str(files_root or "").strip():
-                root = Path(str(files_root)).expanduser().resolve()
-                if not root.is_dir():
+                if len(files_root) > 4096 or "\x00" in files_root:
+                    return False, (
+                        "files_root is not a usable folder path - "
+                        "file sharing stays off. Give an existing "
+                        "folder, or leave files_root empty.")
+                try:
+                    root = Path(str(files_root)).expanduser().resolve()
+                    root_is_dir = root.is_dir()
+                except (OSError, RuntimeError, ValueError):
+                    return False, (
+                        "files_root is not a usable folder path - "
+                        "file sharing stays off. Give an existing "
+                        "folder, or leave files_root empty.")
+                if not root_is_dir:
                     return False, (
                         f"files_root {str(files_root)!r} is not a folder "
                         "that exists — file sharing stays off. Give an "
@@ -949,6 +1077,8 @@ class _CompanionSession:
                 data_dir = Path(_DATA_DIR)
                 data_dir.mkdir(parents=True, exist_ok=True)
                 qr_file = data_dir / _QR_FILENAME
+                if qr_file.is_symlink():
+                    qr_file.unlink()
                 _qr.render_png(f"http://{address}:{chosen}/", qr_file)
                 qr_path = str(qr_file)
             except Exception as e:
@@ -971,6 +1101,13 @@ class _CompanionSession:
             self.screen_on = screen_on
             self.screen_reason = screen_reason
             self.files_root = root
+            try:
+                root_stat = root.stat() if root else None
+                self.files_root_id = (
+                    (root_stat.st_dev, root_stat.st_ino)
+                    if root_stat is not None else None)
+            except OSError:
+                self.files_root_id = None
             self.tokens = {}
             self.pin_failures = {}
             self.locked_until = {}
@@ -1042,7 +1179,7 @@ class _CompanionSession:
 
     def _stop_impl(self) -> tuple[bool, str]:
         with self._lock:
-            if not self.is_running():
+            if self.server is None:
                 return False, "The companion is not running."
             server, thread = self.server, self.thread
             url, screen_on = self.url, self.screen_on
@@ -1059,6 +1196,7 @@ class _CompanionSession:
             self.screen_on = False
             self.screen_reason = ""
             self.files_root = None
+            self.files_root_id = None
             self.tokens = {}
             self._notify = None
             self.last_frame = None
@@ -1072,15 +1210,19 @@ class _CompanionSession:
             except Exception:  # noqa: BLE001 — indicator only
                 pass
         qr_note = ""
-        try:
-            if qr_path:
+        if qr_path:
+            try:
                 Path(qr_path).unlink(missing_ok=True)
-                if Path(qr_path).exists():
-                    qr_note = (" The pairing QR file could not be deleted "
-                               f"({qr_path}) — delete it by hand; it holds "
-                               "only the URL, not the PIN.")
-        except Exception:  # noqa: BLE001 — stale QR file is cosmetic
-            qr_note = ""
+            except Exception:
+                pass
+            try:
+                qr_left = Path(qr_path).exists()
+            except Exception:
+                qr_left = True
+            if qr_left:
+                qr_note = (" The pairing QR file could not be deleted "
+                           f"({qr_path}) — delete it by hand; it holds "
+                           "only the URL, not the PIN.")
         assert server is not None
         try:
             server.shutdown()
@@ -1107,26 +1249,59 @@ class _CompanionSession:
         with self._lifecycle_lock:
             return self._stop_impl()
 
+    @staticmethod
+    def _valid_rect(rect):
+        if not isinstance(rect, (tuple, list)) or len(rect) != 4:
+            return None
+        values = []
+        for value in rect:
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or value != value \
+                    or value in (float("inf"), float("-inf")) \
+                    or float(value) != int(value):
+                return None
+            values.append(int(value))
+        if values[2] <= 0 or values[3] <= 0 \
+                or any(abs(v) > 100000 for v in values):
+            return None
+        return tuple(values)
+
     def status(self) -> dict:
         with self._lock:
             if not self.is_running():
                 return {"running": False}
             self._prune_expired_tokens()
+            rect = self._valid_rect(self.frame_rect)
+            size = self.frame_size
+            if not (isinstance(size, (tuple, list)) and len(size) == 2
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            and 0 < v <= 100000
+                            for v in size)):
+                size = None
+            started = _finite_stamp(self.started_at)
             info = {
                 "running": True,
-                "url": self.url,
-                "port": self.port,
-                "uptime_s": max(0, round(time.time() - (self.started_at or time.time()))),
-                "screen_on": self.screen_on,
-                "screen_reason": self.screen_reason,
+                "url": self.url if isinstance(self.url, str)
+                       else None,
+                "port": self.port if isinstance(self.port, int)
+                        and not isinstance(self.port, bool)
+                        and 1 <= self.port <= 65535 else None,
+                "uptime_s": max(0, round(time.time() - started))
+                            if started is not None else 0,
+                "screen_on": self.screen_on is True,
+                "screen_reason": _flat_echo(
+                    self.screen_reason, 300)
+                                 if isinstance(self.screen_reason, str)
+                                 else "",
                 "files_on": self.files_root is not None,
                 "files_root": str(self.files_root) if self.files_root else None,
                 "paired_devices": len(self.tokens),
                 "max_devices": _MAX_DEVICES,
-                "screen_size": ([self.frame_rect[2], self.frame_rect[3]]
-                                if self.frame_rect else
-                                list(self.frame_size)
-                                if self.frame_size else None),
+                "screen_size": ([rect[2], rect[3]]
+                                if rect else
+                                list(size) if size else None),
             }
             # Mac Phase 6 (Group C): a firewall Deny is invisible
             # to the app, so the fix path rides every status on
@@ -1176,8 +1351,10 @@ class _CompanionSession:
         """(jpeg_bytes, error): a fresh frame, throttled to 2/sec,
         denylist-checked per frame. None + reason when refused."""
         with self._lock:
-            if not self.screen_on:
-                return None, (f"Screen sharing is off: {self.screen_reason or 'not enabled'}")
+            if self.screen_on is not True:
+                reason = self.screen_reason \
+                    if isinstance(self.screen_reason, str) else ""
+                return None, (f"Screen sharing is off: {reason or 'not enabled'}")
             generation = self._generation
         try:
             from . import capture_guard as _cg
@@ -1192,12 +1369,16 @@ class _CompanionSession:
                 self.last_frame_at = 0.0
             return None, str(block)
         with self._lock:
-            if generation != self._generation or not self.screen_on:
+            if generation != self._generation \
+                    or self.screen_on is not True:
                 return None, "Screen sharing is off: the companion stopped."
             now = time.time()
-            if (self.last_frame is not None
-                    and now - self.last_frame_at < _SCREEN_MIN_INTERVAL_S):
-                return self.last_frame, None
+            frame_at = _finite_stamp(self.last_frame_at)
+            age = now - frame_at if frame_at is not None else 999.0
+            if (isinstance(self.last_frame, (bytes, bytearray))
+                    and self.last_frame
+                    and -_CLOCK_SKEW_S <= age < _SCREEN_MIN_INTERVAL_S):
+                return bytes(self.last_frame), None
         try:
             from .desktop import control_system as _cs
 
@@ -1205,7 +1386,8 @@ class _CompanionSession:
                 include_cursor=True, full_screen=True)
         except Exception as e:  # noqa: BLE001
             return None, f"Screen capture failed: {e}"
-        if not data:
+        if not isinstance(data, (bytes, bytearray, memoryview)) \
+                or not data:
             return None, "Screen capture returned nothing."
         frame = bytes(data)
         size = None
@@ -1214,21 +1396,27 @@ class _CompanionSession:
             from io import BytesIO
 
             with Image.open(BytesIO(frame)) as image:
-                size = (int(image.width), int(image.height))
+                if int(image.width) > 0 and int(image.height) > 0:
+                    size = (int(image.width), int(image.height))
         except Exception:  # noqa: BLE001 — size is advisory
             pass
         with self._lock:
-            if generation != self._generation or not self.screen_on:
+            if generation != self._generation \
+                    or self.screen_on is not True:
                 return None, "Screen sharing is off: the companion stopped."
-            if (self.last_frame is not None
-                    and time.time() - self.last_frame_at
+            frame_at = _finite_stamp(self.last_frame_at)
+            age = time.time() - frame_at \
+                if frame_at is not None else 999.0
+            if (isinstance(self.last_frame, (bytes, bytearray))
+                    and self.last_frame
+                    and -_CLOCK_SKEW_S <= age
                     < _SCREEN_MIN_INTERVAL_S):
-                return self.last_frame, None
+                return bytes(self.last_frame), None
             self.last_frame = frame
             self.last_frame_at = time.time()
             if size is not None:
                 self.frame_size = size
-            self.frame_rect = rect
+            self.frame_rect = self._valid_rect(rect)
             return self.last_frame, None
 
 _SESSION = _CompanionSession()
@@ -1252,6 +1440,25 @@ def get_session() -> _CompanionSession:
 _request_guard = threading.local()
 
 
+def _bounded_result_text(value, cap: int = 8000) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        text = bytes(value).decode("utf-8", "replace")
+    elif isinstance(value, str):
+        text = value
+    elif isinstance(value, bool) or isinstance(value, (int, float)):
+        text = str(value)
+    else:
+        text = "Done."
+    text = "".join(
+        ch if ch.isprintable() or ch in "\n\t" else " "
+        for ch in text)
+    if len(text) > cap:
+        text = text[:cap] + " [truncated]"
+    return text
+
+
 def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     """Run one funnel tool; translate the funnel's dict into the
     phone's {"result": ...} / {"error": ...} shape.
@@ -1267,8 +1474,13 @@ def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     of a success.
     """
     guard = getattr(_request_guard, "check", None)
-    if guard is not None and not guard():
-        return {"error": "Not paired — enter the PIN first."}, 401
+    if guard is not None:
+        try:
+            allowed = guard()
+        except Exception:
+            allowed = False
+        if allowed is not True:
+            return {"error": "Not paired — enter the PIN first."}, 401
     try:
         from .funnel.tools_registry import tools as _tools
     except Exception as e:  # noqa: BLE001 — no funnel, no action
@@ -1278,18 +1490,73 @@ def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     except Exception as e:  # noqa: BLE001 — a broken funnel denies
         return {"error": f"The tool funnel failed ({e}) — nothing was run."}, 503
     if not isinstance(result, dict):
-        return {"result": str(result)}, 200
+        if isinstance(result, (str, int, float)) \
+                and not isinstance(result, bool):
+            return {"result": _bounded_result_text(result)}, 200
+        return {"error": "The tool answered in a way the phone "
+                         "could not read."}, 503
     if result.get("status") == "success":
-        return {"result": result.get("result", "")}, 200
-    message = str(result.get("message") or result.get("result")
-                  or "The tool refused — nothing was run.")
+        return {"result": _bounded_result_text(
+            result.get("result", ""))}, 200
+    message = _bounded_result_text(
+        result.get("message") or result.get("result")
+        or "The tool refused — nothing was run.", cap=2000)
     return {"error": message}, 400
 
 
+def _split_header_params(value: str) -> list[str]:
+    parts = []
+    current = []
+    quoted = False
+    escaped = False
+    for ch in value:
+        if escaped:
+            current.append(ch)
+            escaped = False
+        elif ch == "\\" and quoted:
+            current.append(ch)
+            escaped = True
+        elif ch == '"':
+            current.append(ch)
+            quoted = not quoted
+        elif ch == ";" and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    return parts
+
+
+def _header_params(value: str) -> dict:
+    params = {}
+    for piece in _split_header_params(value)[1:]:
+        if "=" not in piece:
+            continue
+        key, raw = piece.split("=", 1)
+        key = key.strip().lower()
+        raw = raw.strip()
+        if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+            raw = raw[1:-1].replace('\\"', '"').replace(
+                "\\\\", "\\")
+        if key and key not in params:
+            params[key] = raw
+    return params
+
+
 def _parse_multipart_files(body: bytes, boundary: str):
+    if not isinstance(body, (bytes, bytearray)) \
+            or not isinstance(boundary, str) or not boundary:
+        return []
+    body = bytes(body)
     marker = ("--" + boundary).encode()
+    segments = body.split(marker)
+    if not any(part in (b"--", b"--\r\n", b"--\n")
+               or part.startswith((b"--\r\n", b"--\n"))
+               for part in segments[1:]):
+        return []
     found = []
-    for part in body.split(marker):
+    for part in segments:
         if not part or part in (b"--", b"--\r\n", b"\r\n"):
             continue
         head, sep, data = part.partition(b"\r\n\r\n")
@@ -1299,17 +1566,15 @@ def _parse_multipart_files(body: bytes, boundary: str):
         disposition = ""
         for line in headers.splitlines():
             if line.lower().startswith("content-disposition:"):
-                disposition = line
+                disposition = line.split(":", 1)[1]
                 break
-        if 'name="file"' not in disposition:
-            continue
-        import re as _re
-        match = _re.search(r'filename="([^"]*)"', disposition)
-        if match is None:
+        params = _header_params("form-data;" + disposition)
+        if params.get("name") != "file" \
+                or not isinstance(params.get("filename"), str):
             continue
         if data.endswith(b"\r\n"):
             data = data[:-2]
-        found.append((match.group(1), data))
+        found.append((params["filename"], data))
     return found
 
 
@@ -1359,12 +1624,7 @@ def _string_field(body: dict, name: str) -> str | None:
 
 
 def _finite_number(value) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    if number != number or number in (float("inf"), float("-inf")):
-        return None
-    return number
+    return _finite_stamp(value)
 
 
 class _CompanionHTTPServer(ThreadingHTTPServer):
@@ -1471,8 +1731,10 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip()
         if origin:
             from urllib.parse import urlsplit
-            origin_host = (urlsplit(origin).netloc or "").lower()
-            if not host or origin_host != host:
+            parts = urlsplit(origin)
+            origin_host = (parts.netloc or "").lower()
+            if parts.scheme.lower() != "http" \
+                    or not host or origin_host != host:
                 return "Cross-origin request refused."
         fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if fetch_site in ("cross-site", "same-site"):
@@ -1525,10 +1787,34 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             if len(raw) < length:
                 self.close_connection = True
                 return None
-            parsed = json.loads(raw.decode("utf-8"))
+
+            def no_duplicates(pairs):
+                obj = {}
+                for key, value in pairs:
+                    if key in obj:
+                        raise ValueError("duplicate key")
+                    obj[key] = value
+                return obj
+
+            parsed = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=no_duplicates)
         except Exception:  # noqa: BLE001
             return None
-        return parsed if isinstance(parsed, dict) else None
+        if not isinstance(parsed, dict):
+            return None
+        stack = [parsed]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, str):
+                if any(0xD800 <= ord(ch) <= 0xDFFF for ch in item):
+                    return None
+            elif isinstance(item, dict):
+                stack.extend(item.keys())
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+        return parsed
 
     def _client_ip(self) -> str:
         address = getattr(self, "client_address", None)
@@ -1680,8 +1966,18 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                           "the PIN has changed - read the new "
                           "PIN on the laptop screen."}, 401)
             return
+        if outcome == "malformed":
+            self._send_json(
+                {"error": "Enter the 6-digit PIN shown on the "
+                          "laptop screen."}, 400)
+            return
         if outcome == "wrong":
             self._send_json({"error": "Wrong PIN."}, 401)
+            return
+        if not session.valid_token(token, ip):
+            self._send_json(
+                {"error": "The companion stopped - pairing did "
+                          "not complete."}, 503)
             return
         if snapshot:
             _show_pairing_on_laptop(snapshot[0], snapshot[1], snapshot[2])
@@ -1701,7 +1997,8 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         self._send_json({"unpaired": True}, 200, headers)
 
     def _get_status(self) -> None:
-        if self._require_session() is None:
+        token = self._require_session()
+        if token is None:
             return
         payload = self.session.status()
         payload.pop("files_root", None)
@@ -1712,14 +2009,23 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         note = self.session.pending_notify()
         if note is not None:
             payload["notify"] = note
+        if not self.session.valid_token(token, self._client_ip()):
+            self._send_json(
+                {"error": "Not paired — enter the PIN first."}, 401)
+            return
         self._send_json(payload)
 
     def _get_screen(self) -> None:
-        if self._require_session() is None:
+        token = self._require_session()
+        if token is None:
             return
         frame, error = self.session.capture_frame()
         if frame is None:
             self._send_json({"error": error or "Screen unavailable."}, 403)
+            return
+        if not self.session.valid_token(token, self._client_ip()):
+            self._send_json(
+                {"error": "Not paired — enter the PIN first."}, 401)
             return
         self.send_response(200)
         self.send_header("Content-Type", "image/jpeg")
@@ -1741,26 +2047,31 @@ class _CompanionHandler(BaseHTTPRequestHandler):
 
     def _frame_rect(self) -> tuple[int, int, int, int] | None:
         session = self.session
-        rect = getattr(session, "frame_rect", None)
-        if rect and rect[2] > 0 and rect[3] > 0:
-            return (int(rect[0]), int(rect[1]),
-                    int(rect[2]), int(rect[3]))
+        rect = _CompanionSession._valid_rect(getattr(session, "frame_rect", None))
+        if rect:
+            return rect
         try:
             from .desktop import cursor_geometry as _cg
 
             bounds = _cg._virtual_bounds()
         except Exception:  # noqa: BLE001
             bounds = None
+        bounds = _CompanionSession._valid_rect(
+            (bounds[0], bounds[1],
+             bounds[2] - bounds[0] + 1,
+             bounds[3] - bounds[1] + 1)
+            if isinstance(bounds, (tuple, list)) and len(bounds) == 4
+            and all(isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and v == v
+                    and v not in (float("inf"), float("-inf"))
+                    for v in bounds) else None)
         if bounds is not None:
-            width = int(bounds[2]) - int(bounds[0]) + 1
-            height = int(bounds[3]) - int(bounds[1]) + 1
-            if width > 0 and height > 0:
-                return (int(bounds[0]), int(bounds[1]), width, height)
+            return bounds
         frame, _error = session.capture_frame()
-        rect = getattr(session, "frame_rect", None)
-        if frame is not None and rect and rect[2] > 0 and rect[3] > 0:
-            return (int(rect[0]), int(rect[1]),
-                    int(rect[2]), int(rect[3]))
+        rect = _CompanionSession._valid_rect(getattr(session, "frame_rect", None))
+        if frame is not None and rect:
+            return rect
         return None
 
     @staticmethod
@@ -1880,7 +2191,10 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             x, y = self._fraction_point(rect, fx, fy)
         else:
             pos, error = self._cursor_position()
-            if pos is None:
+            if not (isinstance(pos, (tuple, list)) and len(pos) == 2
+                    and all(_finite_number(v) is not None
+                            and float(v) == int(float(v))
+                            for v in pos)):
                 detail = (" " + plain_error_text(error)) if error else ""
                 self._send_json(
                     {"error": "Could not read the cursor position "
@@ -2015,12 +2329,58 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         root = self.session.files_root
         if root is None:
             return None, "File sharing is off — start_companion was given no files_root."
-        rel = str(rel or "").lstrip("/").lstrip("\\")
+        if not isinstance(rel, str) or len(rel) > 4096:
+            return None, "That path is not usable - refused."
+        root_id = getattr(self.session, "files_root_id", None)
+        if root_id is not None:
+            try:
+                current = root.resolve().stat()
+            except OSError:
+                return None, ("The shared folder is no longer "
+                              "there - refused.")
+            if (current.st_dev, current.st_ino) != tuple(root_id):
+                return None, ("The shared folder changed since "
+                              "the companion started - refused. "
+                              "Restart the companion to share "
+                              "the new folder.")
+        rel = rel.lstrip("/").lstrip("\\")
         if not rel:
             return root, None
+        for segment in rel.replace("\\", "/").split("/"):
+            stem = segment.split(".", 1)[0].upper()
+            if (segment in (".", "..")
+                    or ":" in segment
+                    or segment != segment.rstrip(". ")
+                    or stem in ("CON", "PRN", "AUX", "NUL")
+                    or (len(stem) == 4 and stem[:3] in ("COM", "LPT")
+                        and stem[3].isdigit())):
+                if segment == "..":
+                    return None, ("That path escapes the shared "
+                                  "folder — refused.")
+                if segment in ("", "."):
+                    continue
+                return None, "That path is not usable - refused."
         try:
+            resolved_root = root.resolve()
+            walked = resolved_root
+            for segment in rel.replace("\\", "/").split("/"):
+                if segment in ("", "."):
+                    continue
+                walked = walked / segment
+                if walked.is_symlink():
+                    return None, ("That path is a link - refused. "
+                                  "Share the real folder or file "
+                                  "instead.")
             candidate = (root / rel).resolve()
-            candidate.relative_to(root.resolve())
+            candidate.relative_to(resolved_root)
+            walked = resolved_root
+            for segment in candidate.relative_to(
+                    resolved_root).parts:
+                walked = walked / segment
+                if walked.is_symlink():
+                    return None, ("That path is a link - refused. "
+                                  "Share the real folder or file "
+                                  "instead.")
         except (ValueError, OSError):
             return None, "That path escapes the shared folder — refused."
         if candidate != root.resolve() and _is_protected(candidate):
@@ -2029,11 +2389,17 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         return candidate, None
 
     def _list_files(self) -> None:
-        if self._require_session() is None:
+        token = self._require_session()
+        if token is None:
             return
         from urllib.parse import parse_qs, urlparse
 
         query = parse_qs(urlparse(self.path).query)
+        if len(query.get("path") or []) > 1:
+            self._send_json(
+                {"error": "Give one path, not several - "
+                          "nothing was listed."}, 400)
+            return
         rel = (query.get("path") or [""])[0]
         path, error = self._resolve_file(rel)
         if error or path is None:
@@ -2061,13 +2427,26 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                     resolved_child.relative_to(root.resolve())
                     if _is_protected(resolved_child):
                         continue
+                    try:
+                        child.name.encode("utf-8")
+                        str(resolved_child.relative_to(
+                            root.resolve())).encode("utf-8")
+                    except UnicodeEncodeError:
+                        truncated = True
+                        continue
+                    child_stat = child.stat()
+                    if not (stat.S_ISDIR(child_stat.st_mode)
+                            or stat.S_ISREG(child_stat.st_mode)):
+                        continue
                     if len(entries) >= _LIST_ENTRIES_MAX:
                         truncated = True
                         break
                     entries.append({
                         "name": child.name,
-                        "kind": "dir" if child.is_dir() else "file",
-                        "size": child.stat().st_size if child.is_file() else 0,
+                        "kind": "dir" if stat.S_ISDIR(
+                            child_stat.st_mode) else "file",
+                        "size": child_stat.st_size if stat.S_ISREG(
+                            child_stat.st_mode) else 0,
                         "path": str(resolved_child.relative_to(root.resolve())),
                     })
                 except (OSError, ValueError):
@@ -2091,6 +2470,10 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         _audit("companion_files",
                f"listed {_flat_echo(rel or '/', 120)} "
                f"({len(entries)} entries)")
+        if not self.session.valid_token(token, self._client_ip()):
+            self._send_json(
+                {"error": "Not paired — enter the PIN first."}, 401)
+            return
         self._send_json({"path": rel, "parent": parent,
                          "entries": entries, "truncated": truncated})
 
@@ -2101,28 +2484,46 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         from urllib.parse import parse_qs, urlparse
 
         query = parse_qs(urlparse(self.path).query)
+        if len(query.get("path") or []) > 1:
+            self._send_json(
+                {"error": "Give one path, not several - "
+                          "nothing was sent."}, 400)
+            return
         rel = (query.get("path") or [""])[0]
         path, error = self._resolve_file(rel)
         if error or path is None:
             self._send_json({"error": error or "No shared folder."}, 403)
             return
-        if not path.is_file():
+        try:
+            fd = os.open(
+                path,
+                os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_NOFOLLOW", 0))
+        except (FileNotFoundError, NotADirectoryError,
+                IsADirectoryError):
             self._send_json({"error": "That path is not a file."}, 400)
             return
-        try:
-            size = path.stat().st_size
         except OSError as e:
             self._send_json(
                 {"error": "Could not read the file. "
                           + plain_error_text(e)}, 500)
             return
-        if size > _FILE_DOWNLOAD_MAX_BYTES:
-            self._send_json(
-                {"error": f"That file is {size} bytes — the download cap is "
-                          f"{_FILE_DOWNLOAD_MAX_BYTES}."}, 403)
-            return
         try:
-            with open(path, "rb") as handle:
+            file_stat = os.fstat(fd)
+            if not stat.S_ISREG(file_stat.st_mode):
+                os.close(fd)
+                self._send_json(
+                    {"error": "That path is not a file."}, 400)
+                return
+            size = file_stat.st_size
+            if size > _FILE_DOWNLOAD_MAX_BYTES:
+                os.close(fd)
+                self._send_json(
+                    {"error": f"That file is {size} bytes — the download cap is "
+                              f"{_FILE_DOWNLOAD_MAX_BYTES}."}, 403)
+                return
+            with os.fdopen(fd, "rb") as handle:
                 data = handle.read(_FILE_DOWNLOAD_MAX_BYTES + 1)
         except OSError as e:
             self._send_json(
@@ -2139,7 +2540,7 @@ class _CompanionHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {"error": "Not paired — enter the PIN first."}, 401)
             return
-        from urllib.parse import quote as _quote
+        from urllib.parse import quote_from_bytes as _quote_bytes
 
         safe_name = "".join(
             ch if ch.isascii() and ch.isprintable()
@@ -2151,7 +2552,9 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Disposition",
             f'attachment; filename="{safe_name}"; '
-            f"filename*=UTF-8''{_quote(path.name, safe='')}")
+            "filename*=UTF-8''" + _quote_bytes(
+                path.name.encode("utf-8", "surrogateescape"),
+                safe=""))
         self.end_headers()
         written = self.wfile.write(data)
         if written is not None and written < len(data):
@@ -2179,12 +2582,23 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                           "file part."}, 400)
             return
         boundary = None
-        for piece in content_type.split(";"):
-            piece = piece.strip()
-            if piece.startswith("boundary="):
-                boundary = piece[len("boundary="):].strip().strip('"')
-        if not boundary:
-            self._send_json({"error": "No multipart boundary."}, 400)
+        boundary_count = 0
+        for piece in _split_header_params(content_type)[1:]:
+            if "=" not in piece:
+                continue
+            key, raw = piece.split("=", 1)
+            if key.strip().lower() != "boundary":
+                continue
+            boundary_count += 1
+            boundary = raw.strip()
+            if len(boundary) >= 2 and boundary[0] == '"' \
+                    and boundary[-1] == '"':
+                boundary = boundary[1:-1]
+        if not boundary or boundary_count != 1 \
+                or len(boundary) > 70 \
+                or any(ord(ch) < 33 or ord(ch) > 126
+                       for ch in boundary):
+            self._send_json({"error": "No usable multipart boundary."}, 400)
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -2218,6 +2632,11 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                           "was saved."}, 400)
             return
         filename, data = parts[0]
+        if not data:
+            self._send_json(
+                {"error": "That file is empty - nothing was saved."},
+                400)
+            return
         if len(data) > _FILE_UPLOAD_MAX_BYTES:
             self._send_json(
                 {"error": f"That file is over the "
@@ -2239,7 +2658,10 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 or filename != filename.strip()
                 or filename != filename.rstrip(". ")
                 or any(ch in filename for ch in ':*?"<>|')
-                or any(ord(ch) < 32 for ch in filename)
+                or any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F
+                       or 0xD800 <= ord(ch) <= 0xDFFF
+                       or unicodedata.category(ch) == "Cf"
+                       for ch in filename)
                 or stem in ("CON", "PRN", "AUX", "NUL")
                 or (len(stem) == 4 and stem[:3] in ("COM", "LPT")
                     and stem[3].isdigit())):
@@ -2282,8 +2704,18 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                           "partial copy was removed. "
                           + plain_error_text(exc)}, 500)
             return
+        if not self.session.valid_token(token, self._client_ip()):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._send_json(
+                {"error": "Not paired — enter the PIN first. "
+                          "The upload was removed."}, 401)
+            return
         _audit("companion_files",
-               f"uploaded {filename} ({len(data)} bytes)")
+               f"uploaded {_flat_echo(filename, 120)} "
+               f"({len(data)} bytes)")
         try:
             from .file_qa import set_current_files
             set_current_files([str(path)])
@@ -2298,10 +2730,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         on its next /api/status poll. Same session-token auth as
         every other POST here; the funnel tool notify_my_phone
         is the voice path to the same banner."""
-        if self._require_session() is None:
+        token = self._require_session()
+        if token is None:
             return
         body = self._read_json() or {}
-        ok, text = self.session.notify(body.get("text"))
+        ok, text = self.session.notify(
+            body.get("text"), token=token, ip=self._client_ip())
         if not ok:
             self._send_json({"error": text}, 400)
             return
@@ -2424,8 +2858,14 @@ def _tool_notify_my_phone(text: str = "") -> str:
                 "it - the banner \"%s\" will show on the "
                 "companion page if a phone pairs and checks in "
                 "within 5 minutes." % result)
+    seen = get_session().last_seen()
+    if seen is None or time.time() - seen > 30:
+        return ("A phone is paired but has not checked in "
+                "recently, so it may not see the banner \"%s\" "
+                "before it expires in 5 minutes." % result)
     return ("Sent to your phone — it will show \"%s\" on the "
-            "companion page the next time it checks in." % result)
+            "companion page the next time it checks in, "
+            "within 5 minutes." % result)
 
 
 def register_all(registry) -> None:

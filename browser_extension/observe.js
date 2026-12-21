@@ -62,12 +62,15 @@
     }
     var host = origin;
     try {
-      host = new URL(origin).hostname.toLowerCase();
+      host = new URL(origin).hostname.toLowerCase()
+        .replace(/\.+$/, '');
     } catch (err) {
       host = String(origin).toLowerCase();
     }
     for (var i = 0; i < deniedOrigins.length; i++) {
-      var domain = String(deniedOrigins[i]).toLowerCase().replace(/\.$/, '');
+      var domain = String(deniedOrigins[i]).toLowerCase()
+        .replace(/^https?:\/\//, '').replace(/^\*\./, '')
+        .split('/')[0].split(':')[0].replace(/\.+$/, '');
       if (host === domain || host.slice(-(domain.length + 1)) === '.' + domain) {
         return true;
       }

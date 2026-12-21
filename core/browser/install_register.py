@@ -69,7 +69,9 @@ reports "host not registered" on first use.
 
 import json
 import os
+import re
 import sys
+import tempfile
 from pathlib import Path
 
 HOST_NAME = "com.vyuk.browser_host"
@@ -108,6 +110,32 @@ def default_python_path() -> str:
     return sys.executable
 
 
+_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}/$")
+_EXTENSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$")
+
+
+def _valid_origins(values) -> list:
+    if not isinstance(values, list):
+        return []
+    out = []
+    for value in values:
+        if isinstance(value, str) and _ORIGIN_RE.match(value) \
+                and value not in out:
+            out.append(value)
+    return out
+
+
+def _valid_extensions(values) -> list:
+    if not isinstance(values, list):
+        return []
+    out = []
+    for value in values:
+        if isinstance(value, str) and _EXTENSION_RE.match(value) \
+                and value not in out:
+            out.append(value)
+    return out
+
+
 def host_manifest(host_name: str, launcher_path, extension_id=None,
                   extension_ids=None, allowed_origins=None) -> dict:
     """The native-messaging host manifest Chrome/Edge read.
@@ -122,7 +150,7 @@ def host_manifest(host_name: str, launcher_path, extension_id=None,
     never write one (see :func:`register_browser_host`).
     """
     if allowed_origins is not None:
-        origins = [str(o) for o in allowed_origins if str(o).strip()]
+        origins = _valid_origins(allowed_origins)
     elif extension_ids is not None:
         from .extension_ids import allowed_origins_for
         origins = allowed_origins_for(extension_ids)
@@ -150,10 +178,10 @@ def firefox_host_manifest(host_name: str, launcher_path,
     accepts no extension — callers must never write one.
     """
     if allowed_extensions is not None:
-        extensions = [str(e) for e in allowed_extensions
-                      if str(e).strip()]
+        extensions = _valid_extensions(allowed_extensions)
     else:
-        extensions = [str(firefox_id)] if firefox_id else []
+        extensions = _valid_extensions(
+            [firefox_id] if firefox_id else [])
     return {
         "name": host_name,
         "description": "VYUK browser host (native messaging)",
@@ -172,8 +200,28 @@ def _read_existing_origins(manifest_path) -> list:
         return []
     if not isinstance(data, dict):
         return []
-    origins = data.get("allowed_origins") or []
-    return [str(o) for o in origins if isinstance(o, str) and o.strip()]
+    return _valid_origins(data.get("allowed_origins"))
+
+
+def _read_existing_moz_extensions(manifest_path) -> list:
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    origins = data.get("allowed_origins")
+    if not isinstance(origins, list):
+        return []
+    out = []
+    for origin in origins:
+        if isinstance(origin, str) and origin.startswith(
+                "moz-extension://") and origin.endswith("/"):
+            candidate = origin[len("moz-extension://"):-1]
+            if _valid_extensions([candidate]) \
+                    and candidate not in out:
+                out.append(candidate)
+    return out
 
 
 def _read_existing_extensions(manifest_path) -> list:
@@ -185,8 +233,7 @@ def _read_existing_extensions(manifest_path) -> list:
         return []
     if not isinstance(data, dict):
         return []
-    extensions = data.get("allowed_extensions") or []
-    return [str(e) for e in extensions if isinstance(e, str) and e.strip()]
+    return _valid_extensions(data.get("allowed_extensions"))
 
 
 def _resolve_ids(extension_id=None, extension_ids=None):
@@ -232,9 +279,18 @@ def _write_json_file(data: dict, path) -> Path:
     """Write ``data`` as JSON, atomically (tmp + replace)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -367,8 +423,8 @@ def _register_darwin(python_path, launcher_path, extension_id,
             written.append(f"{browser} {manifest_path} ({note})")
         firefox_id = ids.get("firefox")
         fx_path = darwin_manifest_dir("firefox") / f"{host_name}.json"
-        if firefox_id:
-            extensions = [firefox_id]
+        if _valid_extensions([firefox_id] if firefox_id else []):
+            extensions = _valid_extensions([firefox_id])
             note = "resolved extension id(s)"
         else:
             extensions = _read_existing_extensions(fx_path)
@@ -489,17 +545,13 @@ def register_browser_host(python_path=None, launcher_path=None,
         if origins:
             note = "preserved existing allowed_origins (no id resolvable)"
     firefox_id = ids.get("firefox")
-    if isinstance(firefox_id, str) and firefox_id.strip():
-        extensions = [firefox_id.strip()]
+    if _valid_extensions([firefox_id] if firefox_id else []):
+        extensions = _valid_extensions([firefox_id])
         firefox_note = "resolved extension id(s)"
     else:
         extensions = _read_existing_extensions(firefox_manifest_path)
         if not extensions:
-            extensions = [
-                origin[len("moz-extension://"):].strip("/")
-                for origin in existing_origins
-                if origin.startswith("moz-extension://")
-                and origin[len("moz-extension://"):].strip("/")]
+            extensions = _read_existing_moz_extensions(manifest_path)
         firefox_note = ("preserved existing allowed_extensions "
                         "(no id resolvable)") if extensions else ""
     if not origins and not extensions:

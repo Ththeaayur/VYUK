@@ -63,18 +63,50 @@ class ClipboardSnapshot:
 
     def __init__(self, formats=None, skipped=0, total_bytes=0,
                  format_names=None, history_excluded=None):
-        self.formats = dict(formats or {})
-        self.skipped = skipped
-        self.total_bytes = total_bytes
-        self.format_names = (dict(format_names)
-                             if isinstance(format_names, dict)
-                             else None)
-        self.history_excluded = history_excluded
+        self.formats = {}
+        dropped = 0
+        kept_bytes = 0
+        if isinstance(formats, dict):
+            for fmt, blob in formats.items():
+                if isinstance(fmt, bool) or not isinstance(fmt, int) \
+                        or fmt <= 0 or fmt in _HANDLE_FORMATS \
+                        or not isinstance(
+                            blob, (bytes, bytearray, memoryview)):
+                    continue
+                if len(self.formats) >= _CLIPBOARD_MAX_FORMATS \
+                        or kept_bytes + len(blob) \
+                        > _CLIPBOARD_MAX_BYTES:
+                    dropped += 1
+                    continue
+                self.formats[fmt] = bytes(blob)
+                kept_bytes += len(blob)
+        self.skipped = (skipped if isinstance(skipped, int)
+                        and not isinstance(skipped, bool)
+                        and skipped > 0 else 0) + dropped
+        self.total_bytes = kept_bytes
+        self.format_names = {}
+        if isinstance(format_names, dict):
+            for fmt, name in format_names.items():
+                if len(self.format_names) >= _CLIPBOARD_MAX_FORMATS:
+                    break
+                if isinstance(fmt, int) \
+                        and not isinstance(fmt, bool) and fmt > 0 \
+                        and isinstance(name, str) \
+                        and len(name) <= 256:
+                    self.format_names[fmt] = name
+            if not self.format_names:
+                self.format_names = None
+        else:
+            self.format_names = None
+        self.history_excluded = history_excluded if isinstance(
+            history_excluded, bool) else None
 
     def clear(self) -> None:
         """Drop the saved bytes — retention ends here, always."""
         self.formats.clear()
         self.total_bytes = 0
+        self.format_names = None
+        self.history_excluded = None
 
     def describe(self) -> str:
         parts = [f"{len(self.formats)} format(s)"]
@@ -113,12 +145,11 @@ def save_clipboard() -> ClipboardSnapshot | None:
                             blob, (bytes, bytearray, memoryview)):
                     skipped += 1
                     continue
-                blob = bytes(blob)
                 size = len(blob)
                 if total + size > _CLIPBOARD_MAX_BYTES:
                     skipped += 1
                     continue
-                formats[fmt] = blob
+                formats[fmt] = bytes(blob)
                 total += size
             if len(raw) > _CLIPBOARD_MAX_FORMATS:
                 skipped += len(raw) - _CLIPBOARD_MAX_FORMATS
@@ -197,18 +228,40 @@ def _restore_snapshot(snapshot: ClipboardSnapshot) -> bool:
     restored (the caller reports that honestly). Never raises."""
     if _clipboard_backend is not None:
         try:
-            _clipboard_backend["formats"] = dict(snapshot.formats)
+            formats = {}
+            ok = True
+            total = 0
+            for fmt, blob in dict(snapshot.formats).items():
+                if isinstance(fmt, bool) or not isinstance(fmt, int) \
+                        or fmt <= 0 or fmt in _HANDLE_FORMATS \
+                        or not isinstance(
+                            blob, (bytes, bytearray, memoryview)) \
+                        or len(formats) >= _CLIPBOARD_MAX_FORMATS \
+                        or total + len(blob) > _CLIPBOARD_MAX_BYTES:
+                    ok = False
+                    continue
+                formats[fmt] = bytes(blob)
+                total += len(blob)
+            _clipboard_backend["formats"] = formats
             if snapshot.format_names is None:
                 _clipboard_backend.pop("format_names", None)
             else:
-                _clipboard_backend["format_names"] = dict(
-                    snapshot.format_names)
+                _clipboard_backend["format_names"] = {
+                    fmt: name
+                    for fmt, name in dict(
+                        snapshot.format_names).items()
+                    if isinstance(fmt, int)
+                    and not isinstance(fmt, bool) and fmt > 0
+                    and isinstance(name, str)}
             if snapshot.history_excluded is None:
                 _clipboard_backend.pop("history_excluded", None)
-            else:
+            elif isinstance(snapshot.history_excluded, bool):
                 _clipboard_backend["history_excluded"] = (
                     snapshot.history_excluded)
-            return True
+            else:
+                _clipboard_backend.pop("history_excluded", None)
+                ok = False
+            return ok
         except Exception:  # noqa: BLE001
             return False
     user32 = _win32_clipboard()
@@ -225,13 +278,19 @@ def _restore_snapshot(snapshot: ClipboardSnapshot) -> bool:
             if not user32.EmptyClipboard():
                 return False
             ok = True
+            total = 0
+            placed = 0
             for fmt, blob in snapshot.formats.items():
                 if isinstance(fmt, bool) or not isinstance(fmt, int) \
                         or fmt <= 0 or fmt in _HANDLE_FORMATS \
                         or not isinstance(
-                            blob, (bytes, bytearray, memoryview)):
+                            blob, (bytes, bytearray, memoryview)) \
+                        or placed >= _CLIPBOARD_MAX_FORMATS \
+                        or total + len(blob) > _CLIPBOARD_MAX_BYTES:
                     ok = False
                     continue
+                total += len(blob)
+                placed += 1
                 blob = bytes(blob)
                 handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(blob) or 1)
                 if not handle:
@@ -266,7 +325,9 @@ def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
     when the flag placement failed, so callers claimed
     "history-excluded" for text that may be in Win+V history).
     Never raises."""
-    if not isinstance(text, str):
+    if not isinstance(text, str) or "\x00" in text \
+            or len(text) > _CLIPBOARD_PASTE_MAX_CHARS \
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
         return False, False
     if _clipboard_backend is not None:
         try:
@@ -311,34 +372,35 @@ def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
             # of the flag placement is tracked (Tier 5 B-M06):
             # the flag is best-effort, but its failure is no
             # longer swallowed — the caller reports it honestly.
-            excluded = False
+            excluded = True
             for flag_name in ("CanIncludeInClipboardHistory",
                               "CanUploadToCloudClipboard",
                               "ExcludeClipboardContentFromMonitorProcessing"):
                 try:
                     fmt = user32.RegisterClipboardFormatW(flag_name)
                     if not fmt:
+                        excluded = False
                         continue
                     flag = ctypes.create_string_buffer(
                         b"\x00\x00\x00\x00", 4)
                     h2 = kernel32.GlobalAlloc(GMEM_MOVEABLE, 4)
                     if not h2:
+                        excluded = False
                         continue
                     p2 = kernel32.GlobalLock(h2)
                     if not p2:
                         kernel32.GlobalFree(h2)
+                        excluded = False
                         continue
                     try:
                         ctypes.memmove(p2, flag, 4)
                     finally:
                         kernel32.GlobalUnlock(h2)
-                    if user32.SetClipboardData(fmt, h2):
-                        if flag_name == "CanIncludeInClipboardHistory":
-                            excluded = True
-                    else:
+                    if not user32.SetClipboardData(fmt, h2):
                         kernel32.GlobalFree(h2)
+                        excluded = False
                 except Exception:  # noqa: BLE001
-                    pass
+                    excluded = False
             return True, excluded
         finally:
             user32.CloseClipboard()
@@ -351,7 +413,9 @@ def clipboard_backend_active() -> bool:
 
 
 def place_text_excluding_history(text: str) -> tuple[bool, bool]:
-    if not isinstance(text, str):
+    if not isinstance(text, str) or "\x00" in text \
+            or len(text) > _CLIPBOARD_PASTE_MAX_CHARS \
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
         return False, False
     return _set_text_excluding_history(text)
 
@@ -537,20 +601,24 @@ def clipboard_format_kinds():
             return None
     if not ids:
         return {"empty"}
+    if len(ids) > _CLIPBOARD_MAX_FORMATS:
+        ids = ids[:_CLIPBOARD_MAX_FORMATS]
+        kinds.add("other")
     for fmt in ids:
         if isinstance(fmt, bool) or not isinstance(fmt, int) \
                 or fmt <= 0:
             kinds.add("other")
             continue
         raw_name = names.get(fmt)
-        name = raw_name.lower() if isinstance(raw_name, str) else ""
+        name = (raw_name.strip().lower().split(";", 1)[0].strip()
+                if isinstance(raw_name, str) else "")
         if fmt in (1, 7, 13):
             kinds.add("text")
         elif fmt == 15 or name in (
                 "filenamew", "filename", "filegroupdescriptorw",
                 "filegroupdescriptor", "filecontents"):
             kinds.add("files")
-        elif fmt in (2, 6, 8, 17) or name in (
+        elif fmt in (2, 3, 6, 8, 14, 17) or name in (
                 "png", "jfif", "gif", "tiff") \
                 or name.startswith("image/"):
             kinds.add("image")
@@ -590,6 +658,46 @@ def clear_clipboard_formats() -> bool:
         return False
 
 
+def _paste_outcome_ok(outcome) -> bool:
+    if outcome is None or outcome is True:
+        return True
+    if outcome is False:
+        return False
+    if isinstance(outcome, (int, float)) \
+            and not isinstance(outcome, bool):
+        return outcome != 0 and outcome == outcome
+    if isinstance(outcome, str):
+        word = outcome.strip().lower()
+        if word in ("", "false", "no", "0", "none", "failed",
+                    "failure", "error", "refused", "blocked",
+                    "unavailable", "not pasted", "paste failed"):
+            return False
+        return not word.startswith(
+            ("could not", "couldn't", "cannot", "can't",
+             "failed", "failure", "error", "refused", "blocked",
+             "unavailable", "unable", "not ", "did not",
+             "didn't", "no paste", "paste failed"))
+    if isinstance(outcome, (list, tuple, set, frozenset)):
+        return bool(outcome)
+    if isinstance(outcome, dict):
+        if outcome.get("ok") is False \
+                or outcome.get("success") is False \
+                or outcome.get("pasted") is False:
+            return False
+        kind = outcome.get("kind")
+        return not (isinstance(kind, str) and kind.strip().lower()
+                    in ("failed", "failure", "error", "refused",
+                        "blocked", "unavailable"))
+    kind = getattr(outcome, "kind", None)
+    if isinstance(kind, str) and kind.strip().lower() in (
+            "failed", "failure", "error", "refused", "blocked",
+            "unavailable"):
+        return False
+    if getattr(outcome, "ok", None) is False:
+        return False
+    return True
+
+
 def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
     """HA-6 rung: paste `text` via the clipboard, then restore.
 
@@ -607,6 +715,12 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
         return False, ("clipboard paste refused: no text was "
                        "given, so nothing was pasted and your "
                        "clipboard is unchanged.")
+    if "\x00" in text or any(
+            0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return False, ("clipboard paste refused: the text contains "
+                       "a NUL or broken character, which would cut "
+                       "the pasted text short, so nothing was pasted "
+                       "and your clipboard is unchanged.")
     if not callable(paste_fn):
         return False, ("clipboard paste refused: no paste action "
                        "was given, so nothing was pasted and your "
@@ -634,23 +748,87 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
             "that part of what you had copied may be lost.")
     pasted = False
     history_excluded = False
+    placed = False
+    placed_kinds = None
+    changed_during = False
+    restored = False
     try:
         placed, history_excluded = _set_text_excluding_history(text)
-        if not placed:
-            return False, ("clipboard paste failed: the text could not "
-                           "be placed on the clipboard.")
-        try:
-            outcome = paste_fn()
-            pasted = outcome is not False and not (
-                isinstance(outcome, str) and (
-                    outcome.startswith(("Could not", "Failed"))))
-            if not pasted:
-                raise RuntimeError("paste action reported failure")
-        except Exception:  # noqa: BLE001 — paste keystroke failed
-            pasted = False
+        if placed:
+            try:
+                placed_kinds = clipboard_format_kinds()
+            except Exception:
+                placed_kinds = None
+            try:
+                outcome = paste_fn()
+                pasted = _paste_outcome_ok(outcome)
+                if not pasted:
+                    raise RuntimeError("paste action reported failure")
+            except Exception:  # noqa: BLE001 — paste keystroke failed
+                pasted = False
     finally:
-        restored = _restore_snapshot(snapshot)
+        if placed:
+            try:
+                current_kinds = clipboard_format_kinds()
+                known = clipboard_text_chars()
+                if placed_kinds is not None \
+                        and current_kinds != placed_kinds:
+                    changed_during = True
+                elif known is None:
+                    changed_during = True
+                elif known != len(text):
+                    changed_during = True
+                else:
+                    current = read_clipboard_text_prefix(
+                        len(text) + 1)
+                    changed_during = current != text
+            except Exception:
+                changed_during = True
+            restored = False if changed_during else _restore_snapshot(
+                snapshot)
+        else:
+            try:
+                current_snapshot = save_clipboard()
+            except Exception:
+                current_snapshot = None
+            if current_snapshot is not None \
+                    and current_snapshot.formats == snapshot.formats \
+                    and current_snapshot.format_names \
+                    == snapshot.format_names:
+                restored = True
+            elif current_snapshot is not None \
+                    and not current_snapshot.formats:
+                restored = _restore_snapshot(snapshot)
+            elif current_snapshot is None:
+                restored = False
+            else:
+                changed_during = True
+                restored = False
         snapshot.clear()  # retention ends here, success or not
+    if not placed:
+        if changed_during:
+            return False, ("clipboard paste failed: the text could "
+                           "not be placed on the clipboard, and the "
+                           "clipboard changed meanwhile, so the new "
+                           "copy was kept.")
+        if not restored:
+            return False, ("clipboard paste failed: the text could "
+                           "not be placed on the clipboard, and the "
+                           "previous clipboard could not be put back "
+                           "— what you had copied may be lost.")
+        return False, ("clipboard paste failed: the text could not "
+                       "be placed on the clipboard; your previous "
+                       "clipboard is unchanged.")
+    if changed_during:
+        kept = ("the clipboard changed while pasting, so the new "
+                "copy was kept and the previous clipboard was not "
+                "restored over it.")
+        if not pasted:
+            return False, ("the paste keystroke did not run; "
+                           + kept)
+        return True, ("pasted, but " + kept
+                      + " Nothing of the old clipboard was kept."
+                      + skipped_note)
     if not pasted:
         note = ("the paste keystroke did not run; the clipboard was "
                 f"restored ({saved_desc})." + skipped_note)
@@ -695,22 +873,81 @@ def ole_drag_drop(x1, y1, x2, y2, duration: float = 0.8) -> str:
     """Pilot drag: seeded-Bezier cursor drag with the clipboard
     saved and restored around it. NOT a COM OLE drag — the result
     says so. Never raises."""
+    coords = []
+    for value in (x1, y1, x2, y2):
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)) \
+                or value != value \
+                or value in (float("inf"), float("-inf")) \
+                or abs(value) > 100000 \
+                or int(value) != value:
+            return ("Drag refused: the drag coordinates must be "
+                    "whole numbers, so nothing was dragged and "
+                    "your clipboard is unchanged. (Drag pilot: a "
+                    "cursor drag on the seeded-Bezier path, not a "
+                    "COM OLE DoDragDrop — true OLE data objects "
+                    "stay STUDY.)")
+        coords.append(int(value))
+    if isinstance(duration, bool) or not isinstance(
+            duration, (int, float)) \
+            or duration != duration \
+            or duration in (float("inf"), float("-inf")) \
+            or duration < 0 or duration > 30:
+        return ("Drag refused: the drag duration must be between "
+                "0 and 30 seconds, so nothing was dragged and "
+                "your clipboard is unchanged. (Drag pilot: a "
+                "cursor drag on the seeded-Bezier path, not a "
+                "COM OLE DoDragDrop — true OLE data objects "
+                "stay STUDY.)")
     snapshot = None
     if _is_windows() or _clipboard_backend is not None:
         snapshot = save_clipboard()
+        if snapshot is None:
+            return ("Drag refused: the current clipboard could "
+                    "not be saved first, so dragging would risk "
+                    "losing what you had copied. (Drag pilot: a "
+                    "cursor drag on the seeded-Bezier path, not a "
+                    "COM OLE DoDragDrop — true OLE data objects "
+                    "stay STUDY.)")
     try:
         from . import cursor as _cursor  # Phase 3 D4d: cursor hub now in core/desktop/; S7a interim closed
 
-        result = _cursor.drag_cursor(int(x1), int(y1), int(x2), int(y2),
-                                     duration=duration)
+        result = _cursor.drag_cursor(
+            coords[0], coords[1], coords[2], coords[3],
+            duration=float(duration))
+        if not isinstance(result, str) or not result:
+            result = "Drag finished with no report from the cursor."
     except Exception as e:  # noqa: BLE001
-        result = f"Drag unavailable: {e}"
+        detail = " ".join(str(e).split())[:200]
+        result = f"Drag unavailable: {detail}"
     if snapshot is not None:
-        restored = _restore_snapshot(snapshot)
-        snapshot.clear()
-        if not restored:
-            result += (" The clipboard could not be restored after "
-                       "the drag — what was copied before may be lost.")
+        current = save_clipboard()
+        if current is None:
+            snapshot.clear()
+            result += (" The clipboard could not be read after "
+                       "the drag, so it was not restored over "
+                       "whatever is on it now — what was copied "
+                       "before may be lost.")
+        else:
+            changed_during = (
+                current.formats != snapshot.formats
+                or current.format_names != snapshot.format_names
+                or current.history_excluded
+                != snapshot.history_excluded)
+            if changed_during:
+                restored = False
+            elif snapshot.skipped:
+                restored = True
+            else:
+                restored = _restore_snapshot(snapshot)
+            snapshot.clear()
+            if changed_during:
+                result += (" The clipboard changed during the drag, so "
+                           "the new copy was kept and the previous "
+                           "clipboard was not restored over it.")
+            elif not restored:
+                result += (" The clipboard could not be restored after "
+                           "the drag — what was copied before may be lost.")
     return (result + " (Drag pilot: a cursor drag on the seeded-Bezier "
             "path, not a COM OLE DoDragDrop — true OLE data objects "
             "stay STUDY.)")

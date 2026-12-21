@@ -453,6 +453,7 @@ class _PlatformBackend:
         self._loop_latest = None  # (array, timestamp) or None
         self._loop_output = None
         self._loop_region = None
+        self._loop_generation = 0
 
     def outputs(self) -> list:
         displays = None
@@ -460,18 +461,32 @@ class _PlatformBackend:
             displays = self._backend.list_displays()
         except Exception:  # noqa: BLE001 — fall back to one output
             displays = None
-        if displays:
+        if displays is not None:
+            if not isinstance(displays, (list, tuple)):
+                raise CaptureFailed(
+                    "could not read the monitor list: the "
+                    "display list is not readable")
             out = []
             for d in displays:
-                try:
-                    out.append({
-                        "x": int(d["left"]), "y": int(d["top"]),
-                        "width": int(d["width"]),
-                        "height": int(d["height"]),
-                        "primary": d.get("primary") is True,
-                    })
-                except (KeyError, TypeError, ValueError, AttributeError):
-                    continue
+                if not isinstance(d, dict):
+                    raise CaptureFailed(
+                        "could not read the monitor list: a "
+                        "display entry is not readable")
+                x = _whole_number(d.get("left"))
+                y = _whole_number(d.get("top"))
+                width = _whole_number(d.get("width"))
+                height = _whole_number(d.get("height"))
+                if x is None or y is None or width is None \
+                        or height is None or width <= 0 \
+                        or height <= 0:
+                    raise CaptureFailed(
+                        "could not read the monitor list: a "
+                        "display has unreadable geometry")
+                out.append({
+                    "x": x, "y": y, "width": width,
+                    "height": height,
+                    "primary": d.get("primary") is True,
+                })
             if out:
                 out.sort(key=lambda o: not o["primary"])
                 for i, item in enumerate(out):
@@ -482,22 +497,35 @@ class _PlatformBackend:
             bounds = self._backend.virtual_screen_bounds()
         except Exception:  # noqa: BLE001 — no bounds: no outputs
             bounds = None
-        if bounds is None:
+        if bounds is None or isinstance(bounds, (str, bytes, dict)) \
+                or not hasattr(bounds, "__len__") \
+                or len(bounds) != 4:
             raise CaptureFailed(
                 "could not read the monitor list: no displays reported")
-        left, top, right, bottom = (int(v) for v in bounds)
+        values = [_whole_number(v) for v in bounds]
+        if any(v is None for v in values) \
+                or values[2] <= values[0] or values[3] <= values[1]:
+            raise CaptureFailed(
+                "could not read the monitor list: no displays reported")
+        left, top, right, bottom = values
         return [{"index": 1, "x": left, "y": top,
-                 "width": right - left + 1,
-                 "height": bottom - top + 1, "primary": True}]
+                 "width": right - left,
+                 "height": bottom - top, "primary": True}]
 
     def _virtual_origin(self):
         try:
             bounds = self._backend.virtual_screen_bounds()
         except Exception:  # noqa: BLE001 — origin unknown: (0, 0)
             return 0, 0
-        if bounds is None:
+        if bounds is None or isinstance(bounds, (str, bytes, dict)) \
+                or not hasattr(bounds, "__len__") \
+                or len(bounds) != 4:
             return 0, 0
-        return int(bounds[0]), int(bounds[1])
+        x = _whole_number(bounds[0])
+        y = _whole_number(bounds[1])
+        if x is None or y is None:
+            return 0, 0
+        return x, y
 
     def _full_image(self):
         """The whole virtual desktop as an RGB PIL image, or
@@ -510,7 +538,11 @@ class _PlatformBackend:
                 str(exc) or "screen capture failed") from exc
         if image is None:
             raise CaptureFailed("screen capture returned no image")
-        return image.convert("RGB")
+        try:
+            return image.convert("RGB")
+        except Exception as exc:  # noqa: BLE001
+            raise CaptureFailed(
+                "screen capture returned an unreadable image") from exc
 
     def _crop_array(self, image, left, top, right, bottom):
         import numpy as np
@@ -554,6 +586,8 @@ class _PlatformBackend:
         self._loop_output = int(output)
         self._loop_region = tuple(int(v) for v in region)
         self._loop_latest = None
+        self._loop_generation += 1
+        generation = self._loop_generation
 
         def _run():
             interval = 1.0 / max(1, int(target_fps))
@@ -568,9 +602,11 @@ class _PlatformBackend:
                     # never a crash — the reflex session's
                     # staleness check is the honest signal).
                     frame = None
-                if frame is not None:
+                if frame is not None and not stop.is_set():
                     with self._loop_lock:
-                        self._loop_latest = (frame, time.monotonic())
+                        if generation == self._loop_generation:
+                            self._loop_latest = (
+                                frame, time.monotonic())
                 stop.wait(interval)
 
         thread = threading.Thread(target=_run, daemon=True,
@@ -587,10 +623,17 @@ class _PlatformBackend:
         thread, self._loop_thread = self._loop_thread, None
         self._loop_output = None
         self._loop_region = None
+        self._loop_generation += 1
+        with self._loop_lock:
+            self._loop_latest = None
         if stop is not None:
             stop.set()
         if thread is not None:
             thread.join(timeout=2.0)
+            if thread.is_alive():
+                raise CaptureFailed(
+                    "the capture loop did not stop cleanly - "
+                    "its thread is still finishing a grab")
 
     def is_loop_running(self) -> bool:
         return self._loop_thread is not None \
@@ -635,13 +678,54 @@ def engine_status() -> dict:
         return {"available": False, "backend": None,
                 "error": e.detail}
     return {"available": True,
-            "backend": getattr(be, "backend_name", "injected"),
+            "backend": _backend_name(be),
             "error": None}
 
 
 # ----------------------------------------------------------------
 # The real backend — DXcam, and nothing else
 # ----------------------------------------------------------------
+
+def _wrapper_outputs(listed, with_device=False) -> list:
+    if not isinstance(listed, dict) or listed.get("ok") is not True:
+        reason = listed.get("reason") if isinstance(listed, dict) \
+            else None
+        raise CaptureFailed(
+            "could not read the monitor list: "
+            + _clean_reason(reason))
+    monitors = listed.get("monitors")
+    if not isinstance(monitors, (list, tuple)):
+        raise CaptureFailed(
+            "could not read the monitor list: the monitor "
+            "list is not readable")
+    out = []
+    for m in monitors:
+        if not isinstance(m, dict):
+            raise CaptureFailed(
+                "could not read the monitor list: a monitor "
+                "entry is not readable")
+        index = _whole_number(m.get("index"))
+        x = _whole_number(m.get("left"))
+        y = _whole_number(m.get("top"))
+        width = _whole_number(m.get("width"))
+        height = _whole_number(m.get("height"))
+        if index is None or x is None or y is None \
+                or width is None or height is None:
+            raise CaptureFailed(
+                "could not read the monitor list: a monitor "
+                "has unreadable geometry")
+        item = {
+            "index": index, "x": x, "y": y,
+            "width": width, "height": height,
+            "primary": m.get("primary") is True,
+        }
+        if with_device:
+            device = m.get("name")
+            item["device"] = device if isinstance(device, str) \
+                else None
+        out.append(item)
+    return out
+
 
 class _DxcamBackend:
     """Desktop Duplication frames via DXcam.
@@ -664,35 +748,16 @@ class _DxcamBackend:
     backend_name = "dxcam"
 
     def outputs(self) -> list:
+        """Monitor geometry from the PyMonCtl wrapper, device
+        name included so a wrong-monitor grab can be diagnosed.
+        The index mapping itself, PyMonCtl list order equals
+        DXcam output_idx order, is an assumed identity, not a
+        verified one: DXcam exposes no output rectangle to
+        match by, so a multi-monitor Windows host must still
+        verify it live."""
         from .pywinctl_wrapper import monitors as _monitors
 
-        listed = _monitors()
-        if not listed["ok"]:
-            raise CaptureFailed(
-                "could not read the monitor list: "
-                + str(listed.get("reason")))
-        out = []
-        for m in listed["monitors"]:
-            out.append({
-                "index": int(m["index"]),
-                "x": int(m["left"]),
-                "y": int(m["top"]),
-                "width": int(m["width"]),
-                "height": int(m["height"]),
-                "primary": bool(m["primary"]),
-                # Tier 5 B-L14: the device name rides along so a
-                # wrong-monitor grab can be diagnosed (which
-                # physical display the index was taken to mean).
-                # The index mapping itself — PyMonCtl list order
-                # == DXcam output_idx order — is still an ASSUMED
-                # identity, not a verified one: DXcam exposes no
-                # output rectangle to match by, so a multi-monitor
-                # Windows host must still verify it live (flagged
-                # "verify on Windows"); if the enumerations ever
-                # disagree, grab() captures the wrong monitor.
-                "device": m.get("name"),
-            })
-        return out
+        return _wrapper_outputs(_monitors(), with_device=True)
 
     @staticmethod
     def _make_camera(output: int, region):
@@ -801,28 +866,24 @@ class _ImageGrabBackend:
         self._loop_latest = None  # (array, timestamp) or None
         self._loop_output = None
         self._loop_region = None
+        self._loop_generation = 0
 
     def outputs(self) -> list:
         if _is_windows():
             from .pywinctl_wrapper import monitors as _monitors
 
-            listed = _monitors()
-            if not listed["ok"]:
-                raise CaptureFailed(
-                    "could not read the monitor list: "
-                    + str(listed.get("reason")))
-            return [{
-                "index": int(m["index"]),
-                "x": int(m["left"]),
-                "y": int(m["top"]),
-                "width": int(m["width"]),
-                "height": int(m["height"]),
-                "primary": bool(m["primary"]),
-            } for m in listed["monitors"]]
+            return _wrapper_outputs(_monitors())
         if self._size is None:
             grab = _imagegrab_module()
             with grab.grab() as full:
-                self._size = (int(full.width), int(full.height))
+                width = _whole_number(getattr(full, "width", None))
+                height = _whole_number(getattr(full, "height", None))
+            if width is None or height is None \
+                    or width <= 0 or height <= 0:
+                raise CaptureFailed(
+                    "could not read the monitor list: the "
+                    "display size is not readable")
+            self._size = (width, height)
         width, height = self._size
         return [{"index": 1, "x": 0, "y": 0, "width": width,
                  "height": height, "primary": True}]
@@ -834,9 +895,32 @@ class _ImageGrabBackend:
         image it came from."""
         import numpy as np
 
-        if image.mode != "RGB":
-            image = image.convert("RGB")
-        return np.array(image, dtype=np.uint8)
+        if image is None:
+            raise CaptureFailed("screen capture returned no image")
+        try:
+            if image.mode != "RGB":
+                image = image.convert("RGB")
+            return np.array(image, dtype=np.uint8)
+        except CaptureFailed:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CaptureFailed(
+                "screen capture returned an unreadable image") from exc
+
+    def _plain_grab(self, grab, bbox, outs):
+        primary = next(
+            (o for o in outs if int(o["index"]) == 1), None)
+        if primary is None or int(primary["x"]) != 0 \
+                or int(primary["y"]) != 0 or bbox is None \
+                or bbox[0] < 0 or bbox[1] < 0 \
+                or bbox[2] > int(primary["width"]) \
+                or bbox[3] > int(primary["height"]):
+            raise CaptureFailed(
+                "this Pillow build cannot grab across screens, "
+                "and the requested region is not wholly on the "
+                "primary monitor, so the capture is refused "
+                "rather than padded with invented pixels")
+        return grab.grab(bbox=bbox)
 
     def grab_frame(self, output: int, region):
         """One FRESH frame for a monitor-relative region."""
@@ -854,7 +938,7 @@ class _ImageGrabBackend:
         try:
             image = grab.grab(bbox=bbox, all_screens=True)
         except TypeError:
-            image = grab.grab(bbox=bbox)
+            image = self._plain_grab(grab, bbox, outs)
         return self._to_array(image)
 
     def _refresh_size(self, arr):
@@ -882,10 +966,12 @@ class _ImageGrabBackend:
             else:
                 image = grab.grab(bbox=bbox, all_screens=True)
         except TypeError:
+            outs = self.outputs()
             if bbox is None:
-                image = grab.grab()
+                bounds = _virtual_bounds(outs)
+                image = self._plain_grab(grab, bounds, outs)
             else:
-                image = grab.grab(bbox=bbox)
+                image = self._plain_grab(grab, bbox, outs)
         arr = self._to_array(image)
         # Tier 5 B-L15: only a FULL grab re-measures the cached
         # non-Windows size (a region grab's size is not the screen
@@ -905,6 +991,8 @@ class _ImageGrabBackend:
         self._loop_output = int(output)
         self._loop_region = tuple(int(v) for v in region)
         self._loop_latest = None
+        self._loop_generation += 1
+        generation = self._loop_generation
 
         def _run():
             interval = 1.0 / max(1, int(target_fps))
@@ -916,9 +1004,11 @@ class _ImageGrabBackend:
                     # loop grab keeps the last good frame; the
                     # loop itself never dies on a grab.
                     frame = None
-                if frame is not None:
+                if frame is not None and not stop.is_set():
                     with self._loop_lock:
-                        self._loop_latest = (frame, time.monotonic())
+                        if generation == self._loop_generation:
+                            self._loop_latest = (
+                                frame, time.monotonic())
                 stop.wait(interval)
 
         thread = threading.Thread(target=_run, daemon=True,
@@ -935,10 +1025,17 @@ class _ImageGrabBackend:
         thread, self._loop_thread = self._loop_thread, None
         self._loop_output = None
         self._loop_region = None
+        self._loop_generation += 1
+        with self._loop_lock:
+            self._loop_latest = None
         if stop is not None:
             stop.set()
         if thread is not None:
             thread.join(timeout=2.0)
+            if thread.is_alive():
+                raise CaptureFailed(
+                    "the capture loop did not stop cleanly - "
+                    "its thread is still finishing a grab")
 
     def is_loop_running(self) -> bool:
         return self._loop_thread is not None \
@@ -956,20 +1053,97 @@ def _clock_or_real(clock):
 def _whole_number(value):
     """An int for a whole-number value, else None. Bools, NaN,
     infinities and fractional numbers are not whole numbers;
-    an integral float or digit string is."""
+    an integral float or digit string is. Magnitudes past a
+    billion are refused too: no monitor, region or rate is
+    that large, and echoing a several-thousand-digit value
+    into a refusal message raises instead of refusing."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
+        return value if abs(value) <= 1_000_000_000 else None
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
+            return None
+        if abs(value) > 1_000_000_000:
             return None
         return int(value) if float(value).is_integer() else None
     if isinstance(value, str):
         text = value.strip()
-        if text.lstrip("+-").isdigit():
-            return int(text)
+        if len(text) <= 11 and text.lstrip("+-").isdigit():
+            parsed = int(text)
+            return parsed if abs(parsed) <= 1_000_000_000 else None
+        return None
+    try:
+        import numbers
+
+        if isinstance(value, numbers.Integral):
+            parsed = int(value)
+            return parsed if abs(parsed) <= 1_000_000_000 else None
+    except Exception:  # noqa: BLE001
+        return None
     return None
+
+
+def _short_repr(value) -> str:
+    if isinstance(value, (list, tuple, set, frozenset, dict)) \
+            and len(value) > 8:
+        return f"<{type(value).__name__} of {len(value)} items>"
+    if isinstance(value, str) and len(value) > 200:
+        value = value[:200]
+    try:
+        text = repr(value)
+    except Exception:  # noqa: BLE001
+        text = f"<{type(value).__name__} value>"
+    text = " ".join(text.split())
+    if len(text) > 120:
+        text = text[:117] + "..."
+    return text
+
+
+def _strip_hidden(text: str) -> str:
+    import unicodedata
+
+    return "".join(
+        ch for ch in text
+        if unicodedata.category(ch) not in ("Cf", "Cc", "Cs"))
+
+
+def _clean_reason(reason) -> str:
+    if not isinstance(reason, str) or not reason.strip():
+        return "capture failed for an unreadable reason"
+    text = " ".join(_strip_hidden(reason).split())
+    if not text:
+        return "capture failed for an unreadable reason"
+    if len(text) > 500:
+        text = text[:497] + "..."
+    return text
+
+
+def _backend_name(backend) -> str:
+    name = getattr(backend, "backend_name", "injected")
+    if isinstance(name, str) and name.strip():
+        cleaned = " ".join(_strip_hidden(name).split())[:64]
+        if cleaned:
+            return cleaned
+    return "injected"
+
+
+def _valid_stamp(value, allow_zero=False):
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)):
+        return None
+    stamp = float(value)
+    if stamp != stamp or stamp in (float("inf"), float("-inf")) \
+            or stamp < 0 or (stamp == 0 and not allow_zero):
+        return None
+    return stamp
+
+
+def _clock_stamp(clock):
+    try:
+        return _valid_stamp(clock.monotonic(), allow_zero=True)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _sanitize_outputs(outputs):
@@ -980,6 +1154,11 @@ def _sanitize_outputs(outputs):
     could grab a different physical display."""
     if not isinstance(outputs, (list, tuple)):
         return None, "Could not read the monitor list: not a list."
+    if len(outputs) > 64:
+        return None, ("Could not read the monitor list: "
+                      f"{len(outputs)} monitors reported, which "
+                      "is not a believable display count, so no "
+                      "index can be trusted.")
     clean = []
     seen = set()
     for entry in outputs:
@@ -993,7 +1172,9 @@ def _sanitize_outputs(outputs):
         height = _whole_number(entry.get("height"))
         if (index is None or index < 1 or x is None or y is None
                 or width is None or height is None
-                or width <= 0 or height <= 0):
+                or width <= 0 or height <= 0
+                or width > 200_000 or height > 200_000
+                or abs(x) > 1_000_000 or abs(y) > 1_000_000):
             return None, ("Could not read the monitor list: "
                           "a monitor has unreadable geometry.")
         if index in seen:
@@ -1006,6 +1187,22 @@ def _sanitize_outputs(outputs):
                      "width": width, "height": height,
                      "primary": entry.get("primary") is True})
         clean.append(item)
+    primaries = [o["index"] for o in clean if o["primary"]]
+    if len(primaries) > 1:
+        return None, ("Could not read the monitor list: "
+                      "more than one monitor is reported as "
+                      "primary, so no index can be trusted.")
+    if primaries and primaries[0] != 1 and 1 in seen:
+        return None, ("Could not read the monitor list: "
+                      f"monitor {primaries[0]} is reported as "
+                      "primary while monitor 1 is not, which "
+                      "contradicts the primary-first numbering, "
+                      "so no index can be trusted.")
+    if clean and seen != set(range(1, len(clean) + 1)):
+        return None, ("Could not read the monitor list: "
+                      f"monitor indices {sorted(seen)} are not "
+                      "the canonical 1..n numbering, so no "
+                      "index can be trusted.")
     return clean, None
 
 
@@ -1068,16 +1265,16 @@ def _validate_virtual_bbox(outputs: list, bbox):
     """A virtual-screen bbox (left, top, right, bottom), fully
     inside the virtual desktop — or a refusal. Never clamped:
     the caller asked for those pixels."""
-    if isinstance(bbox, (str, bytes)) or not hasattr(bbox, "__len__") \
-            or len(bbox) != 4:
+    if isinstance(bbox, (str, bytes, dict, set, frozenset)) \
+            or not hasattr(bbox, "__len__") or len(bbox) != 4:
         return None, (
             "Region must be (left, top, right, bottom) whole "
-            f"numbers (got {bbox!r}).")
+            f"numbers (got {_short_repr(bbox)}).")
     values = [_whole_number(v) for v in bbox]
     if any(v is None for v in values):
         return None, (
             "Region must be (left, top, right, bottom) whole "
-            f"numbers (got {bbox!r}).")
+            f"numbers (got {_short_repr(bbox)}).")
     left, top, right, bottom = values
     bounds = _virtual_bounds(outputs)
     if bounds is None:
@@ -1100,7 +1297,8 @@ def _validate_virtual_bbox(outputs: list, bbox):
 def _fail(reason: str, backend=None, **extra) -> dict:
     out = {"ok": False, "frame": None, "timestamp": None,
            "monitor": None, "region": None, "width": None,
-           "height": None, "source": None, "reason": reason,
+           "height": None, "source": None,
+           "reason": _clean_reason(reason),
            "backend": backend}
     out.update(extra)
     return out
@@ -1132,17 +1330,54 @@ def _capture_block_reason(bbox=None, full_screen=False) -> str | None:
                 "sensitive-window denylist, so it will not "
                 "capture until that check works again.")
     if blocked is not None:
-        return blocked
+        if isinstance(blocked, str) and blocked.strip():
+            return _clean_reason(blocked)
+        return ("capture refused - VYUK could not check the "
+                "sensitive-window denylist, so it will not "
+                "capture until that check works again.")
     try:
         from ..vision_exclusions import (
-            foreground_probe, user_exclusion_block)
+            foreground_probe, load_exclusions,
+            user_exclusion_block)
 
         proc, title = foreground_probe()
-        return user_exclusion_block(proc, title, bbox)
+        rules = load_exclusions()
+        blocked = user_exclusion_block(proc, title, bbox, rules)
+        if blocked is None and (full_screen or bbox is not None):
+            from ..capture_guard import (
+                visible_windows_rects_info)
+
+            windows = visible_windows_rects_info()
+            if windows is None:
+                blocked = (
+                    "capture refused - VYUK could not tell "
+                    "which windows are open, so it cannot "
+                    "check your capture exclusion list before "
+                    "this capture.")
+            else:
+                for win_proc, win_title, rect in windows:
+                    if not full_screen and rect is not None \
+                            and bbox is not None and (
+                                rect[2] <= bbox[0]
+                                or rect[0] >= bbox[2]
+                                or rect[3] <= bbox[1]
+                                or rect[1] >= bbox[3]):
+                        continue
+                    blocked = user_exclusion_block(
+                        win_proc, win_title, None, rules)
+                    if blocked is not None:
+                        break
     except Exception:  # noqa: BLE001 — an unreadable exclusion
         return ("capture refused - VYUK could not check your "
                 "capture exclusion list, so it will not "
                 "capture until that check works again.")
+    if blocked is None:
+        return None
+    if isinstance(blocked, str) and blocked.strip():
+        return _clean_reason(blocked)
+    return ("capture refused - VYUK could not check your "
+            "capture exclusion list, so it will not "
+            "capture until that check works again.")
 
 
 def _check_frame(frame, what: str):
@@ -1197,7 +1432,7 @@ def _validate_monitor(outputs: list, monitor):
     if parsed is None:
         return None, (
             "Monitor must be a whole number "
-            f"(got {monitor!r}).")
+            f"(got {_short_repr(monitor)}).")
     monitor = parsed
     known = [o["index"] for o in outputs]
     if monitor not in known:
@@ -1213,16 +1448,16 @@ def _validate_region(outputs: list, monitor: int, region):
     if region is None:
         out = next(o for o in outputs if o["index"] == monitor)
         return (0, 0, int(out["width"]), int(out["height"])), None
-    if isinstance(region, (str, bytes)) or not hasattr(region, "__len__") \
-            or len(region) != 4:
+    if isinstance(region, (str, bytes, dict, set, frozenset)) \
+            or not hasattr(region, "__len__") or len(region) != 4:
         return None, (
             "Region must be (left, top, right, bottom) whole "
-            f"numbers (got {region!r}).")
+            f"numbers (got {_short_repr(region)}).")
     values = [_whole_number(v) for v in region]
     if any(v is None for v in values):
         return None, (
             "Region must be (left, top, right, bottom) whole "
-            f"numbers (got {region!r}).")
+            f"numbers (got {_short_repr(region)}).")
     left, top, right, bottom = values
     out = next(o for o in outputs if o["index"] == monitor)
     width, height = int(out["width"]), int(out["height"])
@@ -1244,6 +1479,17 @@ def _frame_dict(arr, timestamp, monitor, region, source, backend) -> dict:
             "monitor": monitor, "region": region,
             "width": int(arr.shape[1]), "height": int(arr.shape[0]),
             "source": source, "reason": "", "backend": backend}
+
+
+def _fresh_frame_dict(arr, clock, monitor, region, backend) -> dict:
+    stamp = _clock_stamp(clock)
+    if stamp is None:
+        return _fail(
+            "the capture clock returned an unreadable time, so "
+            "the frame's freshness cannot be trusted",
+            backend=backend, monitor=monitor, region=region)
+    return _frame_dict(arr, stamp, monitor, region,
+                       "fresh-grab", backend)
 
 
 def frame_to_pil(frame):
@@ -1270,10 +1516,15 @@ def list_monitors(backend=None) -> dict:
         be = _select_backend(backend)
         outputs = _outputs_or_error(be)
     except _EngineUnavailable as e:
-        return {"ok": False, "monitors": [], "reason": e.detail}
+        return {"ok": False, "monitors": [],
+                "reason": _clean_reason(e.detail)}
+    except CaptureFailed as e:
+        return {"ok": False, "monitors": [],
+                "reason": _clean_reason(e.detail)}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "monitors": [],
-                "reason": f"Could not read the monitor list: {e}"}
+                "reason": _clean_reason(
+                    f"Could not read the monitor list: {e}")}
     if not outputs:
         return {"ok": False, "monitors": [],
                 "reason": "Could not read the monitor list: "
@@ -1290,6 +1541,10 @@ def list_monitors(backend=None) -> dict:
 # ----------------------------------------------------------------
 # One fresh frame
 # ----------------------------------------------------------------
+
+def _recheck_blocked(vbox, full_screen=False):
+    return _capture_block_reason(vbox, full_screen=full_screen)
+
 
 def grab(monitor: int = 1, region=None, backend=None,
          clock=None) -> dict:
@@ -1310,7 +1565,7 @@ def grab(monitor: int = 1, region=None, backend=None,
         return _fail(f"engine_unavailable: {e.detail}")
     except Exception as e:  # noqa: BLE001
         return _fail(f"Could not read the monitor list: {e}")
-    name = getattr(be, "backend_name", "injected")
+    name = _backend_name(be)
     monitor, err = _validate_monitor(outputs, monitor)
     if err:
         return _fail(err, backend=name)
@@ -1347,8 +1602,11 @@ def grab(monitor: int = 1, region=None, backend=None,
     if err:
         return _fail(err, backend=name, monitor=monitor,
                      region=region)
-    return _frame_dict(arr, now.monotonic(), monitor, region,
-                       "fresh-grab", name)
+    blocked = _recheck_blocked(vbox)
+    if blocked is not None:
+        return _fail(blocked, backend=name, monitor=monitor,
+                     region=region)
+    return _fresh_frame_dict(arr, now, monitor, region, name)
 
 
 # ----------------------------------------------------------------
@@ -1381,7 +1639,7 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         return _fail(f"engine_unavailable: {e.detail}")
     except Exception as e:  # noqa: BLE001
         return _fail(f"Could not read the monitor list: {e}")
-    name = getattr(be, "backend_name", "injected")
+    name = _backend_name(be)
     if bbox is None:
         vbox = _virtual_bounds(outputs)
         if vbox is None:
@@ -1440,33 +1698,49 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         if err:
             return _fail(err, backend=name, monitor=monitor,
                          region=region)
-        return _frame_dict(arr, now.monotonic(), monitor, region,
-                           "fresh-grab", name)
+        blocked = _recheck_blocked(
+            vbox, full_screen=bbox is None)
+        if blocked is not None:
+            return _fail(blocked, backend=name,
+                         monitor=monitor, region=region)
+        return _fresh_frame_dict(arr, now, monitor, region, name)
     # Multi-monitor rectangle: the platform backend serves it
     # on darwin (its own grab_virtual — the ImageGrab fallback
     # cannot tell a denied grab from a real one); elsewhere the
     # ImageGrab backend serves it, the only engine that natively
     # serves a multi-monitor rectangle.
-    if name == "platform":
+    if name == "platform" or (
+            backend is not None and name != "dxcam"
+            and callable(getattr(be, "grab_virtual", None))):
         try:
             raw = be.grab_virtual(vbox)
         except CaptureFailed as e:
-            return _fail(e.detail, backend="platform", monitor=None,
+            return _fail(e.detail, backend=name, monitor=None,
                          region=vbox)
         except Exception as e:  # noqa: BLE001
             return _fail(
                 f"Could not grab a frame: {type(e).__name__}: {e}",
-                backend="platform", monitor=None, region=vbox)
+                backend=name, monitor=None, region=vbox)
         arr, err = _check_frame(raw, "grab_virtual")
         if err:
             return _fail(err + " — no new frame was available",
-                         backend="platform", monitor=None, region=vbox)
+                         backend=name, monitor=None, region=vbox)
         err = _check_frame_size(arr, vbox, "grab_virtual")
         if err:
-            return _fail(err, backend="platform", monitor=None,
+            return _fail(err, backend=name, monitor=None,
                          region=vbox)
-        return _frame_dict(arr, now.monotonic(), None, vbox,
-                           "fresh-grab", "platform")
+        blocked = _recheck_blocked(
+            vbox, full_screen=bbox is None)
+        if blocked is not None:
+            return _fail(blocked, backend=name, monitor=None,
+                         region=vbox)
+        return _fresh_frame_dict(arr, now, None, vbox, name)
+    if backend is not None and name != "dxcam":
+        return _fail(
+            "the selected capture backend cannot serve a "
+            "multi-monitor region, so the capture is refused "
+            "rather than grabbed through a different engine",
+            backend=name, monitor=None, region=vbox)
     if name == "imagegrab":
         ig = be
     else:
@@ -1492,8 +1766,11 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
     if err:
         return _fail(err, backend="imagegrab", monitor=None,
                      region=vbox)
-    return _frame_dict(arr, now.monotonic(), None, vbox,
-                       "fresh-grab", "imagegrab")
+    blocked = _recheck_blocked(vbox, full_screen=bbox is None)
+    if blocked is not None:
+        return _fail(blocked, backend="imagegrab", monitor=None,
+                     region=vbox)
+    return _fresh_frame_dict(arr, now, None, vbox, "imagegrab")
 
 
 def virtual_screen_bounds(backend=None):
@@ -1537,16 +1814,26 @@ def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
     refused (stop it first)."""
     now = _clock_or_real(clock)
     if _LOOP["backend"] is not None:
-        return {"ok": False, "monitor": _LOOP["monitor"],
-                "region": _LOOP["region"], "target_fps": None,
-                "reason": "a capture loop is already running — "
-                          "stop it first"}
+        try:
+            _still_running = \
+                _LOOP["backend"].is_loop_running() is not False
+        except Exception:  # noqa: BLE001
+            _still_running = True
+        if _still_running:
+            return {"ok": False, "monitor": _LOOP["monitor"],
+                    "region": _LOOP["region"], "target_fps": None,
+                    "reason": "a capture loop is already running — "
+                              "stop it first"}
+        _LOOP.update({"backend": None, "monitor": None,
+                      "region": None, "target_fps": None,
+                      "started_at": None,
+                      "guard_checked_at": 0})
     parsed_fps = _whole_number(target_fps)
     if parsed_fps is None:
         return {"ok": False, "monitor": None, "region": None,
                 "target_fps": None,
                 "reason": "Target FPS must be a whole number "
-                          f"(got {target_fps!r})."}
+                          f"(got {_short_repr(target_fps)})."}
     target_fps = parsed_fps
     if not MIN_TARGET_FPS <= target_fps <= MAX_TARGET_FPS:
         return {"ok": False, "monitor": None, "region": None,
@@ -1560,11 +1847,13 @@ def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
     except _EngineUnavailable as e:
         return {"ok": False, "monitor": None, "region": None,
                 "target_fps": None,
-                "reason": f"engine_unavailable: {e.detail}"}
+                "reason": _clean_reason(
+                    f"engine_unavailable: {e.detail}")}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "monitor": None, "region": None,
                 "target_fps": None,
-                "reason": f"Could not read the monitor list: {e}"}
+                "reason": _clean_reason(
+                    f"Could not read the monitor list: {e}")}
     monitor, err = _validate_monitor(outputs, monitor)
     if err:
         return {"ok": False, "monitor": None, "region": None,
@@ -1584,19 +1873,44 @@ def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
     if blocked is not None:
         return {"ok": False, "monitor": monitor, "region": region,
                 "target_fps": None, "reason": blocked}
-    try:
-        be.start_loop(monitor, region, target_fps)
-    except CaptureFailed as e:
-        return {"ok": False, "monitor": monitor, "region": region,
-                "target_fps": None, "reason": e.detail}
-    except Exception as e:  # noqa: BLE001
+    started_at = _clock_stamp(now)
+    if started_at is None:
         return {"ok": False, "monitor": monitor, "region": region,
                 "target_fps": None,
-                "reason": f"Could not start the capture loop: "
-                          f"{type(e).__name__}: {e}"}
+                "reason": "the capture clock returned an "
+                          "unreadable time, so the loop was "
+                          "not started"}
+    try:
+        was_running = be.is_loop_running() is True
+    except Exception:  # noqa: BLE001
+        was_running = False
+    try:
+        be.start_loop(monitor, region, target_fps)
+    except Exception as e:  # noqa: BLE001
+        detail = e.detail if isinstance(e, CaptureFailed) \
+            else f"{type(e).__name__}: {e}"
+        if not was_running:
+            try:
+                be.stop_loop()
+            except Exception:  # noqa: BLE001
+                detail += ("; the half-started loop could not be "
+                           "stopped cleanly either, so it stays "
+                           "tracked - stop_capture can retry "
+                           "stopping it")
+                _LOOP.update({"backend": be, "monitor": monitor,
+                              "region": region,
+                              "target_fps": target_fps,
+                              "started_at": started_at,
+                              "guard_checked_at": 0})
+        return {"ok": False, "monitor": monitor, "region": region,
+                "target_fps": None,
+                "reason": _clean_reason(
+                    f"Could not start the capture loop: {detail}")
+                if not isinstance(e, CaptureFailed)
+                else _clean_reason(detail)}
     _LOOP.update({"backend": be, "monitor": monitor,
                   "region": region, "target_fps": target_fps,
-                  "started_at": now.monotonic(),
+                  "started_at": started_at,
                   "guard_checked_at": 0})
     return {"ok": True, "monitor": monitor, "region": region,
             "target_fps": target_fps, "reason": ""}
@@ -1627,15 +1941,20 @@ def latest_frame(backend=None, clock=None) -> dict:
         try:
             outputs = _outputs_or_error(be)
         except Exception:
-            outputs = None
-        if outputs is not None and not any(
-                o["index"] == int(monitor) for o in outputs):
+            stop_capture()
+            return _fail(
+                "the monitor list could not be read, so the "
+                "capture loop was stopped instead of serving "
+                "its last frame unchecked",
+                backend=_backend_name(be),
+                monitor=monitor, region=region)
+        if not any(o["index"] == int(monitor) for o in outputs):
             stop_capture()
             return _fail(
                 f"monitor {monitor} is no longer present - it "
                 "may have been unplugged, so the capture loop "
                 "was stopped instead of serving its last frame",
-                backend=getattr(be, "backend_name", "injected"),
+                backend=_backend_name(be),
                 monitor=monitor, region=region)
         try:
             out = next(
@@ -1645,13 +1964,25 @@ def latest_frame(backend=None, clock=None) -> dict:
                     int(out["x"]) + region[2],
                     int(out["y"]) + region[3])
         except Exception:
+            out = None
             vbox = None
+        if out is not None and (
+                region[0] < 0 or region[1] < 0
+                or region[2] > int(out["width"])
+                or region[3] > int(out["height"])):
+            stop_capture()
+            return _fail(
+                f"monitor {monitor} changed size, so the "
+                "capture region no longer fits it and the "
+                "capture loop was stopped instead of serving "
+                "frames mapped to the old geometry",
+                backend=_backend_name(be),
+                monitor=monitor, region=region)
         blocked = _capture_block_reason(vbox)
         if blocked is not None:
             stop_capture()
             return _fail(blocked,
-                         backend=getattr(be, "backend_name",
-                                         "injected"),
+                         backend=_backend_name(be),
                          monitor=monitor, region=region)
     try:
         got = be.latest_loop_frame()
@@ -1662,34 +1993,53 @@ def latest_frame(backend=None, clock=None) -> dict:
                      f"{type(e).__name__}: {e}")
     if got is None:
         return _fail("the capture loop has no frame buffered yet",
-                     backend=getattr(be, "backend_name", "injected"))
+                     backend=_backend_name(be))
     try:
         frame, stamp = got
     except (TypeError, ValueError):
         return _fail("the capture loop returned an unreadable "
                      "buffered frame",
-                     backend=getattr(be, "backend_name", "injected"))
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) \
-            or stamp != stamp or stamp in (float("inf"), float("-inf")):
+                     backend=_backend_name(be))
+    stamp = _valid_stamp(stamp)
+    if stamp is None:
         return _fail("the capture loop returned a frame with an "
                      "unreadable timestamp, so its freshness "
                      "cannot be trusted",
-                     backend=getattr(be, "backend_name", "injected"))
+                     backend=_backend_name(be))
+    started_at = _valid_stamp(_LOOP.get("started_at"),
+                              allow_zero=True) or 0.0
+    now_stamp = _clock_stamp(_clock_or_real(clock))
+    if now_stamp is None:
+        now_stamp = time.monotonic()
+    if stamp > max(now_stamp, started_at) + 5.0:
+        return _fail("the capture loop returned a frame stamped "
+                     "in the future, so its freshness cannot "
+                     "be trusted",
+                     backend=_backend_name(be))
+    if started_at and stamp < started_at - 1.0:
+        return _fail("the capture loop returned a frame stamped "
+                     "before this loop started, so it is not a "
+                     "frame of the current capture",
+                     backend=_backend_name(be))
+    if now_stamp - stamp > 30.0:
+        return _fail("the capture loop's latest frame is over "
+                     "30 seconds old, so it is refused rather "
+                     "than served as the current screen",
+                     backend=_backend_name(be))
     arr, err = _check_frame(frame, "latest_frame")
     if err:
         return _fail(err,
-                     backend=getattr(be, "backend_name", "injected"))
+                     backend=_backend_name(be))
     if _LOOP["region"] is not None:
         err = _check_frame_size(arr, _LOOP["region"],
                                 "latest_frame")
         if err:
             return _fail(
-                err, backend=getattr(be, "backend_name",
-                                     "injected"),
+                err, backend=_backend_name(be),
                 monitor=_LOOP["monitor"], region=_LOOP["region"])
-    return _frame_dict(arr, float(stamp), _LOOP["monitor"],
+    return _frame_dict(arr, stamp, _LOOP["monitor"],
                        _LOOP["region"], "latest-buffered",
-                       getattr(be, "backend_name", "injected"))
+                       _backend_name(be))
 
 
 def stop_capture(backend=None) -> dict:
@@ -1710,14 +2060,12 @@ def stop_capture(backend=None) -> dict:
                               "backend"}
     try:
         be.stop_loop()
-    except Exception as e:  # noqa: BLE001 — the loop is
-        # stopped from the wrapper's side regardless.
-        _LOOP.update({"backend": None, "monitor": None,
-                      "region": None, "target_fps": None,
-                      "started_at": None,
-                      "guard_checked_at": 0})
+    except Exception as e:  # noqa: BLE001
         return {"ok": False,
-                "reason": f"Could not stop the capture loop cleanly: {e}"}
+                "reason": _clean_reason(
+                    "Could not stop the capture loop cleanly, "
+                    "so it stays tracked and stopping can be "
+                    f"retried: {e}")}
     _LOOP.update({"backend": None, "monitor": None, "region": None,
                   "target_fps": None, "started_at": None,
                   "guard_checked_at": 0})
@@ -1744,12 +2092,12 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
         return {"ok": False, "frames": [], "count": 0,
                 "duration_s": 0.0,
                 "reason": f"duration_s must be a number "
-                          f"(got {duration_s!r})."}
+                          f"(got {_short_repr(duration_s)})."}
     if not 0.1 <= duration_s <= MAX_COLLECT_SECONDS:
         return {"ok": False, "frames": [], "count": 0,
                 "duration_s": 0.0,
                 "reason": f"duration_s must be between 0.1 and "
-                          f"{MAX_COLLECT_SECONDS} (got {duration_s})."}
+                          f"{MAX_COLLECT_SECONDS} (got {_short_repr(duration_s)})."}
     for name, value, lo, hi in (
             ("target_fps", target_fps, MIN_TARGET_FPS, MAX_TARGET_FPS),
             ("max_frames", max_frames, 1, MAX_COLLECT_FRAMES)):
@@ -1758,12 +2106,12 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
             return {"ok": False, "frames": [], "count": 0,
                     "duration_s": 0.0,
                     "reason": f"{name} must be a whole number "
-                              f"(got {value!r})."}
+                              f"(got {_short_repr(value)})."}
         if not lo <= parsed <= hi:
             return {"ok": False, "frames": [], "count": 0,
                     "duration_s": 0.0,
                     "reason": f"{name} must be between {lo} and "
-                              f"{hi} (got {value})."}
+                              f"{hi} (got {_short_repr(value)})."}
         if name == "target_fps":
             target_fps = parsed
         else:
@@ -1782,10 +2130,22 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
     # last appended frame's — duplicate buffered frames no longer
     # inflate `count`.
     last_ts = None
-    begin = now.monotonic()
+    begin = _clock_stamp(now)
+    if begin is None:
+        stop_capture()
+        return {"ok": False, "frames": [], "count": 0,
+                "duration_s": 0.0,
+                "reason": "the capture clock returned an "
+                          "unreadable time, so the collection "
+                          "was stopped"}
+    polls = 0
+    max_polls = int(float(duration_s) * int(target_fps)) + 1000
     try:
         while (len(frames) < int(max_frames)
-               and now.monotonic() - begin < float(duration_s)):
+               and polls <= max_polls
+               and (_clock_stamp(now) or begin) - begin
+               < float(duration_s)):
+            polls += 1
             got = latest_frame(clock=clock)
             if got["ok"]:
                 ts = got.get("timestamp")
@@ -1799,8 +2159,13 @@ def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
                     break
             now.sleep(1.0 / int(target_fps))
     finally:
-        stop_capture()
-    elapsed = now.monotonic() - begin
+        _stopped = stop_capture()
+        if not _stopped["ok"]:
+            last_failure = (
+                f"{last_failure}; {_stopped['reason']}"
+                if last_failure else _stopped["reason"])
+    end = _clock_stamp(now)
+    elapsed = max(0.0, end - begin) if end is not None else 0.0
     if not frames:
         return {"ok": False, "frames": [], "count": 0,
                 "duration_s": elapsed,

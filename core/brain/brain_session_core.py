@@ -516,7 +516,7 @@ class BrainSessionCoreMixin:
         """Delegates to the active inner session; False before start()."""
         if self._inner is None:
             return False
-        return bool(self._inner.is_connected)
+        return self._inner.is_connected is True
 
     def has_native_frame_vision(self) -> bool:
         """Public seam for the GUI frame sink (Tier 2 Group B):
@@ -694,8 +694,8 @@ class BrainSessionCoreMixin:
         with BrainSessionCoreMixin._flag_lock:
             self._last_status = status
             inner = self._inner
-            if inner is not None and bool(
-                    getattr(inner, "is_connected", False)):
+            if inner is not None and getattr(
+                    inner, "is_connected", False) is True:
                 self._saw_connected = True
             if self._engine in (Engine.GEMINI, *TEXT_PROVIDERS) \
                     and _is_quota_status(status) \
@@ -853,7 +853,8 @@ class BrainSessionCoreMixin:
         if self._stop_requested or self._saw_connected:
             return False
         inner = self._inner
-        if inner is not None and bool(getattr(inner, "is_connected", False)):
+        if inner is not None and getattr(
+                inner, "is_connected", False) is True:
             return False
         return True
 
@@ -881,7 +882,8 @@ class BrainSessionCoreMixin:
         if self._engine is Engine.LOCAL:
             return False
         inner = self._inner
-        if inner is not None and bool(getattr(inner, "is_connected", False)):
+        if inner is not None and getattr(
+                inner, "is_connected", False) is True:
             return False
         return True
 
@@ -912,7 +914,8 @@ class BrainSessionCoreMixin:
         if self._engine is Engine.LOCAL:
             return False
         inner = self._inner
-        if inner is not None and bool(getattr(inner, "is_connected", False)):
+        if inner is not None and getattr(
+                inner, "is_connected", False) is True:
             return False
         return True
 
@@ -943,11 +946,19 @@ class BrainSessionCoreMixin:
                               CLOUD_BACKOFF_MAX_SECONDS))
         except Exception:  # noqa: BLE001 — a broken random source still backs off
             delay = CLOUD_BACKOFF_MAX_SECONDS
+        if delay != delay or abs(delay) == float("inf"):
+            delay = CLOUD_BACKOFF_MAX_SECONDS
         delay = min(max(delay, CLOUD_BACKOFF_MIN_SECONDS),
                     CLOUD_BACKOFF_MAX_SECONDS)
-        moment = now if now is not None else self._backoff_clock()
+        try:
+            moment = float(
+                now if now is not None else self._backoff_clock())
+        except Exception:  # noqa: BLE001 — a broken clock reads as now
+            moment = float("nan")
+        if moment != moment or abs(moment) == float("inf"):
+            moment = time.time()
         with BrainSessionCoreMixin._flag_lock:
-            self._cloud_backoff_until[pid] = float(moment) + delay
+            self._cloud_backoff_until[pid] = moment + delay
         return delay
 
     def cloud_backoff_remaining(self, provider=None, now=None) -> float:
@@ -963,7 +974,11 @@ class BrainSessionCoreMixin:
             if until is None:
                 return 0.0
             moment = now if now is not None else self._backoff_clock()
-            return max(0.0, float(until) - float(moment))
+            remaining = float(until) - float(moment)
+            if remaining != remaining or abs(remaining) == float("inf"):
+                return 0.0
+            return min(max(0.0, remaining),
+                       CLOUD_BACKOFF_MAX_SECONDS)
         except Exception:  # noqa: BLE001 — unreadable backoff: no backoff
             return 0.0
 
@@ -1204,7 +1219,8 @@ class BrainSessionCoreMixin:
         elif auth:
             reason = AUTH_FALLBACK_MESSAGE
         else:
-            last = self._last_status or ""
+            last = self._last_status if isinstance(
+                self._last_status, str) else ""
             # Brain track Phase 3 (3b): a start-time failure is
             # named by the one shared classification, never by a
             # local paraphrase — quota, expired sign-in, dead
@@ -1226,8 +1242,9 @@ class BrainSessionCoreMixin:
                 reason = fallback_message_for_kind(
                     _kind,
                     self._engine.value if self._engine else None)
-            elif last.startswith("ERROR:"):
-                reason = last[len("ERROR:"):].strip()[:200]
+            elif isinstance(last, str) and last.startswith("ERROR:"):
+                reason = " ".join(
+                    last[len("ERROR:"):].split())[:200]
             elif last == "MISSING_API_KEY":
                 reason = last
             else:
@@ -1242,18 +1259,29 @@ class BrainSessionCoreMixin:
         self._emit_status(f"FALLBACK: {reason}")
         if self._stop_gen_now() != _gen_at_fallback:
             return
-        local_inner = prepared if prepared is not None \
-            else self._build_local_inner()
-        with BrainSessionCoreMixin._flag_lock:
-            if int(getattr(self, "_stop_gen", 0)) != _gen_at_fallback:
-                return
-            self._engine = Engine.LOCAL
-            _bump_epoch("brain fallback — session swap")  # v5.48 (item 20)
-            self._bind(local_inner)
+        try:
+            local_inner = prepared if prepared is not None \
+                else self._build_local_inner()
+            with BrainSessionCoreMixin._flag_lock:
+                if int(getattr(self, "_stop_gen", 0)) != _gen_at_fallback:
+                    return
+                _bump_epoch("brain fallback — session swap")  # v5.48 (item 20)
+                self._bind(local_inner)
+                self._engine = Engine.LOCAL
+        except Exception as exc:  # noqa: BLE001 — both brains failed, say so
+            detail = " ".join(str(exc).split())[:200]
+            self._fallback_reason = (
+                "the cloud brain didn't connect and the on-device "
+                "fallback didn't either")
+            self._emit_status(
+                f"ERROR: The cloud brain didn't connect ({reason}); "
+                f"the on-device fallback didn't either ({detail}).")
+            return
         # Reset the trampoline's memory so the local session's own
         # last status is readable afterwards (the cloud's is saved
         # in `reason` above).
         self._last_status = None
+        self._saw_connected = False
         if self._stop_gen_now() != _gen_at_fallback:
             if self._inner is local_inner:
                 try:
@@ -1267,9 +1295,10 @@ class BrainSessionCoreMixin:
             self._fallback_reason = (
                 "the cloud brain didn't connect and the on-device "
                 "fallback didn't either")
+            detail = " ".join(str(exc).split())[:200]
             self._emit_status(
                 f"ERROR: The cloud brain didn't connect ({reason}); "
-                f"the on-device fallback didn't either ({exc}).")
+                f"the on-device fallback didn't either ({detail}).")
             return
         # v5.26: when BOTH brains fail, say so — both of them. The
         # local session has already emitted its own ERROR (that is
@@ -1289,19 +1318,23 @@ class BrainSessionCoreMixin:
             return
         if self._stop_requested:
             return
-        if bool(getattr(local_inner, "is_connected", False)):
+        if getattr(local_inner, "is_connected", False) is True \
+                or getattr(self, "_saw_connected", False):
             return
         local_last = self._last_status or ""
+        if not isinstance(local_last, str):
+            local_last = ""
+        local_reason = ""
         if local_last.startswith("ERROR:"):
-            local_reason = local_last[len("ERROR:"):].strip()[:200]
-            self._fallback_reason = (
-                "the cloud brain didn't connect and the on-device "
-                "fallback didn't either")
-            self._emit_status(
-                f"ERROR: The cloud brain didn't connect ({reason}); "
-                f"the on-device fallback didn't either "
-                f"({local_reason})."
-            )
+            local_reason = " ".join(
+                local_last[len("ERROR:"):].split())[:200]
+        self._fallback_reason = (
+            "the cloud brain didn't connect and the on-device "
+            "fallback didn't either")
+        detail = f" ({local_reason})" if local_reason else ""
+        self._emit_status(
+            f"ERROR: The cloud brain didn't connect ({reason}); "
+            f"the on-device fallback didn't either{detail}.")
 
     async def start(self, audio_manager, _arm_gen=None):
         """Picks the engine FRESH from config.brain_engine and runs it."""
@@ -1515,7 +1548,35 @@ class BrainSessionCoreMixin:
                 and self._fallback_reason):
             self._emit_status(
                 f"FALLBACK: {self._fallback_reason}")
-            await inner.start(audio_manager)
+            try:
+                await inner.start(audio_manager)
+            except Exception as exc:
+                detail = " ".join(str(exc).split())[:200]
+                self._fallback_reason = (
+                    "the cloud brain could not serve and the "
+                    "on-device fallback didn't either")
+                self._emit_status(
+                    "ERROR: The on-device fallback didn't "
+                    f"connect ({detail}).")
+                return
+            if not self._stop_requested \
+                    and not getattr(self, "_saw_connected", False) \
+                    and isinstance(self._last_status, str) \
+                    and self._last_status.startswith("ERROR:"):
+                local_last = self._last_status or ""
+                if not isinstance(local_last, str):
+                    local_last = ""
+                local_reason = ""
+                if local_last.startswith("ERROR:"):
+                    local_reason = " ".join(
+                        local_last[len("ERROR:"):].split())[:200]
+                self._fallback_reason = (
+                    "the cloud brain could not serve and the "
+                    "on-device fallback didn't either")
+                detail = f" ({local_reason})" if local_reason else ""
+                self._emit_status(
+                    "ERROR: The on-device fallback didn't "
+                    f"connect{detail}.")
         elif self._engine in (Engine.GEMINI, *TEXT_PROVIDERS):
             # v5.44 (B2): the cloud start runs with the warm
             # standby alongside; the fallback decision (and the

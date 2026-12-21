@@ -1,5 +1,6 @@
 """browser_read concern extracted from core/browser.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/browser."""
 
+import math
 import re
 from .. import injection  # Phase 3 D2a: injection stays flat in core/
 from .browser_session import (_active_page, _need_connection, _page_label, _short, _NO_ACTIVE_PAGE)
@@ -29,17 +30,17 @@ _FIELDS_JS = r"""
     const label = el.getAttribute('aria-label') || '';
     if (tag === 'input') {
       let d = `input[type=${el.getAttribute('type') || 'text'}]`;
-      if (el.placeholder) d += ` placeholder='${el.placeholder}'`;
-      if (el.name) d += ` name='${el.name}'`;
-      if (label) d += ` label='${label}'`;
+      if (el.placeholder) d += ` placeholder='${String(el.placeholder).slice(0, 80)}'`;
+      if (el.name) d += ` name='${String(el.name).slice(0, 80)}'`;
+      if (label) d += ` label='${String(label).slice(0, 80)}'`;
       out.push(d);
     } else if (tag === 'button') {
       const t = (el.innerText || el.value || label || '').trim().slice(0, 60);
       out.push(`button: '${t}'`);
     } else if (tag === 'select') {
-      out.push(`select name='${el.name || ''}' label='${label}' options=${el.options.length}`);
+      out.push(`select name='${String(el.name || '').slice(0, 80)}' label='${String(label).slice(0, 80)}' options=${el.options.length}`);
     } else if (tag === 'textarea') {
-      out.push(`textarea placeholder='${el.placeholder || ''}' name='${el.name || ''}'`);
+      out.push(`textarea placeholder='${String(el.placeholder || '').slice(0, 80)}' name='${String(el.name || '').slice(0, 80)}'`);
     }
   }
   return {lines: out, total: els.length, capped: els.length > out.length};
@@ -56,7 +57,7 @@ _LINKS_JS = r"""
     const t = (a.innerText || '').trim();
     if (!t) continue;
     textLinks += 1;
-    if (out.length < 200) out.push({t: t.slice(0, 80), h: a.href});
+    if (out.length < 200) out.push({t: t.slice(0, 80), h: String(a.href || '').slice(0, 500)});
   }
   return {links: out, text_links: textLinks, capped: textLinks > out.length};
 }
@@ -69,6 +70,43 @@ _EXTRACT_LIMITS_NOTE = (
     "frames (iframes) or shadow DOM, and anything that only loads "
     "when scrolled to isn't in this text."
 )
+
+
+def _flat(value, cap=300):
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069"
+                  r"\ufeff\x00-\x1f\x7f-\x9f]", " ", value)
+    return " ".join(text.split())[:cap]
+
+
+def _count(value, fallback):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    if not math.isfinite(value) or value < 0:
+        return fallback
+    return min(int(value), 1000000)
+
+
+_SECRET_PARAM_SEGMENTS = frozenset({
+    "token", "password", "passwd", "secret", "auth", "session",
+    "code", "otp", "sig", "signature", "jwt", "csrf", "key",
+    "credential", "credentials", "private", "bearer",
+})
+
+
+def _redact_href(value):
+    href = _flat(value, 500)
+    href = re.sub(r"(://)[^/@\s]+@", r"\1<redacted>@", href)
+    def _param(match):
+        name = match.group(2)
+        segments = re.split(r"[-_]", name.lower())
+        if any(seg in _SECRET_PARAM_SEGMENTS for seg in segments):
+            return match.group(1) + name + "=<redacted>"
+        return match.group(0)
+    href = re.sub(r"([?&#;])([A-Za-z0-9_.-]+)=[^&#;\s]*",
+                  _param, href)
+    return href
 
 
 def _page_text_usage(page) -> str:
@@ -111,10 +149,12 @@ def _page_text(page) -> str:
     except Exception:
         return ""
     if isinstance(text, dict):
-        excluded = int(text.get("excluded") or 0)
-        text = str(text.get("text") or "")
+        excluded = _count(text.get("excluded"), 0)
+        raw_text = text.get("text")
+        text = raw_text if isinstance(raw_text, str) else ""
     else:
-        excluded, text = 0, str(text)
+        excluded = 0
+        text = text if isinstance(text, str) else ""
     if text.strip() and excluded:
         text = text.rstrip() + (
             "\n[typed text in %d form field(s) was left out]"
@@ -127,21 +167,26 @@ def _fields_payload(page) -> tuple[list[str], int, bool]:
 
     Newer builds get the structured payload from _FIELDS_JS (with
     the page's true element count); a bare list (older shape) reads
-    as its own length with capped unknown -> treated as complete
-    only when shorter than the collector's 80 cap."""
+    as its own length with capped unknown, treated as complete
+    only when shorter than the collector's 80 cap. Malformed
+    shapes read as no fields rather than inventing lines."""
     try:
         raw = page.evaluate(_FIELDS_JS)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return [], 0, False
     if isinstance(raw, dict):
-        lines = [str(x) for x in (raw.get("lines") or [])]
-        try:
-            total = int(raw.get("total") or len(lines))
-        except (TypeError, ValueError):
-            total = len(lines)
-        return lines, total, bool(raw.get("capped"))
-    lines = [str(x) for x in (raw or [])]
-    return lines, len(lines), len(lines) >= 80
+        raw_lines = raw.get("lines")
+        if not isinstance(raw_lines, list):
+            return [], 0, False
+        lines = [_flat(x, 300) for x in raw_lines[:80]
+                 if isinstance(x, str)]
+        total = max(len(lines), _count(raw.get("total"), len(lines)))
+        capped = raw.get("capped") is True or total > len(lines)
+        return lines, total, capped
+    if not isinstance(raw, list):
+        return [], 0, False
+    lines = [_flat(x, 300) for x in raw[:80] if isinstance(x, str)]
+    return lines, len(lines), len(raw) >= 80
 
 
 def _field_lines(page, cap: int = 60) -> list[str]:
@@ -161,8 +206,8 @@ def _impl_read_text() -> str:
     except Exception as e:  # noqa: BLE001
         return f"Browser action failed: couldn't read the page ({_short(e)})."
     try:
-        page_title = page.title() or ""
-    except Exception:  # noqa: BLE001
+        page_title = _flat(page.title(), 300)
+    except Exception:
         page_title = ""
     prefix = f"Title: {page_title}\n" if page_title else ""
     total = len(text)
@@ -195,9 +240,10 @@ def _impl_read_text() -> str:
 def _impl_read_find(query: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
-    q = (query or "").strip()
+    q = query.strip() if isinstance(query, str) else ""
     if not q:
         return "browser_read 'find' needs a query to look for."
+    q = q[:200]
     page = _active_page()
     if page is None:
         # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
@@ -222,7 +268,8 @@ def _impl_read_find(query: str) -> str:
         snippet = " ".join(text[start:end].split())
         snippets.append(f"…{snippet}…")
     return (
-        f"'{q}' appears {len(hits)} time(s) on the page. First matches:\n"
+        f"'{q}' appears {len(hits)} time(s) in the text I could "
+        f"read from the page. First matches:\n"
         + injection.wrap_untrusted("web page", "\n".join(snippets))
     )
 
@@ -239,25 +286,39 @@ def _impl_read_links() -> str:
     except Exception as e:  # noqa: BLE001
         return f"Browser action failed: couldn't list links ({_short(e)})."
     if isinstance(raw, dict):
-        links = raw.get("links") or []
-        try:
-            text_total = int(raw.get("text_links") or len(links))
-        except (TypeError, ValueError):
-            text_total = len(links)
-        capped = bool(raw.get("capped"))
-    else:  # older payload shape: a bare list (already collector-capped)
+        raw_links = raw.get("links")
+        links = raw_links if isinstance(raw_links, list) else []
+        text_total = _count(raw.get("text_links"), len(links))
+        capped = raw.get("capped") is True
+    elif isinstance(raw, list):
         links = raw
         text_total = len(links)
         capped = len(links) >= 200
+    else:
+        links = []
+        text_total = 0
+        capped = False
+    clean = []
+    for item in links:
+        if not isinstance(item, dict):
+            continue
+        text = _flat(item.get("t"), 120)
+        href = _redact_href(item.get("h"))
+        if text or href:
+            clean.append((text, href))
+    links = clean
+    text_total = max(len(links), text_total)
+    capped = capped or text_total > len(links)
     if not links:
         return f"No links with visible text on {_page_label(page)}."
-    lines = [f"{item.get('t', '')} → {item.get('h', '')}" for item in links[:60]]
+    lines = [f"{text} \u2192 {href}" for text, href in links[:60]]
     # Cap honesty (audit B4): a capped collection is a floor, not a
     # total — "at least", never "of {the capped number}".
     if capped:
-        note = f" (showing 60 of at least {text_total} — the list was capped)"
+        note = (f" (showing {len(lines)} of at least {text_total} "
+                f"\u2014 the list was capped)")
     elif len(links) > 60:
-        note = f" (showing 60 of {len(links)})"
+        note = f" (showing {len(lines)} of {len(links)})"
     else:
         note = ""
     return f"Links on the page{note}:\n" + injection.wrap_untrusted(

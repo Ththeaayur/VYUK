@@ -70,3 +70,10 @@ disconnectBtn.addEventListener('click', async () => {
   statusEl.textContent = 'Disconnected.';
   setConnected(false);
 });
+
+chrome.runtime.sendMessage({ v: 1, kind: 'status' }).then((reply) => {
+  if (reply && reply.connected === true) {
+    statusEl.textContent = 'Connected — VYUK can see this browser.';
+    setConnected(true);
+  }
+}).catch(() => {});

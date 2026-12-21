@@ -58,9 +58,7 @@ def _pid_alive(pid) -> bool:
     """True when the process ``pid`` is still running. Used by
     the probe: a rendezvous file whose VYUK pid is dead means
     the route is dead even if a handshake was once seen."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
+    if not isinstance(pid, int) or isinstance(pid, bool):
         return False
     if pid <= 0:
         return False
@@ -187,6 +185,16 @@ def get_pinned_tab_origin():
         return _PINNED_TAB_ORIGIN
 
 
+def _clean_echo(value, cap=300):
+    text = value if isinstance(value, str) else ""
+    text = "".join(
+        ch for ch in text
+        if ch.isprintable() and ch not in "\u200b\u200c\u200d\ufeff"
+        "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+    text = " ".join(text.split())
+    return text[:cap]
+
+
 def _denied_origins():
     from .denylist import load_denylist
     return list(load_denylist())
@@ -198,11 +206,29 @@ def _origin_of_url(url):
     try:
         from urllib.parse import urlparse
         parsed = urlparse(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
     except ValueError:
         return None
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if scheme not in ("http", "https") or not host:
         return None
-    return "%s://%s" % (parsed.scheme, parsed.netloc)
+    from urllib.parse import unquote
+    host = unquote(host).lower().rstrip(".")
+    if any(ch in host for ch in "/?#@\\ \t\r\n\x00"):
+        return None
+    try:
+        host = ".".join(
+            label.encode("idna").decode("ascii")
+            for label in host.split("."))
+    except (UnicodeError, ValueError):
+        return None
+    if ":" in host:
+        host = "[%s]" % host
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        return "%s://%s:%d" % (scheme, host, port)
+    return "%s://%s" % (scheme, host)
 
 
 def get_channel():
@@ -218,11 +244,20 @@ def ensure_channel():
     global _CHANNEL
     with _CHANNEL_LOCK:
         if _CHANNEL is not None and _CHANNEL.server is not None:
-            return _CHANNEL, True, (
-                f"already listening on 127.0.0.1:{_CHANNEL.port}")
+            thread = getattr(_CHANNEL, "thread", None)
+            if thread is None or thread.is_alive():
+                return _CHANNEL, True, (
+                    f"already listening on 127.0.0.1:{_CHANNEL.port}")
+            try:
+                _CHANNEL.stop()
+            except Exception:
+                pass
+            _CHANNEL = None
         from .browser_host_channel import BrowserHostChannel
         channel = BrowserHostChannel()
         ok, message = channel.start()
+        if ok:
+            set_pinned_tab_id(None)
         if ok:
             _CHANNEL = channel
             _register_session_end()
@@ -255,8 +290,19 @@ def extension_probe():
                 "browser add-on)")
         try:
             import json
-            pid = json.loads(rendezvous.read_text(
-                encoding="utf-8")).get("pid")
+            record = json.loads(rendezvous.read_text(
+                encoding="utf-8"))
+            if not isinstance(record, dict) \
+                    or record.get("pid") != os.getpid() \
+                    or record.get("port") != channel.port \
+                    or not channel.token \
+                    or record.get("token") != channel.token:
+                return False, (
+                    "the extension route is unavailable — the "
+                    "browser rendezvous file does not match the "
+                    "running channel (restart VYUK and connect "
+                    "the browser add-on again)")
+            pid = record.get("pid")
         except Exception:  # noqa: BLE001 — unreadable: dead
             return False, (
                 "the extension route is unavailable — the browser "
@@ -351,10 +397,11 @@ def begin_browser_goal(goal=None):
                 if existing.get("state") == "paused":
                     existing["state"] = "running"
                     existing["last_activity_at"] = time.time()
-                    channel.set_goal(existing)
+                    if not channel.set_goal(existing):
+                        return None
                     channel.queue_command(
                         {"v": 1, "kind": "goal-start"})
-                    return existing
+                    return channel.get_goal()
                 channel.touch_goal()
                 existing = channel.get_goal()
                 if existing is not None and (
@@ -363,19 +410,22 @@ def begin_browser_goal(goal=None):
                     existing.setdefault("started_at", time.time())
                     existing.setdefault(
                         "last_activity_at", existing["started_at"])
-                    channel.set_goal(existing)
+                    if not channel.set_goal(existing):
+                        return None
                 return channel.get_goal()
             record = dict(goal or {})
             record.setdefault("state", "running")
-            for field in ("started_at", "last_activity_at"):
+            for field in ("started_at", "last_activity_at",
+                          "updated_at"):
                 value = record.get(field)
                 if isinstance(value, bool) or not isinstance(
                         value, (int, float)) or value != value \
                         or value in (float("inf"), float("-inf")):
                     record[field] = time.time()
-            channel.set_goal(record)
+            if not channel.set_goal(record):
+                return None
             channel.queue_command({"v": 1, "kind": "goal-start"})
-            return record
+            return channel.get_goal()
     return None
 
 
@@ -402,6 +452,7 @@ def end_browser_goal():
 
 def end_browser_session():
     with _CHANNEL_LOCK:
+        set_pinned_tab_id(None)
         ended = end_browser_goal()
         channel = _CHANNEL
         if channel is not None:
@@ -436,6 +487,7 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
             or timeout in (float("inf"), float("-inf")) \
             or timeout <= 0:
         return None, "the observe timeout was not usable - nothing was observed"
+    timeout = min(float(timeout), 300.0)
     try:
         denied = _denied_origins()
     except Exception:
@@ -476,17 +528,39 @@ def request_observation(timeout=_OBSERVE_TIMEOUT_S):
             f"closed; nothing was observed")
     if observation.get("error"):
         set_pinned_tab_id(None)
-        error = str(observation["error"])
-        if observation.get("tab_closed"):
+        error = _clean_echo(observation["error"]) or (
+            "the browser add-on reported an error - "
+            "nothing was observed")
+        if observation.get("tab_closed") is True:
             error += " - ask again to look at the current tab"
         return None, error
     tab_id = observation.get("tabId")
+    if isinstance(tab_id, bool) or not isinstance(tab_id, int) \
+            or tab_id <= 0:
+        set_pinned_tab_id(None)
+        return None, (
+            "the browser add-on answered without a usable tab "
+            "- nothing was used; ask again to look at the "
+            "current tab")
+    if pinned is not None and tab_id != pinned:
+        set_pinned_tab_id(None)
+        return None, (
+            "the browser add-on answered for a different tab "
+            "than the one observed - nothing was used; ask "
+            "again to look at the current tab")
     if tab_id is not None:
         origin = None
         records = observation.get("observations")
-        if isinstance(records, list) and records and isinstance(
-                records[0], dict):
-            origin = _origin_of_url(records[0].get("url"))
+        if isinstance(records, list):
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                if record.get("frame_id") == 0:
+                    origin = _origin_of_url(record.get("url"))
+                    break
+            if origin is None and len(records) == 1 and isinstance(
+                    records[0], dict) and not records[0].get("frames"):
+                origin = _origin_of_url(records[0].get("url"))
         set_pinned_tab_id(tab_id, origin)
     return observation, None
 
@@ -550,6 +624,7 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
             or timeout <= 0:
         return {"ok": False,
                 "error": "the act timeout was not usable - nothing was done"}
+    timeout = min(float(timeout), 300.0)
     if not isinstance(command, dict):
         return {"ok": False,
                 "error": "the browser command was not usable - nothing was done"}
@@ -559,19 +634,43 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
         return {"ok": False,
                 "error": "the browser command target was not usable - nothing was done"}
     try:
-        cmd.setdefault("denied_origins", _denied_origins())
+        denied = _denied_origins()
     except Exception:
         return {"ok": False,
                 "error": ("the browser denylist could not be read - "
                           "nothing was done")}
+    caller_denied = cmd.get("denied_origins")
+    merged_denied = list(denied)
+    if isinstance(caller_denied, list):
+        from .denylist import _normalise_domain
+        for entry in caller_denied[:1000]:
+            norm = _normalise_domain(entry) \
+                if isinstance(entry, str) else ""
+            if norm and norm not in merged_denied:
+                merged_denied.append(norm)
+    cmd["denied_origins"] = merged_denied
     action = str(cmd.get("action") or "").strip().lower()
     pinned_origin = get_pinned_tab_origin()
+    cmd.pop("expected_origin", None)
     if pinned_origin and action not in ("navigate", "request-permission"):
-        cmd.setdefault("expected_origin", pinned_origin)
-    cmd.setdefault("v", 1)
+        cmd["expected_origin"] = pinned_origin
+    cmd["v"] = 1
     cmd["kind"] = "act"
     pinned = get_pinned_tab_id()
     if pinned is not None:
+        named = []
+        target0 = cmd.get("target")
+        if isinstance(target0, dict) and target0.get("tabId") is not None:
+            named.append(target0.get("tabId"))
+        if cmd.get("tabId") is not None:
+            named.append(cmd.get("tabId"))
+        if any(isinstance(tab, bool)
+               or not isinstance(tab, int) or tab != pinned
+               for tab in named):
+            return {"ok": False,
+                    "error": ("the command named a different tab "
+                              "than the one observed - nothing "
+                              "was done")}
         target = cmd.get("target")
         if target is None:
             cmd["target"] = {"tabId": pinned}
@@ -583,11 +682,12 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
             # A string target (e.g. request-permission's host)
             # stays intact; the tab rides top-level instead.
             cmd["tabId"] = pinned
-    command_id = str(cmd.get("command_id") or secrets.token_hex(8))
+    command_id = secrets.token_hex(8)
     cmd["command_id"] = command_id
     if channel.queue_act_command(cmd) is False:
         return {"ok": False,
-                "error": "browser host channel is not running (stopped)"}
+                "error": ("the browser host channel refused the "
+                          "command - nothing was done")}
     begin_browser_goal()
     started = time.monotonic()
     result = channel.wait_for_act_result(command_id, timeout=timeout)
@@ -619,9 +719,18 @@ def send_act_command(command, timeout=_ACT_TIMEOUT_S):
                           f"been carried out")}
     if not isinstance(result, dict):
         return {"ok": False,
-                "error": f"the browser add-on answered oddly ({result!r})"}
-    if result.get("tab_closed") or result.get("tab_changed"):
+                "error": "the browser add-on answered oddly - "
+                         "nothing was confirmed done"}
+    if result.get("tab_closed") is True \
+            or result.get("tab_changed") is True:
         set_pinned_tab_id(None)
+    if result.get("ok") is not True:
+        cleaned = dict(result)
+        cleaned["ok"] = False
+        cleaned["error"] = _clean_echo(result.get("error")) or (
+            "the browser add-on did not confirm the act - "
+            "nothing was confirmed done")
+        return cleaned
     return result
 
 
@@ -731,13 +840,17 @@ def request_site_grant(host_or_url):
              "target": host,
              "command_id": secrets.token_hex(8)},
             timeout=10.0)
-        confirmed = bool(isinstance(result, dict) and result.get("ok"))
+        confirmed = bool(
+            isinstance(result, dict) and result.get("ok") is True)
         if confirmed:
             reported = result.get("origin")
-            if reported is not None and _origin_of_url(
-                    reported) is not None:
+            origin = _origin_of_url(reported) \
+                if isinstance(reported, str) else None
+            if origin is None:
+                confirmed = False
+            else:
                 from urllib.parse import urlparse
-                if (urlparse(reported).hostname or "").lower() != host:
+                if (urlparse(origin).hostname or "").lower() != host:
                     confirmed = False
     except Exception:  # noqa: BLE001 — unreachable: not granted
         confirmed = False

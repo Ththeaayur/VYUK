@@ -16,7 +16,15 @@ def _match_word(raw):
 
 
 def _phrase_centres(word_list, target_words, min_conf=30.0):
-    targets = [_match_word(w) for w in target_words]
+    if isinstance(min_conf, bool) \
+            or not isinstance(min_conf, (int, float)) \
+            or min_conf != min_conf \
+            or min_conf in (float("inf"), float("-inf")) \
+            or min_conf < 0 or min_conf > 100:
+        min_conf = 30.0
+    if isinstance(target_words, str):
+        target_words = target_words.split()
+    targets = [_match_word(w) for w in (target_words or [])]
     if not targets or not all(targets):
         return []
     usable = []
@@ -25,20 +33,23 @@ def _phrase_centres(word_list, target_words, min_conf=30.0):
             continue
         conf = word.get("conf")
         if conf is not None:
-            try:
-                conf_value = float(conf)
-            except (TypeError, ValueError, OverflowError):
+            if isinstance(conf, bool) \
+                    or not isinstance(conf, (int, float)):
                 continue
-            if isinstance(conf, bool) or conf_value != conf_value \
+            conf_value = float(conf)
+            if conf_value != conf_value \
                     or conf_value in (float("inf"), float("-inf")) \
-                    or conf_value < min_conf:
+                    or conf_value < min_conf or conf_value > 100:
                 continue
-        try:
-            left = float(word["left"])
-            top = float(word["top"])
-            right = float(word["right"])
-            bottom = float(word["bottom"])
-        except (KeyError, TypeError, ValueError, OverflowError):
+        coords = [word.get(k) for k in
+                  ("left", "top", "right", "bottom")]
+        if any(isinstance(v, bool)
+               or not isinstance(v, (int, float)) for v in coords):
+            continue
+        left, top, right, bottom = (float(v) for v in coords)
+        if any(v != v or v in (float("inf"), float("-inf"))
+               or abs(v) > 100000
+               for v in (left, top, right, bottom)):
             continue
         if right <= left or bottom <= top:
             continue
@@ -66,7 +77,9 @@ def _phrase_centres(word_list, target_words, min_conf=30.0):
         right = max(w[3] for w in span)
         bottom = max(w[4] for w in span)
         centre = (round((left + right) / 2), round((top + bottom) / 2))
-        if centre not in found:
+        if not any(abs(centre[0] - cx) <= 4
+                   and abs(centre[1] - cy) <= 4
+                   for cx, cy in found):
             found.append(centre)
     return found
 
@@ -109,7 +122,9 @@ def click_text(text: str) -> str:
     from . import control as _control  # Phase 3 D4a: control hub now in core/desktop/; D2b interim closed
 
     target_words = target.split()
-    text = " ".join(str(text).split())[:120]
+    text = "".join(ch for ch in str(text)
+                   if ch.isprintable() or ch in " \t")
+    text = " ".join(text.split())[:120]
     min_conf = getattr(_control, "OCR_CLICK_MIN_CONF", 30.0)
 
     def _centres(word_list) -> list[tuple[int, int]]:
@@ -182,8 +197,12 @@ def click_text(text: str) -> str:
         from .cursor import _fence_point  # Phase 3 D4d: cursor hub now in core/desktop/; D2b interim closed
 
         cx, cy = _fence_point(cx, cy)
-    except Exception:  # noqa: BLE001 — an unfenceable point refuses below via the click path
-        pass
+    except Exception as e:  # noqa: BLE001
+        return (
+            f"Found '{text}' at ({cx}, {cy}) but the point could "
+            f"not be fenced to the screen ({e}), so I did not "
+            "click it."
+        )
     # v5.8 receipt, shared with the cursor hands: identify what is
     # about to be clicked BEFORE the click fires (the identification
     # helper also captures the foreground title for the post-click
@@ -209,6 +228,18 @@ def click_text(text: str) -> str:
         # watcher never mistakes VYUK's own click for the user.
         with _assistant_gesture():
             mouse.position = (cx, cy)
+            try:
+                landed = mouse.position
+                landed = (int(landed[0]), int(landed[1]))
+            except Exception:  # noqa: BLE001
+                landed = None
+            if landed is not None and landed != (cx, cy):
+                return (
+                    f"Found '{text}' at ({cx}, {cy}) but the "
+                    f"cursor reads at ({landed[0]}, {landed[1]}) "
+                    "instead, so I did not click - clicking would "
+                    "have hit the wrong spot."
+                )
             # v5.48 (programme item 26): the click's button is
             # registered for the call's duration (mouse.click presses
             # and releases inside one dispatch) and unregistered on
@@ -228,7 +259,11 @@ def click_text(text: str) -> str:
     # Tier 5 L5: check the elevated foreground after dispatch, as
     # mouse_control does — an elevated window drops synthetic
     # input, so the receipt must not claim the click landed there.
-    if _fg_elevated() is True:
+    try:
+        elevated = _fg_elevated() is True
+    except Exception:  # noqa: BLE001
+        elevated = False
+    if elevated:
         return (
             f"Found '{text}' at ({cx}, {cy}), but the click could "
             "not be delivered to the elevated window in front: "

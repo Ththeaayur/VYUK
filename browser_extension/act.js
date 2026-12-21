@@ -70,7 +70,8 @@
     }
     var tokens = ['one-time-code', 'current-password',
       'new-password', 'cc-number', 'cc-csc', 'cc-exp',
-      'cc-exp-month', 'cc-exp-year'];
+      'cc-exp-month', 'cc-exp-year', 'cc-name', 'cc-type',
+      'cc-given-name', 'cc-family-name'];
     var ac = String(el.getAttribute('autocomplete') || '')
       .toLowerCase().split(/\s+/);
     for (var i = 0; i < ac.length; i++) {
@@ -79,19 +80,48 @@
       }
     }
     var hay = [el.getAttribute('name'), el.id,
-      el.getAttribute('aria-label'), el.getAttribute('placeholder')]
+      el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+      el.getAttribute('title')]
       .filter(Boolean).join(' ');
-    var re = new RegExp('(^|[^a-z0-9])(otp|one[-_ ]?time' +
+    var re = new RegExp('(^|[^a-z0-9])(otp\\d*|one[-_ ]?time' +
       '[-_ ]?(code|password|pin)|verification[-_ ]?code|' +
-      'security[-_ ]?code|passcode|cvv|cvc|card[-_ ]?(number|no)|' +
-      'cc[-_ ]?(number|num|csc)|pin)([^a-z0-9]|$)', 'i');
-    if (re.test(hay)) {
+      'security[-_ ]?code|passcode|auth[-_ ]?code|' +
+      'authenticator[-_ ]?code|totp|mfa[-_ ]?code|2fa|' +
+      'sms[-_ ]?code|recovery[-_ ]?code|backup[-_ ]?code|' +
+      'secret[-_ ]?answer|passphrase|private[-_ ]?key|' +
+      'seed[-_ ]?phrase|mnemonic|api[-_ ]?key|' +
+      'access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|' +
+      'password|passwd|pwd|cvv2?|cvc2?|' +
+      'card[-_ ]?(number|no|num|expiry|exp)|' +
+      'cc[-_ ]?(number|num|csc|name|exp)|expiry[-_ ]?date|' +
+      'iban|account[-_ ]?(number|no)|routing[-_ ]?(number|no)|' +
+      'sort[-_ ]?code|ifsc|ssn\\d*|social[-_ ]?security|' +
+      'aadha?ar|pan[-_ ]?(number|no|card)|passport|' +
+      'date[-_ ]?of[-_ ]?birth|dob|security[-_ ]?question|' +
+      'auth[-_ ]?token|bearer[-_ ]?token|session[-_ ]?token|' +
+      'secret[-_ ]?key|recovery[-_ ]?phrase|ssh[-_ ]?key|' +
+      'bank[-_ ]?account|swift[-_ ]?code|expiry|exp[-_ ]?date|' +
+      'valid[-_ ]?thru|tax[-_ ]?id|national[-_ ]?id|' +
+      'mother[-_ ]?maiden|card[-_ ]?holder|' +
+      'mpin|pin\\d*)([^a-z0-9]|$)', 'i');
+    var camel = hay.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+    if (re.test(hay) || re.test(camel) ||
+        /\b\d[\s-]?digit\b[^.]{0,24}\b(code|pin)\b/i.test(hay)) {
       return 'one-time code, PIN or payment';
     }
     var squash = hay.toLowerCase().replace(/[^a-z0-9]/g, '');
     var squashed = ['onetimecode', 'onetimepassword',
       'verificationcode', 'securitycode', 'cardnumber',
-      'ccnumber', 'otpcode'];
+      'ccnumber', 'otpcode', 'password', 'passwd', 'authcode',
+      'totp', 'mfacode', 'recoverycode', 'backupcode',
+      'secretanswer', 'accountnumber', 'routingnumber',
+      'socialsecurity', 'iban', 'passphrase', 'privatekey',
+      'seedphrase', 'mnemonic', 'apikey', 'accesstoken',
+      'refreshtoken', 'clientsecret', 'cardnum', 'sortcode',
+      'authenticator', 'cvvcode', 'aadhaar',
+      'passportnumber', 'dateofbirth', 'securityquestion',
+      'authtoken', 'secretkey', 'recoveryphrase', 'bankaccount',
+      'swiftcode', 'expdate', 'taxid', 'nationalid'];
     for (var j = 0; j < squashed.length; j++) {
       if (squash.indexOf(squashed[j]) !== -1) {
         return 'one-time code, PIN or payment';
@@ -582,6 +612,37 @@
       window.scrollBy(0, amount);
     }
     return done('scrolled', 'Scrolled ' + direction + '.');
+  }
+
+  function frameDenied() {
+    var denied = descriptor.denied_origins;
+    if (!Array.isArray(denied)) {
+      return true;
+    }
+    var host = '';
+    try {
+      host = new URL(window.location.href).hostname.toLowerCase()
+        .replace(/\.+$/, '');
+    } catch (err) {
+      return true;
+    }
+    if (!host) {
+      return true;
+    }
+    for (var i = 0; i < denied.length; i++) {
+      var domain = String(denied[i] || '').toLowerCase()
+        .replace(/^https?:\/\//, '').replace(/^\*\./, '')
+        .split('/')[0].split(':')[0].replace(/\.+$/, '');
+      if (domain && (host === domain
+          || host.slice(-(domain.length + 1)) === '.' + domain)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (frameDenied()) {
+    return fail('that site is on your browser denylist - nothing was done');
   }
 
   var action = String(descriptor.action || '').trim().toLowerCase();

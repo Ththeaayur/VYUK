@@ -4,6 +4,13 @@ from .uia_base import (_SCAN_CAP, _MATCH_CAP, _is_windows, _routed_backend, _tru
 from .cursor_input import _sendinput_keyboard  # GAPS-17: the shared input engine — this module no longer calls user32.SendInput directly
 
 
+def _send_count(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if value != value or value in (float("inf"), float("-inf")):
+        return 0
+    return max(0, int(value))
+
 class _SendOutcome:
     """One batched-typing engine's result. `completed` means every
     event was accepted; `aborted` means the target changed
@@ -15,10 +22,13 @@ class _SendOutcome:
     __slots__ = ("completed", "aborted", "chars_sent", "chars_total")
 
     def __init__(self, completed, aborted, chars_sent, chars_total):
-        self.completed = bool(completed)
-        self.aborted = bool(aborted)
-        self.chars_sent = int(chars_sent)
-        self.chars_total = int(chars_total)
+        self.completed = completed is True
+        self.aborted = aborted is True
+        self.chars_total = _send_count(chars_total)
+        self.chars_sent = min(_send_count(chars_sent),
+                              self.chars_total)
+        if self.completed and self.chars_sent < self.chars_total:
+            self.completed = False
 
     def __eq__(self, other):
         if not isinstance(other, _SendOutcome):
@@ -92,6 +102,10 @@ def _chunk_events(groups, chunk_size: int = 200):
     blocks[0..i] — a character straddling a block boundary counts
     only once its last event is sent, so an abort report is exact.
     Clear-prefix events carry char_index None. Pure."""
+    if isinstance(chunk_size, bool) \
+            or not isinstance(chunk_size, int) or chunk_size < 1:
+        chunk_size = 200
+    groups = list(groups or [])
     blocks, ends = [], []
     cur, in_block, total = [], 0, 0
     for _ci, ev in groups:
@@ -124,6 +138,7 @@ def _block_char_progress(groups, block_sizes):
     clear-prefix events (char_index None) never complete a
     character. progress[i][-1] summed over blocks 0..i equals
     _chunk_events' chars_per_block[i]. Pure."""
+    groups = list(groups or [])
     last_idx = {}
     for idx, (ci, _ev) in enumerate(groups):
         if ci is not None:
@@ -133,7 +148,10 @@ def _block_char_progress(groups, block_sizes):
         completing[li] = completing.get(li, 0) + 1
     progress = []
     pos = 0
-    for size in block_sizes:
+    for size in (block_sizes or []):
+        if isinstance(size, bool) or not isinstance(size, int) \
+                or size < 0 or size > 100000:
+            size = 0
         row = [0]
         run = 0
         for j in range(size):
@@ -159,35 +177,47 @@ def _send_in_blocks(blocks, chars_per_block, send_block, target_ok,
     a short block conservatively contributes nothing beyond the
     fully-sent prior blocks. Pure — tests drive it directly
     with fake blocks and senders."""
+    blocks = list(blocks or [])
+    chars_per_block = list(chars_per_block or [])
     sent = 0
     for i, block in enumerate(blocks):
         if not target_ok():
             return False, True, sent
+        if not block:
+            continue
         result = send_block(block)
         if isinstance(result, bool):
             accepted = len(block) if result else 0
+        elif isinstance(result, (int, float)) \
+                and result == result \
+                and result not in (float("inf"), float("-inf")):
+            accepted = max(0, min(len(block), int(result)))
         else:
-            try:
-                accepted = int(result)
-            except (TypeError, ValueError):
-                accepted = len(block) if result else 0
-            accepted = max(0, min(len(block), accepted))
+            accepted = 0
         if accepted == 0:
             return False, False, sent
         if accepted < len(block):
-            base = chars_per_block[i - 1] if i > 0 else 0
+            base = _send_count(chars_per_block[i - 1]) if i > 0 \
+                and i - 1 < len(chars_per_block) else sent
             within = 0
-            if block_progress is not None and i < len(block_progress):
+            if block_progress is not None \
+                    and i < len(block_progress):
                 row = block_progress[i]
-                within = row[accepted] if accepted < len(row) else row[-1]
+                if isinstance(row, (list, tuple)) and row:
+                    within = _send_count(
+                        row[accepted] if accepted < len(row)
+                        else row[-1])
             return False, False, base + within
-        sent = chars_per_block[i]
+        if i < len(chars_per_block):
+            sent = max(sent, _send_count(chars_per_block[i]))
     return True, False, sent
 
 
 def _partial_type_report(facts, desc, chars_sent, chars_total) -> str:
     """The D-04 abort report: exactly what was and was not typed,
     with no success claim for the remainder."""
+    chars_total = _send_count(chars_total)
+    chars_sent = min(_send_count(chars_sent), chars_total)
     remaining = max(0, chars_total - chars_sent)
     return (
         f"Typed {chars_sent} of {chars_total} character(s) into "
@@ -221,9 +251,13 @@ def _retry_plan(readback, value_before, payload):
 
     The caller, not this helper, owns the target-revalidation
     check that must precede any retry."""
-    readback = readback or ""
-    value_before = value_before or ""
-    payload = payload or ""
+    readback = readback if isinstance(readback, str) else ""
+    value_before = value_before \
+        if isinstance(value_before, str) else ""
+    payload = payload if isinstance(payload, str) else ""
+    if not payload:
+        return ("report", None) if readback != value_before \
+            else ("landed", None)
     if readback == payload:
         return ("landed", None)
     if (readback != value_before

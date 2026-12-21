@@ -115,7 +115,7 @@ function restoreGoalActive(done) {
     }
     const read = chrome.storage.session.get(GOAL_ACTIVE_KEY, (items) => {
       if (epoch === goalEpoch && !chrome.runtime.lastError
-          && items && items[GOAL_ACTIVE_KEY]) {
+          && items && items[GOAL_ACTIVE_KEY] === true) {
         goalActive = true;
       }
       done(goalActive);
@@ -209,7 +209,8 @@ function noteHostFailure() {
   };
   if (hostFailures === null) {
     sessionGet(HOST_FAILURES_KEY, (value) => {
-      hostFailures = Number.isInteger(value) ? value : 0;
+      hostFailures = Number.isInteger(value)
+        ? Math.min(Math.max(value, 0), MAX_HOST_FAILURES) : 0;
       bump();
     });
   } else {
@@ -234,6 +235,11 @@ function onHostMessage(message) {
     return;
   }
   if (message.kind === 'hello') {
+    if (typeof message.host_id !== 'string' || !message.host_id) {
+      lastHostError = 'the browser host answered without an id';
+      flushHelloWaiters({ ok: false, error: lastHostError });
+      return;
+    }
     cache = { hostId: message.host_id, dpiAwareness: message.dpi_awareness };
     log('handshake ok, dpi:', cache.dpiAwareness);
     lastHostError = '';
@@ -257,13 +263,18 @@ function onHostMessage(message) {
   }
   if (message.kind === 'goal-status') {
     cache = cache || {};
-    cache.goal = message.goal || null;
-    cache.latestPassId = message.latest_pass_id || null;
-    if (message.alarm === 'clear') {
+    const goal = message.goal && typeof message.goal === 'object'
+      ? message.goal : null;
+    cache.goal = goal;
+    cache.latestPassId = typeof message.latest_pass_id === 'string'
+      ? message.latest_pass_id : null;
+    if (message.alarm === 'clear' || !goal) {
       clearWake('no live goal (or paused > 30 min) — alarm cleared');
-    } else if (message.goal) {
+    } else if (message.alarm === 'keep') {
       setGoalActive(true);
       createWake();
+    } else {
+      log('goal-status with an unreadable alarm decision ignored');
     }
     return;
   }
@@ -326,7 +337,13 @@ async function activeTab() {
 
 function originOf(url) {
   try {
-    return new URL(url || '').origin;
+    const parsed = new URL(url || '');
+    if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname) {
+      return parsed.origin;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    return parsed.protocol + '//' + host
+      + (parsed.port ? ':' + parsed.port : '');
   } catch (err) {
     return null;
   }
@@ -338,7 +355,8 @@ function permissionPattern(origin) {
     if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname) {
       return null;
     }
-    return parsed.protocol + '//' + parsed.hostname + '/*';
+    return parsed.protocol + '//'
+      + parsed.hostname.toLowerCase().replace(/\.+$/, '') + '/*';
   } catch (err) {
     return null;
   }
@@ -347,7 +365,8 @@ function permissionPattern(origin) {
 function originDenied(origin, deniedOrigins) {
   let host = '';
   try {
-    host = new URL(origin || '').hostname.toLowerCase();
+    host = new URL(origin || '').hostname.toLowerCase()
+      .replace(/\.+$/, '');
   } catch (err) {
     return false;
   }
@@ -355,7 +374,9 @@ function originDenied(origin, deniedOrigins) {
     return false;
   }
   return deniedOrigins.some((entry) => {
-    const domain = String(entry || '').toLowerCase().replace(/\.$/, '');
+    const domain = String(entry || '').toLowerCase()
+      .replace(/^https?:\/\//, '').replace(/^\*\./, '')
+      .split('/')[0].split(':')[0].replace(/\.+$/, '');
     return !!domain && (host === domain
       || host.slice(-(domain.length + 1)) === '.' + domain);
   });
@@ -680,8 +701,13 @@ async function dispatch(command) {
   // denied-origin frame is refused before any read of it. The
   // denylist comes from the host (which reads the store) in the
   // command; the worker never reads the file itself.
-  const deniedOrigins = command.denied_origins || [];
-  const passId = command.observation_pass_id || null;
+  const deniedOrigins = Array.isArray(command.denied_origins)
+    ? command.denied_origins.filter(
+      (entry) => typeof entry === 'string' && entry)
+    : [];
+  const passId = typeof command.observation_pass_id === 'string'
+    && command.observation_pass_id
+    ? command.observation_pass_id : null;
   try {
     await chrome.scripting.executeScript({
       target: { tabId: tabId, allFrames: true },
@@ -697,7 +723,10 @@ async function dispatch(command) {
       target: { tabId: tabId, allFrames: true },
       files: ['observe.js'],
     });
-    const observations = (results || []).map((r) => r.result).filter(Boolean);
+    const observations = (results || [])
+      .filter((r) => r && r.result)
+      .sort((a, b) => (a.frameId || 0) - (b.frameId || 0))
+      .map((r) => Object.assign({}, r.result, { frame_id: r.frameId }));
     safePost(port, {
       v: 1,
       kind: 'observation',
@@ -774,6 +803,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.kind === 'goal-end') {
     clearWake('goal ended');
     sendResponse({ v: 1, ok: true });
+    return true;
+  }
+  if (message.kind === 'status') {
+    restoreGoalActive((active) => {
+      sendResponse({
+        v: 1,
+        ok: true,
+        connected: !!(active && port && cache && cache.hostId),
+      });
+    });
     return true;
   }
   return false;

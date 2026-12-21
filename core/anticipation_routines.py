@@ -7,6 +7,43 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass, field
+import re
+import unicodedata
+
+
+_HIDDEN_CHARS = frozenset(
+    "\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064"
+    "\u2066\u2067\u2068\u2069\ufeff")
+
+
+def _has_hidden_or_control(value, *, allow_tab=False):
+    for ch in value:
+        if ch in _HIDDEN_CHARS:
+            return True
+        code = ord(ch)
+        if code == 127 or 128 <= code <= 159:
+            return True
+        if code < 32 and not (allow_tab and ch == "\t"):
+            return True
+    return False
+
+
+def _clean_match_text(value):
+    text = unicodedata.normalize("NFC", value)
+    text = "".join(ch for ch in text if ch not in _HIDDEN_CHARS)
+    return " ".join(text.split()).casefold()
+
+
+def _clean_echo(value):
+    text = unicodedata.normalize("NFC", str(value or ""))
+    text = "".join(ch for ch in text if ch not in _HIDDEN_CHARS)
+    return " ".join(text.split())
+
+
+def _copy_routine(routine):
+    return Routine(name=routine.name, trigger=routine.trigger,
+                   actions=list(routine.actions))
 
 
 
@@ -30,12 +67,25 @@ class Routine:
     actions: list = field(default_factory=list)
 
     def __post_init__(self):
-        self.name = str(self.name or "").strip()
+        if not isinstance(self.name, str):
+            raise ValueError("routine name must be text")
+        self.name = unicodedata.normalize("NFC", self.name.strip())
         if not self.name:
             raise ValueError("routine name must not be empty")
-        self.trigger = str(self.trigger or "").strip()
+        if _has_hidden_or_control(self.name):
+            raise ValueError(
+                "routine name must not contain hidden or control "
+                "characters")
+        if not isinstance(self.trigger, str):
+            raise ValueError("routine trigger must be text")
+        self.trigger = unicodedata.normalize(
+            "NFC", self.trigger.strip())
         if not self.trigger:
             raise ValueError("routine trigger must not be empty")
+        if _has_hidden_or_control(self.trigger, allow_tab=True):
+            raise ValueError(
+                "routine trigger must not contain hidden or control "
+                "characters")
         if isinstance(self.actions, (str, bytes)) or not isinstance(
                 self.actions, (list, tuple)):
             raise ValueError("routine actions must be a list of steps")
@@ -45,8 +95,17 @@ class Routine:
             raise ValueError("routine trigger must be at most 1000 characters")
         if len(self.actions) > 100:
             raise ValueError("routine must have at most 100 actions")
-        self.actions = [str(a).strip() for a in (self.actions or [])]
+        if any(not isinstance(a, str) for a in self.actions):
+            raise ValueError("routine actions must be text steps")
+        self.actions = [
+            unicodedata.normalize("NFC", a.strip())
+            for a in self.actions]
         self.actions = [a for a in self.actions if a]
+        if any(_has_hidden_or_control(a, allow_tab=True)
+               for a in self.actions):
+            raise ValueError(
+                "routine actions must not contain hidden or control "
+                "characters")
         if any(len(a) > 1000 for a in self.actions):
             raise ValueError("routine actions must be at most 1000 characters each")
         if not self.actions:
@@ -65,38 +124,50 @@ class RoutineStore:
     def __init__(self):
         self._routines: dict = {}
 
+    @staticmethod
+    def _key(name) -> str:
+        if not isinstance(name, str):
+            return ""
+        cleaned = "".join(
+            ch for ch in unicodedata.normalize("NFC", name.strip())
+            if ch not in _HIDDEN_CHARS)
+        return cleaned.casefold()
+
     def create(self, routine: Routine) -> Routine:
-        if routine.name in self._routines:
-            raise ValueError(f"routine {routine.name!r} already exists")
-        self._routines[routine.name] = routine
-        return routine
+        if not isinstance(routine, Routine):
+            raise ValueError("routine must be a Routine")
+        stored = _copy_routine(routine)
+        key = self._key(stored.name)
+        if key in self._routines:
+            raise ValueError(f"routine {stored.name!r} already exists")
+        self._routines[key] = stored
+        return _copy_routine(stored)
 
     def get(self, name):
-        return self._routines.get(str(name or "").strip())
+        routine = self._routines.get(self._key(name))
+        return _copy_routine(routine) if routine is not None else None
 
     def update(self, name, *, trigger=None, actions=None) -> Routine:
-        """Edit a routine in place (trigger and/or actions)."""
-        routine = self.get(name)
+        key = self._key(name)
+        routine = self._routines.get(key)
         if routine is None:
             raise KeyError(f"no routine named {name!r}")
-        if trigger is not None:
-            trigger = str(trigger).strip()
-            if not trigger:
-                raise ValueError("routine trigger must not be empty")
-            routine.trigger = trigger
-        if actions is not None:
-            replacement = Routine(name=routine.name,
-                                  trigger=routine.trigger,
-                                  actions=actions)
-            routine.actions = replacement.actions
-        return routine
+        replacement = Routine(
+            name=routine.name,
+            trigger=routine.trigger if trigger is None else trigger,
+            actions=routine.actions if actions is None else actions)
+        self._routines[key] = replacement
+        return _copy_routine(replacement)
 
     def delete(self, name) -> bool:
-        """Delete a routine; True when one was removed."""
-        return self._routines.pop(str(name or "").strip(), None) is not None
+        key = self._key(name)
+        if not key:
+            return False
+        return self._routines.pop(key, None) is not None
 
     def list_routines(self) -> list:
-        return [self._routines[k] for k in sorted(self._routines)]
+        return [_copy_routine(self._routines[k])
+                for k in sorted(self._routines)]
 
 
 @dataclass(frozen=True)
@@ -132,14 +203,38 @@ class RoutineResult:
 
 
 def trigger_matches_text(routine: Routine, text) -> bool:
-    """Literal trigger helper ONLY: True when the routine's trigger
-    text appears (case-insensitive) in ``text``. This is substring
-    matching, not semantic trigger evaluation — a caller that needs
-    time-based or semantic triggers must implement that itself and
-    must not claim this helper does it."""
-    if routine is None or text is None:
+    if routine is None or not isinstance(text, str):
         return False
-    return routine.trigger.lower() in str(text).lower()
+    raw_trigger = getattr(routine, "trigger", None)
+    if not isinstance(raw_trigger, str):
+        return False
+    trigger = _clean_match_text(raw_trigger)
+    if not trigger:
+        return False
+    haystack = _clean_match_text(text)
+    pattern = r"(?<!\w)" + re.escape(trigger) + r"(?!\w)"
+    negations = ("not", "never", "no", "don't", "dont",
+                 "doesn't", "doesnt", "didn't", "didnt",
+                 "won't", "wont", "can't", "cant", "cannot",
+                 "stop", "cancel", "skip", "nor")
+    for match in re.finditer(pattern, haystack):
+        after = haystack[match.end():].lstrip()
+        if re.match(r"(?:,\s*)?(?:not|never)\b", after) or \
+                re.match(r"no\s+(?:today|now|tonight)\b", after):
+            continue
+        before = haystack[:match.start()].rstrip()
+        words = re.findall(r"[\w']+", before)
+        blocked = False
+        for word in reversed(words[-10:]):
+            if word in ("and", "then", "but"):
+                break
+            if word in negations:
+                blocked = True
+                break
+        if blocked:
+            continue
+        return True
+    return False
 
 
 class RoutineRunner:
@@ -159,8 +254,11 @@ class RoutineRunner:
 
     def plan(self, routine: Routine) -> RoutinePlan:
         """Plan a routine: the steps, in order, never executed."""
-        return RoutinePlan(routine_name=routine.name,
-                           steps=tuple(routine.actions),
+        if not isinstance(routine, Routine):
+            raise ValueError("routine must be a Routine")
+        checked = _copy_routine(routine)
+        return RoutinePlan(routine_name=checked.name,
+                           steps=tuple(checked.actions),
                            executor_required=True)
 
     def run(self, routine: Routine) -> RoutineResult:
@@ -173,7 +271,36 @@ class RoutineRunner:
         is routed through it, in order, stopping at the first
         failure and naming that step.
         """
+        if not isinstance(routine, Routine):
+            return RoutineResult(
+                routine_name="routine",
+                status="failed",
+                executed_steps=[],
+                planned_steps=[],
+                error="routine must be a Routine; nothing was executed",
+            )
+        try:
+            checked = _copy_routine(routine)
+        except (TypeError, ValueError) as exc:
+            return RoutineResult(
+                routine_name=_clean_echo(routine.name)[:200]
+                if isinstance(routine.name, str) else "routine",
+                status="failed",
+                executed_steps=[],
+                planned_steps=[],
+                error=f"routine is not valid ({exc}); "
+                      "nothing was executed",
+            )
+        routine = checked
         planned = list(routine.actions)
+        if self._executor is not None and not callable(self._executor):
+            return RoutineResult(
+                routine_name=routine.name,
+                status="failed",
+                executed_steps=[],
+                planned_steps=planned,
+                error="executor is not callable; nothing was executed",
+            )
         if self._executor is None:
             return RoutineResult(
                 routine_name=routine.name,
@@ -196,9 +323,10 @@ class RoutineRunner:
                     planned_steps=planned,
                     failed_step_index=index,
                     failed_step=step,
-                    error=f"{type(exc).__name__}: {exc}",
+                    error=_clean_echo(
+                        f"{type(exc).__name__}: {exc}")[:500],
                 )
-            if outcome is False:
+            if outcome is not True:
                 return RoutineResult(
                     routine_name=routine.name,
                     status="failed",
@@ -206,7 +334,11 @@ class RoutineRunner:
                     planned_steps=planned,
                     failed_step_index=index,
                     failed_step=step,
-                    error="executor declined step (returned False)",
+                    error=("executor declined step (returned False)"
+                           if outcome is False else
+                           "executor returned no success confirmation "
+                           f"({type(outcome).__name__}); the step is "
+                           "not counted as done"),
                 )
             executed.append(step)
         return RoutineResult(

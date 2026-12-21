@@ -120,9 +120,14 @@ def score_match(needle: str, label: str, description: str = "") -> float | None:
     via ``rank_entries``. Matching is case-insensitive and matches
     labels and descriptions, as the shipped widget did.
     """
-    needle = (needle or "").strip().lower()
-    label_low = (label or "").lower()
-    desc_low = (description or "").lower()
+    needle = needle.strip().lower() \
+        if isinstance(needle, str) else ""
+    if len(needle) > 200:
+        return None
+    label_low = label.lower()[:500] \
+        if isinstance(label, str) else ""
+    desc_low = description.lower()[:2000] \
+        if isinstance(description, str) else ""
     if not needle:
         return 0.0
     if needle == label_low:
@@ -177,7 +182,7 @@ def score_match(needle: str, label: str, description: str = "") -> float | None:
     # typo-match ("ab" against "ax" is 0.5, no match).
     best_ratio = 0.0
     for candidate in [label_low] + _words(label_low):
-        if not candidate:
+        if not candidate or abs(len(candidate) - len(needle)) > 2:
             continue
         dist = levenshtein(needle, candidate)
         longest = max(len(needle), len(candidate))
@@ -210,15 +215,29 @@ def rank_entries(entries: list[dict], query: str,
     one does not. Entries of other kinds never carry a goal
     rank; with goal_ranks None the ranking is exactly as before.
     """
+    if not isinstance(entries, (list, tuple)) \
+            or not isinstance(query, str):
+        return []
+    if not isinstance(goal_ranks, dict):
+        goal_ranks = None
     scored = []
     for pos, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        label = entry.get("label")
+        description = entry.get("description")
         score = score_match(
-            query, str(entry.get("label") or ""),
-            str(entry.get("description") or ""))
+            query, label if isinstance(label, str) else "",
+            description if isinstance(description, str) else "")
         if goal_ranks:
             tool_name = entry.get("tool_name")
-            if tool_name in goal_ranks:
-                goal = goal_ranks[tool_name]
+            goal = goal_ranks.get(tool_name) \
+                if isinstance(tool_name, str) else None
+            if isinstance(goal, (int, float)) \
+                    and not isinstance(goal, bool) \
+                    and goal == goal \
+                    and goal not in (float("inf"), float("-inf")):
+                goal = float(goal)
                 score = goal if score is None else max(score, goal)
         if score is None:
             continue
@@ -241,6 +260,8 @@ def filter_entries(entries: list[dict], query: str,
     D-P2-04 — the shared token index's goal lane for TOOL rows).
     """
     ranked = rank_entries(entries, query, goal_ranks=goal_ranks)
+    if isinstance(cap, bool) or not isinstance(cap, int):
+        cap = ROW_CAP
     if cap <= 0:
         return [], len(ranked)
     return ranked[:cap], max(0, len(ranked) - cap)

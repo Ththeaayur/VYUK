@@ -241,13 +241,9 @@ def pending_folder(request_id):
     folder comes from the call's raw args, never from the
     masked summary — a clipped summary must never decide
     which folder gets remembered."""
-    if isinstance(request_id, bool) or isinstance(
-            request_id, float):
+    if type(request_id) is not int:
         return None
-    try:
-        rid = int(request_id)
-    except (TypeError, ValueError):
-        return None
+    rid = request_id
     import time as _time
 
     with _pending_lock:
@@ -299,13 +295,10 @@ def resolve_pending(request_id, approved, via: str = "voice") -> bool:
     """
     import time as _time
 
-    if isinstance(request_id, bool) or isinstance(
-            request_id, float):
+    if type(request_id) is not int:
         return False
-    try:
-        rid = int(request_id)
-    except (TypeError, ValueError):
-        return False
+    rid = request_id
+    via = str(via)[:32] if isinstance(via, str) else "voice"
     with _pending_lock:
         entry = _pending.get(rid)
     if entry is None:

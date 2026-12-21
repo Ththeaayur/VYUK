@@ -82,11 +82,20 @@ def _check_result(out: dict, check: dict | None) -> tuple[bool, str]:
     text = str((out or {}).get("result")
                or (out or {}).get("message") or "")
     expected_status = check.get("status")
-    if expected_status and status.lower() != str(expected_status).lower():
-        return False, (f"expected status '{expected_status}', "
-                       f"got '{status or 'unknown'}'")
+    if expected_status is not None and not isinstance(expected_status, str):
+        return False, "the declared result check has a non-text status"
+    if expected_status:
+        expected = expected_status.strip().lower()
+        actual = status.strip().lower()
+        equivalent = {"error", "failure"}
+        if actual != expected and not (
+                actual in equivalent and expected in equivalent):
+            return False, (f"expected status '{expected_status}', "
+                           f"got '{status or 'unknown'}'")
     contains = check.get("contains")
-    if contains and str(contains).lower() not in text.lower():
+    if contains is not None and not isinstance(contains, str):
+        return False, "the declared result check has a non-text contains"
+    if contains and contains.lower() not in text.lower():
         return False, (f"expected the result to contain "
                        f"'{contains}'; it said: {text[:100]}")
     return True, ""

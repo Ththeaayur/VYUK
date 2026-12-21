@@ -67,10 +67,12 @@ def _set_last_marks(marks, fg_title, fg_hwnd=_KEEP) -> None:
     fresh observation passes foreground_hwnd() explicitly, and
     clearing passes None to wipe it."""
     global _last_marks, _last_marks_fg, _last_marks_hwnd
-    _last_marks = [dict(m) for m in (marks or [])]
-    _last_marks_fg = fg_title
+    raw = marks if isinstance(marks, (list, tuple)) else []
+    _last_marks = [dict(m) for m in raw if isinstance(m, dict)]
+    _last_marks_fg = fg_title if isinstance(fg_title, str) else None
     if fg_hwnd is not _KEEP:
-        _last_marks_hwnd = fg_hwnd
+        _last_marks_hwnd = fg_hwnd if isinstance(fg_hwnd, int) \
+            and not isinstance(fg_hwnd, bool) else None
 
 
 def last_marks() -> list:
@@ -89,6 +91,12 @@ def last_marks_foreground_hwnd() -> int | None:
     """The foreground window handle the last marks table was taken
     under, or None when unknown (F-07 stamp)."""
     return _last_marks_hwnd
+
+
+def _clean_mark_echo(value, cap=120) -> str:
+    text = value if isinstance(value, str) else str(value or "")
+    text = "".join(ch for ch in text if ch.isprintable())
+    return " ".join(text.split())[:cap]
 
 
 def _marks_stale_reason(wanted) -> str | None:
@@ -110,17 +118,22 @@ def _marks_stale_reason(wanted) -> str | None:
         hwnd_now = None
     if (_last_marks_hwnd is not None and hwnd_now is not None
             and hwnd_now != _last_marks_hwnd):
-        return (f"Not clicking mark {wanted}: the grounding marks are "
+        return (f"Not clicking mark {_clean_mark_echo(wanted, 40)}: "
+                f"the grounding marks are "
                 f"stale — they were drawn under a different window "
                 f"than the one now in front (the foreground window "
                 f"changed, even though its title is still "
-                f"'{_last_marks_fg}'). Re-observe (take_screenshot "
+                f"'{_clean_mark_echo(_last_marks_fg)}'). "
+                f"Re-observe (take_screenshot "
                 f"or screen_look) and pick a mark id from the fresh "
                 f"table.")
     if _last_marks_fg and fg_now and fg_now != _last_marks_fg:
-        return (f"Not clicking mark {wanted}: the grounding marks are "
-                f"stale — they were drawn under '{_last_marks_fg}' but "
-                f"the foreground window is now '{fg_now}'. "
+        return (f"Not clicking mark {_clean_mark_echo(wanted, 40)}: "
+                f"the grounding marks are "
+                f"stale — they were drawn under "
+                f"'{_clean_mark_echo(_last_marks_fg)}' but "
+                f"the foreground window is now "
+                f"'{_clean_mark_echo(fg_now)}'. "
                 "Re-observe (take_screenshot or screen_look) and "
                 "pick a mark id from the fresh table.")
     return None
@@ -180,6 +193,8 @@ def _word_rect(word):
                 or value != value \
                 or value in (float("inf"), float("-inf")):
             return None
+        if abs(value) > 100000:
+            return None
         vals.append(round(value))
     return tuple(vals)
 
@@ -194,21 +209,41 @@ def merge_ocr_marks(marks, ocr_words, cap: int = _MARKS_CAP):
     name is the word's text as OCR read it — the pipeline's word
     dicts carry it lowercased). Returns a NEW list; ids of the
     incoming marks are preserved."""
-    merged = [dict(m) for m in (marks or [])]
-    rects = [m.get("rect") for m in merged]
-    next_id = max((int(m.get("id") or 0) for m in merged), default=0) + 1
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        cap = _MARKS_CAP
+    merged = [dict(m) for m in (marks or []) if isinstance(m, dict)]
+    rects = []
+    for m in merged:
+        r = m.get("rect")
+        if isinstance(r, (list, tuple)) and len(r) == 4 and all(
+                isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and v == v and abs(v) != float("inf") for v in r):
+            rects.append(tuple(r))
+        else:
+            rects.append(None)
+    ids = [m.get("id") for m in merged]
+    next_id = max((i for i in ids
+                   if isinstance(i, int) and not isinstance(i, bool)),
+                  default=0) + 1
     for word in (ocr_words or []):
         if len(merged) >= cap:
             break
         rect = _word_rect(word)
         if rect is None or rect[2] <= rect[0] or rect[3] <= rect[1]:
             continue
-        text = str((word or {}).get("text") or "").strip()
+        raw_text = (word or {}).get("text")
+        text = raw_text if isinstance(raw_text, str) else ""
+        text = "".join(ch for ch in text if ch.isprintable())
+        text = " ".join(text.split())[:200]
         if not text:
             continue
         cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
         if any(r is not None and r[0] <= cx <= r[2] and r[1] <= cy <= r[3]
                for r in rects):
+            continue
+        if any(m.get("source") == "ocr" and m.get("rect") == rect
+               and m.get("name") == text for m in merged):
             continue
         merged.append({"id": next_id, "name": text,
                        "control_type": "OCRText", "rect": rect,
@@ -225,27 +260,40 @@ def _flatten_tree_dicts(root):
     enabled/visible reads as usable — only positively-known bad
     state skips a control, the same rule as _control_usable."""
     triples = []
-
-    def _walk(node):
-        if not isinstance(node, dict):
-            return
-        name = str(node.get("name") or "").strip()
-        ctype = str(node.get("control_type") or "").strip()
+    stack = [(root, 0)]
+    while stack and len(triples) < 20000:
+        node, depth = stack.pop()
+        if not isinstance(node, dict) or depth > 200:
+            continue
+        raw_name = node.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        raw_type = node.get("control_type")
+        ctype = raw_type.strip() if isinstance(raw_type, str) else ""
         rect = node.get("rect")
-        try:
-            rect = (tuple(int(v) for v in rect)
-                    if rect is not None else None)
-            if rect is not None and len(rect) != 4:
-                rect = None
-        except (TypeError, ValueError):
+        if isinstance(rect, (list, tuple)) and len(rect) == 4 \
+                and all(isinstance(v, (int, float))
+                        and not isinstance(v, bool)
+                        and v == v and abs(v) != float("inf")
+                        and abs(v) <= 100000 for v in rect):
+            rect = tuple(round(v) for v in rect)
+        else:
             rect = None
-        usable = (node.get("enabled") is not False
-                  and node.get("visible") is not False)
-        triples.append((name, ctype, rect, usable))
-        for child in node.get("children") or []:
-            _walk(child)
 
-    _walk(root)
+        def _flag_off(value):
+            if value is False:
+                return True
+            if isinstance(value, str):
+                return value.strip().lower() in ("false", "no", "0")
+            return isinstance(value, int) \
+                and not isinstance(value, bool) and value == 0
+
+        usable = (not _flag_off(node.get("enabled"))
+                  and not _flag_off(node.get("visible")))
+        triples.append((name, ctype, rect, usable))
+        children = node.get("children")
+        if isinstance(children, (list, tuple)):
+            for child in reversed(children):
+                stack.append((child, depth + 1))
     return triples
 
 
@@ -255,6 +303,31 @@ def _marks_from_triples(triples, cap: int = _MARKS_CAP):
     pass, with the same dedupe, cap and id rules as the
     pywinauto walk. Pure: the walk source (pywinauto elements
     or a backend AX tree) only decides the triples."""
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        cap = _MARKS_CAP
+    rows = []
+    raw_triples = triples if isinstance(triples, (list, tuple)) else []
+    for row in raw_triples[:20000]:
+        try:
+            name, ctype, rect, usable = row
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(name, str) or not isinstance(ctype, str):
+            continue
+        if isinstance(rect, (list, tuple)) and len(rect) == 4 \
+                and all(isinstance(v, (int, float))
+                        and not isinstance(v, bool)
+                        and v == v and abs(v) != float("inf")
+                        and abs(v) <= 100000 for v in rect):
+            rect = tuple(round(v) for v in rect)
+        elif rect is not None:
+            continue
+        if usable is False or (
+                isinstance(usable, str)
+                and usable.strip().lower() in ("false", "no", "0")):
+            usable = False
+        rows.append((name, ctype, rect, usable))
+    triples = rows
     marks: list = []
     seen = set()
     for name, ctype, rect, usable in triples:

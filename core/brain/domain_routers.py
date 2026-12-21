@@ -272,21 +272,24 @@ def _router_groups(registry: Any, core_names: Any = None,
         from ..funnel.toolbox import CORE_TOOL_PRIORITY  # Phase 3 B1b: moved to core/brain/
 
         core_names = CORE_TOOL_PRIORITY
-    core = set(core_names)
+    core = set(core_names) if not isinstance(core_names, str) \
+        else {core_names}
     decl_names = _registered_names(registry)
     registered = set(decl_names)
     groups = catalogue_groups()
     out: list[tuple[str, str, tuple[str, ...]]] = []
     seen_routers: set[str] = set()
     grouped: set[str] = set()
+    claimed: set[str] = set()
     for group, members in groups.items():
         grouped.update(m for m in members if m in registered)
         keep: list[str] = []
         for name in members:
             if name in registered and name not in core \
                     and name not in META_TOOL_NAMES \
-                    and name not in keep:
+                    and name not in claimed:
                 keep.append(name)
+                claimed.add(name)
         if not keep:
             continue
         rname = router_name_for_group(group)
@@ -297,9 +300,10 @@ def _router_groups(registry: Any, core_names: Any = None,
                 "two domains.")
         seen_routers.add(rname)
         out.append((rname, group, tuple(keep)))
-    ungrouped = [n for n in decl_names
-                 if n not in grouped and n not in core
-                 and n not in META_TOOL_NAMES]
+    ungrouped = list(dict.fromkeys(
+        n for n in decl_names
+        if n not in grouped and n not in core
+        and n not in META_TOOL_NAMES))
     if ungrouped:
         rname = router_name_for_group(FALLBACK_GROUP)
         for index, (existing, _label, members) in enumerate(out):
@@ -363,15 +367,20 @@ def build_domain_routers(registry: Any, core_names: Any = None,
     generation = getattr(registry, "generation", None)
     tools_map = getattr(registry, "_tools", None)
     if isinstance(generation, int) and isinstance(tools_map, dict):
+        descriptions = {
+            name: entry.get("description", "")
+            if isinstance(entry, dict) else ""
+            for name, entry in tools_map.items()}
         cache_key = (
             id(registry), generation, len(tools_map),
-            tuple(core_names) if core_names is not None else None,
+            tuple(core_names) if core_names is not None
+            and not isinstance(core_names, str)
+            else (core_names,) if core_names is not None else None,
+            hash(tuple(sorted(descriptions.items()))),
         )
         cached = _ROUTER_CACHE.get(cache_key)
         if cached is not None and cached[0] is registry:
             return copy.deepcopy(cached[1])
-        descriptions = {name: entry.get("description", "")
-                        for name, entry in tools_map.items()}
     else:
         try:
             descriptions = {d["name"]: d.get("description", "")
@@ -443,10 +452,14 @@ def dispatch_route(registry: Any, router_name: str, tool: Any,
     confirmation handler registered they fail closed with
     the funnel's not_confirmed marker — blanket confirm is
     never accepted here."""
-    tool_name = str(tool or "").strip()
-    if not tool_name:
+    if not isinstance(tool, str) or not tool.strip():
         return {"status": "failure", "kind": "unavailable",
                 "message": "Domain router call needs a tool name."}
+    tool_name = tool.strip()
+    if not isinstance(router_name, str) or not router_name.strip():
+        return {"status": "failure", "kind": "unavailable",
+                "message": "Domain router call needs a router name."}
+    router_name = router_name.strip()
     membership = domain_router_membership(registry)
     if router_name not in membership:
         return {"status": "failure", "kind": "unavailable",
@@ -459,6 +472,14 @@ def dispatch_route(registry: Any, router_name: str, tool: Any,
                         "message": f"Tool '{tool_name}' is a meta-tool "
                                    "offered directly in routed sessions, "
                                    "not through a domain router. Call it "
+                                   "directly."}
+            from ..funnel.toolbox import CORE_TOOL_PRIORITY
+
+            if tool_name in CORE_TOOL_PRIORITY:
+                return {"status": "failure", "kind": "unavailable",
+                        "message": f"Tool '{tool_name}' is a resident "
+                                   "core tool offered directly, not "
+                                   "through a domain router. Call it "
                                    "directly."}
             return {"status": "failure", "kind": "unavailable",
                     "message": f"Unknown tool: {tool_name}. No "
