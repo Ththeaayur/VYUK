@@ -1287,6 +1287,16 @@ def write_clipboard_core(text: str,
             result + " (I couldn't read the clipboard back to "
             "confirm it stayed.)", evidence)
 
+    def _error_text(error):
+        cleaned = "".join(
+            ch for ch in " ".join(str(error).split())
+            if not (ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F
+                    or 0x202A <= ord(ch) <= 0x202E
+                    or 0x2066 <= ord(ch) <= 0x2069
+                    or ord(ch) in (0x200B, 0x200C, 0x200D,
+                                   0xFEFF)))
+        return cleaned[:200]
+
     append = append is True
     if not append:
         return _as_outcome(
@@ -1297,6 +1307,12 @@ def write_clipboard_core(text: str,
     if not text:
         return ("Nothing to copy: the text is empty, so your "
                 "clipboard was left unchanged.")
+    if "\x00" in text or any(
+            0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return ("Nothing to copy: the text contains a NUL or "
+                "broken character, which would cut the copied "
+                "text short, so your clipboard was left "
+                "unchanged.")
     try:
         from ..desktop.desktop_clipboard import clipboard_text_chars
 
@@ -1318,8 +1334,28 @@ def write_clipboard_core(text: str,
                 "VYUK — the clipboard part didn't make it into the package.")
     except Exception as e:  # noqa: BLE001
         return (f"Could not read the current clipboard to "
-                f"append to it: {e}")
+                f"append to it: {_error_text(e)}")
+    if isinstance(current, str) and ("\x00" in current or any(
+            0xD800 <= ord(ch) <= 0xDFFF for ch in current)):
+        return ("Nothing was appended: the clipboard text contains "
+                "a NUL or broken character, which would cut the "
+                "combined text short, so your clipboard was left "
+                "unchanged.")
     if not isinstance(current, str) or not current:
+        try:
+            from ..desktop.desktop_clipboard import (
+                clipboard_format_kinds)
+
+            kinds = clipboard_format_kinds()
+        except Exception:
+            kinds = None
+        if kinds and kinds - {"empty", "exclusion-flag", "text"}:
+            held = ", ".join(sorted(
+                kinds - {"empty", "exclusion-flag", "text"}))
+            return ("Nothing was appended: the clipboard holds "
+                    f"{held}, not text, so appending would have "
+                    "replaced what you copied. Copy text first, "
+                    "or use a plain copy to replace it.")
         result = control.write_clipboard(text)
         note = ("The clipboard was empty or held something "
                 "that isn't text, so there was nothing to "
@@ -1348,25 +1384,39 @@ def write_clipboard_core(text: str,
                 f"{len(text)} more would pass the "
                 "1000000-character clipboard cap.")
     combined = current + "\n" + text
-    collapsed = " ".join(combined[:400].split())
+    collapsed = " ".join(
+        "".join(
+            ch for ch in combined[:400]
+            if not (ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F
+                    or 0x202A <= ord(ch) <= 0x202E
+                    or 0x2066 <= ord(ch) <= 0x2069
+                    or ord(ch) in (0x200B, 0x200C, 0x200D,
+                                   0xFEFF))).split())
     secret_shaped = False
     try:
         from ..confirm_gate import _looks_like_secret
+        from ..desktop.clipboard_monitor import (
+            clipboard_excluded_from_history)
         from ..distribution_hardening import (
             _contains_secret_shaped, _scrub_text)
 
         scrubbed = _scrub_text(collapsed)
         secret_shaped = bool(
             _looks_like_secret(combined)) \
-            or _contains_secret_shaped(combined)
+            or _contains_secret_shaped(combined) \
+            or clipboard_excluded_from_history() is True
         collapsed = "" if secret_shaped else scrubbed
     except Exception:
-        pass
+        secret_shaped = True
+        collapsed = ""
     try:
         again = pyperclip.paste()
     except Exception:
-        again = current
-    if isinstance(again, str) and again != current:
+        return ("Nothing was appended: the clipboard could not "
+                "be re-read while the append was being "
+                "prepared, so appending might have overwritten "
+                "new content.")
+    if again != current:
         return ("Nothing was appended: another app changed the "
                 "clipboard while the append was being prepared, "
                 "so appending would have overwritten the new "
@@ -1397,12 +1447,19 @@ def write_clipboard_core(text: str,
                     "so it may be in clipboard history and cloud "
                     "clipboard sync.")
         except Exception as e:
-            return f"Could not write to the clipboard: {e}"
+            return ("Could not write to the clipboard: "
+                    f"{_error_text(e)}")
+    if secret_shaped and not placed_excluded and not history_note:
+        history_note = (
+            " Clipboard-history exclusion is not available on "
+            "this system, so it may be in clipboard history and "
+            "cloud clipboard sync.")
     if not placed_excluded:
         try:
             pyperclip.copy(combined)
         except Exception as e:
-            return f"Could not write to the clipboard: {e}"
+            return ("Could not write to the clipboard: "
+                    f"{_error_text(e)}")
     preview = collapsed[:60]
     suffix = ""
     if preview:

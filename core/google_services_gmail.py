@@ -4,6 +4,7 @@ import datetime
 import html
 import json
 import os
+import threading
 from email.header import decode_header, make_header
 from email.utils import parsedate_to_datetime, parseaddr
 from pathlib import Path
@@ -13,6 +14,9 @@ from .google_services_calendar import _local_tz  # INTENTIONAL (B25): _message_t
 from . import injection  # INTENTIONAL (B25): module-level injection, as in the old module
 from .connector_sync import (  # GAPS-7: the shared sync engine
     DEFAULT_PAGE_SIZE, MAX_LIST_ITEMS, describe_partial, paginate)
+
+
+_SEND_LOCK = threading.RLock()
 
 
 def _read_scope_failure(required_scope: str, action: str):
@@ -92,7 +96,9 @@ def _decode_mime(value: str) -> str:
 def _clean_line(value, cap: int = 200) -> str:
     text = " ".join(str(value or "").split())
     text = "".join(
-        ch for ch in text if ord(ch) >= 32 and ord(ch) != 127)
+        ch for ch in text if ord(ch) >= 32 and ord(ch) != 127
+        and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                      "\u2066\u2067\u2068\u2069\u200b\ufeff")
     if len(text) > cap:
         text = text[:cap - 1].rstrip() + "…"
     return text
@@ -439,6 +445,10 @@ def _message_body_text(svc, message_id: str) -> str:
             text = _decode_body_bytes(raw, html_part_owner)
         except Exception:  # noqa: BLE001
             return ""
+        text = re.sub(
+            r"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>",
+            " ", text)
+        text = re.sub(r"(?s)<!--.*?-->", " ", text)
         text = html.unescape(
             " ".join(re.sub(r"<[^>]+>", " ", text).split()))
         return text[:600] + ("…" if len(text) > 600 else "")
@@ -465,12 +475,22 @@ def search_email(query: str, limit: int = 6,
     if len(query) > 500:
         return ("That search is too long — keep it under 500 "
                 "characters and try again.")
-    tokens = [token.strip("(){}[],;<>\"'").lower()
+    tokens = [token.strip("(){}[],;<>\"'").lower().rstrip(".")
               for token in query.split()]
+    for first, second in zip(tokens, tokens[1:]):
+        if first == "not" and second in (
+                "in:inbox", "label:inbox", "l:inbox"):
+            return (
+                "I search the inbox only, so a query with "
+                f"'not {second}' would not look where it says — "
+                "remove that part and search the inbox, or check "
+                "that folder in Gmail.")
     for operator in ("in:sent", "in:spam", "in:trash", "in:drafts",
                      "in:anywhere", "in:chats", "in:all", "-in:inbox",
                      "label:sent", "label:spam", "label:trash",
-                     "label:drafts", "label:all", "-label:inbox"):
+                     "label:drafts", "label:all", "-label:inbox",
+                     "l:sent", "l:spam", "l:trash", "l:drafts",
+                     "l:all", "-l:inbox"):
         if operator in tokens:
             return (
                 "I search the inbox only, so a query with "
@@ -658,7 +678,15 @@ _TRIAGE_REQUEST_PHRASES = (
 _TRIAGE_REQUEST_WORDS = ("please", "reply", "confirm")
 
 
-def _classify_triage(subject: str, text: str) -> str:
+_TRIAGE_NO_REPLY_PHRASES = (
+    "do not reply", "don't reply", "no reply needed",
+    "no need to reply", "not monitored", "unmonitored mailbox",
+    "automated message", "automatically generated",
+)
+
+
+def _classify_triage(subject: str, text: str,
+                     sender: str = "") -> str:
     """One message's triage class, from deterministic rules: it
     needs a reply when it asks a direct question (a "?") or makes
     an explicit request to the owner (a pinned phrase from
@@ -669,6 +697,13 @@ def _classify_triage(subject: str, text: str) -> str:
     import re
 
     hay = f"{subject or ''} {text or ''}".lower()
+    local = str(sender or "").split("@")[0].lower()
+    local = "".join(ch for ch in local if ch.isalnum())
+    if local in ("noreply", "donotreply", "noone", "mailerdaemon",
+                 "postmaster", "notifications", "notification"):
+        return "FYI"
+    if any(phrase in hay for phrase in _TRIAGE_NO_REPLY_PHRASES):
+        return "FYI"
     if "?" in hay:
         return "needs-reply"
     for phrase in _TRIAGE_REQUEST_PHRASES:
@@ -706,6 +741,8 @@ def _triage_fetch(svc, stub: dict, today: datetime.date):
     return {
         "id": _clean_line(stub.get("id"), cap=300),
         "sender": _sender_name(_header(headers, "From")),
+        "sender_addr": parseaddr(
+            _header(headers, "From"))[1],
         "subject": _clean_line(
             _decode_mime(_header(headers, "Subject")))
         or "(no subject)",
@@ -781,7 +818,8 @@ def triage_inbox(limit: int = 8) -> dict:
             continue
         fetched["class"] = _classify_triage(
             fetched["subject"],
-            fetched["body"] or fetched["snippet"])
+            fetched["body"] or fetched["snippet"],
+            fetched.get("sender_addr", ""))
         rows.append(fetched)
     stored = _load_snoozed()
     for stub in snoozed_stubs:
@@ -922,13 +960,25 @@ def _save_snoozed(rows, path=None):
     True only when the bytes landed. Callers check the return and
     report failure honestly."""
     target = Path(_snooze_path(path))
+    tmp = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rows, indent=1), encoding="utf-8")
+        import tempfile
+
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".email_snoozed-",
+            suffix=".tmp")
+        tmp = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(rows, indent=1))
         os.replace(tmp, target)
         return True
     except Exception:  # noqa: BLE001
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
         return False
 
 
@@ -1047,7 +1097,12 @@ def snooze_email(message_id: str = "", until: str = "") -> str:
     The write is verified by re-read (A3-atomic + the record
     present after the save)."""
     from . import tool_outcome as _outcome  # R1b: seam wiring
-    message_id = str(message_id or "").strip()
+    if not isinstance(message_id, str) \
+            or not isinstance(until, str):
+        return _outcome.failed(
+            "I need the message id and the snooze time as text.",
+            "bad snooze shape")
+    message_id = message_id.strip()
     if not message_id:
         return _list_snoozed()
     if not (until or "").strip():
@@ -1061,6 +1116,12 @@ def snooze_email(message_id: str = "", until: str = "") -> str:
                 "snooze file wouldn't save.",
                 "snooze store write failed")
     when = _parse_snooze_until(until)
+    if when is not None and until.strip() \
+            and when <= datetime.datetime.now().astimezone():
+        return _outcome.failed(
+            "That time is already past, so the mail would come "
+            "straight back — give me a future time to snooze "
+            "it until.", "snooze time in the past")
     if when is None:
         return _outcome.failed(
             "I couldn't understand that time — say \"tomorrow\", a "
@@ -1148,7 +1209,8 @@ def _human_size(num_bytes) -> str:
 
 
 def _collect_attachments(part: dict, out: list,
-                         inline_out: list = None) -> None:
+                         inline_out: list = None,
+                         unavailable_out: list = None) -> None:
     """Walks a message payload's parts tree (multipart nesting can
     bury the real attachment several levels down) collecting every
     part that carries a filename and a downloadable body."""
@@ -1162,21 +1224,66 @@ def _collect_attachments(part: dict, out: list,
         body = current.get("body") or {}
         if not isinstance(body, dict):
             body = {}
-        filename = str(current.get("filename") or "").strip()
+        raw_filename = current.get("filename")
+        filename = raw_filename.strip() \
+            if isinstance(raw_filename, str) else ""
         disposition = ""
-        for header in current.get("headers") or []:
+        headers = current.get("headers")
+        for header in headers if isinstance(headers, list) else []:
             if isinstance(header, dict) and str(
                     header.get("name") or "").lower() \
                     == "content-disposition":
-                disposition = str(header.get("value") or "").lower()
-        inline = disposition.startswith("inline")
+                value = header.get("value")
+                disposition = value \
+                    if isinstance(value, str) else ""
+        if not filename and disposition:
+            import re as _re
+            match = _re.search(
+                r'filename\*=(?:"([^"]+)"|([^;]+))',
+                disposition, _re.IGNORECASE)
+            encoded = False
+            if match is None:
+                match = _re.search(
+                    r'filename=(?:"([^"]+)"|([^;]+))',
+                    disposition, _re.IGNORECASE)
+            else:
+                encoded = True
+            if match:
+                filename = (match.group(1)
+                            or match.group(2) or "").strip()
+                if encoded and "''" in filename:
+                    from urllib.parse import unquote
+                    filename = unquote(
+                        filename.split("''", 1)[1]).strip()
+        inline = disposition.strip().lower().startswith("inline")
         attachment_id = body.get("attachmentId")
+        if not isinstance(attachment_id, str) \
+                or not attachment_id.strip():
+            attachment_id = ""
         data_field = body.get("data")
+        if not isinstance(data_field, str) or not data_field:
+            data_field = ""
+        if filename and not inline and not attachment_id \
+                and not data_field \
+                and unavailable_out is not None:
+            unavailable_out.append({
+                "filename": filename,
+                "size": 0,
+                "mime_type": str(current.get("mimeType") or "")
+                .split(";")[0].strip(),
+            })
         if filename and (attachment_id or data_field):
-            try:
-                size = int(body.get("size") or 0)
-            except Exception:  # noqa: BLE001
+            raw_size = body.get("size")
+            if isinstance(raw_size, str) \
+                    and raw_size.strip().isdigit():
+                raw_size = int(raw_size.strip())
+            if isinstance(raw_size, bool) or not isinstance(
+                    raw_size, (int, float)) \
+                    or raw_size != raw_size \
+                    or raw_size in (float("inf"), float("-inf")):
                 size = 0
+            else:
+                size = int(raw_size)
             if size < 0:
                 size = 0
             target = inline_out if inline else out
@@ -1204,7 +1311,12 @@ def _sanitise_filename(raw_name: str, mime_type: str = "") -> str:
     sender named is never allowed to choose where it lands."""
     import re
 
-    name = (raw_name or "").replace("\\", "/").split("/")[-1]
+    name = "".join(
+        ch for ch in str(raw_name or "")
+        if ord(ch) >= 32 and not 127 <= ord(ch) <= 159
+        and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                      "\u2066\u2067\u2068\u2069\u200b\ufeff")
+    name = name.replace("\\", "/").split("/")[-1]
     name = re.sub(r"^[A-Za-z]:", "", name)
     name = name.lstrip(". ").rstrip(". ")
     name = "".join(
@@ -1286,8 +1398,18 @@ def download_attachment(message_id: str = "", filename: str = "",
         bytes_band="unknown")
     attachments: list[dict] = []
     inline_parts: list[dict] = []
+    unavailable_parts: list[dict] = []
     _collect_attachments((msg or {}).get("payload") or {},
-                         attachments, inline_parts)
+                         attachments, inline_parts,
+                         unavailable_parts)
+    if not attachments and unavailable_parts:
+        return (
+            "That email lists "
+            f"{_attachment_listing(unavailable_parts)} as "
+            "attached, but Gmail returned no downloadable data "
+            "for it, in a shape I cannot read, so I couldn't "
+            "save anything — open the "
+            "email in Gmail to get it.")
     if not attachments:
         if inline_parts:
             return (
@@ -1385,6 +1507,11 @@ def download_attachment(message_id: str = "", filename: str = "",
                 "Gmail returned it in a shape I cannot read, "
                 "so nothing was saved.")
     compact = "".join(data_field.split())
+    if len(compact) > (_ATTACHMENT_MAX_BYTES * 4 // 3) + 8:
+        return (
+            f"'{_clean_line(chosen['filename'])}' came back "
+            "larger than the 25 MB attachment limit, so I "
+            "didn't save it.")
     try:
         raw = base64.b64decode(
             compact.translate(str.maketrans("-_", "+/"))
@@ -1446,10 +1573,25 @@ def download_attachment(message_id: str = "", filename: str = "",
                 pass
             return f"Couldn't save the attachment ({_short(e)})."
         break
+    _record_mail_egress(
+        "to download an attachment from Gmail",
+        bytes_band=("<1KB" if len(raw) < 1024 else
+                    "1\u2013100KB" if len(raw) <= 100 * 1024
+                    else ">100KB"))
     result = (
         f"Saved '{_clean_line(chosen['filename'])}' "
         f"({_human_size(len(raw))}) to {target}"
     )
+    if target.suffix.lower() in (
+            ".exe", ".bat", ".cmd", ".ps1", ".scr", ".msi",
+            ".jar", ".com", ".vbs", ".js", ".hta", ".dll",
+            ".lnk", ".url", ".iso", ".img", ".html", ".htm",
+            ".svg", ".docm", ".xlsm", ".pptm", ".apk", ".dmg",
+            ".pkg", ".sh", ".reg", ".wsf", ".jse", ".vbe",
+            ".scf", ".inf", ".zip", ".rar", ".7z"):
+        result += (
+            " — that is a program file, so do not open it "
+            "unless you were expecting it from this sender")
     if renamed:
         result += (
             f" — a file with that name was already there, so this "
@@ -1570,10 +1712,14 @@ def _outgoing_header_error(to, cc, subject, in_reply_to,
                         ("in_reply_to", in_reply_to),
                         ("thread_id", thread_id)):
         text = str(value or "")
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-            return (f"That {name} contains a line break or control "
-                    "character, so I did not send it - check it "
-                    "and try again.")
+        if any(ord(ch) < 32 or 127 <= ord(ch) <= 159
+               or 0xD800 <= ord(ch) <= 0xDFFF
+               or ch in "\u202a\u202b\u202c\u202d\u202e"
+                        "\u2066\u2067\u2068\u2069\u200b\ufeff"
+               for ch in text):
+            return (f"That {name} contains a line break, control "
+                    "or text-direction character, so I did not "
+                    "send it - check it and try again.")
     thread_text = str(thread_id or "").strip()
     if thread_text and (len(thread_text) > 200 or any(
             not (ch.isascii() and (ch.isalnum() or ch in "_-"))
@@ -1642,7 +1788,43 @@ def _email_record_outbound(recipients, subject, body) -> None:
         pass
 
 
-def send_email(to: str = "", subject: str = "", body: str = "",
+_BODY_MAX_CHARS = 5_000_000
+
+
+def secret_named_attachment(name) -> bool:
+    lowered = str(name or "").lower().rstrip(". ")
+    return (
+        lowered in (
+            "secrets.json", "secret.json", "token.json",
+            "tokens.json", "auth.json", "wallet.dat",
+            ".envrc")
+        or lowered.startswith(
+            ("password", "passwd", "secret", "token",
+             "private"))
+        or ".pem." in lowered
+        or ".key." in lowered
+        or ".kdbx." in lowered
+        or lowered.endswith(
+            (".envrc", "_token.json", "-token.json")))
+
+
+def _outgoing_body_error(body):
+    if len(body) > _BODY_MAX_CHARS:
+        return ("That message is too long to send - keep it "
+                "under 5 million characters and try again.")
+    if any(ch == "\x00" or 0xD800 <= ord(ch) <= 0xDFFF
+           or (ord(ch) < 32 and ch not in "\n\r\t")
+           or 127 <= ord(ch) <= 159
+           or ch in "\u202a\u202b\u202c\u202d\u202e"
+                    "\u2066\u2067\u2068\u2069"
+           for ch in body):
+        return ("That message contains control characters that "
+                "cannot go in an email, so I did not send it - "
+                "check it and try again.")
+    return None
+
+
+def _send_email_locked(to: str = "", subject: str = "", body: str = "",
                thread_id: str = "", in_reply_to: str = "",
                attachments=None, cc: str = "",
                owner_typed: bool = False) -> str:
@@ -1695,6 +1877,13 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         return _outcome.failed(
             "That email has no message in it, so I did not send "
             "it - tell me what to write first.", "empty body")
+    if len(to) > 10000 or len(cc) > 10000:
+        return _outcome.failed(
+            "That recipient list is too long to send - check "
+            "it and try again.", "recipient list too long")
+    body_error = _outgoing_body_error(body)
+    if body_error is not None:
+        return _outcome.failed(body_error, "bad email body")
     header_error = _outgoing_header_error(
         to, cc, subject, in_reply_to, thread_id)
     if header_error is not None:
@@ -1724,12 +1913,16 @@ def send_email(to: str = "", subject: str = "", body: str = "",
                     "each attachment must be a file path.",
                     "bad attachment")
             path = _Path(item.strip()).expanduser()
-            if any(ord(ch) < 32 or ord(ch) == 127
-                   for ch in path.name):
+            if any(ord(ch) < 32 or 127 <= ord(ch) <= 159
+                   or ch in "\u202a\u202b\u202c\u202d\u202e"
+                            "\u2066\u2067\u2068\u2069"
+                            "\u200b\ufeff"
+                   for ch in path.name) or ":" in path.name:
                 return _outcome.failed(
                     "could not attach that file - its name "
-                    "contains a line break or control character, "
-                    "so I did not send it.", "bad attachment name")
+                    "contains a line break, control character "
+                    "or alternate-stream colon, so I did not "
+                    "send it.", "bad attachment name")
             try:
                 canonical = str(path.resolve())
             except OSError:
@@ -1741,7 +1934,8 @@ def send_email(to: str = "", subject: str = "", body: str = "",
                     "attached, so I did not send it."
                     % _clean_line(path.name), "duplicate attachment")
             from .funnel.tools_gate_paths import _is_protected_path
-            if _is_protected_path(str(path)):
+            secret_named = secret_named_attachment(path.name)
+            if secret_named or _is_protected_path(str(path)):
                 return _outcome.failed(
                     "I won't attach %s — that is a protected "
                     "credential or key file, and emailing it "
@@ -1863,7 +2057,8 @@ def send_email(to: str = "", subject: str = "", body: str = "",
 
         _rf.record_egress(
             "google-gmail", "email", purpose="you approved it",
-            bytes_band=_pc.egress_bytes_band(len(body)))
+            bytes_band=_pc.egress_bytes_band(
+                len(payload["raw"]) * 3 // 4))
     except Exception:  # noqa: BLE001 — ledger never breaks a send
         pass
     if not owner_typed:
@@ -1875,8 +2070,9 @@ def send_email(to: str = "", subject: str = "", body: str = "",
             "may have been sent but I cannot confirm it - check "
             "your Sent folder before sending it again, or it "
             "could go twice.", "send outcome unknown")
-    result = (f"Email sent to {_clean_line(to)} — "
-              f"'{_clean_line(subject, cap=120) or '(no subject)'}'"
+    result = (f"Email sent to {_clean_line(to)}"
+              + (f", copied to {_clean_line(cc)}" if cc else "")
+              + f" — '{_clean_line(subject, cap=120) or '(no subject)'}'"
               f" (Gmail message id {mid})")
     returned_thread = _response_field(sent, "threadId")
     if thread_id and returned_thread \
@@ -1890,6 +2086,16 @@ def send_email(to: str = "", subject: str = "", body: str = "",
         result += (" (only half the threading details were given, "
                    "so it may land as a new conversation)")
     return result + "."
+
+
+def send_email(to: str = "", subject: str = "", body: str = "",
+               thread_id: str = "", in_reply_to: str = "",
+               attachments=None, cc: str = "",
+               owner_typed: bool = False) -> str:
+    with _SEND_LOCK:
+        return _send_email_locked(
+            to, subject, body, thread_id, in_reply_to,
+            attachments, cc, owner_typed)
 
 
 def save_email_draft(to: str = "", subject: str = "", body: str = "",
@@ -1934,6 +2140,18 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
         return _outcome.failed(
             "I need an address to save that draft for — who "
             "should the email go to?", "no recipient")
+    if len(to) > 10000 or len(cc) > 10000:
+        return _outcome.failed(
+            "That recipient list is too long for a draft - "
+            "check it and try again.",
+            "recipient list too long")
+    body_error = _outgoing_body_error(body)
+    if body_error is not None:
+        return _outcome.failed(
+            body_error.replace(
+                "send it", "save that draft").replace(
+                "too long to send", "too long for a draft"),
+            "bad email body")
     header_error = _outgoing_header_error(
         to, cc, subject, in_reply_to, thread_id)
     if header_error is not None:
@@ -1994,7 +2212,8 @@ def save_email_draft(to: str = "", subject: str = "", body: str = "",
     try:
         from . import privacy_copy as _pc
 
-        _band = _pc.egress_bytes_band(len(body))
+        _band = _pc.egress_bytes_band(
+            len(payload["message"]["raw"]) * 3 // 4)
     except Exception:
         _band = "unknown"
     _record_mail_egress(

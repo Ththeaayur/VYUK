@@ -17,6 +17,20 @@ from ..confirm_gate_scrub import _scrub_text
 from .tools_gate import _PLUGIN_GATE_CLASS
 from .tools_handlers_frame_launch import _clipboard_secret_shown
 
+def _clipboard_shown_text(text: str) -> str:
+    text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]",
+                  "", text)
+    return "".join(
+        ch for ch in text
+        if ch in "\n\t" or (ord(ch) >= 32
+                             and not 0x7F <= ord(ch) <= 0x9F
+                             and ord(ch) not in (
+                                 0x200B, 0x200C, 0x200D, 0x200E,
+                                 0x200F, 0xFEFF, 0x061C)
+                             and not 0x202A <= ord(ch) <= 0x202E
+                             and not 0x2066 <= ord(ch) <= 0x2069))
+
+
 class ToolHandlersDataServicesMixin:
     def _tool_get_weather(self, location: str = "",
                           units: str = "celsius",
@@ -420,16 +434,21 @@ class ToolHandlersDataServicesMixin:
                             f"{total_chars:,} characters of text, but "
                             "it could not be read back \u2014 another "
                             "app may be holding the clipboard.")
+                if len(text) < min(total_chars, 600):
+                    return ("The clipboard changed while it was "
+                            "being read, so its content could not "
+                            "be shown reliably — copy it again and "
+                            "retry.")
                 head = text[:2000]
                 if not any(c.isspace() for c in head.strip()):
                     return ("Clipboard holds a secret-looking "
                             f"value ({total_chars:,} characters, "
                             "masked): a single long token with "
                             "no spaces, not shown.")
-                scrubbed = _scrub_text(head)
-                shown = scrubbed[:600]
+                raw_scrubbed = _scrub_text(head)
+                shown = _clipboard_shown_text(raw_scrubbed)[:600]
                 masked = "a secret-shaped part masked, " \
-                    if scrubbed != head else ""
+                    if raw_scrubbed != head else ""
                 return (f"Clipboard content ({total_chars:,} chars, "
                         f"{masked}first 600 shown): {shown}\n"
                         f"\u2026 [{total_chars - 600:,} more characters "
@@ -467,9 +486,9 @@ class ToolHandlersDataServicesMixin:
                 return (f"Clipboard holds a secret-looking value "
                         f"({len(text)} characters, masked): {shown}")
             head = text[:2000]
-            scrubbed = _scrub_text(head)
-            if scrubbed != head:
-                shown_text = scrubbed
+            raw_scrubbed = _scrub_text(head)
+            if raw_scrubbed != head:
+                shown_text = _clipboard_shown_text(raw_scrubbed)
                 if len(shown_text) > 600:
                     shown_text = (
                         f"{shown_text[:600]}\n\u2026 "
@@ -477,16 +496,20 @@ class ToolHandlersDataServicesMixin:
                         "not shown]")
                 return (f"Clipboard content ({len(text)} chars, "
                         f"a secret-shaped part masked): {shown_text}")
+            shown_all = _clipboard_shown_text(text)
             if len(text) > 600:
                 return (f"Clipboard content ({len(text)} chars, "
-                        f"first 600 shown): {text[:600]}\n"
+                        f"first 600 shown): {shown_all[:600]}\n"
                         f"\u2026 [{len(text) - 600} more characters "
                         "not shown]")
-            return f"Clipboard content ({len(text)} chars): {text}"
+            return (f"Clipboard content ({len(text)} chars): "
+                    f"{shown_all}")
         except ImportError:
             return "Clipboard reading isn't available in this build of VYUK \u2014 the clipboard part didn't make it into the package."
         except Exception as e:
-            return f"Could not read clipboard: {e}"
+            detail = _clipboard_shown_text(
+                " ".join(str(e).split()))[:200]
+            return f"Could not read clipboard: {detail}"
 
     def _tool_write_file(self, filepath: str, content: str,
                          append: bool = False):

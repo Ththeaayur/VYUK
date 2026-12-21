@@ -87,7 +87,8 @@ _SECRET_SEGMENTS = frozenset({
     "key", "apikey", "token", "secret", "password", "passwd",
     "credential", "credentials", "auth", "bearer", "pin", "otp",
     "seed", "private", "session", "cookie", "dsn", "webhook",
-    "signature", "cert", "certificate",
+    "signature", "cert", "certificate", "authorization", "jwt",
+    "totp", "passcode", "pwd", "mnemonic", "keystore",
 })
 
 _SECRET_SUBSTRINGS = (
@@ -97,11 +98,61 @@ _SECRET_SUBSTRINGS = (
 
 
 def secret_shaped_key(key) -> bool:
-    text = str(key).lower()
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()
     if any(marker in text for marker in _SECRET_SUBSTRINGS):
         return True
     segments = [s for s in re.split(r"[^a-z0-9]+", text) if s]
-    return any(segment in _SECRET_SEGMENTS for segment in segments)
+    for index, segment in enumerate(segments):
+        if segment == "token" and index + 1 < len(segments) \
+                and segments[index + 1] == "budget":
+            continue
+        if segment in _SECRET_SEGMENTS:
+            return True
+    joined = "".join(segments)
+    return any(marker in joined for marker in (
+        "apikey", "accesstoken", "refreshtoken", "authtoken",
+        "clientsecret", "privatekey", "sessionid", "passphrase",
+        "seedphrase", "secretkey", "bearertoken", "sessiontoken",
+        "recoverycode", "backupcode", "masterkey", "keyfile",
+        "certfile", "webhookurl", "cookiejar", "authenticator",
+        "credentialstore", "tokenvalue")) \
+        or "2fa" in segments or "mfa" in segments
+
+
+def secret_shaped_value(value) -> bool:
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > 50:
+            return True
+        if isinstance(item, str):
+            try:
+                from .backup import _secret_shaped_setting_value
+
+                if _secret_shaped_setting_value(item):
+                    return True
+            except Exception:
+                continue
+        elif isinstance(item, (list, tuple)):
+            stack.extend((child, depth + 1) for child in item)
+        elif isinstance(item, dict):
+            for key, child in item.items():
+                if secret_shaped_key(key):
+                    return True
+                stack.append((child, depth + 1))
+    return False
+
+
+def _bad_text_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        (code < 32 and ch not in "\n\t")
+        or 127 <= code <= 159
+        or 0x202A <= code <= 0x202E
+        or 0x2060 <= code <= 0x206F
+        or 0xD800 <= code <= 0xDFFF
+        or 0xE0000 <= code <= 0xE0FFF
+        or code in (0x200B, 0xFEFF, 0x180E))
 
 
 def _never_travels(key: str) -> bool:
@@ -112,7 +163,9 @@ def _never_travels(key: str) -> bool:
     )
 
 
-def _clean_value(value):
+def _clean_value(value, _depth=0):
+    if _depth > 50:
+        return False, None
     if isinstance(value, bool) or value is None:
         return True, value
     if isinstance(value, int):
@@ -120,13 +173,17 @@ def _clean_value(value):
     if isinstance(value, float):
         return (math.isfinite(value), value)
     if isinstance(value, str):
-        return (len(value) <= MAX_STRING_CHARS, value)
+        if len(value) > MAX_STRING_CHARS:
+            return False, None
+        if any(_bad_text_char(ch) for ch in value):
+            return False, None
+        return True, value
     if isinstance(value, (list, tuple)):
         if len(value) > MAX_LIST_ITEMS:
             return False, None
         out = []
         for item in value:
-            ok, cleaned = _clean_value(item)
+            ok, cleaned = _clean_value(item, _depth + 1)
             if not ok or isinstance(cleaned, list):
                 return False, None
             out.append(cleaned)
@@ -137,7 +194,7 @@ def _clean_value(value):
 def exportable_settings(store) -> tuple[dict, dict]:
     out: dict = {}
     skipped = {"secret": [], "state_or_consent": [], "unknown": [],
-               "unexportable": []}
+               "unexportable": [], "clamped": []}
     for key in store.allKeys():
         key = str(key)
         if secret_shaped_key(key):
@@ -149,11 +206,32 @@ def exportable_settings(store) -> tuple[dict, dict]:
         if _never_travels(key):
             skipped["state_or_consent"].append(key)
             continue
-        raw = store.value(key)
+        try:
+            raw = store.value(key)
+        except Exception:
+            skipped["unexportable"].append(key)
+            continue
+        if secret_shaped_value(raw):
+            skipped["secret"].append(key)
+            continue
         ok, value = _coerce(key, raw)
         if not ok or not _valid_shape(key, value):
             skipped["unexportable"].append(key)
             continue
+        bounds = _RANGES.get(key)
+        if bounds is not None and isinstance(value, (int, float)) \
+                and not isinstance(value, bool):
+            try:
+                numeric = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                numeric = None
+            if numeric is not None and math.isfinite(numeric) \
+                    and not bounds[0] <= numeric <= bounds[1]:
+                skipped["clamped"].append(key)
+            elif isinstance(raw, str) and re.fullmatch(
+                    r"[+-]?[0-9]+", raw.strip()) and len(
+                    raw.strip().lstrip("+-")) > 18:
+                skipped["clamped"].append(key)
         out[key] = value
     return out, skipped
 
@@ -209,7 +287,7 @@ def _coerce(key: str, value):
         elif isinstance(value, float) and math.isfinite(value) \
                 and value == int(value):
             number = int(value)
-        elif isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+        elif isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
             text = value.strip()
             if len(text.lstrip("+-")) > 18:
                 bounds = _RANGES.get(key)
@@ -236,6 +314,10 @@ def _coerce(key: str, value):
                 return True, float(
                     bounds[1] if value > 0 else bounds[0])
         elif isinstance(value, str):
+            if not re.fullmatch(
+                    r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)"
+                    r"([eE][+-]?[0-9]+)?", value.strip()):
+                return False, None
             try:
                 number = float(value.strip())
             except ValueError:
@@ -258,7 +340,7 @@ def _coerce(key: str, value):
     if isinstance(value, str):
         if len(value) > MAX_STRING_CHARS:
             return False, None
-        if any(ord(ch) < 32 and ch not in "\n\t" for ch in value):
+        if any(_bad_text_char(ch) for ch in value):
             return False, None
         return True, value
     if isinstance(value, bool):
@@ -298,10 +380,19 @@ def parse_import_payload(raw: bytes, current_version: str) -> dict:
     def _constant(name):
         raise ValueError(f"the file contains {name}, which is not valid JSON")
 
+    def _float(text):
+        number = float(text)
+        if not math.isfinite(number):
+            raise ValueError(
+                "the file contains a number too large to be "
+                "valid JSON settings text")
+        return number
+
     try:
         payload = json.loads(raw.decode("utf-8-sig"),
                              object_pairs_hook=_pairs,
-                             parse_constant=_constant)
+                             parse_constant=_constant,
+                             parse_float=_float)
     except UnicodeDecodeError as exc:
         raise ValueError("the file is not UTF-8 text") from exc
     except (ValueError, RecursionError) as exc:
@@ -311,10 +402,9 @@ def parse_import_payload(raw: bytes, current_version: str) -> dict:
             "the file is not valid JSON settings text") from exc
     if not isinstance(payload, dict):
         raise ValueError("no settings in the file")
-    duplicates = list(duplicates_by_object.get(id(payload), []))
-    if isinstance(payload.get("settings"), dict):
-        duplicates += duplicates_by_object.get(
-            id(payload["settings"]), [])
+    duplicates = [
+        name for found in duplicates_by_object.values()
+        for name in found]
     if duplicates:
         raise ValueError(
             "the file lists the same setting more than once ("
@@ -325,13 +415,33 @@ def parse_import_payload(raw: bytes, current_version: str) -> dict:
     incoming = payload.get("settings")
     if not isinstance(incoming, dict):
         raise ValueError("no settings in the file")
+    if len(incoming) > 5000 or any(
+            len(str(key)) > 500 for key in incoming):
+        raise ValueError(
+            "the file lists more settings than a VYUK settings "
+            "file can hold")
+    exported_at = payload.get("exported_at")
+    if exported_at is not None and (
+            not isinstance(exported_at, str)
+            or len(exported_at) > 64
+            or any(_bad_text_char(ch) for ch in exported_at)):
+        raise ValueError(
+            "the settings file export date cannot be read")
+    if "version" in payload and payload.get("version") is not None \
+            and _major(payload.get("version")) is None:
+        raise ValueError(
+            "the settings file version cannot be read, so it "
+            "cannot be checked against this VYUK")
     file_major = _major(payload.get("version"))
     current_major = _major(current_version)
     if file_major is not None and current_major is not None \
             and file_major > current_major:
+        shown = "".join(
+            ch for ch in str(payload.get("version"))
+            if not _bad_text_char(ch))[:64]
         raise ValueError(
             f"this settings file came from a newer VYUK "
-            f"(version {payload.get('version')}); update VYUK first "
+            f"(version {shown}); update VYUK first "
             "so nothing is misread")
     return incoming
 
@@ -351,6 +461,9 @@ def plan_import(incoming: dict) -> tuple[dict, dict]:
         if _never_travels(key):
             skipped["state_or_consent"].append(key)
             continue
+        if secret_shaped_value(value):
+            skipped["secret"].append(key)
+            continue
         ok, coerced = _coerce(key, value)
         if not ok or not _valid_shape(key, coerced):
             skipped["invalid"].append(key)
@@ -368,7 +481,7 @@ def plan_import(incoming: dict) -> tuple[dict, dict]:
                     and not bounds[0] <= numeric <= bounds[1]:
                 skipped["clamped"].append(key)
             elif isinstance(value, str) and re.fullmatch(
-                    r"[+-]?\d+", value.strip()) and len(
+                    r"[+-]?[0-9]+", value.strip()) and len(
                     value.strip().lstrip("+-")) > 18:
                 skipped["clamped"].append(key)
         planned[key] = coerced
@@ -384,7 +497,11 @@ def import_changes(store, planned: dict) -> tuple[list, list]:
             raise ValueError(
                 "unknown setting %r cannot be compared" % (key,))
         if key in stored:
-            raw_current = store.value(key)
+            try:
+                raw_current = store.value(key)
+            except Exception:
+                changed.append(key)
+                continue
             if isinstance(value, bool) and isinstance(
                     raw_current, int) and not isinstance(
                     raw_current, bool):
@@ -418,6 +535,10 @@ def apply_import(store, planned: dict) -> None:
         if secret_shaped_key(key):
             raise ValueError(
                 "secret-shaped setting %r cannot be imported" % (key,))
+        if secret_shaped_value(value):
+            raise ValueError(
+                "setting %r carries a secret-shaped value and "
+                "cannot be imported" % (key,))
         if key not in _KNOWN:
             raise ValueError(
                 "unknown setting %r cannot be imported" % (key,))
@@ -426,7 +547,9 @@ def apply_import(store, planned: dict) -> None:
                 "setting %r must be chosen on this PC and cannot "
                 "be imported" % (key,))
         ok, coerced = _coerce(key, value)
-        if not ok or coerced != value or not _valid_shape(key, value):
+        if not ok or coerced != value or not _valid_shape(key, value) \
+                or (_KNOWN[key][0] is bool
+                    and not isinstance(value, bool)):
             raise ValueError(
                 "setting %r has a value in the wrong shape" % (key,))
     stored = set(str(key) for key in store.allKeys())
@@ -435,7 +558,7 @@ def apply_import(store, planned: dict) -> None:
         prior[key] = store.value(key) if key in stored else _ABSENT
     try:
         for key, value in planned.items():
-            store.setValue(key, value)
+            store.setValue(key, _coerce(key, value)[1])
         result = store.sync()
         if result is False:
             raise RuntimeError(
@@ -448,7 +571,8 @@ def apply_import(store, planned: dict) -> None:
                 raise RuntimeError(
                     "the settings file could not be saved "
                     "(QSettings status %s)" % (name,))
-    except Exception:
+    except Exception as exc:
+        rollback_failed = []
         for key, old in prior.items():
             try:
                 if old is _ABSENT:
@@ -456,11 +580,17 @@ def apply_import(store, planned: dict) -> None:
                 else:
                     store.setValue(key, old)
             except Exception:
-                pass
+                rollback_failed.append(key)
         try:
             store.sync()
         except Exception:
-            pass
+            rollback_failed.append("sync")
+        if rollback_failed:
+            raise RuntimeError(
+                "importing failed and these settings could not "
+                "be put back: %s"
+                % ", ".join(sorted(set(rollback_failed))[:5])
+            ) from exc
         raise
 
 
@@ -472,6 +602,73 @@ _ABSENT = _Absent()
 
 
 def write_export_file(path: str, payload: dict) -> None:
+    if not isinstance(payload, dict):
+        raise ValueError("the export payload must be an object")
+    app = payload.get("app")
+    if app is not None and str(app).strip().upper() != "VYUK":
+        raise ValueError(
+            "the export payload is not from VYUK - "
+            "nothing was written")
+    extra = [key for key in payload
+             if key not in ("app", "version", "exported_at",
+                            "settings")]
+    if extra:
+        raise ValueError(
+            "the export carries entries a settings file does "
+            "not hold (%s) - nothing was written"
+            % ", ".join(sorted(str(key) for key in extra)[:5]))
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        raise ValueError(
+            "the export settings must be an object - "
+            "nothing was written")
+    version = payload.get("version")
+    if version is not None and (
+            isinstance(version, bool)
+            or not isinstance(version, (str, int, float))
+            or (isinstance(version, float)
+                and not math.isfinite(version))
+            or (isinstance(version, str) and (
+                len(version) > 64
+                or any(_bad_text_char(ch) for ch in version)))):
+        raise ValueError(
+            "the export version cannot be read - "
+            "nothing was written")
+    exported_at = payload.get("exported_at")
+    if exported_at is not None and (
+            not isinstance(exported_at, str)
+            or len(exported_at) > 64
+            or any(_bad_text_char(ch) for ch in exported_at)):
+        raise ValueError(
+            "the export date cannot be read - "
+            "nothing was written")
+    held = []
+    for key, value in settings.items():
+        if not isinstance(key, str) or secret_shaped_key(key) \
+                or _never_travels(str(key)) \
+                or secret_shaped_value(value) \
+                or key not in _KNOWN:
+            held.append(key)
+            continue
+        ok, coerced = _coerce(key, value)
+        if not ok or coerced != value \
+                or not _valid_shape(key, value) \
+                or (_KNOWN[key][0] is bool
+                    and not isinstance(value, bool)):
+            held.append(key)
+    if held:
+        raise ValueError(
+            "the export carries entries that never leave "
+            "this PC (%s) - nothing was written"
+            % ", ".join(sorted(str(key) for key in held)[:5]))
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError(
+            "the export destination is blank - name a "
+            "settings file to write instead")
+    if os.path.isdir(path):
+        raise ValueError(
+            "the export destination is a folder - name a "
+            "settings file to write instead")
     text = json.dumps(payload, indent=1, allow_nan=False)
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".vyuk-settings-",

@@ -241,6 +241,11 @@ def run_wasm_skill(skill_dir, inputs, *, trust_store_path=None,
     trusts no key and revokes nothing, and every signed skill
     is refused.
     """
+    if not isinstance(skill_dir, (str, Path)):
+        return _refuse(
+            "unknown", "bad_skill_dir",
+            "Skill directory must be a folder path; nothing "
+            "was executed.")
     skill_dir = Path(skill_dir)
     name = skill_dir.name
     if not runtime_available():

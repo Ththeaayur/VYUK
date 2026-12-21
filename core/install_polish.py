@@ -127,9 +127,11 @@ LITE_PACK_WARN_BYTES = 1_500_000_000
 def _clean_count(value) -> int:
     if isinstance(value, bool):
         return 0
+    if isinstance(value, int):
+        return min(value, 10 ** 15) if value > 0 else 0
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     if not math.isfinite(number) or number <= 0:
         return 0
@@ -137,21 +139,38 @@ def _clean_count(value) -> int:
 
 
 def _clean_pct(value, done: int, total) -> int | None:
-    if not isinstance(value, bool):
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            number = None
-        if number is not None and math.isfinite(number):
-            return max(0, min(100, int(number)))
     total_clean = _clean_count(total)
     if total_clean:
         return max(0, min(100, int(100.0 * done / total_clean)))
+    if not isinstance(value, bool):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            number = None
+        if number is not None and math.isfinite(number):
+            return max(0, min(100, int(number)))
     return None
 
 
+_HIDDEN_CHARS = frozenset(
+    chr(code) for code in (
+        *range(0x200B, 0x2010), *range(0x202A, 0x202F),
+        *range(0x2060, 0x2065), 0xFEFF, *range(0x80, 0xA0)))
+
+
 def _flat(value, cap: int = 200) -> str:
-    return " ".join(str(value or "").split())[:cap]
+    text = "".join(ch for ch in str(value or "")
+                   if ch not in _HIDDEN_CHARS)
+    return " ".join(text.split())[:cap]
+
+
+def _stage_state(stage) -> str:
+    if not isinstance(stage, dict):
+        return "waiting"
+    state = stage.get("state")
+    if not isinstance(state, str):
+        return "waiting"
+    return state.strip().casefold() or "waiting"
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -163,7 +182,7 @@ def format_bytes(num_bytes: int) -> str:
         text = f"{value:.1f}"
         return text[:-2] if text.endswith(".0") else text
 
-    num_bytes = _clean_count(num_bytes)
+    num_bytes = min(_clean_count(num_bytes), 10**15)
     if num_bytes >= 1_000_000_000:
         return f"{one(num_bytes / 1_000_000_000)} GB"
     if num_bytes >= 1_000_000:
@@ -186,8 +205,11 @@ def tier_of_filename(filename: str) -> str | None:
     "quality"), or None for a custom file. The GUI uses it to name
     the tier of the bundled file without importing the model
     tables itself."""
+    if not isinstance(filename, str):
+        return None
+    base = filename.replace("\\", "/").rstrip("/").split("/")[-1]
     for name, tier in MODEL_TIERS.items():
-        if tier["file"] == filename:
+        if tier["file"].casefold() == base.casefold():
             return name
     return None
 
@@ -195,8 +217,10 @@ def tier_of_filename(filename: str) -> str | None:
 def _stage_line(stage: dict) -> str:
     if not isinstance(stage, dict):
         stage = {}
-    name = _STAGE_NAMES.get(stage.get("stage") or "", "Setup")
-    state = stage.get("state") or "waiting"
+    stage_id = stage.get("stage")
+    name = _STAGE_NAMES.get(stage_id, "Setup") \
+        if isinstance(stage_id, str) else "Setup"
+    state = _stage_state(stage)
     done = _clean_count(stage.get("done_bytes"))
     total = _clean_count(stage.get("total_bytes")) or None
     if total is not None:
@@ -220,9 +244,10 @@ def _stage_line(stage: dict) -> str:
     if state == "waiting":
         return f"{name}: Waiting"
     error = _flat(stage.get("error"))
-    if error:
-        return f"{name}: Couldn't download \u2014 {error}"
-    return f"{name}: {_flat(state, 40) or 'waiting'}"
+    if error or state in ("failed", "error"):
+        return (f"{name}: Couldn't download \u2014 {error}"
+                if error else f"{name}: Couldn't download")
+    return f"{name}: Waiting"
 
 
 def upgrade_line(*, bundled_tier: str | None, ram_tier: str | None,
@@ -238,6 +263,10 @@ def upgrade_line(*, bundled_tier: str | None, ram_tier: str | None,
         return None
     tier = MODEL_TIERS[ram_tier]
     label = _TIER_LABELS[ram_tier]
+    order = ("lite", "balanced", "quality")
+    if downloaded_tier in order and \
+            order.index(downloaded_tier) > order.index(ram_tier):
+        return None
     if downloaded_tier == ram_tier:
         return (f"The {label} brain ({tier['gb']} GB) is downloaded — "
                 "it takes over on your next local connect.")
@@ -268,14 +297,36 @@ def describe_pack_progress(progress: dict, *, bundled_tier: str | None = None,
     ready = progress.get("ready") or {}
     if not isinstance(ready, dict):
         ready = {}
+    seen_stages = set()
+    unique_stages = []
+    for entry in stages:
+        if isinstance(entry, dict):
+            key = entry.get("stage")
+            if isinstance(key, str):
+                if key in seen_stages:
+                    continue
+                seen_stages.add(key)
+        unique_stages.append(entry)
+    stages = unique_stages
     stage_failed = any(
-        isinstance(s, dict) and s.get("state") in ("failed", "error")
+        _stage_state(s) in ("failed", "error") for s in stages)
+    stage_active = any(
+        _stage_state(s) in ("downloading", "partial", "waiting",
+                            "paused")
         for s in stages)
+    failed_stages = {s.get("stage") for s in stages
+                     if isinstance(s, dict)
+                     and isinstance(s.get("stage"), str)
+                     and _stage_state(s) in ("failed", "error")}
     ready_all = all(ready.get(s) is True
                     for s in ("ears", "voice", "brain"))
-    complete = bool(progress.get("complete")) and ready_all \
-        and not stage_failed
-    state = progress.get("state") or "idle"
+    complete = progress.get("complete") is True and ready_all \
+        and not stage_failed and not stage_active
+    state = progress.get("state")
+    state = state.strip().casefold() if isinstance(state, str) else ""
+    if state not in ("idle", "downloading", "paused", "complete",
+                     "failed", "error"):
+        state = "idle"
     if stage_failed and state not in ("failed", "error"):
         state = "failed"
     stage_lines = [_stage_line(s) for s in stages]
@@ -305,12 +356,13 @@ def describe_pack_progress(progress: dict, *, bundled_tier: str | None = None,
         headline = "Setup paused — resume any time; nothing is lost."
     elif state == "downloading":
         current = progress.get("current_stage")
-        name = _STAGE_NAMES.get(current or "", "the pack")
+        name = _STAGE_NAMES.get(current, "the pack") \
+            if isinstance(current, str) else "the pack"
         headline = f"Setting VYUK up — downloading {name}…"
     else:
         headline = "Setting VYUK up…"
-    ready_names = [ _STAGE_NAMES[s] for s in ("ears", "voice", "brain")
-                    if ready.get(s)]
+    ready_names = [_STAGE_NAMES[s] for s in ("ears", "voice", "brain")
+                   if ready.get(s) is True and s not in failed_stages]
     if complete:
         works_now = "Everything is ready — ears, voice and brain."
     elif ready_names:

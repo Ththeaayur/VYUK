@@ -1398,6 +1398,13 @@ def _run_steps_job(job_id, manifest, payload, registry):
                 except Exception as exc:  # noqa: BLE001
                     probe = {"status": "error", "kind": "exception",
                              "message": plain_error_text(exc)}
+                if isinstance(probe, dict) and str(
+                        probe.get("status") or "").strip().lower() \
+                        == "cancelled":
+                    return _halt(
+                        index, tool, "cancelled", "cancelled",
+                        "the 'when' probe was cancelled at the "
+                        "user's request; steps after it did not run")
                 expected_status = str(
                     when.get("expect_status") or "").strip().lower()
                 if expected_status and expected_status != "success":
@@ -2482,7 +2489,7 @@ def _save_routine_action(name, steps, schedule, registry=None):
         return {"ok": False, "reason": result}
     replaces = " updated " in result
     record = next((r for r in _proutines.get_routines()
-                   if str(r.get("name", "")).lower() == clean.lower()), {})
+                   if _proutines.routine_name_key(r.get("name", "")) == _proutines.routine_name_key(clean)), {})
     return {"ok": True, "routine": clean, "steps": len(parsed),
             "schedule": record.get("schedule_text"),
             "replaces": replaces, "message": result}
@@ -2731,7 +2738,7 @@ def _run_routine_action_claimed(name, registry=None):
     if not clean:
         return {"ok": False, "reason": "run_routine needs a name"}
     routine = next((r for r in _proutines.get_routines()
-                    if str(r.get("name", "")).lower() == clean.lower()),
+                    if _proutines.routine_name_key(r.get("name", "")) == _proutines.routine_name_key(clean)),
                    None)
     if routine is None:
         return {"ok": False,

@@ -29,11 +29,13 @@ be written is a log line, never a broken startup.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
+from .. import store_base
 from ..version import canonical_version
-from .updater_paths import _data_dir, _log, _now_iso, _read_state_text
+from .updater_paths import (_data_dir, _flatten_text, _log, _now_iso,
+                            _parse_state_json, _quarantine_state_file,
+                            _read_state_text)
 
 _BAD_NAME = "update_bad_versions.json"
 _NOTICE_NAME = "update_startup_notice.json"
@@ -48,7 +50,7 @@ ROLLBACK_REASONS = ("revoked", "would_not_start", "user_requested",
 
 def _read_json(name: str) -> dict | None:
     try:
-        data = json.loads(_read_state_text(_data_dir() / name))
+        data = _parse_state_json(_read_state_text(_data_dir() / name))
     except Exception:  # noqa: BLE001 — absent/corrupt = no record
         return None
     return data if isinstance(data, dict) else None
@@ -58,10 +60,8 @@ def _write_json(name: str, record: dict) -> bool:
     try:
         path = _data_dir() / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(record, indent=2, sort_keys=True),
-                       encoding="utf-8")
-        os.replace(tmp, path)
+        store_base.atomic_write(
+            path, json.dumps(record, indent=2, sort_keys=True))
         return True
     except Exception as exc:  # noqa: BLE001 — record loss is logged
         _log(f"update record {name} could not be written: {exc}")
@@ -71,6 +71,15 @@ def _write_json(name: str, record: dict) -> bool:
 # ---------------------------------------------------------------------------
 # Bad versions (first-boot gate, U-07)
 # ---------------------------------------------------------------------------
+
+
+def _bad_record_corrupt() -> bool:
+    path = _data_dir() / _BAD_NAME
+    if not path.exists():
+        return False
+    record = _read_json(_BAD_NAME)
+    return not isinstance(record, dict) or \
+        not isinstance(record.get("versions"), list)
 
 
 def bad_versions() -> list[dict]:
@@ -90,17 +99,23 @@ def is_version_bad(version: str | None,
     the conservative answer (a fixed rebuild under the same
     version number is refused at apply time; the feed path,
     which always has the sha, is the precise one). Never raises."""
-    if not version:
+    if not isinstance(version, str) or not version:
         return False
-    want_sha = str(sha256 or "").strip().lower() or None
-    want_version = canonical_version(version) or str(version)
+    if _bad_record_corrupt():
+        return True
+    want_sha = sha256.strip().lower() \
+        if isinstance(sha256, str) else None
+    want_sha = want_sha or None
+    want_version = canonical_version(version) or version
     for entry in bad_versions():
         if (canonical_version(entry.get("version"))
                 or str(entry.get("version") or "")) != want_version:
             continue
         if want_sha is None:
             return True
-        entry_sha = str(entry.get("sha256") or "").strip().lower()
+        raw_sha = entry.get("sha256")
+        entry_sha = raw_sha.strip().lower() \
+            if isinstance(raw_sha, str) else ""
         if not entry_sha or entry_sha == want_sha:
             return True
     return False
@@ -113,16 +128,28 @@ def mark_version_bad(version: str, sha256: str | None = None, *,
     Replaces any older entry for the same (version, sha256) pair.
     Returns the stored entry, or None when it could not be
     written. Never raises."""
-    if not version:
+    if not isinstance(version, str) or \
+            canonical_version(version) is None:
+        return None
+    if sha256 is not None and not isinstance(sha256, str):
+        return None
+    clean_sha = sha256.strip().lower() if isinstance(sha256, str) else ""
+    if len(clean_sha) != 64 or any(
+            c not in "0123456789abcdef" for c in clean_sha):
+        clean_sha = ""
+    from_version = canonical_version(from_version) \
+        if isinstance(from_version, str) else None
+    if _bad_record_corrupt() and not _quarantine_state_file(
+            _data_dir() / _BAD_NAME):
         return None
     entries = [e for e in bad_versions()
                if not ((canonical_version(e.get("version"))
                         or str(e.get("version") or ""))
                        == (canonical_version(version) or str(version))
                        and str(e.get("sha256") or "").strip().lower()
-                       == str(sha256 or "").strip().lower())]
+                       == clean_sha)]
     entry = {"version": canonical_version(version) or str(version),
-             "sha256": str(sha256 or "").strip().lower() or None,
+             "sha256": clean_sha or None,
              "reason_code": reason_code
              if reason_code in ROLLBACK_REASONS else "would_not_start",
              "from_version": from_version,
@@ -142,12 +169,16 @@ def clear_bad_version(version: str,
     path calls this; a fixed rebuild normally ships as a new
     version). With no sha256, clears every entry for the
     version. Never raises."""
-    if not version:
+    if not isinstance(version, str) or not version:
         return False
-    want_sha = str(sha256 or "").strip().lower() or None
+    if _bad_record_corrupt():
+        return _quarantine_state_file(_data_dir() / _BAD_NAME)
+    want_sha = sha256.strip().lower() \
+        if isinstance(sha256, str) else None
+    want_sha = want_sha or None
     kept = []
     removed = False
-    want_version = canonical_version(version) or str(version)
+    want_version = canonical_version(version) or version
     for entry in bad_versions():
         if (canonical_version(entry.get("version"))
                 or str(entry.get("version") or "")) != want_version:
@@ -160,8 +191,8 @@ def clear_bad_version(version: str,
             continue
         removed = True
     if removed:
-        _write_json(_BAD_NAME, {"versions": kept})
-    return removed
+        return _write_json(_BAD_NAME, {"versions": kept})
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -173,11 +204,11 @@ def write_startup_notice(text: str) -> bool:
     """Stage one plain-words notice for main.py to show after
     the window opens. Overwrites any unread notice — only the
     latest apply outcome matters at startup. Never raises."""
-    if not str(text or "").strip():
+    cleaned = _flatten_text(text, 2000).strip()
+    if not cleaned:
         return False
     return _write_json(_NOTICE_NAME,
-                       {"text": str(text).strip()[:2000],
-                        "at": _now_iso()})
+                       {"text": cleaned, "at": _now_iso()})
 
 
 def read_startup_notice() -> str | None:
@@ -185,9 +216,8 @@ def read_startup_notice() -> str | None:
     record = _read_json(_NOTICE_NAME)
     if not record:
         return None
-    text = record.get("text")
-    return str(text).strip() if isinstance(text, str) and \
-        text.strip() else None
+    text = _flatten_text(record.get("text"), 2000).strip()
+    return text or None
 
 
 def read_and_clear_startup_notice() -> str | None:
@@ -219,8 +249,9 @@ def rollback_reason_sentence(reason_code: str, *,
     left; `to_version` is the build now running."""
     code = reason_code if reason_code in ROLLBACK_REASONS \
         else "user_requested"
-    bad = str(from_version or "").strip() or "that version"
-    good = str(to_version or "").strip() or "the previous build"
+    bad = _flatten_text(from_version, 64).strip() or "that version"
+    good = _flatten_text(to_version, 64).strip() \
+        or "the previous build"
     if code == "revoked":
         return (f"VYUK {bad} was pulled back, so you're back on "
                 f"{good}.")
@@ -243,12 +274,15 @@ def record_rollback(reason_code: str, *, from_version: str | None,
     record, or None when it could not be written. Never raises."""
     record = {"reason_code": reason_code
               if reason_code in ROLLBACK_REASONS else "user_requested",
-              "from_version": from_version,
-              "to_version": to_version,
+              "from_version": canonical_version(from_version)
+              if isinstance(from_version, str) else None,
+              "to_version": canonical_version(to_version)
+              if isinstance(to_version, str) else None,
               "at": _now_iso()}
     record["sentence"] = rollback_reason_sentence(
-        record["reason_code"], from_version=from_version,
-        to_version=to_version)
+        record["reason_code"],
+        from_version=record["from_version"],
+        to_version=record["to_version"])
     if _write_json(_LAST_ROLLBACK_NAME, record):
         _log(f"rolled back {from_version} -> {to_version} "
              f"({record['reason_code']})")
@@ -260,6 +294,26 @@ def last_rollback() -> dict | None:
     """The last recorded rollback (reason + versions), or None
     when no rollback has ever been recorded. Never raises."""
     record = _read_json(_LAST_ROLLBACK_NAME)
-    if not record or not isinstance(record.get("reason_code"), str):
+    if not record or record.get("reason_code") \
+            not in ROLLBACK_REASONS:
         return None
-    return record
+    from_version = record.get("from_version")
+    to_version = record.get("to_version")
+    if from_version is not None:
+        from_version = canonical_version(from_version) \
+            if isinstance(from_version, str) else None
+        if from_version is None:
+            return None
+    if to_version is not None:
+        to_version = canonical_version(to_version) \
+            if isinstance(to_version, str) else None
+        if to_version is None:
+            return None
+    at = record.get("at")
+    return {"reason_code": record["reason_code"],
+            "from_version": from_version,
+            "to_version": to_version,
+            "at": _flatten_text(at, 64).strip() or None,
+            "sentence": rollback_reason_sentence(
+                record["reason_code"], from_version=from_version,
+                to_version=to_version)}

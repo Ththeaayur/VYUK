@@ -61,21 +61,69 @@ E5_SMALL_DIMS = 384
 E5_SMALL_NOTE = "multilingual-e5-small, ~113 MB INT8 (weights absent)"
 
 
+def _is_disk_doc(item) -> bool:
+    doc_id = str(item.get("doc_id", "") or "").strip().lower()
+    doc_id = doc_id.replace("\uff1a", ":")
+    head, sep, _rest = doc_id.partition(":")
+    return bool(sep) and head.strip() == "disk"
+
+
+def _local_source_path(source):
+    text = str(source or "").strip()
+    if not text:
+        return None
+    lowered = text.lower()
+    if lowered.startswith(("http://", "https://")):
+        return None
+    if lowered.startswith("file://"):
+        rest = text[7:]
+        if rest.startswith("/"):
+            return rest
+        _host, sep, tail = rest.partition("/")
+        return "/" + tail if sep else rest
+    if lowered.startswith("file:"):
+        return text[5:]
+    if "://" in text:
+        return text.split("://", 1)[1]
+    return text
+
+
 def _protected_disk_source(item) -> bool:
-    if not str(item.get("doc_id", "")).startswith("disk:"):
+    source = _local_source_path(item.get("source", ""))
+    if not source:
         return False
     from ..funnel.tools_gate_paths import _is_protected_path
 
-    return _is_protected_path(str(item.get("source", "")))
+    return _is_protected_path(source)
 
 
 def _disk_source_missing(item) -> bool:
-    if not str(item.get("doc_id", "")).startswith("disk:"):
-        return False
-    source = str(item.get("source", "") or "")
+    source = _local_source_path(item.get("source", ""))
+    if _is_disk_doc(item):
+        if not source:
+            return True
+        return not os.path.isfile(source) or os.path.islink(source)
     if not source:
         return False
-    return not os.path.isfile(source) or os.path.islink(source)
+    if os.path.isabs(source) or (
+            len(source) > 2 and source[1] == ":"
+            and source[2] in "/\\"):
+        return not os.path.isfile(source) or os.path.islink(source)
+    return False
+
+
+def _clean_echo_text(value, cap=200):
+    text = "".join(
+        ch for ch in str(value or "")
+        if ch not in "\u200b\u200c\u200d\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch >= " " or ch in "\t\n\r")
+        and not "\x7f" <= ch <= "\x9f")
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap - 3] + "..."
+    return text
 
 
 def knowledge_db_path(base=None):
@@ -187,10 +235,16 @@ def _unpack_vector(blob: bytes, dims: int) -> list | None:
     search — they are skipped)."""
     import struct
 
-    if blob is None or len(blob) != 4 * dims:
+    if not isinstance(blob, (bytes, bytearray, memoryview)) \
+            or len(blob) != 4 * dims:
         return None
     try:
-        return list(struct.unpack(f"<{dims}f", blob))
+        import math
+
+        values = list(struct.unpack(f"<{dims}f", bytes(blob)))
+        if not all(math.isfinite(value) for value in values):
+            return None
+        return values
     except Exception:  # noqa: BLE001 — a bad row is skipped
         return None
 
@@ -271,8 +325,11 @@ def _query_terms(query) -> list:
     terms = content or raw
     seen = []
     for term in terms:
+        term = term[:128]
         if term not in seen:
             seen.append(term)
+        if len(seen) >= 32:
+            break
     return seen
 
 
@@ -844,7 +901,8 @@ class KnowledgeStore:
         conn = self._connect()
         try:
             files = []
-            raw_offset = offset
+            raw_offset = 0
+            skipped = 0
             while len(files) < limit:
                 batch_size = max(limit * 2, 20)
                 rows = conn.execute(
@@ -862,16 +920,19 @@ class KnowledgeStore:
                             {"doc_id": "disk:",
                              "source": row["source"]}):
                         continue
+                    if skipped < offset:
+                        skipped += 1
+                        continue
                     first = conn.execute(
                         "SELECT passage FROM documents "
                         "WHERE source = ? ORDER BY id LIMIT 1",
                         (row["source"],)).fetchone()
                     snippet = ""
                     if first is not None:
-                        snippet = " ".join(
-                            str(first["passage"]).split())[:200]
+                        snippet = _clean_echo_text(
+                            first["passage"], 200)
                     files.append({
-                        "title": row["title"],
+                        "title": _clean_echo_text(row["title"], 200),
                         "source": row["source"],
                         "passages": int(row["passages"]),
                         "snippet": snippet,
@@ -908,8 +969,10 @@ class KnowledgeStore:
                 "SELECT id, doc_id, title, passage, source, "
                 "licence FROM documents WHERE source = ? "
                 "ORDER BY id", (source,)).fetchall()
-            return [dict(row) for row in rows
-                    if not _protected_disk_source(dict(row))]
+            items = [dict(row) for row in rows
+                     if not _protected_disk_source(dict(row))]
+            self._mark_stale_changed(conn, items)
+            return items
         finally:
             conn.close()
 
@@ -927,6 +990,35 @@ class KnowledgeStore:
         finally:
             conn.close()
 
+    def _mark_stale_changed(self, conn, items):
+        changed = 0
+        for item in items:
+            source = _local_source_path(item.get("source", ""))
+            if not source:
+                continue
+            try:
+                row = conn.execute(
+                    "SELECT mtime, size FROM file_index "
+                    "WHERE source = ?", (source,)).fetchone()
+                if row is None:
+                    if _is_disk_doc(item) and os.path.isfile(source):
+                        item["stale_changed"] = True
+                        changed += 1
+                    continue
+                stat = os.stat(source)
+            except (OSError, sqlite3.Error):
+                continue
+            try:
+                known_mtime = float(row["mtime"])
+                known_size = int(row["size"])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if stat.st_mtime != known_mtime \
+                    or stat.st_size != known_size:
+                item["stale_changed"] = True
+                changed += 1
+        return changed
+
     def _fts_rows(self, conn, query, want, disk_only, seen):
         """Ranked FTS rows until `want` visible results or the
         matches run out. Protected and vanished-file rows are
@@ -937,7 +1029,7 @@ class KnowledgeStore:
         partial_count)."""
         strict, partial = _fts_queries(query)
         if strict is None:
-            return [], 0, 0
+            return [], 0, 0, False
         items = []
         stale = 0
         partial_count = 0
@@ -984,6 +1076,7 @@ class KnowledgeStore:
                     break
             if len(items) < want and offset >= 1000:
                 truncated = True
+        self._mark_stale_changed(conn, items)
         return items, stale, partial_count, truncated
 
     def _like_rows(self, conn, query, want, disk_only, seen):
@@ -992,7 +1085,7 @@ class KnowledgeStore:
         so % and _ stay literal."""
         terms = _query_terms(query)
         if not terms:
-            return [], 0
+            return [], 0, False
         clauses = []
         params = []
         for term in terms:
@@ -1035,6 +1128,7 @@ class KnowledgeStore:
                 break
         if len(items) < want and offset >= 1000:
             truncated = True
+        self._mark_stale_changed(conn, items)
         return items, stale, truncated
 
     def search_documents(self, query, limit=10, embedder=None):
@@ -1051,10 +1145,17 @@ class KnowledgeStore:
             return {"results": [], "lanes": [],
                     "available": True, "semantic_available": False,
                     "stale_dropped": 0, "partial_matches": 0,
+                    "stale_changed": 0,
                     "scan_truncated": False}
         if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 10
-        limit = max(1, min(50, limit))
+        if limit <= 0:
+            return {"results": [], "lanes": [],
+                    "available": True, "semantic_available": False,
+                    "stale_dropped": 0, "partial_matches": 0,
+                    "stale_changed": 0,
+                    "scan_truncated": False}
+        limit = min(50, limit)
         results = []
         lanes = []
         stale = 0
@@ -1065,7 +1166,7 @@ class KnowledgeStore:
         semantic_available = bool(semantic.get("available"))
         if semantic_available and semantic.get("results"):
             for item in semantic["results"]:
-                if str(item.get("doc_id", "")).startswith("disk:"):
+                if _is_disk_doc(item):
                     results.append(item)
             if results:
                 lanes.append("semantic")
@@ -1086,11 +1187,14 @@ class KnowledgeStore:
                 results.extend(items)
             finally:
                 conn.close()
-        return {"results": results[:limit], "lanes": lanes,
+        results = results[:limit]
+        return {"results": results, "lanes": lanes,
                 "available": True,
                 "semantic_available": semantic_available,
                 "stale_dropped": stale,
                 "partial_matches": partial_count,
+                "stale_changed": sum(
+                    1 for r in results if r.get("stale_changed")),
                 "scan_truncated": truncated}
 
     # -- search ---------------------------------------------------
@@ -1113,11 +1217,13 @@ class KnowledgeStore:
         bounded to 1..50."""
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("limit must be an integer")
-        limit = max(1, min(50, limit))
-        if not isinstance(query, str) or not query.strip():
+        if limit <= 0 or not isinstance(query, str) \
+                or not query.strip():
             return {"results": [], "lanes": [], "available": True,
                     "stale_dropped": 0, "partial_matches": 0,
+                    "stale_changed": 0,
                     "scan_truncated": False}
+        limit = min(50, limit)
         stale = 0
         partial_count = 0
         truncated = False
@@ -1146,11 +1252,23 @@ class KnowledgeStore:
                      for r in semantic["results"]}
             for result in results:
                 result["semantic_score"] = by_id.get(result["id"])
+            semantic_only = []
             for item in semantic["results"]:
-                if item["id"] not in seen and len(results) < limit:
+                if item["id"] not in seen:
                     item["score"] = item["semantic_score"]
-                    results.append(item)
+                    semantic_only.append(item)
                     seen.add(item["id"])
+            if partial_count:
+                strict_part = results[:-partial_count]
+                partial_part = results[-partial_count:]
+            else:
+                strict_part = results
+                partial_part = []
+            results = (strict_part + semantic_only
+                       + partial_part)[:limit]
+            partial_ids = {id(r) for r in partial_part}
+            partial_count = sum(
+                1 for r in results if id(r) in partial_ids)
             lanes.append("semantic")
         else:
             for result in results:
@@ -1161,6 +1279,8 @@ class KnowledgeStore:
                 "vector_available": sqlite_vec_available(),
                 "stale_dropped": stale,
                 "partial_matches": partial_count,
+                "stale_changed": sum(
+                    1 for r in results if r.get("stale_changed")),
                 "scan_truncated": truncated}
 
     # -- vector index (R8-1 fastembed port) -----------------------
@@ -1351,7 +1471,11 @@ class KnowledgeStore:
                     "reason": "empty query", "vectors": 0}
         if isinstance(limit, bool) or not isinstance(limit, int):
             limit = 10
-        limit = max(1, min(50, limit))
+        if limit <= 0:
+            return {"results": [], "model": EMBEDDING_MODEL_NAME,
+                    "dims": EMBEDDING_DIMS, "available": True,
+                    "reason": "", "vectors": 0}
+        limit = min(50, limit)
         embedder = _resolve_embedder(embedder)
         if embedder is None:
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
@@ -1376,12 +1500,21 @@ class KnowledgeStore:
                               "embed_knowledge first",
                     "vectors": 0}
         try:
-            query_vec = embedder.embed([str(query)])[0]
+            embedded = embedder.embed([str(query)])
+            query_vec = embedded[0] if isinstance(
+                embedded, (list, tuple)) and embedded else None
         except Exception as e:  # noqa: BLE001 — embedder failed
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": f"embedder failed: {e}", "vectors": 0}
-        if not query_vec or len(query_vec) != EMBEDDING_DIMS:
+        import math
+
+        if not isinstance(query_vec, (list, tuple)) \
+                or len(query_vec) != EMBEDDING_DIMS \
+                or any(isinstance(value, bool)
+                       or not isinstance(value, (int, float))
+                       or not math.isfinite(value)
+                       for value in query_vec):
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": "embedder returned no usable vector",
@@ -1454,6 +1587,11 @@ class KnowledgeStore:
                 "source": row["source"], "licence": row["licence"],
                 "score": score, "semantic_score": score,
             })
+        conn = self._connect()
+        try:
+            self._mark_stale_changed(conn, results)
+        finally:
+            conn.close()
         return {"results": results, "model": EMBEDDING_MODEL_NAME,
                 "dims": EMBEDDING_DIMS, "available": True,
                 "reason": "", "vectors": valid}

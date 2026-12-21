@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import urllib.request
 from ..version import VERSION, canonical_version, parse_version, version_newer
-from .updater_paths import _CHECK_TIMEOUT_S, _DOWNLOAD_PAGE_URL, _frozen_windows, _log, _manual_install_message  # INTENTIONAL: shared helper/constant
+from .updater_paths import _CHECK_TIMEOUT_S, _DOWNLOAD_PAGE_URL, _flatten_text, _frozen_windows, _log, _manual_install_message  # INTENTIONAL: shared helper/constant
 from .updater_policy import _policy_refusal  # INTENTIONAL: shared helper
 from .updater_transport import _configured_feed_url, _opener_for, _transport_error  # INTENTIONAL: shared helpers
 from .updater_verify import _verify_feed_signature  # INTENTIONAL: shared helper
@@ -51,7 +51,8 @@ def check(feed_url: str | None = None) -> dict:
             raw = resp.read(256 * 1024 + 1)
     except Exception as exc:  # noqa: BLE001 — report, never raise
         return {"state": "error",
-                "message": f"couldn't read the update feed: {exc}"[:300],
+                "message": _flatten_text(
+                    f"couldn't read the update feed: {exc}", 300),
                 "current_version": VERSION}
     if len(raw) > 256 * 1024:
         return {"state": "error",
@@ -75,14 +76,27 @@ def check(feed_url: str | None = None) -> dict:
     # has vouched for the exact bytes.
     untrusted = _verify_feed_signature(url, raw)
     if untrusted is not None:
-        _log(f"update feed at {url} failed signature verification")
+        _log("update feed failed signature verification")
         return {"state": "untrusted", "message": untrusted,
                 "current_version": VERSION}
     try:
-        manifest = json.loads(raw.decode("utf-8"))
+        def _no_duplicates(pairs):
+            seen = set()
+            out = {}
+            for key, value in pairs:
+                if key in seen:
+                    raise ValueError(
+                        f"duplicate key {key!r} in update feed")
+                seen.add(key)
+                out[key] = value
+            return out
+
+        manifest = json.loads(raw.decode("utf-8"),
+                              object_pairs_hook=_no_duplicates)
     except Exception as exc:  # noqa: BLE001 — report, never raise
         return {"state": "error",
-                "message": f"couldn't read the update feed: {exc}"[:300],
+                "message": _flatten_text(
+                    f"couldn't read the update feed: {exc}", 300),
                 "current_version": VERSION}
     if not isinstance(manifest, dict):
         return {"state": "error",
@@ -91,8 +105,9 @@ def check(feed_url: str | None = None) -> dict:
     remote = canonical_version(manifest.get("version"))
     if remote is None:
         return {"state": "error",
-                "message": f"update feed has no usable version "
-                           f"({manifest.get('version')!r})",
+                "message": _flatten_text(
+                    "update feed has no usable version "
+                    f"({manifest.get('version')!r})", 300),
                 "current_version": VERSION}
     manifest["version"] = remote
     # Phase 19 item 9 — staged rollout + pull-back. The rollout
@@ -137,6 +152,14 @@ def check(feed_url: str | None = None) -> dict:
                 "version": remote,
                 "current_version": VERSION}
     if not version_newer(remote, VERSION):
+        revoked_versions = manifest.get("revoked_versions") or []
+        running = canonical_version(VERSION)
+        if running is not None and running in {
+                canonical_version(v) for v in revoked_versions}:
+            return {"state": "revoked",
+                    "message": f"version {running} was pulled back",
+                    "version": running,
+                    "current_version": VERSION}
         return {"state": "up_to_date", "version": VERSION,
                 "remote_version": remote}
     # Updates Phase 4 (U-07): a version this install already
@@ -190,15 +213,18 @@ def check(feed_url: str | None = None) -> dict:
     min_version = manifest.get("min_version")
     if min_version is not None and parse_version(min_version) is None:
         return {"state": "error",
-                "message": f"update feed has an unusable min_version "
-                           f"({min_version!r})",
+                "message": _flatten_text(
+                    "update feed has an unusable min_version "
+                    f"({min_version!r})", 300),
                 "current_version": VERSION}
-    if min_version is not None and version_newer(min_version, remote):
+    if min_version is not None and not version_newer(
+            remote, min_version):
         return {"state": "error",
-                "message": "update feed min_version "
-                           f"({min_version!r}) is newer than the "
-                           f"update itself ({remote}) — no install "
-                           "could ever apply it",
+                "message": _flatten_text(
+                    "update feed min_version "
+                    f"({min_version!r}) is not older than the "
+                    f"update itself ({remote}) - no install "
+                    "could ever apply it", 300),
                 "current_version": VERSION}
     min_version = canonical_version(min_version) \
         if min_version is not None else None
@@ -213,10 +239,7 @@ def check(feed_url: str | None = None) -> dict:
         "version": remote,
         "url": zip_url.strip(),
         "sha256": sha.strip().lower(),
-        "notes": "".join(
-            c if c >= " " and c != "\x7f" else " "
-            for c in manifest["notes"])[:4000]
-        if isinstance(manifest.get("notes"), str) else "",
+        "notes": _flatten_text(manifest.get("notes")),
         "min_version": min_version,
         "applies": applies,
         # Phase 19 item 9: why this install was offered the update.

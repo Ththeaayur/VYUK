@@ -163,13 +163,36 @@ def choice_from_stored(stored):
         raw = stored.get(CHOICE_KEY)
     except Exception:  # noqa: BLE001
         return None
-    if raw is None or str(raw).strip() == "":
+    if raw is None:
         return None
-    try:
-        data = json.loads(raw)
-    except (ValueError, TypeError):
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, (str, bytes)):
+        if len(raw) > 100000 or not str(raw).strip():
+            return None
+        try:
+            pairs = json.loads(
+                raw, object_pairs_hook=lambda p: p)
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(pairs, list) or any(
+                not isinstance(pair, (list, tuple))
+                or len(pair) != 2
+                for pair in pairs):
+            return None
+        keys = [pair[0] for pair in pairs]
+        if len(set(keys)) != len(keys):
+            return None
+        data = dict(pairs)
+    else:
         return None
     if not isinstance(data, dict):
+        return None
+    if set(data) != {"allowed", "chooser", "scope", "timestamp",
+                     "retention_rule", "deletion_rule", "form"}:
+        return None
+    if not isinstance(data.get("timestamp"), str) \
+            or not data["timestamp"].strip():
         return None
     try:
         return optin_mod.build_choice_record(
@@ -194,7 +217,7 @@ def apply_choice(stored, allowed, now_iso) -> dict:
     prompt is asked once, and closing or failing is a
     default-No, not a deferral. The Settings card stays
     available all the way for a later change of mind."""
-    updated = dict(stored) if stored is not None else {}
+    updated = dict(stored) if isinstance(stored, dict) else {}
     updated[PROMPT_SEEN_KEY] = True
     updated[CHOICE_KEY] = encode_choice(
         choice_record_dict(allowed, now_iso))

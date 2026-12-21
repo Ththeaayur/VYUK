@@ -38,6 +38,7 @@ clock and fake input controllers via set_input_backend().
 """
 
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -718,27 +719,42 @@ def _cancel_all_forms() -> frozenset:
 
 
 _CANCEL_ALL_EXTRA = frozenset({
-    "cancel", "cancel that", "stop that", "halt",
+    "cancel", "cancel that", "stop that", "halt", "abort",
+    "cancel it all", "बस करो", "chup karo", "chup raho",
+    "stop it", "enough already", "that's enough",
+    "thats enough", "रोको", "ferma", "stop all",
+    "cancel all", "never mind", "freeze", "scrap that",
+    "hold on", "hang on", "wait a minute", "one moment",
+    "just a moment", "stop talking", "stop speaking",
+    "enough talking", "shut up", "be quiet", "quiet", "hush",
 })
+_CANCEL_ALL_SUFFIXES = (
+    "hey vyuk", "vyuk", "right now", "now", "wait",
+    "okay", "ok", "right",
+)
 _CANCEL_ALL_POLITE = (
-    "please", "por favor", "per favore", "s'il te plaît",
+    "thank you", "please", "por favor", "per favore", "s'il te plaît",
     "s'il te plait", "s'il vous plaît", "s'il vous plait",
 )
 _CANCEL_ALL_PREFIXES = (
     "hey vyuk", "vyuk", "please", "okay", "ok", "no",
-    "por favor", "per favore",
+    "alright", "right", "now", "thank you",
+    "por favor", "per favore", "can you", "could you",
+    "will you", "would you", "wait",
 )
 
 
 def is_cancel_all_utterance(text) -> bool:
     """True when `text` is ONLY a bare cancel-all phrase (see above)."""
-    try:
-        normalized = " ".join(str(text or "").lower()
-                              .replace("’", "'").split())
-    except Exception:  # noqa: BLE001 — a predicate must never raise
+    if not isinstance(text, str):
         return False
+    normalized = "".join(ch for ch in text if ch not in
+                         "\u200b\u200c\u200d\ufeff\u202a\u202b"
+                         "\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+    normalized = " ".join(normalized.lower()
+                          .replace("’", "'").split())
     normalized = normalized.strip(" .,!?।。¡¿")
-    normalized = normalized.replace(",", " ").replace("、", " ")
+    normalized = re.sub(r"[,、:;.!?\u2014\u2013-]+", " ", normalized)
     normalized = " ".join(normalized.split()).strip(" .,!?।。¡¿")
     forms = _cancel_all_forms() | _CANCEL_ALL_EXTRA
     bare = normalized
@@ -753,6 +769,11 @@ def is_cancel_all_utterance(text) -> bool:
         for polite in _CANCEL_ALL_POLITE:
             if bare.endswith(" " + polite):
                 bare = bare[: -len(polite)].strip()
+                changed = True
+                break
+        for suffix in _CANCEL_ALL_SUFFIXES:
+            if bare.endswith(" " + suffix):
+                bare = bare[: -len(suffix)].strip()
                 changed = True
                 break
     if bare in forms or normalized in forms:

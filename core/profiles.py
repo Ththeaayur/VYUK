@@ -82,6 +82,7 @@ import os
 import re
 import shutil
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from . import store_base
@@ -111,8 +112,31 @@ _SWITCHED_THIS_RUN: set[str] = set()
 
 def _clean_text(value, cap=120):
     text = " ".join(str(value or "").split())
-    text = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    text = "".join(
+        ch for ch in text
+        if ch >= " " and ch != "\x7f"
+        and ch not in "\u200b\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch in "\u200c\u200d"
+             or unicodedata.category(ch) not in ("Cf", "Cs")))
     return text[:cap].strip()
+
+
+def _fold_name(value):
+    text = unicodedata.normalize("NFC", _clean_text(value, 120))
+    return " ".join(text.split()).lower().strip(" .!?")
+
+
+def _loads_no_duplicates(text):
+    def hook(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
+    return json.loads(text, object_pairs_hook=hook)
 
 
 def _canonical(path):
@@ -137,8 +161,15 @@ def _share_root_refused(base, folder):
     profiles_resolved = _canonical(profiles_dir(base))
     if resolved == base_resolved:
         return True
+    if _within(base_resolved, resolved):
+        return True
     if _within(resolved, profiles_resolved):
         return True
+    if _within(resolved, _canonical(Path(base) / BACKUP_DIRNAME)):
+        return True
+    for store_name in PRIVATE_STORE_FILES:
+        if _within(resolved, _canonical(Path(base) / store_name)):
+            return True
     return Path(resolved).parent == Path(resolved)
 
 
@@ -209,7 +240,8 @@ PRIVATE_STORE_FILES = (
     "meeting_warnings.json", "activity.log",
     "connector_sync_state.json", "email_snoozed.json",
     "email_compose_draft.json", "email_reply_draft.json",
-    "voice_pin.bin", "voice_pin_attempts.json",
+    "voice_pin.bin", "voice_pin_attempts.json", ".env",
+    "credentials.json",
 )
 
 SHARED_STORES = (
@@ -270,7 +302,10 @@ def effective_data_dir(base=None) -> Path:
             recorded = _recorded_active(root)
             if recorded and recorded != OWNER_SLUG:
                 recovered = profiles_dir(root) / RECOVERED_SLUG
-                recovered.mkdir(parents=True, exist_ok=True)
+                try:
+                    recovered.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
                 return recovered
             pdir = profiles_dir(root)
             try:
@@ -281,13 +316,19 @@ def effective_data_dir(base=None) -> Path:
                 others = []
             if others:
                 recovered = pdir / RECOVERED_SLUG
-                recovered.mkdir(parents=True, exist_ok=True)
+                try:
+                    recovered.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
                 return recovered
             return root
         slug = active_profile(root)
         if slug == RECOVERED_SLUG:
             recovered = profiles_dir(root) / RECOVERED_SLUG
-            recovered.mkdir(parents=True, exist_ok=True)
+            try:
+                recovered.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
             return recovered
         expected = _canonical(profiles_dir(root)) + os.sep + slug
         if slug == OWNER_SLUG:
@@ -302,13 +343,31 @@ def effective_data_dir(base=None) -> Path:
                 guest_root.exists()
                 and _canonical(guest_root) != os.path.normcase(expected)):
             recovered = profiles_dir(root) / RECOVERED_SLUG
-            recovered.mkdir(parents=True, exist_ok=True)
+            try:
+                recovered.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
             return recovered
-        guest_root.mkdir(parents=True, exist_ok=True)
+        try:
+            guest_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         return guest_root
     except Exception:  # noqa: BLE001 — boot never blocks on profiles
         from .config import DATA_DIR
-        return Path(base) if base is not None else Path(DATA_DIR)
+        try:
+            root = Path(base) if base is not None else Path(DATA_DIR)
+        except Exception:
+            root = Path(str(base))
+        try:
+            slug = active_profile(root)
+        except Exception:
+            slug = OWNER_SLUG
+        if slug != OWNER_SLUG:
+            return profiles_dir(root) / (
+                slug if slug in (GUEST_SLUG, RECOVERED_SLUG)
+                else RECOVERED_SLUG)
+        return root
 
 
 def apply_active_profile(base=None) -> Path:
@@ -392,9 +451,20 @@ def _audit_path(base) -> Path:
     return profiles_dir(base) / AUDIT_FILENAME
 
 
+def _read_bounded_text(path, cap=1000000):
+    if path.is_symlink():
+        raise OSError("linked store")
+    with open(path, "rb") as handle:
+        raw = handle.read(cap + 1)
+    if len(raw) > cap:
+        raise OSError("oversized store")
+    return raw.decode("utf-8")
+
+
 def _load_registry(base) -> dict:
     try:
-        data = json.loads(_registry_path(base).read_text(encoding="utf-8"))
+        data = _loads_no_duplicates(
+            _read_bounded_text(_registry_path(base)))
     except (OSError, ValueError):
         data = {}
     if not isinstance(data, dict):
@@ -405,8 +475,7 @@ def _load_registry(base) -> dict:
     clean = {}
     for slug, entry in profiles.items():
         slug = str(slug)
-        if not slug or slug in (".", "..") or "/" in slug \
-                or "\\" in slug or "\x00" in slug:
+        if slug not in (OWNER_SLUG, GUEST_SLUG):
             continue
         if not isinstance(entry, dict):
             entry = {}
@@ -415,11 +484,15 @@ def _load_registry(base) -> dict:
             manifest = {}
         if not isinstance(manifest.get("folders"), list):
             manifest = dict(manifest, folders=[])
+        else:
+            manifest = dict(
+                manifest, folders=manifest["folders"][:20])
         shares = entry.get("shares")
         if not isinstance(shares, list):
             shares = []
         entry = dict(entry, manifest=manifest,
-                     shares=[s for s in shares if isinstance(s, dict)])
+                     shares=[s for s in shares
+                             if isinstance(s, dict)][:20])
         clean[slug] = entry
     data["profiles"] = clean
     return data
@@ -427,7 +500,8 @@ def _load_registry(base) -> dict:
 
 def _recorded_active(base):
     try:
-        data = json.loads(_active_path(base).read_text(encoding="utf-8"))
+        data = _loads_no_duplicates(
+            _read_bounded_text(_active_path(base), 65536))
     except (OSError, ValueError):
         return None
     if isinstance(data, dict) and isinstance(data.get("active"), str):
@@ -437,27 +511,42 @@ def _recorded_active(base):
 
 def _registry_corrupt(base) -> bool:
     path = _registry_path(base)
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return False
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _loads_no_duplicates(_read_bounded_text(path))
     except (OSError, ValueError):
         return True
     return not isinstance(data, dict) or not isinstance(
         data.get("profiles"), dict)
 
 
-def _save_registry(base, registry) -> bool:
+def _atomic_write_json(path, payload) -> bool:
+    tmp = None
     try:
-        path = _registry_path(base)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(registry, indent=1, sort_keys=True),
-                       encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                   prefix=".profiles-")
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, payload.encode("utf-8"))
+        finally:
+            os.close(fd)
         os.replace(tmp, path)
         return True
     except OSError:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return False
+
+
+def _save_registry(base, registry) -> bool:
+    return _atomic_write_json(
+        _registry_path(base),
+        json.dumps(registry, indent=1, sort_keys=True))
 
 
 def _audit(base, kind, acting_profile, detail):
@@ -485,23 +574,43 @@ def list_audit_events(base, *, profile=None):
     """Audit events, newest first; filtered to one profile when
     asked — a second person reads only their own events (D4)."""
     try:
-        lines = _audit_path(base).read_text(
-            encoding="utf-8", errors="replace").splitlines()
+        with open(_audit_path(base), "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 2000000))
+            raw = handle.read()
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        if size > 2000000 and lines:
+            lines = lines[1:]
     except OSError:
         return []
     events = []
     for line in lines:
         try:
-            entry = json.loads(line)
+            entry = _loads_no_duplicates(line)
         except ValueError:
             continue
         if isinstance(entry, dict):
             events.append(entry)
     if profile is not None:
+        wanted = profile.strip().lower() if isinstance(
+            profile, str) else str(profile)
         events = [e for e in events
-                  if str(e.get("acting_profile") or "") == str(profile)]
-    events.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
-    return events
+                  if str(e.get("acting_profile") or "").strip().lower()
+                  == wanted]
+    def stamp(event):
+        try:
+            when = datetime.datetime.fromisoformat(
+                str(event.get("ts") or ""))
+        except ValueError:
+            return datetime.datetime.min
+        if when.tzinfo is not None:
+            when = when.astimezone().replace(tzinfo=None)
+        if when > datetime.datetime.now() + datetime.timedelta(days=1):
+            return datetime.datetime.min
+        return when
+    events.sort(key=stamp, reverse=True)
+    return events[:1000]
 
 
 # ---------------------------------------------------------------------------
@@ -531,13 +640,14 @@ def active_profile(base) -> str:
     data and permissions. With no non-owner profile there is
     nobody to leak to and the owner default stands."""
     path = _active_path(base)
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return OWNER_SLUG
     registry = _load_registry(base)
     fallback = (RECOVERED_SLUG if _non_owner_exists(base, registry)
                 else OWNER_SLUG)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _loads_no_duplicates(
+            _read_bounded_text(path, 65536))
     except (OSError, ValueError):
         return fallback
     if not isinstance(data, dict):
@@ -554,16 +664,8 @@ def active_profile(base) -> str:
 
 
 def _set_active(base, slug) -> bool:
-    try:
-        path = _active_path(base)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"active": str(slug)}),
-                       encoding="utf-8")
-        os.replace(tmp, path)
-        return True
-    except OSError:
-        return False
+    return _atomic_write_json(_active_path(base),
+                              json.dumps({"active": str(slug)}))
 
 
 def who_is_listening(base) -> str:
@@ -588,7 +690,15 @@ def resolve_slug(base, name):
     """
     if not isinstance(name, str):
         return None
-    wanted = " ".join(name.split()).lower()
+    wanted = _fold_name(name)
+    if wanted.endswith("'s") or wanted.endswith("\u2019s"):
+        wanted = wanted[:-2].strip()
+    if wanted.endswith(" profile"):
+        wanted = wanted[:-8].strip()
+        if wanted.endswith("'s") or wanted.endswith("\u2019s"):
+            wanted = wanted[:-2].strip()
+    if wanted == "the owner":
+        wanted = OWNER_SLUG
     if not wanted:
         return None
     registry = _load_registry(base)
@@ -597,7 +707,7 @@ def resolve_slug(base, name):
         if slug.lower() == wanted:
             return slug
     for slug, profile in profiles.items():
-        stored = " ".join(str(profile.get("name") or "").split()).lower()
+        stored = _fold_name(profile.get("name") or "")
         if stored == wanted:
             return slug
     return None
@@ -618,7 +728,7 @@ def guard_person_read(base, person):
         return {"allowed": False,
                 "reason": "there is no profile called that"}
     wanted = _clean_text(person, 60)
-    if not wanted:
+    if not wanted or wanted.lower() in ("me", "myself", "my own"):
         return {"allowed": True, "reason": ""}
     slug = resolve_slug(base, wanted)
     if slug is None:
@@ -652,7 +762,8 @@ def enrolment_summary(name, *, folders, can_send, can_call, can_spend,
     plainly, so the owner knows exactly how strong the lock is.
     """
     name = _clean_text(name, 60)
-    folder_list = [str(f) for f in folders] if isinstance(
+    folder_list = [_clean_text(f, 200) for f in folders
+                   if _clean_text(f, 200)][:20] if isinstance(
         folders, (list, tuple)) else []
     lines = [
         "%s can search %s." % (
@@ -703,7 +814,8 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
     name = _clean_text(name, 60)
     if not name:
         return {"ok": False, "reason": "give the second person's name"}
-    if name.lower() in (OWNER_SLUG, GUEST_SLUG, RECOVERED_SLUG):
+    if _fold_name(name) in (OWNER_SLUG, GUEST_SLUG, RECOVERED_SLUG,
+                            "the owner", "me", "myself", "my own"):
         return {"ok": False,
                 "reason": "that name is reserved - use their own name"}
     if _registry_corrupt(base):
@@ -712,6 +824,12 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
                           "won't add anyone until it is repaired — "
                           "nobody's data has been touched"}
     registry = _load_registry(base)
+    if (GUEST_SLUG not in registry.get("profiles", {})
+            and profile_dir(base, GUEST_SLUG).is_symlink()):
+        return {"ok": False,
+                "reason": "the second person's folder is a link to "
+                          "somewhere else, so I won't hand it to a "
+                          "new person — remove that link first"}
     if (GUEST_SLUG not in registry.get("profiles", {})
             and profile_dir(base, GUEST_SLUG).is_dir()
             and any(profile_dir(base, GUEST_SLUG).iterdir())):
@@ -737,8 +855,8 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
         return {"ok": False,
                 "reason": "a second profile already exists"}
     for existing in profiles.values():
-        stored = _clean_text(existing.get("name") or "", 60).lower()
-        if stored and stored == name.lower():
+        stored = _fold_name(existing.get("name") or "")
+        if stored and stored == _fold_name(name):
             return {"ok": False,
                     "reason": "that name is already used by a profile"}
     if folders is None:
@@ -749,7 +867,13 @@ def create_profile(base, *, name, pin, pin_confirm, owner_pin,
             if not isinstance(folder, str) or not folder.strip():
                 return {"ok": False,
                         "reason": "each folder must be a folder path"}
-            folder_list.append(folder.strip())
+            folder = folder.strip()
+            if os.path.exists(folder) and not os.path.isdir(folder):
+                return {"ok": False,
+                        "reason": "each folder must be a folder path"}
+            if _canonical(folder) not in [
+                    _canonical(f) for f in folder_list]:
+                folder_list.append(folder)
     else:
         return {"ok": False,
                 "reason": "folders must be a list of folder paths"}
@@ -836,19 +960,28 @@ def parse_switch_request(text):
     """Detect a switch-then-instruct turn: "switch to Priya and
     send mum a message" is refused — switch first, then ask, so
     the owner hears the switch happen. Returns (slug-or-None,
-    has_instruction)."""
+    has_instruction). A negated switch is never a switch."""
     text = str(text or "").strip().lower()
-    # The name stops before "and"/"then" — "switch to Priya and send
-    # mum a message" names Priya, and the rest is the instruction.
     match = re.search(
-        r"\bswitch\s+to\s+([a-z][a-z0-9_-]*"
-        r"(?:\s+(?!and\b|then\b)[a-z][a-z0-9_-]*)*)",
+        r"\bswitch\s+to\s+([^\W\d_][\w'-]*"
+        r"(?:\s+(?!and\b|then\b|please\b)[^\W\d_][\w'-]*)*)",
         text)
     if not match:
         return None, False
+    before = text[:match.start()]
+    if re.search(r"\b(don't|do not|never|not|no|stop|cancel)\b"
+                 r"[^.!?]*$", before):
+        return None, True
     target = match.group(1).strip()
-    rest = text[match.end():].strip()
-    has_instruction = bool(re.search(r"\b(and|then)\b\s+\w", rest))
+    lowered = target.lower()
+    for suffix in ("'s profile", "\u2019s profile", " profile"):
+        if lowered.endswith(suffix):
+            target = target[:-len(suffix)].strip()
+            break
+    rest = text[match.end():].strip(" \t")
+    rest_words = [w for w in re.findall(r"[\w']+", rest)
+                  if w not in ("please", "thanks", "thank", "you")]
+    has_instruction = bool(rest_words)
     return target, has_instruction
 
 
@@ -868,7 +1001,9 @@ def _is_locked(profile, now, base=None):
         except OSError:
             return True
     if until.tzinfo is not None:
-        until = until.replace(tzinfo=None)
+        until = until.astimezone().replace(tzinfo=None)
+    if now.tzinfo is not None:
+        now = now.astimezone().replace(tzinfo=None)
     return now < until
 
 
@@ -887,10 +1022,16 @@ def switch_profile(base, slug, pin, *, now=None):
     "profile", "greeting"} or {"ok": False, "reason"}. The
     greeting is the second person's first-turn limits statement.
     """
-    from .voice_pin import check_voice_pin, pin_lock_seconds_remaining
+    from .voice_pin import (check_voice_pin, has_voice_pin,
+                            pin_lock_seconds_remaining)
 
-    now = now or datetime.datetime.now()
-    slug = _clean_text(slug, 60).lower() if isinstance(slug, str) else ""
+    if not isinstance(now, datetime.datetime):
+        now = datetime.datetime.now()
+    elif now.tzinfo is not None:
+        now = now.astimezone().replace(tzinfo=None)
+    slug = _fold_name(slug) if isinstance(slug, str) else ""
+    if slug == "the owner":
+        slug = OWNER_SLUG
     registry = _load_registry(base)
     profiles = registry.get("profiles", {})
     target_slug = None
@@ -900,7 +1041,7 @@ def switch_profile(base, slug, pin, *, now=None):
             break
     if target_slug is None:
         for candidate, profile in profiles.items():
-            stored = _clean_text(profile.get("name") or "", 60).lower()
+            stored = _fold_name(profile.get("name") or "")
             if stored and stored == slug:
                 target_slug = candidate
                 break
@@ -908,6 +1049,16 @@ def switch_profile(base, slug, pin, *, now=None):
         return {"ok": False,
                 "reason": "there is no profile called %s" % slug}
     profile = profiles[target_slug]
+    if target_slug == GUEST_SLUG:
+        guest_root = profile_dir(base, target_slug)
+        expected = _canonical(profiles_dir(base)) + os.sep + target_slug
+        if guest_root.is_symlink() or (
+                guest_root.exists()
+                and _canonical(guest_root) != os.path.normcase(expected)):
+            return {"ok": False,
+                    "reason": "that profile's folder is a link to "
+                              "somewhere else, so I won't switch "
+                              "to it until that link is removed"}
     pin_dir = (owner_pin_dir(base) if target_slug == OWNER_SLUG
                else profile_dir(base, target_slug))
     if _is_locked(profile, now, base) or pin_lock_seconds_remaining(
@@ -917,6 +1068,15 @@ def switch_profile(base, slug, pin, *, now=None):
         return {"ok": False,
                 "reason": "switching is locked for 10 minutes after three "
                           "wrong PINs — try again later"}
+    if not _valid_pin(pin):
+        return {"ok": False,
+                "reason": "say the PIN as 4 to 8 digits"}
+    if not has_voice_pin(str(pin_dir)):
+        return {"ok": False,
+                "reason": "no PIN is set for %s, so I cannot switch "
+                          "to them - set one in Settings first"
+                          % (_clean_text(profile.get("name") or slug, 60)
+                             or slug)}
     if not check_voice_pin(str(pin_dir), pin,
                            now_epoch=now.timestamp()):
         attempts = _failed_attempts(profile) + 1
@@ -994,8 +1154,10 @@ def needs_reauth_for_consequential(base, action, *, timeout_s=None,
     run does. With timeout_s set, the switch must be newer than
     the timeout. The owner never re-asks for their own actions.
     """
-    if action not in CONSEQUENTIAL_ACTIONS:
+    if not isinstance(action, str) or action.strip().lower() \
+            not in CONSEQUENTIAL_ACTIONS:
         return False
+    action = action.strip().lower()
     slug = active_profile(base)
     if slug == OWNER_SLUG:
         return False
@@ -1011,7 +1173,10 @@ def needs_reauth_for_consequential(base, action, *, timeout_s=None,
     if timeout_value != timeout_value or timeout_value in (
             float("inf"), float("-inf")) or timeout_value < 0:
         return True
-    now = now or datetime.datetime.now()
+    if now is None:
+        now = datetime.datetime.now()
+    elif not isinstance(now, datetime.datetime):
+        return True
     registry = _load_registry(base)
     profile = registry.get("profiles", {}).get(slug) or {}
     switched = str(profile.get("last_switched_at") or "")
@@ -1058,7 +1223,7 @@ def check_cross_boundary(base, path, *, actor=None):
         return {"allowed": False,
                 "reason": "that profile cannot be checked, so it is "
                           "not allowed"}
-    slug = slug.strip()
+    slug = slug.strip().lower()
     if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
         return {"allowed": False,
                 "reason": "that path cannot be checked, so it is not allowed"}
@@ -1156,12 +1321,22 @@ def check_action_allowed(base, action, *, actor=None):
     their manifest allows. A refusal names what would be needed
     ("the owner would need to allow that"), never the owner's data.
     """
-    slug = actor if actor is not None else active_profile(base)
+    if actor is not None and not isinstance(actor, str):
+        return {"allowed": False,
+                "reason": "that profile cannot be checked, so it is "
+                          "not allowed"}
+    slug = actor.strip().lower() if actor is not None \
+        else active_profile(base)
     if slug == OWNER_SLUG:
         return {"allowed": True, "reason": ""}
     registry = _load_registry(base)
+    if slug not in registry.get("profiles", {}):
+        return {"allowed": False,
+                "reason": "that profile cannot be checked, so it is "
+                          "not allowed"}
     profile = registry.get("profiles", {}).get(slug) or {}
     manifest = profile.get("manifest") or {}
+    action = action.strip().lower() if isinstance(action, str) else action
     key = {"send": "can_send", "call": "can_call",
            "spend": "can_spend"}.get(action) if isinstance(
                action, str) else None
@@ -1179,7 +1354,7 @@ def check_action_allowed(base, action, *, actor=None):
         # re-auth rule is evaluated for the active profile only:
         # an explicit actor other than the active profile is not
         # a live session, so it keeps the manifest answer.
-        if ((actor is None or str(actor) == active_profile(base))
+        if ((actor is None or slug == active_profile(base))
                 and needs_reauth_for_consequential(base, action)):
             name = _clean_text(profile.get("name") or slug, 60) or slug
             _audit(base, "action_refused_reauth", slug,
@@ -1200,28 +1375,38 @@ def check_action_allowed(base, action, *, actor=None):
 
 def refuse_owner_browser_as(base, slug, requested_profile):
     """Refuse to open the owner's Chrome profile as the second
-    person (D4 / §5g). Returns a refusal dict, or None when the
+    person (D4 / \u00a75g). Returns a refusal dict, or None when the
     request is fine (the second person opening their own profile,
-    or the owner opening theirs)."""
-    slug = slug.strip() if isinstance(slug, str) else ""
-    requested = " ".join(requested_profile.split()).lower() if isinstance(
-        requested_profile, str) else ""
-    if slug != OWNER_SLUG and requested in (
-            "default", OWNER_SLUG, "owner"):
-        return {"refused": True,
-                "reason": ("I won't open the owner's browser profile as "
-                           "%s — use your own Chrome profile." % slug)}
-    return None
+    or the owner opening theirs). Only the guest's own profile
+    is fine for a guest; a recovered or unknown session opens
+    no Chrome profile at all."""
+    slug = slug.strip().lower() if isinstance(slug, str) else ""
+    if slug == OWNER_SLUG:
+        return None
+    requested = " ".join(requested_profile.split()).lower().strip(
+        " .!?") if isinstance(requested_profile, str) else ""
+    if slug == GUEST_SLUG and requested in (
+            "profile 2", "profile2", "guest", "own", "mine",
+            "my own", "my profile"):
+        return None
+    return {"refused": True,
+            "reason": ("I won't open that browser profile as %s - "
+                       "use your own Chrome profile."
+                       % (_clean_text(slug, 60) or "that profile"))}
 
 
 def browser_profile_for(base, slug):
     """The Chrome profile dir name for a VYUK profile: the owner
     keeps "Default" (their logins, tabs, history); the second
     person gets their own separate profile ("Profile 2"), attached
-    the same way. VYUK never shares the owner's Chrome profile."""
-    if str(slug) == OWNER_SLUG:
+    the same way. VYUK never shares the owner's Chrome profile.
+    A recovered or unknown session gets no Chrome profile."""
+    slug = slug.strip().lower() if isinstance(slug, str) else ""
+    if slug == OWNER_SLUG:
         return "Default"
-    return "Profile 2"
+    if slug == GUEST_SLUG:
+        return "Profile 2"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1253,11 +1438,29 @@ def grant_share(base, item_path, *, owner_pin, access="read"):
         return {"ok": False,
                 "reason": "that folder holds VYUK profile data, so "
                           "it cannot be shared"}
+    if os.path.exists(item) and not os.path.isdir(item):
+        return {"ok": False, "reason": "give a folder to share"}
     guest = profiles[GUEST_SLUG]
     shares = guest.setdefault("shares", [])
     for share in shares:
         if _canonical(share.get("path") or "") == _canonical(item):
-            return {"ok": False, "reason": "that folder is already shared"}
+            if share.get("access") == access:
+                return {"ok": False,
+                        "reason": "that folder is already shared"}
+            previous = share.get("access")
+            share["access"] = access
+            if not _save_registry(base, registry):
+                share["access"] = previous
+                return {"ok": False,
+                        "reason": "the share could not be recorded"}
+            _audit(base, "share_granted", OWNER_SLUG,
+                   "changed share of %s with %s to %s"
+                   % (item, guest.get("name"), access))
+            return {"ok": True, "share": share}
+    if len(shares) >= 20:
+        return {"ok": False,
+                "reason": "at most 20 folders can be shared - "
+                          "stop sharing one first"}
     share = {"kind": "folder", "path": item, "access": access,
              "granted_at": datetime.datetime.now().isoformat(timespec="seconds")}
     shares.append(share)
@@ -1288,12 +1491,25 @@ def revoke_share(base, item_path, *, owner_pin, drop_index_rows_fn=None):
                "share revoke refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
     item = item_path.strip() if isinstance(item_path, str) else ""
+    if not item:
+        return {"ok": False, "reason": "give the folder to stop sharing"}
     guest = profiles[GUEST_SLUG]
     shares = guest.get("shares") or []
+    item_canonical = _canonical(item)
+    for share in shares:
+        share_canonical = _canonical(share.get("path") or "")
+        if share_canonical != item_canonical and _within(
+                item_canonical, share_canonical):
+            return {"ok": False,
+                    "reason": "that folder is still shared through "
+                              "%s - stop sharing that folder first"
+                              % _clean_text(share.get("path"), 200)}
     kept = [s for s in shares
-            if _canonical(s.get("path") or "") != _canonical(item)]
+            if not _within(_canonical(s.get("path") or ""),
+                           item_canonical)]
     if len(kept) == len(shares):
         return {"ok": False, "reason": "that folder is not shared"}
+    revoked_count = len(shares) - len(kept)
     guest["shares"] = kept
     if not _save_registry(base, registry):
         guest["shares"] = shares
@@ -1301,20 +1517,24 @@ def revoke_share(base, item_path, *, owner_pin, drop_index_rows_fn=None):
     dropped = None
     if callable(drop_index_rows_fn):
         try:
-            dropped = drop_index_rows_fn(GUEST_SLUG, item)
+            dropped = drop_index_rows_fn(GUEST_SLUG, item) is True
         except Exception:  # noqa: BLE001 — a failed drop is reported, not hidden
             dropped = False
     _audit(base, "share_revoked", OWNER_SLUG,
            "revoked share of %s (index rows dropped: %s)"
            % (item, dropped))
-    return {"ok": True, "index_rows_dropped": dropped}
+    return {"ok": True, "index_rows_dropped": dropped,
+            "revoked_shares": revoked_count}
 
 
 def shared_paths_for(base, slug):
     """The folders shared with ``slug`` (owner: none — the owner
     needs no shares)."""
+    slug = slug.strip().lower() if isinstance(slug, str) else ""
+    if slug in ("", OWNER_SLUG, RECOVERED_SLUG):
+        return []
     registry = _load_registry(base)
-    profile = registry.get("profiles", {}).get(str(slug)) or {}
+    profile = registry.get("profiles", {}).get(slug) or {}
     return [str(s.get("path") or "") for s in (profile.get("shares") or [])
             if s.get("path")]
 
@@ -1325,6 +1545,12 @@ def is_shared_path(base, path, slug):
         resolved = str(Path(path).resolve())
     except Exception:  # noqa: BLE001
         return False
+    if _within(resolved, str(profiles_dir(base).resolve())):
+        return False
+    base_resolved = str(Path(base).resolve())
+    for store_name in PRIVATE_STORE_FILES:
+        if _within(resolved, str(Path(base_resolved) / store_name)):
+            return False
     for shared in shared_paths_for(base, slug):
         if _share_root_refused(base, shared):
             continue
@@ -1351,6 +1577,8 @@ def _guest_index_folder(base, folder):
     """
     from . import disk_index as _di
 
+    if _share_root_refused(base, folder):
+        return "that folder holds VYUK profile data, so it was not indexed"
     guest_root = profile_dir(base, GUEST_SLUG)
     previous = getattr(_di, "_DATA_DIR_OVERRIDE", None)
     try:
@@ -1409,8 +1637,17 @@ def migration_plan(base):
     """
     base = Path(base)
     size = 0
-    for path in base.iterdir():
+    try:
+        entries = list(base.iterdir())
+    except OSError:
+        return {"needed": False,
+                "offer": "Your stuff is already in the owner profile.",
+                "size_bytes": 0,
+                "backup_path": str(base / BACKUP_DIRNAME)}
+    for path in entries:
         if path.name in ("profiles", BACKUP_DIRNAME):
+            continue
+        if path.is_symlink():
             continue
         if path.is_file():
             try:
@@ -1419,6 +1656,8 @@ def migration_plan(base):
                 pass
         elif path.is_dir():
             for child in path.rglob("*"):
+                if child.is_symlink():
+                    continue
                 if child.is_file():
                     try:
                         size += child.stat().st_size
@@ -1455,6 +1694,25 @@ def perform_migration(base, *, confirm=False):
     base = Path(base)
     backup = base / BACKUP_DIRNAME
     owner_root = profile_dir(base, OWNER_SLUG)
+    if _registry_corrupt(base):
+        return {"ok": False, "moved": False,
+                "reason": "migration stopped before moving "
+                          "anything: the profile registry is "
+                          "damaged, so I won't overwrite it - "
+                          "your loose files are still in place"}
+    for target, expected in (
+            (backup, _canonical(base) + os.sep + BACKUP_DIRNAME),
+            (owner_root, _canonical(profiles_dir(base)) + os.sep
+             + OWNER_SLUG)):
+        if target.is_symlink() or (
+                target.exists()
+                and _canonical(target) != os.path.normcase(expected)):
+            return {"ok": False, "moved": False,
+                    "reason": "migration stopped before moving "
+                              "anything: %s is a link to somewhere "
+                              "else, so I won't copy your stuff "
+                              "through it - your loose files are "
+                              "still in place" % target}
     from .config import copy_missing_file, copy_missing_tree
 
     try:
@@ -1555,11 +1813,25 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
                "profile removal refused - owner PIN did not match")
         return {"ok": False, "reason": "that is not the owner's PIN"}
     name = _clean_text(profiles[slug].get("name") or slug, 60) or slug
+    if delete_data is not True:
+        archive_parent = profiles_dir(base) / ARCHIVE_DIRNAME
+        expected = (_canonical(profiles_dir(base)) + os.sep
+                    + ARCHIVE_DIRNAME)
+        if archive_parent.is_symlink() or (
+                archive_parent.exists()
+                and _canonical(archive_parent)
+                != os.path.normcase(expected)):
+            return {"ok": False,
+                    "reason": "the archive folder is a link to "
+                              "somewhere else, so nothing was "
+                              "removed - remove that link first"}
     guest_dir = profile_dir(base, slug)
     count = 0
-    if guest_dir.exists() and not guest_dir.is_symlink():
+    if guest_dir.is_dir() and not guest_dir.is_symlink():
         count = sum(1 for _ in guest_dir.rglob("*")
                     if _.is_file() and not _.is_symlink())
+    elif guest_dir.exists() and not guest_dir.is_symlink():
+        count = 1
     was_active = active_profile(base) == slug
     del profiles[slug]
     if not _save_registry(base, registry):
@@ -1580,9 +1852,16 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
         if delete_data is True:
             if guest_dir.is_symlink():
                 guest_dir.unlink()
-            elif guest_dir.exists():
+                disposition = ("deleted as a link only - its "
+                               "target was left in place")
+            elif guest_dir.is_dir():
                 shutil.rmtree(guest_dir)
-            disposition = "deleted (%d file(s))" % count
+                disposition = "deleted (%d file(s))" % count
+            elif guest_dir.exists():
+                guest_dir.unlink()
+                disposition = "deleted (%d file(s))" % count
+            else:
+                disposition = "deleted (%d file(s))" % count
         else:
             archive = (profiles_dir(base) / ARCHIVE_DIRNAME /
                        ("%s-%s" % (slug, datetime.datetime.now().strftime(
@@ -1735,9 +2014,14 @@ def _tool_stop_sharing_with_second_person(folder="", owner_pin=""):
     if not result.get("ok"):
         return "I couldn't stop sharing that: %s." % result.get(
             "reason", "unknown reason")
-    if result.get("index_rows_dropped"):
+    if result.get("index_rows_dropped") is True:
         return ("Stopped sharing %s with %s — it's gone from "
                 "their search too."
+                % (_clean_text(folder, 200), _guest_name(base)))
+    if result.get("index_rows_dropped") is False:
+        return ("Stopped sharing %s with %s, but I couldn't clear "
+                "it from their search index — it will fall away "
+                "on the next re-index."
                 % (_clean_text(folder, 200), _guest_name(base)))
     return ("Stopped sharing %s with %s. It wasn't in their "
             "search index."

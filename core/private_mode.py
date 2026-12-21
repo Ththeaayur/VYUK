@@ -24,6 +24,10 @@ def private_mode_on() -> bool:
     try:
         from .config import config as _app_config
 
-        return bool(getattr(_app_config, "private_mode", False))
+        value = getattr(_app_config, "private_mode", False)
+        if isinstance(value, str):
+            return value.strip().lower() in (
+                "true", "1", "yes", "on", "enabled")
+        return value is True
     except Exception:  # noqa: BLE001 — unreadable config: private
         return True

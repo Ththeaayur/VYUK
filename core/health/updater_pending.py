@@ -1,13 +1,14 @@
 """pending_update() — split from updater.py (B24)."""
 from __future__ import annotations
 
-import json
-from ..version import VERSION, parse_version
+from ..version import VERSION, canonical_version, parse_version, version_newer
 from .updater_paths import (  # INTENTIONAL: shared helpers
     _DOWNLOAD_PAGE_URL,
+    _flatten_text,
     _frozen_windows,
     _manual_install_message,
     _marker_path,
+    _parse_state_json,
     _read_state_text,
     _staging_dir,
 )
@@ -20,7 +21,7 @@ from .updater_paths import (  # INTENTIONAL: shared helpers
 
 def _read_marker() -> dict | None:
     try:
-        marker = json.loads(_read_state_text(_marker_path()))
+        marker = _parse_state_json(_read_state_text(_marker_path()))
     except Exception:  # noqa: BLE001 — absent/corrupt marker = nothing staged
         return None
     if not isinstance(marker, dict) or \
@@ -38,29 +39,45 @@ def pending_update() -> dict | None:
     marker = _read_marker()
     if marker is None:
         return None
-    tree = _staging_dir() / marker["version"]
-    if not tree.is_dir():
+    version = canonical_version(marker.get("version"))
+    if version is None or not version_newer(version, VERSION):
         return None
-    notes = marker.get("notes")
-    notes = "".join(c if c >= " " and c != "\x7f" else " "
-                    for c in notes)[:4000] \
-        if isinstance(notes, str) else ""
+    files = marker.get("files")
+    if not isinstance(files, dict) or not files:
+        return None
+    from .updater_protect import _is_protected_rel
+    seen = set()
+    for rel, sha in files.items():
+        parts = rel.split("/") if isinstance(rel, str) else []
+        if not isinstance(rel, str) or not rel or "\\" in rel or \
+                rel.startswith("/") or any(
+                    part in ("", ".", "..") for part in parts) or \
+                parts[0].lower() == "data" or \
+                _is_protected_rel(rel) or rel.lower() in seen or \
+                not isinstance(sha, str) or len(sha) != 64 or any(
+                    c not in "0123456789abcdef" for c in sha.lower()):
+            return None
+        seen.add(rel.lower())
+    tree = _staging_dir() / marker["version"]
+    if tree.is_symlink() or not tree.is_dir():
+        return None
+    notes = _flatten_text(marker.get("notes"))
     staged_at = marker.get("staged_at")
-    staged_at = staged_at[:64] if isinstance(staged_at, str) else None
+    staged_at = _flatten_text(staged_at, 64) or None
     if _frozen_windows():
         return {
             "state": "needs_manual",
             "manual_install": True,
-            "version": marker["version"],
+            "version": version,
             "notes": notes,
             "staged_at": staged_at,
             "current_version": VERSION,
             "download_url": _DOWNLOAD_PAGE_URL,
-            "message": _manual_install_message(marker["version"]),
+            "message": _manual_install_message(version),
         }
     return {
         "state": "staged",
-        "version": marker["version"],
+        "version": version,
         "notes": notes,
         "staged_at": staged_at,
         "current_version": VERSION,

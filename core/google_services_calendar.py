@@ -44,11 +44,14 @@ def _parse_event_dt(value: str, tz_name: str = ""):
             try:
                 from zoneinfo import ZoneInfo
 
-                zone = ZoneInfo(str(tz_name))
+                zone = ZoneInfo(str(tz_name).strip())
             except Exception:  # noqa: BLE001
                 zone = None
         when = when.replace(tzinfo=zone or _local_tz())
-    return when.astimezone(_local_tz())
+    try:
+        return when.astimezone(_local_tz())
+    except Exception:
+        return None
 
 
 def _event_start(event: dict):
@@ -66,15 +69,30 @@ def _event_start(event: dict):
         try:
             day = datetime.date.fromisoformat(start["date"])
         except Exception:  # noqa: BLE001
-            return None
+            day = None
+        if day is None:
+            pass
+        else:
+            end_day = None
+            if isinstance(end.get("date"), str) and end.get("date"):
+                try:
+                    end_day = datetime.date.fromisoformat(end["date"])
+                except Exception:  # noqa: BLE001
+                    end_day = None
+            if end_day is not None and end_day <= day:
+                end_day = (day + datetime.timedelta(days=1)
+                           if day < datetime.date.max else None)
+            return ("allday", day, end_day)
+    if isinstance(start.get("dateTime"), str) \
+            and _is_date_only(start["dateTime"]):
+        day = datetime.date.fromisoformat(start["dateTime"].strip())
         end_day = None
-        if isinstance(end.get("date"), str) and end.get("date"):
-            try:
-                end_day = datetime.date.fromisoformat(end["date"])
-            except Exception:  # noqa: BLE001
-                end_day = None
-        if end_day is not None and end_day <= day:
-            end_day = day + datetime.timedelta(days=1)
+        raw_end = end.get("dateTime") or end.get("date")
+        if isinstance(raw_end, str) and _is_date_only(raw_end):
+            end_day = datetime.date.fromisoformat(raw_end.strip())
+        if end_day is None or end_day <= day:
+            end_day = (day + datetime.timedelta(days=1)
+                       if day < datetime.date.max else None)
         return ("allday", day, end_day)
     if start.get("dateTime"):
         begin = _parse_event_dt(start["dateTime"],
@@ -85,15 +103,63 @@ def _event_start(event: dict):
                                   end.get("timeZone")
                                   or start.get("timeZone") or "")
                   if end.get("dateTime") else None)
+        if finish is None and _is_date_only(end.get("date")):
+            end_day = datetime.date.fromisoformat(
+                str(end["date"]).strip())
+            finish = datetime.datetime(
+                end_day.year, end_day.month, end_day.day,
+                tzinfo=_local_tz())
         return ("timed", begin, finish)
     return None
 
 
+def _event_type(event: dict) -> str:
+    if not isinstance(event, dict):
+        return ""
+    return str(event.get("eventType") or "").strip().lower()
+
+
+def _shows_free(event: dict) -> bool:
+    if not isinstance(event, dict):
+        return False
+    if str(event.get("transparency") or "").strip().lower() \
+            == "transparent":
+        return True
+    return _event_type(event) in ("workinglocation", "birthday")
+
+
+_HIDDEN_TEXT = re.compile(
+    "[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff"
+    "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def _has_hidden_text(value) -> bool:
+    return bool(_HIDDEN_TEXT.search(str(value or "")))
+
+
 def _clean_line(value, cap=200) -> str:
-    text = " ".join(str(value or "").split())
+    text = " ".join(_HIDDEN_TEXT.sub("", str(value or "")).split())
     if len(text) > cap:
         text = text[:cap - 3].rstrip() + "..."
     return text
+
+
+def _flag_true(value) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return isinstance(value, int) and not isinstance(value, bool) \
+        and value == 1
+
+
+def _flag_false(value) -> bool:
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("false", "no", "0", "off")
+    return isinstance(value, int) and not isinstance(value, bool) \
+        and value == 0
 
 
 def _self_response(event: dict) -> str:
@@ -101,7 +167,7 @@ def _self_response(event: dict) -> str:
     if not isinstance(attendees, (list, tuple)):
         return ""
     for attendee in attendees:
-        if isinstance(attendee, dict) and attendee.get("self") is True:
+        if isinstance(attendee, dict) and _flag_true(attendee.get("self")):
             return str(attendee.get("responseStatus") or "").strip().lower()
     return ""
 
@@ -176,6 +242,16 @@ def _format_event(event: dict, today: datetime.date, with_date_prefix: bool) -> 
     location = _clean_line(event.get("location"), 120)
     suffix = f" ({location})" if location else ""
     suffix += _response_note(event) + _tz_note(event)
+    if str(event.get("transparency") or "").strip().lower() \
+            == "transparent":
+        suffix += " (shown as free)"
+    elif _event_type(event) == "workinglocation":
+        suffix += " (working location)"
+    raw_end = event.get("end") if isinstance(
+        event.get("end"), dict) else {}
+    if raw_end.get("dateTime") and parsed is not None \
+            and parsed[0] == "timed" and parsed[2] is None:
+        suffix += " (stored end could not be read)"
     if parsed is None:
         return f"• {title}{suffix}"
     kind, begin, finish = parsed
@@ -205,6 +281,10 @@ def _format_event(event: dict, today: datetime.date, with_date_prefix: bool) -> 
     return f"• {prefix}{begin:%H:%M}  {title}{suffix}"
 
 
+def _is_primary_item(item) -> bool:
+    return _flag_true(item.get("primary"))
+
+
 def _calendar_ids(svc):
     """The calendars to read: every calendar on the user's list.
 
@@ -226,12 +306,17 @@ def _calendar_ids(svc):
         walked = paginate(fetch_page, page_size=DEFAULT_PAGE_SIZE)
         items = [item for item in walked["items"]
                  if isinstance(item, dict)
-                 and isinstance(item.get("id"), str) and item.get("id")]
+                 and isinstance(item.get("id"), str) and item.get("id")
+                 and str(item.get("accessRole") or "").strip().lower()
+                 not in ("freebusyreader", "none")
+                 and (_is_primary_item(item)
+                      or not (_flag_false(item.get("selected"))
+                              or _flag_true(item.get("hidden"))))]
         ids = list(dict.fromkeys(item["id"] for item in items))
         if ids:
             primary = next(
                 (item["id"] for item in items
-                 if item.get("primary") is True),
+                 if _is_primary_item(item)),
                 ids[0],
             )
             return ids, primary, walked["complete"]
@@ -330,8 +415,10 @@ def _dedupe_events(tagged, primary_id):
             key = ("anon", len(order), occurrence)
         exception = bool(event.get("recurringEventId")
                          or event.get("originalStart"))
-        rank = (0 if exception else 1,
+        master = bool(event.get("recurrence")) and not exception
+        rank = (2 if master else 0,
                 -_updated_stamp(event),
+                0 if exception else 1,
                 1 if _is_cancelled(event) else 0,
                 0 if cid == primary_id else 1)
         if key not in best:
@@ -477,6 +564,14 @@ def _calendar_trailer(report: dict) -> str:
     return trailer
 
 
+def _empty_trailer(report: dict) -> str:
+    trailer = f" ({_SCOPE_NOTE})" if report.get("scope_note") else ""
+    if report.get("partial"):
+        trailer += (f" (Couldn't load all events"
+                    f"{report['partial']}.)")
+    return trailer
+
+
 def _local_day_window(now=None):
     """(start, end) aware datetimes bounding the local calendar
     day containing `now`: local midnight to next local
@@ -493,9 +588,13 @@ def _local_day_window(now=None):
     local = moment.astimezone(zone)
     start = datetime.datetime.combine(local.date(), datetime.time.min,
                                       tzinfo=zone)
-    end = datetime.datetime.combine(
-        local.date() + datetime.timedelta(days=1),
-        datetime.time.min, tzinfo=zone)
+    if local.date() >= datetime.date.max:
+        end = datetime.datetime.combine(
+            local.date(), datetime.time.max, tzinfo=zone)
+    else:
+        end = datetime.datetime.combine(
+            local.date() + datetime.timedelta(days=1),
+            datetime.time.min, tzinfo=zone)
     return start, end
 
 
@@ -558,8 +657,7 @@ def todays_schedule(for_person=None) -> str:
         return _google_api_failure(e, "your calendar")
     items = _visible_events(items)
     if not items:
-        return "Nothing on your calendar today." + (
-            f" ({_SCOPE_NOTE})" if report["scope_note"] else "")
+        return "Nothing on your calendar today." + _empty_trailer(report)
     today = now.date()
     # Event titles/locations are external content (anyone can send
     # the user an invite) — untrusted envelope (v5.3); VYUK's own
@@ -598,7 +696,7 @@ def upcoming_events(days: int = 2, limit: int = 10,
         return (
             f"Nothing on your calendar in the next {days} "
             f"day{'s' if days != 1 else ''}."
-            + (f" ({_SCOPE_NOTE})" if report["scope_note"] else "")
+            + _empty_trailer(report)
         )
     today = now.date()
     body = injection.wrap_untrusted(
@@ -662,6 +760,10 @@ def next_events(within_hours: int = 24, limit: int = 20) -> list[dict]:
         if parsed is None:
             continue
         kind, begin, finish = parsed
+        if _event_type(event) == "workinglocation":
+            continue
+        if kind == "allday" and begin <= now.date():
+            continue
         if kind == "allday":
             start = datetime.datetime(
                 begin.year, begin.month, begin.day, tzinfo=_local_tz()
@@ -768,6 +870,8 @@ def events_in_range(start_date, end_date, limit: int = 200) -> list[dict]:
                         "recurring": recurring,
                     }
                 )
+                if day >= datetime.date.max:
+                    break
                 day += datetime.timedelta(days=1)
             continue
         last_day = begin.date()
@@ -794,6 +898,8 @@ def events_in_range(start_date, end_date, limit: int = 200) -> list[dict]:
                     "recurring": recurring,
                 }
             )
+            if day >= datetime.date.max:
+                break
             day += datetime.timedelta(days=1)
     events.sort(key=lambda ev: ev["start"])
     return events[:limit]
@@ -848,7 +954,7 @@ def todays_timed_events() -> list[dict]:
         if str(event.get("status") or "").strip().lower() \
                 == "cancelled":
             continue
-        if _is_self_declined(event):
+        if _is_self_declined(event) or _shows_free(event):
             continue
         parsed = _event_start(event)
         if parsed is None:
@@ -872,6 +978,35 @@ def todays_timed_events() -> list[dict]:
     return events
 
 
+def _split_attendee_text(value: str):
+    parts = []
+    current = ""
+    quote = ""
+    angle = 0
+    for char in value:
+        if quote:
+            current += char
+            if char == quote:
+                quote = ""
+            continue
+        if char == '"':
+            quote = char
+            current += char
+        elif char == "<":
+            angle += 1
+            current += char
+        elif char == ">":
+            angle = max(0, angle - 1)
+            current += char
+        elif char in ",;" and angle == 0:
+            parts.append(current.strip())
+            current = ""
+        else:
+            current += char
+    parts.append(current.strip())
+    return parts
+
+
 def _parse_attendees(value):
     """An attendees arg -> (emails, error). Accepts a list of
     email strings or one comma-separated string. A name without
@@ -882,12 +1017,22 @@ def _parse_attendees(value):
     if value is None:
         return [], None
     if isinstance(value, str):
-        raw = [part.strip() for part in value.split(",")]
+        raw = _split_attendee_text(value)
     elif isinstance(value, (list, tuple)):
-        raw = [str(part).strip() for part in value]
+        raw = []
+        for part in value:
+            if isinstance(part, str):
+                raw.extend(_split_attendee_text(part))
+            else:
+                raw.append(str(part).strip())
     else:
         return [], ("attendees must be email addresses, not %s"
                     % type(value).__name__)
+    angled = []
+    for part in raw:
+        match = re.fullmatch(r"[^<>]*<([^<>]+)>", part)
+        angled.append(match.group(1).strip() if match else part)
+    raw = angled
     emails = []
     seen = set()
     for email in raw:
@@ -938,13 +1083,49 @@ _RECURRENCE_PHRASE = re.compile(
     r"yearly|annually|annual\s+(check|review|meeting|appointment)|quarterly|biweekly|fortnightly|"
     r"recurring|repeats?\s+(every|on|weekly|daily|monthly)|"
     r"on\s+(mondays|tuesdays|wednesdays|thursdays|fridays|"
-    r"saturdays|sundays)|rrule\s*:|freq\s*=)\b",
+    r"saturdays|sundays)|every\s+other\s+(day|week|month|year|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+    r"(twice|thrice|three\s+times)\s+(a|per)\s+(week|month|year)|"
+    r"(first|second|third|fourth|last)\s+(monday|tuesday|"
+    r"wednesday|thursday|friday|saturday|sunday)\s+of\s+"
+    r"(the\s+|each\s+|every\s+)?month|weekdays|weekends|"
+    r"each\s+fortnight|every\s+\d+(st|nd|rd|th)\s+of\s+"
+    r"(the\s+|each\s+|every\s+)?month|rrule\s*:|freq\s*=|"
+    r"every\s+(second|third|fourth|fifth)\s+(monday|tuesday|"
+    r"wednesday|thursday|friday|saturday|sunday)|"
+    r"(twice|thrice|three\s+times)\s+(a|per)\s+day|"
+    r"everyday|nightly|day\s+after\s+day|"
+    r"every\s+single\s+(day|week|month|year|morning|evening|"
+    r"night|monday|tuesday|wednesday|thursday|friday|saturday|"
+    r"sunday)|once\s+(a|per)\s+(day|week|month|year)|"
+    r"every\s+(few|couple\s+of)\s+(days|weeks|months)|"
+    r"every\s+\d+(st|nd|rd|th)\s+(monday|tuesday|wednesday|"
+    r"thursday|friday|saturday|sunday)|"
+    r"(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)"
+    r"(\s*/\s*(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun))+|"
+    r"(mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|"
+    r"sundays)\s+and\s+(mondays|tuesdays|wednesdays|thursdays|"
+    r"fridays|saturdays|sundays)|every\s+fortnight|"
+    r"every\s+afternoon|each\s+afternoon|alternate\s+"
+    r"(days|weeks|mondays|tuesdays|wednesdays|thursdays|"
+    r"fridays|saturdays|sundays)|hourly|every\s+hour|"
+    r"semi-?annually|each\s+(weekday|weekend)|"
+    r"every\s+(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)|"
+    r"on\s+(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)s?)\b",
     re.IGNORECASE)
 
 
 def _recurrence_phrase_note(title: str, description: str) -> str:
-    if _RECURRENCE_PHRASE.search(
-            f"{title or ''} {description or ''}"):
+    text = f"{title or ''} {description or ''}"
+    found = False
+    for match in _RECURRENCE_PHRASE.finditer(text):
+        prefix = text[max(0, match.start() - 24):match.start()].lower()
+        if re.search(r"\b(not|no|never|isn't|isnt|non-)\s+"
+                     r"(\w+\s+){0,2}$", prefix):
+            continue
+        found = True
+        break
+    if found:
         return (" That is a single event - repeating events "
                 "cannot be created here yet, so set the repeat "
                 "in Google Calendar if it should recur.")
@@ -1009,18 +1190,21 @@ def create_event(title: str = "", start: str = "", end: str = "",
     title = title.strip()
     if not title:
         return "The event needs a title — what should I call it?"
-    if len(title) > 500 or "\n" in title or "\r" in title:
+    if len(title) > 500 or "\n" in title or "\r" in title \
+            or _has_hidden_text(title):
         from . import tool_outcome as _outcome
         return _outcome.failed(
             "That title is too long or spans lines - give a "
             "short one-line title.", "bad title")
     if location and (len(location) > 500 or "\n" in location
-                     or "\r" in location):
+                     or "\r" in location
+                     or _has_hidden_text(location)):
         from . import tool_outcome as _outcome
         return _outcome.failed(
             "That location is too long or spans lines - give "
             "a short one-line location.", "bad location")
-    if description and len(description) > 8000:
+    if description and (len(description) > 8000
+                        or _has_hidden_text(description)):
         from . import tool_outcome as _outcome
         return _outcome.failed(
             "That description is too long to put on an event.",
@@ -1082,6 +1266,7 @@ def create_event(title: str = "", start: str = "", end: str = "",
         if reason is not None:
             from . import tool_outcome as _outcome
             return _outcome.failed(reason, "abuse guardrail")
+    cid = (calendar_id or "primary").strip() or "primary"
     svc, failure = _write_service_or_failure(
         "calendar", "your calendar", CALENDAR_EVENTS_SCOPE,
         "adding events")
@@ -1104,9 +1289,10 @@ def create_event(title: str = "", start: str = "", end: str = "",
             win_end = finish + datetime.timedelta(minutes=1)
         existing, _complete = _fetch_events(
             svc, win_start, win_end,
-            calendar_ids=[calendar_id or "primary"])
+            calendar_ids=[cid])
         for other in existing or []:
-            if _is_cancelled(other):
+            if _is_cancelled(other) or _is_self_declined(other) \
+                    or _shows_free(other):
                 continue
             if _clean_line(other.get("summary")).lower() \
                     != title.lower():
@@ -1159,7 +1345,7 @@ def create_event(title: str = "", start: str = "", end: str = "",
         if emails:
             insert_kwargs["sendUpdates"] = "all"
         created = svc.events().insert(
-            calendarId=calendar_id or "primary", body=event,
+            calendarId=cid, body=event,
             **insert_kwargs).execute()
     except Exception as e:  # noqa: BLE001 — B7 (F-F501): a failed
         # create must be an _outcome.failed, never a plain string
@@ -1170,7 +1356,7 @@ def create_event(title: str = "", start: str = "", end: str = "",
                 _scope_missing_message("adding events"), "scope missing")
         if _is_ambiguous_write_error(e):
             landed = _get_event(
-                svc, calendar_id or "primary", event["id"])
+                svc, cid, event["id"])
             if isinstance(landed, dict) and landed.get("id"):
                 created = landed
             elif landed is None:
@@ -1209,6 +1395,37 @@ def create_event(title: str = "", start: str = "", end: str = "",
         pass
     if not isinstance(created, dict):
         created = {}
+    returned_title = created.get("summary")
+    returned = _event_start(created) if created.get("start") else None
+    mismatch = bool(
+        isinstance(returned_title, str) and returned_title.strip()
+        and returned_title.strip() != title)
+    if returned is not None:
+        if all_day_span is not None:
+            mismatch = mismatch or returned[0] != "allday" \
+                or returned[1] != all_day_span[0] or (
+                    returned[2] is not None
+                    and returned[2] != all_day_span[1])
+        else:
+            mismatch = mismatch or returned[0] != "timed" \
+                or returned[1] != begin or (
+                    returned[2] is not None and returned[2] != finish)
+    if mismatch:
+        from . import tool_outcome as _outcome
+        return _outcome.unverified(
+            "The calendar answered with a different event - "
+            f"{_describe_raw_event(created)} - so I cannot "
+            "confirm the event you asked for was created as "
+            "named. Check the calendar before asking again.",
+            "create response mismatch")
+    if not created.get("id") or returned is None:
+        from . import tool_outcome as _outcome
+        return _outcome.unverified(
+            "The calendar answered without the created event, "
+            "so I cannot confirm it was created - check the "
+            "calendar before asking again, or it could end up "
+            "there twice.",
+            "create response unverifiable")
     eid = created.get("id") or ""
     today = datetime.datetime.now().astimezone().date()
     line = _format_event(event, today, True)
@@ -1225,6 +1442,10 @@ def create_event(title: str = "", start: str = "", end: str = "",
         # stays silent (a partial/fake response is not proof the
         # invite failed).
         returned = created.get("attendees")
+        if returned is not None and not isinstance(returned, list):
+            result += (
+                " I could not verify the guests from the "
+                "calendar's answer - check the invite.")
         if isinstance(returned, list):
             have = {str(a.get("email") or "").strip().lower()
                     for a in returned if isinstance(a, dict)}
@@ -1238,7 +1459,13 @@ def create_event(title: str = "", start: str = "", end: str = "",
     if all_day_span is None:
         zone_name = getattr(_local_tz(), "key", "") or "local"
         result += f" (times in {zone_name})"
-    return result + "." + duplicate_note + recurrence_note
+    past_note = ""
+    if all_day_span is not None:
+        if all_day_span[1] <= today:
+            past_note = " Note: that day is already past."
+    elif finish <= datetime.datetime.now(_local_tz()):
+        past_note = " Note: that time is already past."
+    return result + "." + past_note + duplicate_note + recurrence_note
 
 
 def _wall_time(day: datetime.date, hour: int):
@@ -1256,8 +1483,12 @@ def _wall_time(day: datetime.date, hour: int):
 def _day_bounds(day: datetime.date):
     """(start, end) datetimes for one local day, 00:00 → 23:59:59."""
     start = _wall_time(day, 0)
-    end = _wall_time(day + datetime.timedelta(days=1), 0) \
-        - datetime.timedelta(seconds=1)
+    if day >= datetime.date.max:
+        end = datetime.datetime.combine(
+            day, datetime.time(23, 59, 59), tzinfo=_local_tz())
+    else:
+        end = _wall_time(day + datetime.timedelta(days=1), 0) \
+            - datetime.timedelta(seconds=1)
     return start, end
 
 
@@ -1271,7 +1502,18 @@ def _parse_day(value: str):
             r"\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?"
             r"(Z|[+-]\d{2}:?\d{2})?)?", text):
         return None
+    time_part = re.search(
+        r"[T ](\d{2}):(\d{2})(:(\d{2})(\.\d+)?)?", text)
+    if time_part and (int(time_part.group(1)) > 23
+                      or int(time_part.group(2)) > 59
+                      or (time_part.group(4)
+                          and int(time_part.group(4)) > 60)):
+        return None
     try:
+        if re.search(r"(Z|[+-]\d{2}:?\d{2})$", text):
+            moment = datetime.datetime.fromisoformat(
+                text.replace("Z", "+00:00"))
+            return moment.astimezone(_local_tz()).date()
         return datetime.date.fromisoformat(text[:10])
     except Exception:  # noqa: BLE001
         return None
@@ -1285,6 +1527,10 @@ def _whole_int(value, default):
     if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+        digits = value.strip().lstrip("+-").lstrip("0") or "0"
+        if len(digits) > 15:
+            return -10 ** 15 if value.strip().startswith("-") \
+                else 10 ** 15
         return int(value.strip())
     return default
 
@@ -1324,34 +1570,69 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
     except Exception as e:  # noqa: BLE001
         return _google_api_failure(e, "your calendar")
     window_start = _wall_time(day, start_h)
-    window_end = _wall_time(day, end_h) if end_h < 24 else _wall_time(
-        day + datetime.timedelta(days=1), 0)
+    if end_h < 24:
+        window_end = _wall_time(day, end_h)
+    elif day >= datetime.date.max:
+        window_end = datetime.datetime.combine(
+            day, datetime.time(23, 59, 59), tzinfo=_local_tz())
+    else:
+        window_end = _wall_time(day + datetime.timedelta(days=1), 0)
     now_local = datetime.datetime.now(_local_tz())
     past_note = ""
     if day < now_local.date():
         past_note = " (That day is in the past.)"
+    elif day == now_local.date() and window_end <= now_local:
+        return (f"That window on {day.isoformat()} has already "
+                "passed today - pick later hours or another day.")
     elif day == now_local.date() and window_start < now_local:
         window_start = min(now_local, window_end)
+        if window_start.second or window_start.microsecond:
+            window_start = window_start.replace(
+                second=0, microsecond=0) + datetime.timedelta(
+                    minutes=1)
+            window_start = min(window_start, window_end)
         past_note = " (Only the rest of today is shown.)"
+    window_minutes = int(
+        (window_end.timestamp() - window_start.timestamp()) // 60)
+    if duration > window_minutes:
+        return (f"That window is only {window_minutes} minutes, "
+                f"shorter than the {duration}-minute block you "
+                "asked for - widen the hours." + past_note)
     bad_end = False
+    unreadable_end = False
+    unreadable_event = False
+    unreplied_busy = False
+    tentative_busy = False
     busy: list[tuple[datetime.datetime, datetime.datetime]] = []
     for event in items or []:
         # B8: a meeting the user declined is not busy — the old
         # loop never called _is_self_declined(), so a declined
         # event blocked free-slot answers (and could falsely
         # report "the day is full").
-        if _is_self_declined(event) or _is_cancelled(event):
+        if _is_self_declined(event) or _is_cancelled(event) \
+                or _shows_free(event):
             continue
         parsed = _event_start(event)
         if parsed is None:
+            unreadable_event = True
             continue
         kind, begin, finish = parsed
         if kind == "allday":
             if not (begin <= day and (finish is None or day < finish)):
                 continue
+            if _self_response(event) == "needsaction":
+                unreplied_busy = True
+            elif _self_response(event) == "tentative":
+                tentative_busy = True
             line = (f"No free time on {day.isoformat()} - "
                     f"\"{_clean_line(event.get('summary'), 120) or '(untitled event)'}\" "
                     "is an all-day event.")
+            if unreplied_busy:
+                line += (" (That is an invite you have not "
+                         "replied to.)")
+            elif tentative_busy:
+                line += (" (That is an invite you replied "
+                         "maybe to.)")
             if not complete:
                 line += (" (Some of your calendars couldn't be "
                          "read, so this may miss events on them.)")
@@ -1359,11 +1640,22 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
         if finish is None or finish <= begin:
             if finish is not None:
                 bad_end = True
+            else:
+                raw_end = event.get("end") if isinstance(
+                    event.get("end"), dict) else {}
+                if raw_end.get("dateTime"):
+                    unreadable_end = True
             finish = begin + datetime.timedelta(hours=1)
-        start = max(begin, window_start)
-        end = min(finish, window_end)
+        start = max(begin.astimezone(datetime.timezone.utc),
+                    window_start.astimezone(datetime.timezone.utc))
+        end = min(finish.astimezone(datetime.timezone.utc),
+                  window_end.astimezone(datetime.timezone.utc))
         if end > start:
             busy.append((start, end))
+            if _self_response(event) == "needsaction":
+                unreplied_busy = True
+            elif _self_response(event) == "tentative":
+                tentative_busy = True
     busy.sort()
     merged: list[list[datetime.datetime]] = []
     for start, end in busy:
@@ -1371,6 +1663,8 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
+    window_start = window_start.astimezone(datetime.timezone.utc)
+    window_end = window_end.astimezone(datetime.timezone.utc)
     free: list[tuple[datetime.datetime, datetime.datetime]] = []
     cursor = window_start
     for start, end in merged:
@@ -1381,7 +1675,9 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
         free.append((cursor, window_end))
 
     def _hhmm(when):
-        return f"{when:%H:%M}"
+        if end_h == 24 and when == window_end:
+            return "24:00"
+        return f"{when.astimezone(_local_tz()):%H:%M}"
 
     label = day.isoformat()
     if not free:
@@ -1392,9 +1688,21 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
         slots = ", ".join(
             f"{_hhmm(s)}–{_hhmm(e)}" for s, e in free)
         line = (f"Free on {label} for {duration} minutes: {slots}.")
+    if unreplied_busy:
+        line += (" (Busy time includes an invite you have "
+                 "not replied to.)")
+    if tentative_busy:
+        line += (" (Busy time includes an invite you replied "
+                 "maybe to.)")
     if bad_end:
         line += (" (One event's stored end is not after its "
                  "start; I treated it as one hour.)")
+    if unreadable_end:
+        line += (" (One event's stored end could not be read; "
+                 "I treated it as one hour.)")
+    if unreadable_event:
+        line += (" (One event's stored time could not be read, "
+                 "so this may miss busy time.)")
     if not complete:
         line += (" (Some of your calendars couldn't be read, so "
                  "this may miss events on them.)")
@@ -1412,7 +1720,8 @@ def _resolve_event(svc, event: str, date: str, calendar_id: str,
     (default "primary"), so an event found on a secondary
     calendar yielded a misleading "already gone" (the GET 404d
     on primary)."""
-    fragment = event.strip().lower() if isinstance(event, str) else ""
+    fragment = _clean_line(event).lower() \
+        if isinstance(event, str) else ""
     if date:
         day = _parse_day(date)
         if day is None:
@@ -1424,21 +1733,28 @@ def _resolve_event(svc, event: str, date: str, calendar_id: str,
         _, end = _day_bounds(today + datetime.timedelta(days=7))
     try:
         items, report = _fetch_events_paged(
-            svc, start, end, calendar_ids=[calendar_id or "primary"])
+            svc, start, end,
+            calendar_ids=[(calendar_id or "primary").strip()
+                          or "primary"])
     except Exception as e:  # noqa: BLE001
         return [], _google_api_failure(e, "your calendar")
     raw = [ev for ev in items or []
-           if fragment in str(ev.get("summary") or "").lower()]
+           if fragment in _clean_line(ev.get("summary")).lower()]
     matches = [ev for ev in raw
                if not _is_cancelled(ev)
                and (include_declined or not _is_self_declined(ev))]
+    exact = [ev for ev in matches
+             if _clean_line(ev.get("summary")).lower()
+             == _clean_line(fragment).lower()]
+    if exact:
+        matches = exact
     if raw and not matches:
         if all(_is_cancelled(ev) for ev in raw):
             return [], ("That event is already cancelled, so "
                         "there is nothing to change.")
         return [], ("You declined that event, so there is "
                     "nothing to change.")
-    if not report.get("complete") and len(matches) <= 1:
+    if not report.get("complete"):
         return [], ("I couldn't read all of that calendar, so "
                     "I cannot be sure which event you mean - "
                     "nothing was changed. Try again.")
@@ -1489,7 +1805,7 @@ def _get_event(svc, calendar_id: str, event_id: str):
     took — it is a return value here, never a raise."""
     try:
         return svc.events().get(
-            calendarId=calendar_id or "primary",
+            calendarId=(calendar_id or "primary").strip() or "primary",
             eventId=event_id).execute()
     except Exception as e:  # noqa: BLE001
         status = getattr(getattr(e, "resp", None), "status", None)
@@ -1499,25 +1815,40 @@ def _get_event(svc, calendar_id: str, event_id: str):
 
 
 def _is_attendee_copy(target: dict, calendar_id: str, svc=None) -> bool:
-    cid = calendar_id or "primary"
+    cid = (calendar_id or "primary").strip() or "primary"
+    on_primary = cid == "primary"
     if cid != "primary":
         if svc is None:
             return False
-        _ids, primary_id, _complete = _calendar_ids(svc)
-        if cid != primary_id:
+        _ids, primary_id, complete = _calendar_ids(svc)
+        if cid != primary_id and complete:
             return False
+        on_primary = cid == primary_id or not complete
     organizer = target.get("organizer") if isinstance(target, dict) \
         else None
-    return isinstance(organizer, dict) \
-        and organizer.get("self") is False
+    if not isinstance(organizer, dict):
+        return False
+    if _flag_false(organizer.get("self")):
+        return True
+    if _flag_true(organizer.get("self")):
+        return False
+    return (organizer.get("self") is None
+            and isinstance(organizer.get("email"), str)
+            and bool(organizer["email"].strip())
+            and on_primary)
 
 
 def _guest_kwargs(target: dict) -> dict:
     if isinstance(target, dict) \
             and isinstance(target.get("attendees"), (list, tuple)) \
-            and target.get("attendees"):
+            and any(isinstance(a, dict)
+                    and isinstance(a.get("email"), str)
+                    and a["email"].strip()
+                    and not _flag_true(a.get("self"))
+                    for a in target["attendees"]):
         return {"sendUpdates": "all"}
     return {}
+
 
 
 def _is_ambiguous_write_error(exc) -> bool:
@@ -1616,7 +1947,7 @@ def cancel_event(event: str = "", date: str = "", event_id: str = "",
         "cancelling events")
     if svc is None:
         return _outcome.failed(failure, "calendar service unavailable")
-    cid = calendar_id or "primary"
+    cid = (calendar_id or "primary").strip() or "primary"
     if (event_id or "").strip():
         found = _get_event(svc, cid, event_id.strip())
         if found is None:
@@ -1662,10 +1993,10 @@ def cancel_event(event: str = "", date: str = "", event_id: str = "",
         for attendee in target.get("attendees") or []:
             if isinstance(attendee, dict):
                 entry = dict(attendee)
-                if entry.get("self") is True:
+                if _flag_true(entry.get("self")):
                     entry["responseStatus"] = "declined"
                 attendees.append(entry)
-        if not any(a.get("self") is True for a in attendees):
+        if not any(_flag_true(a.get("self")) for a in attendees):
             return _outcome.failed(
                 "That invite is on your calendar but carries "
                 "no reply slot for you, so I cannot decline "
@@ -1767,7 +2098,7 @@ def reschedule_event(event: str = "", date: str = "", event_id: str = "",
         "moving events")
     if svc is None:
         return _outcome.failed(failure, "calendar service unavailable")
-    cid = calendar_id or "primary"
+    cid = (calendar_id or "primary").strip() or "primary"
     if (event_id or "").strip():
         found = _get_event(svc, cid, event_id.strip())
         if found is None:
@@ -1827,6 +2158,10 @@ def reschedule_event(event: str = "", date: str = "", event_id: str = "",
             else datetime.timedelta(days=1)
         if span < datetime.timedelta(days=1):
             span = datetime.timedelta(days=1)
+        if new_day > datetime.date.max - span:
+            return _outcome.failed(
+                "That date is too far ahead to move the event to.",
+                "new date too far")
         body = {"start": {"date": new_day.isoformat()},
                 "end": {"date": (new_day + span).isoformat()}}
         # want[0] is a date here, matching what _event_start
@@ -1907,7 +2242,15 @@ def reschedule_event(event: str = "", date: str = "", event_id: str = "",
         new_label = (f"{check[1]:%d %b %H:%M}–{check[2]:%H:%M}"
                      if check[2] is not None
                      else f"{check[1]:%d %b %H:%M}")
-    return f"Moved — {old} to {new_label}." + _instance_note(target)
+    past_note = ""
+    if check[0] == "timed" and check[2] is not None and check[2] \
+            <= datetime.datetime.now(_local_tz()):
+        past_note = " Note: that time is already past."
+    elif check[0] == "allday" and check[1] \
+            < datetime.datetime.now(_local_tz()).date():
+        past_note = " Note: that day is already past."
+    return (f"Moved — {old} to {new_label}." + past_note
+            + _instance_note(target))
 
 def update_calendar_event(event: str = "", date: str = "",
                           event_id: str = "", title: str | None = None,
@@ -1946,20 +2289,22 @@ def update_calendar_event(event: str = "", date: str = "",
                 "leave it untitled.",
                 "empty title")
         if len(new_title) > 500 or "\n" in new_title \
-                or "\r" in new_title:
+                or "\r" in new_title or _has_hidden_text(new_title):
             return _outcome.failed(
                 "That title is too long or spans lines - give "
                 "a short one-line title.", "bad title")
         body["summary"] = new_title
     if description is not None:
-        if len(description or "") > 8000:
+        if len(description or "") > 8000 \
+                or _has_hidden_text(description):
             return _outcome.failed(
                 "That description is too long to put on an "
                 "event.", "description too long")
         body["description"] = description or ""
     if location is not None:
         if len(location or "") > 500 or "\n" in (location or "") \
-                or "\r" in (location or ""):
+                or "\r" in (location or "") \
+                or _has_hidden_text(location):
             return _outcome.failed(
                 "That location is too long or spans lines - "
                 "give a short one-line location.",
@@ -1975,7 +2320,7 @@ def update_calendar_event(event: str = "", date: str = "",
         "editing events")
     if svc is None:
         return _outcome.failed(failure, "calendar service unavailable")
-    cid = calendar_id or "primary"
+    cid = (calendar_id or "primary").strip() or "primary"
     if (event_id or "").strip():
         found = _get_event(svc, cid, event_id.strip())
         if found is None:

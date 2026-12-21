@@ -204,14 +204,24 @@ def autostart_enabled(home=None) -> bool | None:
             if not isinstance(value, str) or not value.strip():
                 return False
             command = value.strip()
-            if command.startswith('"') and '"' in command[1:]:
+            if command.startswith('"'):
+                if '"' not in command[1:]:
+                    return False
                 program = command[1:command.index('"', 1)]
+                rest = command[command.index('"', 1) + 1:].strip()
             else:
-                program = command.split()[0]
-            if (":" in program or "\\" in program or "/" in program) \
-                    and not Path(program).exists():
+                parts = command.split(None, 1)
+                program = parts[0]
+                rest = parts[1].strip() if len(parts) > 1 else ""
+            if not program or not Path(program).is_file():
                 return False
-            return True
+            name = Path(program).name.casefold()
+            if name in ("vyuk.exe", "nova.exe"):
+                return True
+            if name in ("python.exe", "pythonw.exe"):
+                lowered = rest.casefold()
+                return "main.py" in lowered
+            return False
     except FileNotFoundError:
         return False
     except OSError:

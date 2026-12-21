@@ -354,11 +354,17 @@ def assert_budget_headroom(registry: Any, decls: list,
     stdout print nobody reads, and a live connect degrades to
     a smaller set through the fallback ladder instead of
     offering a payload the API will kill. Returns the size."""
-    budget = int(getattr(registry, "_GEMINI_DECL_BUDGET", 240_000))
+    raw_budget = getattr(registry, "_GEMINI_DECL_BUDGET", 240_000)
+    if isinstance(raw_budget, bool) \
+            or not isinstance(raw_budget, int) or raw_budget <= 0:
+        raw_budget = 240_000
+    budget = raw_budget
     size = _payload_size(registry, decls)
     if size > budget - HEADROOM_ALARM_BYTES:
+        safe_label = " ".join(
+            str(label).split())[:80] or "Tool"
         raise ValueError(
-            f"{label} tool payload is {size} bytes, leaving "
+            f"{safe_label} tool payload is {size} bytes, leaving "
             f"{budget - size} bytes of headroom under the "
             f"{budget}-byte Live API budget (alarm band "
             f"{HEADROOM_ALARM_BYTES} bytes). Shrink the "
@@ -370,8 +376,14 @@ def assert_budget_headroom(registry: Any, decls: list,
 def _payload_size(registry: Any, decls: list) -> int:
     size_of = getattr(registry, "gemini_payload_size", None)
     if callable(size_of):
-        return int(size_of(decls))
-    return len(json.dumps(decls))
+        try:
+            size = size_of(decls)
+        except Exception:
+            size = None
+        if isinstance(size, int) and not isinstance(size, bool) \
+                and size >= 0:
+            return size
+    return len(json.dumps(decls, default=str))
 
 
 def desktop_declarations(registry: Any,
@@ -397,7 +409,7 @@ def desktop_declarations(registry: Any,
         registry, (*_resident_without_gimmicks(
             DESKTOP_TOOL_PRIORITY),))
     decls = decls + build_domain_routers(registry)
-    if include_toolbox:
+    if include_toolbox is True:
         decls = decls + gemini_decl_for_names(registry, ["use_toolbox"])
     assert_budget_headroom(registry, decls, "Desktop")
     fit = getattr(registry, "_gemini_fit_budget", None)
@@ -419,7 +431,7 @@ def _with_routers(base: list[dict[str, Any]],
     toolbox = [d for d in base if d.get("name") == "use_toolbox"]
     rest = [d for d in base if d.get("name") != "use_toolbox"]
     out = rest + routers
-    if include_toolbox:
+    if include_toolbox is True:
         out = out + toolbox
     return out
 
@@ -487,7 +499,7 @@ def profile_declarations(registry: Any, profile: Any = None,
         core = gemini_decl_for_names(
             registry, _resident_without_gimmicks(CORE_TOOL_PRIORITY))
         out = core + routers
-        if include_toolbox:
+        if include_toolbox is True:
             out = out + gemini_decl_for_names(registry, ["use_toolbox"])
         out = _declarations_without_gimmicks(out)
         assert_budget_headroom(registry, out, "Full")
@@ -499,8 +511,11 @@ def profile_declarations(registry: Any, profile: Any = None,
         from .toolbox import resident_declarations
 
         out = _declarations_without_gimmicks(
-            _with_routers(resident_declarations(registry, usage_counts),
-                          routers, include_toolbox=include_toolbox))
+            _with_routers(
+                resident_declarations(
+                    registry, usage_counts,
+                    reserved_bytes=_payload_size(registry, routers)),
+                routers, include_toolbox=include_toolbox))
         assert_budget_headroom(registry, out, "Assistant")
         return out
     out = _declarations_without_gimmicks(

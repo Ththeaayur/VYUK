@@ -126,7 +126,11 @@ def set_current_files(paths) -> dict:
             {"path": "", "reason": "no file paths were given"}]}
     seen = set()
     for raw in paths:
-        path = str(raw or "").strip()
+        if not isinstance(raw, str):
+            refused.append({"path": "",
+                            "reason": "that is not a file path"})
+            continue
+        path = raw.strip()
         if not path or not os.path.exists(path):
             refused.append({"path": path,
                             "reason": "that file does not exist"})
@@ -145,11 +149,24 @@ def set_current_files(paths) -> dict:
                                       "at once; only the first "
                                       f"{_MAX_CURRENT_FILES} are kept"})
             continue
-        ext = os.path.splitext(path)[1].lower().lstrip(".")
-        if ext in _EXECUTABLE_EXTS:
+        ext = os.path.splitext(
+            path.rstrip(" ."))[1].lower().lstrip(".")
+        target_ext = os.path.splitext(
+            os.path.realpath(path).rstrip(" ."))[1].lower().lstrip(".")
+        if ext in _EXECUTABLE_EXTS or target_ext in _EXECUTABLE_EXTS:
             refused.append({"path": path,
                             "reason": "executables are never run — "
                                       "VYUK will not open this file"})
+            continue
+        try:
+            from .funnel.tools_gate_paths import _is_protected_path
+            protected = _is_protected_path(path)
+        except Exception:
+            protected = False
+        if protected:
+            refused.append({"path": path,
+                            "reason": "that is a protected file — "
+                                      "VYUK will not read it"})
             continue
         try:
             size = os.path.getsize(path)
@@ -204,6 +221,30 @@ def _data_dir():
 
 _SEND_TO_TTL_SECONDS = 3600.0
 _SEND_TO_CAP = 50
+_SEND_TO_MAX_PATH_CHARS = 8192
+_SEND_TO_MAX_INBOX_BYTES = 512 * 1024
+
+
+def _send_to_path_usable(path):
+    return isinstance(path, str) and bool(path.strip()) \
+        and len(path) <= _SEND_TO_MAX_PATH_CHARS \
+        and "\x00" not in path
+
+
+def _send_to_loads(raw_text):
+    import json
+
+    def no_duplicates(pairs):
+        seen = set()
+        out = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError("duplicate key in send-to inbox")
+            seen.add(key)
+            out[key] = value
+        return out
+
+    return json.loads(raw_text, object_pairs_hook=no_duplicates)
 
 
 def _send_to_entries(raw, now):
@@ -211,13 +252,17 @@ def _send_to_entries(raw, now):
     if not isinstance(raw, list):
         return entries
     for item in raw:
-        if isinstance(item, str) and item:
+        if _send_to_path_usable(item):
             entries.append({"path": item, "ts": now})
-        elif isinstance(item, dict) and isinstance(
-                item.get("path"), str) and item["path"]:
+        elif isinstance(item, dict) \
+                and _send_to_path_usable(item.get("path")):
+            stamp = item.get("ts")
+            if isinstance(stamp, bool) \
+                    or not isinstance(stamp, (int, float)):
+                continue
             try:
-                ts = float(item.get("ts"))
-            except (TypeError, ValueError):
+                ts = float(stamp)
+            except (OverflowError, ValueError):
                 continue
             if -60.0 <= now - ts <= _SEND_TO_TTL_SECONDS:
                 entries.append({"path": item["path"], "ts": ts})
@@ -240,30 +285,43 @@ def deliver_to_running_instance(paths) -> dict:
     from . import store_base
 
     inbox = os.path.join(str(_data_dir()), _SEND_TO_INBOX_NAME)
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, (list, tuple)):
+        return {"delivered": False,
+                "reason": "no file paths were given"}
+    usable = [p for p in paths if _send_to_path_usable(p)]
+    if not usable:
+        return {"delivered": False,
+                "reason": "no usable file paths were given"}
     try:
         os.makedirs(str(_data_dir()), exist_ok=True)
         now = time.time()
         existing = []
         if os.path.isfile(inbox):
             try:
+                if os.path.getsize(inbox) > 1024 * 1024:
+                    raise ValueError("send-to inbox too large")
                 with open(inbox, encoding="utf-8") as fh:
                     existing = _send_to_entries(
-                        json.loads(fh.read()), now)
+                        _send_to_loads(fh.read()), now)
             except Exception:
                 store_base.quarantine_file(inbox)
                 existing = []
-        if isinstance(paths, str):
-            paths = [paths]
-        if not isinstance(paths, (list, tuple)):
-            return {"delivered": False,
-                    "reason": "no file paths were given"}
         merged = existing + [
-            {"path": str(p), "ts": now} for p in paths if p]
+            {"path": p, "ts": now} for p in usable]
         merged = merged[-_SEND_TO_CAP:]
+        while merged and len(json.dumps(
+                merged).encode("utf-8")) > _SEND_TO_MAX_INBOX_BYTES:
+            merged.pop(0)
+        if not merged:
+            return {"delivered": False,
+                    "reason": "those file paths were too long "
+                              "to hand over"}
         store_base.atomic_write(inbox, json.dumps(merged))
         return {"delivered": True, "reason": ""}
     except Exception as exc:  # noqa: BLE001 — delivery never raises
-        return {"delivered": False, "reason": str(exc)}
+        return {"delivered": False, "reason": _flat(exc, 300)}
 
 
 def collect_send_to_inbox() -> list[str]:
@@ -277,9 +335,11 @@ def collect_send_to_inbox() -> list[str]:
     if not os.path.isfile(inbox):
         return []
     try:
+        if os.path.getsize(inbox) > 1024 * 1024:
+            raise ValueError("send-to inbox too large")
         with open(inbox, encoding="utf-8") as fh:
             entries = _send_to_entries(
-                json.loads(fh.read()), time.time())
+                _send_to_loads(fh.read()), time.time())
     except Exception:  # noqa: BLE001 — a corrupt inbox is dropped
         entries = []
     try:
@@ -526,6 +586,32 @@ def _default_facts():
     return records or []
 
 
+def _photo_count(value):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < 0:
+        return 0
+    return min(value, 100000000)
+
+
+def _photo_found(found):
+    if not isinstance(found, dict):
+        return {}
+    results = found.get("results")
+    roots = found.get("roots")
+    return {
+        "results": [item for item in results
+                    if isinstance(item, dict)][:_MAX_SEARCH_RESULTS]
+        if isinstance(results, (list, tuple)) else [],
+        "checked": _photo_count(found.get("checked")),
+        "roots": [_flat(root, 300) for root in roots
+                  if isinstance(root, str) and root.strip()][:50]
+        if isinstance(roots, (list, tuple)) else [],
+        "no_exif_date": _photo_count(found.get("no_exif_date")),
+        "available": found.get("available") is True,
+        "reason": _flat(found.get("reason"), 300),
+    }
+
+
 def resolve_person_birthday(person_ref, *, people=None, facts=None):
     """Resolve "dad" -> person -> stored birthday (month, day).
 
@@ -546,6 +632,7 @@ def resolve_person_birthday(person_ref, *, people=None, facts=None):
     except Exception:  # noqa: BLE001 — no people store, no resolution
         people_list = []
     matches = []
+    seen_records = set()
     for record in people_list:
         if not isinstance(record, dict):
             continue
@@ -554,17 +641,23 @@ def resolve_person_birthday(person_ref, *, people=None, facts=None):
         tokens = set(re.split(r"[^a-z]+", value)) | {key}
         aliases = _RELATIONSHIP_ALIASES.get(ref, (ref,))
         if key == ref or any(alias in tokens for alias in aliases):
-            matches.append(record)
+            identity = (key, value)
+            if identity not in seen_records:
+                seen_records.add(identity)
+                matches.append(record)
     if not matches:
         return {"ok": False, "reason": "unknown_person",
                 "ask": ("I don't know who %s is yet — tell me their name "
-                        "and I can remember them." % person_ref),
+                        "and I can remember them."
+                        % _flat(person_ref, 120)),
                 "candidates": []}
     if len(matches) > 1:
-        names = [str(m.get("key") or "?") for m in matches]
+        names = [_flat(m.get("key"), 120) or "?"
+                 for m in matches]
         return {"ok": False, "reason": "ambiguous",
                 "ask": ("More than one person could be %s: %s. Which one "
-                        "do you mean?" % (person_ref, ", ".join(names))),
+                        "do you mean?" % (_flat(person_ref, 120),
+                                           ", ".join(names))),
                 "candidates": names}
     person = str(matches[0].get("key") or person_ref)
     try:
@@ -582,7 +675,13 @@ def resolve_person_birthday(person_ref, *, people=None, facts=None):
                                  fact.get("value", ""))
         if "birthday" not in haystack.lower():
             continue
-        if person_lower not in haystack.lower():
+        haystack_tokens = set(re.split(
+            r"[^a-z0-9]+", haystack.lower()))
+        person_tokens = [token for token in re.split(
+            r"[^a-z0-9]+", person_lower) if token]
+        if not person_tokens or not all(
+                token in haystack_tokens
+                for token in person_tokens):
             continue
         parsed = _parse_birthday(
             "%s %s" % (fact.get("value", ""), fact.get("key", "")))
@@ -593,7 +692,7 @@ def resolve_person_birthday(person_ref, *, people=None, facts=None):
     return {"ok": False, "reason": "no_birthday",
             "ask": ("I don't have %s's birthday stored — what date is "
                     "it? Tell me the day and month and I'll search."
-                    % person),
+                    % _flat(person, 120)),
             "candidates": [person]}
 
 
@@ -620,20 +719,22 @@ def find_photo_by_person_date(person_ref, *, people=None, facts=None,
     except Exception as exc:  # noqa: BLE001 — a failed search is a failed search
         return {"ok": False, "reason": "search_failed",
                 "ask": "I couldn't search your photos just now (%s)."
-                       % exc}
+                       % _flat(exc, 300)}
     if not isinstance(found, dict):
         return {"ok": False, "reason": "search_failed",
                 "ask": "Photo search isn't available right now."}
+    clean = _photo_found(found)
     if found.get("available") is False:
         return {"ok": False, "reason": "not_indexed",
                 "ask": "No photos are indexed yet — %s"
-                       % (found.get("reason") or "index a photo folder first")}
+                       % (clean["reason"]
+                          or "index a photo folder first")}
     return {"ok": True, "person": resolved["person"],
             "birthday": (resolved["month"], resolved["day"]),
-            "results": found.get("results") or [],
-            "checked": found.get("checked") or 0,
-            "roots": found.get("roots") or [],
-            "no_exif_date": found.get("no_exif_date") or 0}
+            "results": clean["results"],
+            "checked": clean["checked"],
+            "roots": clean["roots"],
+            "no_exif_date": clean["no_exif_date"]}
 
 
 def collect_photo_evidence(question, *, people=None, facts=None,
@@ -674,7 +775,8 @@ def collect_photo_evidence(question, *, people=None, facts=None,
                 "two weeks, or name a different folder."
                 % (found.get("checked") or 0,
                    ", ".join(found.get("roots") or ["no folders"]),
-                   _calendar.month_name[month], day, found["person"],
+                   _calendar.month_name[month], day,
+                   _flat(found["person"], 120),
                    found.get("no_exif_date") or 0))
         return out
     date_match = _DATE_PHOTO_RE.search(lowered)
@@ -684,11 +786,24 @@ def collect_photo_evidence(question, *, people=None, facts=None,
         import datetime as _dt
         month_name = date_match.group(1)
         year = int(date_match.group(2))
+        if year < 1:
+            out["photo_note"] = (
+                "I can't search photos from year %04d - "
+                "give me a real year, like 2024." % year)
+            return out
         months = {name.lower(): number for number, name in
                   enumerate(_calendar.month_name) if name}
+        if month_name not in months:
+            out["photo_note"] = (
+                "I can't search photos from %s %d - give me a "
+                "real month and year, like March 2024."
+                % (_flat(month_name, 40), year))
+            return out
         if month_name in months:
             start = _dt.datetime(year, months[month_name], 1)
-            if months[month_name] == 12:
+            if months[month_name] == 12 and year == 9999:
+                end = _dt.datetime(9999, 12, 31, 23, 59, 59)
+            elif months[month_name] == 12:
                 end = _dt.datetime(year + 1, 1, 1)
             else:
                 end = _dt.datetime(year, months[month_name] + 1, 1)
@@ -696,16 +811,24 @@ def collect_photo_evidence(question, *, people=None, facts=None,
                 found = search_photos_by_date(start, end, limit=10)
             except Exception as exc:  # noqa: BLE001
                 out["photo_note"] = ("I couldn't search your photos "
-                                     "just now (%s)." % exc)
+                                     "just now (%s)."
+                                     % _flat(exc, 300))
                 return out
-            out["photo_search"] = found
-            out["photo_results"] = found.get("results") or []
-            if not out["photo_results"] and found.get("available"):
+            clean = _photo_found(found)
+            out["photo_search"] = found if isinstance(
+                found, dict) else {}
+            out["photo_results"] = clean["results"]
+            if not out["photo_results"] and not clean["available"]:
+                out["photo_note"] = (
+                    clean["reason"]
+                    or "No photos are indexed yet - index a photo "
+                       "folder first.")
+            elif not out["photo_results"]:
                 out["photo_note"] = (
                     "I checked %d indexed photo(s) in %s for photos "
                     "from %s %d and found none."
-                    % (found.get("checked") or 0,
-                       ", ".join(found.get("roots") or ["no folders"]),
+                    % (clean["checked"],
+                       ", ".join(clean["roots"] or ["no folders"]),
                        month_name, year))
             return out
     name_match = _NAME_PHOTO_RE.search(lowered)
@@ -718,16 +841,22 @@ def collect_photo_evidence(question, *, people=None, facts=None,
             found = search(name_match.group(1).strip(), limit=10)
         except Exception as exc:  # noqa: BLE001
             out["photo_note"] = ("I couldn't search your photos "
-                                 "just now (%s)." % exc)
+                                 "just now (%s)." % _flat(exc, 300))
             return out
-        out["photo_search"] = found
-        out["photo_results"] = found.get("results") or []
-        if not out["photo_results"] and found.get("available"):
+        clean = _photo_found(found)
+        out["photo_search"] = found if isinstance(found, dict) else {}
+        out["photo_results"] = clean["results"]
+        if not out["photo_results"] and not clean["available"]:
+            out["photo_note"] = (
+                clean["reason"]
+                or "No photos are indexed yet - index a photo "
+                   "folder first.")
+        elif not out["photo_results"]:
             out["photo_note"] = (
                 "I checked %d indexed photo(s) and found none whose "
                 "name matches %r."
-                % (found.get("checked") or 0,
-                   name_match.group(1).strip()))
+                % (clean["checked"],
+                   _flat(name_match.group(1).strip(), 120)))
         return out
     # A photo question with no resolvable pattern: say what IS
     # knowable (when/where), not what is not (what it shows).
@@ -758,13 +887,19 @@ def forget_photos(confirm=False, *, count_fn=None, forget_fn=None):
     except Exception:  # noqa: BLE001
         status = ""
     if confirm is not True:
+        shown = _flat(status, 300) if isinstance(status, str) else ""
         return ("You have %s Say 'yes, forget them' to drop the whole "
                 "photo index — your photos stay where they are, only "
-                "the index goes." % (status or "photos indexed."))
+                "the index goes." % (shown or "photos indexed."))
     try:
-        dropped = int(forget_fn())
+        dropped = forget_fn()
     except Exception as exc:  # noqa: BLE001
-        return "I couldn't forget the photo index just now (%s)." % exc
+        return ("I couldn't forget the photo index just now (%s)."
+                % _flat(exc, 300))
+    if isinstance(dropped, bool) or not isinstance(dropped, int) \
+            or dropped < 0:
+        return ("I couldn't forget the photo index just now "
+                "(the forget did not report a count).")
     return ("Forgot the photo index — %d photo(s) dropped. Your photos "
             "are untouched; say 'index my photos' to rebuild it."
             % dropped)
@@ -779,16 +914,32 @@ def _tokens(text: str) -> set[str]:
         return set()
     words = []
     current = []
-    for ch in text[:_MAX_QUESTION_CHARS].lower():
-        if ch.isalnum() or unicodedata.category(ch)[0] == "M" \
-                or (current and ch in "'_-"):
+    lowered = text[:_MAX_QUESTION_CHARS].lower()
+    for index, ch in enumerate(lowered):
+        previous = lowered[index - 1] if index else ""
+        following = lowered[index + 1] if index + 1 < len(lowered) else ""
+        if ch.isalnum() or unicodedata.category(ch)[0] == "M":
+            current.append(ch)
+        elif current and ch in "'_-" and following.isalnum():
+            current.append(ch)
+        elif current and ch in ".," and previous.isdigit() \
+                and following.isdigit():
             current.append(ch)
         elif current:
             words.append("".join(current).strip("'_-"))
             current = []
     if current:
         words.append("".join(current).strip("'_-"))
-    return {w for w in words if w not in _STOPWORDS and len(w) >= 2}
+    tokens = set()
+    for word in words:
+        if not word or word in _STOPWORDS:
+            continue
+        if len(word) >= 2 or word.isdigit():
+            tokens.add(word)
+        if "," in word and word.replace(",", "").replace(
+                ".", "").isdigit():
+            tokens.add(word.replace(",", ""))
+    return tokens
 
 
 def _score(question_tokens: set[str], passage: str,
@@ -808,7 +959,9 @@ def _score(question_tokens: set[str], passage: str,
 
 
 def _truncate(text: str, limit: int = _MAX_PASSAGE_CHARS) -> str:
-    text = " ".join((text or "").split())
+    cleaned = "".join(
+        ch if ch.isprintable() else " " for ch in str(text or ""))
+    text = " ".join(cleaned.split())
     if len(text) > limit:
         return text[:limit].rstrip() + "…"
     return text
@@ -817,20 +970,23 @@ def _truncate(text: str, limit: int = _MAX_PASSAGE_CHARS) -> str:
 def _location(item: dict, fallback_index: int) -> str:
     """Where a passage lives: file + passage/chunk/page number."""
     doc_id = str(item.get("doc_id") or "")
-    match = re.match(r"^disk:[0-9a-f]+:(\d+)$", doc_id)
+    match = re.match(r"^disk:[0-9a-fA-F]+:(\d{1,9})$", doc_id)
     if match:
         return f"passage {int(match.group(1)) + 1}"
     for key in ("page", "chunk", "passage_no"):
         value = item.get(key)
         if isinstance(value, bool):
             continue
-        if isinstance(value, int) and value >= 0:
+        if isinstance(value, int) and 0 <= value <= 1000000:
             if key == "page":
                 return f"page {value}" if value >= 1 else \
                     f"passage {fallback_index + 1}"
             return f"{key} {value + 1}"
-        if isinstance(value, str) and value.strip().isdigit():
+        if isinstance(value, str) and value.strip().isdigit() \
+                and len(value.strip()) <= 7:
             number = int(value.strip())
+            if number > 1000000:
+                continue
             if key == "page" and number >= 1:
                 return f"page {number}"
             if key != "page":
@@ -847,7 +1003,8 @@ def _display_name(item: dict) -> str:
 
 
 def _is_image_path(ref: str) -> bool:
-    return os.path.splitext(str(ref or "").strip().lower())[1] in _IMAGE_EXTS
+    cleaned = str(ref or "").strip().lower().rstrip(" .")
+    return os.path.splitext(cleaned)[1] in _IMAGE_EXTS
 
 
 def _extract_file_ref(question: str) -> str | None:
@@ -865,6 +1022,14 @@ def _extract_file_ref(question: str) -> str | None:
             return candidate
     # A path (drive letter, slash, or backslash) ending in a
     # known extension.
+    spaced = re.search(
+        r"([A-Za-z]:[\\/][^\"']+?\.(?:" + _EXT_ALT + r")"
+        r"|(?:~|\.{1,2})[\\/][^\"']+?\.(?:" + _EXT_ALT + r")"
+        r"|/[^\s\"'][^\"']*?\.(?:" + _EXT_ALT + r")"
+        r"|[^\s\"']+[\\/][^\"']+?\.(?:" + _EXT_ALT + r"))\b",
+        text, re.IGNORECASE)
+    if spaced and " " in spaced.group(0):
+        return spaced.group(0).strip()
     path_match = re.search(
         r"([A-Za-z]:[\\/][^\s\"']+|(?:[~/][^\s\"']+|[^\s\"']*[\\/][^\s\"']+))"
         r"\.(?:" + _EXT_ALT + r")\b", text, re.IGNORECASE)
@@ -913,13 +1078,17 @@ def _is_under_roots(path: str, roots: list[str]) -> bool:
         root_norm = os.path.normpath(str(root or "").strip().lower())
         if not root_norm:
             continue
-        if norm == root_norm or norm.startswith(root_norm + os.sep):
+        if norm == root_norm or norm.startswith(
+                root_norm.rstrip(os.sep) + os.sep):
             return True
-        # Windows-style separators on a non-Windows host (and
-        # vice versa): compare with both separators normalised.
         flat = norm.replace("\\", "/")
-        flat_root = root_norm.replace("\\", "/")
+        flat_root = root_norm.replace("\\", "/").rstrip("/")
         if flat == flat_root or flat.startswith(flat_root + "/"):
+            return True
+        if flat_root == "" and flat.startswith("/"):
+            return True
+        if re.fullmatch(r"[a-z]:", flat_root) \
+                and flat.startswith(flat_root + "/"):
             return True
     return False
 
@@ -980,6 +1149,7 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
         "photo_note": "",
         "photo_search": {},
         "named_file_missing": "",
+        "named_file_ambiguous": [],
     }
     question = evidence["question"]
     roots_fn = roots or _default_roots
@@ -1033,8 +1203,7 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
     # extract_file_text leg). A scanned image gets the HELD
     # reason, never a hallucinated answer.
     file_ref = _extract_file_ref(question)
-    if file_ref and ("/" in file_ref or "\\" in file_ref
-                     or '"' in question):
+    if file_ref and ("/" in file_ref or "\\" in file_ref):
         evidence["direct_ref"] = file_ref
         if _is_image_path(file_ref):
             try:
@@ -1085,7 +1254,8 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
         record = search_fn(question)
     except Exception as exc:  # noqa: BLE001 — search failure is
         evidence["search_error"] = (
-            f"I couldn't search your files just now ({exc}).")
+            "I couldn't search your files just now "
+            f"({_flat(exc, 300)}).")
         return evidence
     if not isinstance(record, dict):
         evidence["search_error"] = (
@@ -1119,9 +1289,13 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
-        passage = str(item.get("passage") or "")
-        if not passage.strip():
+        passage = item.get("passage")
+        if not isinstance(passage, str) or not passage.strip():
             continue
+        item = dict(item)
+        for field in ("source", "title", "doc_id"):
+            if not isinstance(item.get(field), str):
+                item[field] = ""
         score = _score(question_tokens, passage,
                        item.get("semantic_score"))
         scored.append((score, index, item))
@@ -1146,6 +1320,14 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
                  == wanted]
         if not named:
             evidence["named_file_missing"] = file_ref
+        sources = []
+        for item in named:
+            source = str(item.get("source") or "")
+            if source and source.casefold() not in [
+                    known.casefold() for known in sources]:
+                sources.append(source)
+        if len(sources) > 1:
+            evidence["named_file_ambiguous"] = sources
         results = named
     evidence["results"] = results
     return evidence
@@ -1179,7 +1361,8 @@ def answer_file_question(question: str, *, search=None, roots=None,
             facts=facts, photo_search_fn=photo_search_fn)
     except Exception as exc:  # noqa: BLE001 — evidence
         # collection promises never to raise; belt under it.
-        return f"I couldn't look in your files just now ({exc})."
+        return ("I couldn't look in your files just now "
+                f"({_flat(exc, 300)}).")
 
     if evidence["held_reason"]:
         return evidence["held_reason"]
@@ -1206,17 +1389,27 @@ def answer_file_question(question: str, *, search=None, roots=None,
     if evidence["direct_text"]:
         text = evidence["direct_text"]
         ref = _flat(evidence["direct_ref"], 300)
+        summary_failed = False
         if _summarise_intent(question, evidence.get("summarise")):
             summary_fn = summarise or _default_summarise
             try:
                 record = summary_fn(text[:_MAX_SUMMARY_INPUT_CHARS])
             except Exception:  # noqa: BLE001 — summariser
                 record = None  # failure falls back to quoting
-            if isinstance(record, dict) and record.get("summary"):
+            summary = record.get("summary") if isinstance(
+                record, dict) else None
+            if isinstance(summary, str) and summary.strip():
                 out = [f"Summary of {ref}:"]
-                out.append(_flat(record["summary"], 4000))
+                out.append(_flat(summary, 4000))
+                if len(text) > _MAX_SUMMARY_INPUT_CHARS:
+                    out.append(
+                        "(Summarised from the first "
+                        f"{_MAX_SUMMARY_INPUT_CHARS} of "
+                        f"{len(text)} characters; the rest was "
+                        "not included.)")
                 out.append(f"From: {ref}")
                 return "\n".join(out)
+            summary_failed = True
         numbered = [(number, ln.strip()) for number, ln in
                     enumerate(text.splitlines(), start=1) if ln.strip()]
         lines = [ln for _number, ln in numbered]
@@ -1232,9 +1425,10 @@ def answer_file_question(question: str, *, search=None, roots=None,
         hits = [(score, number, ln)
                 for score, number, ln in ranked if score > 0]
         if not hits:
-            # No grounded line: say what the file holds, in
-            # order, capped — never a guessed answer.
             out = [f"In {ref}:"]
+            if summary_failed:
+                out.insert(0, "I couldn't summarise it, so "
+                              "here is what it holds:")
             out.extend(f"• {_truncate(ln)}"
                        for ln in lines[:_MAX_PASSAGES_SHOWN])
             if len(lines) > _MAX_PASSAGES_SHOWN:
@@ -1242,8 +1436,14 @@ def answer_file_question(question: str, *, search=None, roots=None,
                            "more lines.)")
             return "\n".join(out)
         out = [f"From {ref}:"]
+        if summary_failed:
+            out.insert(0, "I couldn't summarise it, so here "
+                          "are the matching lines:")
         for _score_value, number, ln in hits[:_MAX_PASSAGES_SHOWN]:
             out.append(f"• {_truncate(ln)} (line {number})")
+        if len(hits) > _MAX_PASSAGES_SHOWN:
+            out.append(f"(…and {len(hits) - _MAX_PASSAGES_SHOWN} "
+                       "more matching lines.)")
         return "\n".join(out)
 
     results = evidence["results"] or []
@@ -1288,28 +1488,58 @@ def answer_file_question(question: str, *, search=None, roots=None,
                    "one of the indexed ones.")
         return "\n".join(out)
 
+    ambiguous = evidence.get("named_file_ambiguous") or []
+    ambiguous_note = ""
+    if len(ambiguous) > 1:
+        ambiguous_note = (
+            "More than one indexed file has that name ("
+            + ", ".join(_flat(source, 200)
+                        for source in ambiguous[:5])
+            + "), so matches from each are shown with their "
+              "folder.")
+    summary_failed = False
     if _summarise_intent(question, evidence.get("summarise")):
         summary_fn = summarise or _default_summarise
         try:
-            joined = "\n\n".join(
+            joined_full = "\n\n".join(
                 str(item.get("passage") or "")[:_MAX_SCORE_CHARS]
-                for item in results[:_MAX_PASSAGES_SHOWN]
-            )[:_MAX_SUMMARY_INPUT_CHARS]
+                for item in results[:_MAX_PASSAGES_SHOWN])
+            joined = joined_full[:_MAX_SUMMARY_INPUT_CHARS]
             record = summary_fn(joined)
         except Exception:  # noqa: BLE001 — summariser failure
             record = None  # falls back to quoting below
-        if isinstance(record, dict) and record.get("summary"):
+            joined_full = ""
+        summary = record.get("summary") if isinstance(
+            record, dict) else None
+        if isinstance(summary, str) and summary.strip():
             out = ["From your files:"]
-            out.append(_flat(record["summary"], 4000))
+            if ambiguous_note:
+                out.append(ambiguous_note)
+            out.append(_flat(summary, 4000))
             for index, item in enumerate(results[:_MAX_PASSAGES_SHOWN]):
                 out.append(f"• {_display_name(item)} — "
                            f"{_flat(item.get('source'), 300)} "
                            f"({_location(item, index)})")
+            if len(results) > _MAX_PASSAGES_SHOWN:
+                out.append(
+                    f"(Summarised from the first "
+                    f"{_MAX_PASSAGES_SHOWN} of {len(results)} "
+                    "matching passages.)")
+            if len(joined_full) > _MAX_SUMMARY_INPUT_CHARS:
+                out.append(
+                    "(The summary input was truncated; not "
+                    "every character was included.)")
             if evidence["semantic_note"]:
                 out.append(evidence["semantic_note"])
             return "\n".join(out)
+        summary_failed = True
 
     out = ["From your files:"]
+    if ambiguous_note:
+        out.append(ambiguous_note)
+    if summary_failed:
+        out.insert(0, "I couldn't summarise them, so here "
+                      "are the matching passages:")
     for index, item in enumerate(results[:_MAX_PASSAGES_SHOWN]):
         passage = _truncate(str(item.get("passage") or ""))
         out.append(f"• “{passage}”")

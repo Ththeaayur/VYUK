@@ -43,13 +43,12 @@ files whenever the backup is partial, so it is never done.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from ..version import (VERSION, canonical_version, parse_version,
                        version_newer)
 from .updater_apply import _clear_staging, _journal_path, _write_journal
-from .updater_paths import _APPLIED_NAME, _RUN_LOCK, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_state_text, _read_version_file
+from .updater_paths import _APPLIED_NAME, _RUN_LOCK, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _flatten_text, _frozen_windows, _log, _manual_rollback_message, _parse_state_json, _read_state_text, _read_version_file
 from .updater_pending import _read_marker
 from .updater_records import (ROLLBACK_REASONS, last_rollback,
                               record_rollback,
@@ -59,7 +58,7 @@ from .updater_records import (ROLLBACK_REASONS, last_rollback,
 def _read_applied() -> dict | None:
     """The applied-update record, or None when absent/corrupt."""
     try:
-        record = json.loads(_read_state_text(
+        record = _parse_state_json(_read_state_text(
             _data_dir() / _APPLIED_NAME))
     except Exception:  # noqa: BLE001 — absent/corrupt = no record
         return None
@@ -88,7 +87,7 @@ def rollback_available() -> dict:
         except OSError:
             children = []
         for child in children:
-            if not child.is_dir():
+            if child.is_symlink() or not child.is_dir():
                 continue
             ver = _read_version_file(child / _VERSION_REL)
             parsed = parse_version(ver) if ver else None
@@ -157,9 +156,30 @@ def _rollback_to_previous_impl(reason: str = "user_requested") -> dict:
         applied = _read_applied()
         inventory = applied.get("inventory") \
             if isinstance(applied, dict) else None
-        degraded = not isinstance(inventory, list)
+        identity_ok = isinstance(applied, dict) and \
+            canonical_version(applied.get("from")) == \
+            canonical_version(version) and \
+            canonical_version(applied.get("to")) == \
+            canonical_version(VERSION)
+        degraded = not isinstance(inventory, list) or not identity_ok
         if degraded:
             inventory = []
+        else:
+            from .updater_protect import _is_protected_rel
+            clean = []
+            for rel in inventory:
+                parts = rel.split("/") if isinstance(rel, str) else []
+                if not isinstance(rel, str) or not rel or \
+                        "\\" in rel or rel.startswith("/") or any(
+                            part in ("", ".", "..")
+                            for part in parts) or \
+                        parts[0].lower() == "data" or \
+                        _is_protected_rel(rel):
+                    degraded = True
+                    continue
+                if rel not in clean:
+                    clean.append(rel)
+            inventory = clean
         # Phase 18 §6b: the journal names the backup by the
         # location rollback_available() actually scanned, NOT by
         # reconstructing "update_backup/<version>" from the
@@ -181,7 +201,7 @@ def _rollback_to_previous_impl(reason: str = "user_requested") -> dict:
                    "version": version, "from_version": VERSION,
                    "backup_dir": backup_rel,
                    "reason_code": reason,
-                   "inventory": sorted(r for r in inventory if isinstance(r, str))}
+                   "inventory": sorted(inventory)}
         try:
             _write_journal(journal)
         except Exception as exc:  # noqa: BLE001 — journal failure
@@ -221,7 +241,8 @@ def _discard_staged_update_impl() -> dict:
             _clear_staging()
             return {"state": "none",
                     "message": "no staged update to discard"}
-        version = marker.get("version")
+        version = canonical_version(marker.get("version")) or \
+            _flatten_text(marker.get("version"), 64).strip() or None
         _clear_staging()
         _log(f"discarded staged update {version}")
         return {"state": "discarded", "version": version}

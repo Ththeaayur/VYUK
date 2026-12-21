@@ -119,6 +119,8 @@ cleared and the owner rules otherwise.
 import base64
 import copy
 import hashlib
+import os
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -264,16 +266,26 @@ def hash_mismatches(entry):
     version pins EVERY entry hash, so a file outside the pin
     set is not loadable).
     """
-    files = entry.get("files") or {}
-    pinned = entry.get("pinned_hashes") or {}
+    if not isinstance(entry, dict):
+        return ["<damaged entry>"]
+    files = entry.get("files")
+    pinned = entry.get("pinned_hashes")
+    if not isinstance(files, dict) or not isinstance(pinned, dict) \
+            or not files or not pinned:
+        return ["<damaged entry>"]
     bad = []
     for name, digest in pinned.items():
         content = files.get(name)
-        if content is None or sha256_text(content) != digest:
-            bad.append(name)
+        if not isinstance(name, str) \
+                or not isinstance(digest, str) \
+                or not isinstance(content, (str, bytes)) \
+                or sha256_text(content) != digest:
+            bad.append(name if isinstance(name, str)
+                       else "<damaged entry>")
     for name in files:
         if name not in pinned:
-            bad.append(name)
+            bad.append(name if isinstance(name, str)
+                       else "<damaged entry>")
     return sorted(set(bad))
 
 
@@ -344,6 +356,8 @@ def admission_refusal(entry, catalogue_signer_key_id, public_key=None):
     the signature cannot be verified and the entry is refused —
     fail-closed, never presence-only.
     """
+    if not isinstance(entry, dict):
+        return "Refused: damaged catalogue entry."
     source = entry.get("source")
     if source != SOURCE_FIRST_PARTY:
         if source == SOURCE_PERSON_TO_PERSON:
@@ -366,6 +380,14 @@ def admission_refusal(entry, catalogue_signer_key_id, public_key=None):
             "Refused: signer key does not match the catalogue "
             "pin. The entry's signer key changed, so it is not "
             "admitted under the pinned first-party key."
+        )
+    files = entry.get("files")
+    if not isinstance(files, dict) \
+            or not isinstance(files.get("SKILL.md"), (str, bytes)) \
+            or not files.get("SKILL.md"):
+        return (
+            "Refused: entry carries no SKILL.md content, so "
+            "there is no skill to admit."
         )
     bad = hash_mismatches(entry)
     if bad:
@@ -412,13 +434,32 @@ def inspect_entry(entry):
     nothing, executes nothing. Callers show this to the user
     BEFORE any admission decision.
     """
+    if not isinstance(entry, dict):
+        entry = {}
+
+    def _text_list(value):
+        if not isinstance(value, (list, tuple)):
+            return []
+        return [item for item in value if isinstance(item, str)]
+
+    def _clean(value):
+        if not isinstance(value, str):
+            return value
+        cleaned = "".join(
+            ch for ch in value
+            if ord(ch) >= 32 and ord(ch) != 127
+            and ch not in "\u200e\u200f\u202a\u202b\u202c"
+            "\u202d\u202e\u2066\u2067\u2068\u2069")
+        return " ".join(cleaned.split())[:1000]
+
     return {
-        "name": entry.get("name"),
-        "version": entry.get("version"),
-        "source": entry.get("source"),
-        "card": entry.get("card"),
-        "steps": list(entry.get("steps") or []),
-        "capabilities": list(entry.get("capabilities") or []),
+        "name": _clean(entry.get("name")),
+        "version": _clean(entry.get("version")),
+        "source": _clean(entry.get("source")),
+        "card": _clean(entry.get("card")),
+        "steps": [_clean(step)
+                  for step in _text_list(entry.get("steps"))],
+        "capabilities": _text_list(entry.get("capabilities")),
         "admitted": False,
     }
 
@@ -431,10 +472,23 @@ def diff_update(old, new):
     turn on: ``capability_gain`` (any capability added) and
     ``content_changed`` (any file added, removed, or changed).
     """
-    old_files = old.get("files") or {}
-    new_files = new.get("files") or {}
-    old_caps = set(old.get("capabilities") or [])
-    new_caps = set(new.get("capabilities") or [])
+    if not isinstance(old, dict):
+        old = {}
+    if not isinstance(new, dict):
+        new = {}
+    old_files = old.get("files") \
+        if isinstance(old.get("files"), dict) else {}
+    new_files = new.get("files") \
+        if isinstance(new.get("files"), dict) else {}
+
+    def _caps(entry):
+        value = entry.get("capabilities")
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            return set()
+        return {cap for cap in value if isinstance(cap, str)}
+
+    old_caps = _caps(old)
+    new_caps = _caps(new)
     files_added = sorted(set(new_files) - set(old_files))
     files_removed = sorted(set(old_files) - set(new_files))
     files_changed = sorted(
@@ -490,7 +544,8 @@ def propose_update(old, new, catalogue_signer_key_id, scan_clean,
     diff = diff_update(old, new)
     requires_reconsent = diff["capability_gain"]
     auto_apply_allowed = ((not diff["capability_gain"])
-                          and bool(scan_clean) and bool(scan_verified))
+                          and scan_clean is True
+                          and scan_verified is True)
     return {
         "valid": True,
         "reason": None,
@@ -509,9 +564,13 @@ def apply_update(old, proposal, consent_given=False):
     the NEW entry dict (the caller supplies it via the
     proposal's ``new_entry`` key -- see Gallery.update).
     """
-    if not proposal.get("valid"):
-        raise UpdateRefused(proposal.get("reason") or "invalid update proposal")
-    if proposal.get("requires_reconsent") and not consent_given:
+    if not isinstance(proposal, dict) \
+            or proposal.get("valid") is not True:
+        reason = proposal.get("reason") \
+            if isinstance(proposal, dict) else None
+        raise UpdateRefused(reason or "invalid update proposal")
+    if proposal.get("requires_reconsent") is True \
+            and consent_given is not True:
         raise UpdateRefused(
             "Re-consent required: this update gains capabilities "
             "(%s). It may not apply without the user's consent."
@@ -522,9 +581,9 @@ def apply_update(old, proposal, consent_given=False):
     # no-capability-gain update — the user was shown the diff
     # and chose to apply it anyway. Without consent the lane
     # stays closed.
-    if not proposal.get("requires_reconsent") \
-            and not proposal.get("auto_apply_allowed") \
-            and not consent_given:
+    if proposal.get("requires_reconsent") is not True \
+            and proposal.get("auto_apply_allowed") is not True \
+            and consent_given is not True:
         raise UpdateRefused(
             "Auto-apply not allowed: no capability change but "
             "the scan was not clean, so this update needs "
@@ -556,13 +615,31 @@ def export_entry(entry, zip_path):
     # Tier 7 (L4): zip-slip — a filename carrying ``..`` or an
     # absolute path would escape the export folder on unzip.
     for name in files:
-        if name.startswith(("/", "\\")) or ".." in Path(name).parts \
-                or ":" in name.split("/")[0]:
+        parts = name.replace("\\", "/").split("/") \
+            if isinstance(name, str) else []
+        if not isinstance(name, str) or not name \
+                or name.startswith(("/", "\\")) \
+                or ".." in parts or "" in parts \
+                or ":" in parts[0] \
+                or any(ord(ch) < 32 or ord(ch) == 127
+                       for ch in name):
             raise ValueError(
                 "refused export: unsafe filename %r in entry" % name)
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name in sorted(files):
-            zf.writestr(name, files[name])
+    dest = Path(zip_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dest.parent), prefix=".vyuk-gallery-",
+        suffix=".tmp")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_name, "w",
+                             zipfile.ZIP_DEFLATED) as zf:
+            for name in sorted(files):
+                zf.writestr(name, files[name])
+        Path(tmp_name).replace(dest)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return zip_path
 
 
@@ -575,24 +652,42 @@ class Gallery:
     """
 
     def __init__(self, catalogue):
+        if not isinstance(catalogue, dict):
+            catalogue = {}
         self.catalogue_version = catalogue.get("catalogue_version")
         self.signer_key_id = catalogue.get("signer_key_id")
         self.source = catalogue.get("source")
         self.admitted = []
         self.refused = []
         self._admitted_names = set()
+        entries = catalogue.get("entries")
+        if not isinstance(entries, (list, tuple)):
+            entries = []
         if self.source != SOURCE_FIRST_PARTY:
-            for entry in catalogue.get("entries") or []:
-                self.refused.append((entry.get("name"), COUNSEL_GATE_REASON))
+            for entry in entries:
+                name = entry.get("name") \
+                    if isinstance(entry, dict) else None
+                self.refused.append((name, COUNSEL_GATE_REASON))
             return
-        pins = catalogue.get("pins") or {}
-        for entry in catalogue.get("entries") or []:
+        pins = catalogue.get("pins")
+        if not isinstance(pins, dict):
+            pins = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                self.refused.append(
+                    (None, "Refused: damaged catalogue entry."))
+                continue
             name = entry.get("name")
             # Tier 7 (L5): duplicate entry names no longer
             # silently coexist (inspect/update hit the first
             # match) — the second entry with a name is refused.
-            if name in self._admitted_names or any(
-                    n == name for n, _r in self.refused):
+            folded = name.casefold() \
+                if isinstance(name, str) else None
+            if folded is not None and (
+                    folded in self._admitted_names or any(
+                        isinstance(n, str)
+                        and n.casefold() == folded
+                        for n, _r in self.refused)):
                 self.refused.append((
                     name,
                     "Refused: duplicate entry name %r in this "
@@ -615,7 +710,8 @@ class Gallery:
             admitted, reason = admit(entry, self.signer_key_id)
             if admitted:
                 self.admitted.append(copy.deepcopy(entry))
-                self._admitted_names.add(name)
+                if isinstance(name, str):
+                    self._admitted_names.add(name.casefold())
             else:
                 self.refused.append((name, reason))
 
@@ -642,6 +738,12 @@ class Gallery:
         """
         for entry in self.admitted:
             if entry.get("name") == name:
+                if not isinstance(candidate, dict) \
+                        or candidate.get("name") != name:
+                    raise UpdateRefused(
+                        "update candidate is a different skill "
+                        "than %r; an update cannot swap identity"
+                        % name)
                 proposal = propose_update(
                     entry, candidate, self.signer_key_id, scan_clean,
                     scan_verified=scan_verified)

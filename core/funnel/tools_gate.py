@@ -934,28 +934,153 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
             sender = cached_account_email()
         except Exception:
             sender = None
+
+        def _shown_text(key, cap):
+            value = args.get(key, "")
+            if value is None:
+                return ""
+            if not isinstance(value, str):
+                return ("not text - the call will refuse "
+                        "(%s given)" % type(value).__name__)
+            if len(value) > cap:
+                return (value[:cap]
+                        + "\n[shown truncated: %d characters "
+                          "in total]" % len(value))
+            return value
+
+        body_value = args.get("body", "")
+        if isinstance(body_value, str) or body_value is None:
+            body_shown = message_with_disclosure(
+                body_value or "")
+            if len(body_shown) > 10000:
+                body_shown = (
+                    body_shown[:10000]
+                    + "\n[shown truncated: %d characters "
+                      "in total]" % len(body_shown))
+        else:
+            body_shown = _shown_text("body", 10000)
         view = {
             "from": sender or "your connected Google account",
-            "to": args.get("to", ""),
-            "subject": args.get("subject", ""),
-            "body": message_with_disclosure(
-                str(args.get("body", "") or "")),
+            "to": _shown_text("to", 10000),
+            "subject": _shown_text("subject", 2000),
+            "body": body_shown,
         }
-        if str(args.get("cc", "") or "").strip():
-            view["cc"] = args.get("cc", "")
-        attachments = args.get("attachments") or []
-        if isinstance(attachments, str):
-            attachments = [attachments]
+        try:
+            from ..google_services_gmail import (
+                _parse_address_field)
+            for key in ("to", "cc"):
+                value = args.get(key, "")
+                if isinstance(value, str) and value.strip():
+                    _addrs, bad = _parse_address_field(value)
+                    if bad is not None:
+                        shown = _shown_text(key, 10000)
+                        view[key] = (
+                            shown + " (not an email address"
+                            " - the call will refuse)")
+            if not str(args.get("to") or "").strip() \
+                    and isinstance(args.get("to"), (str, type(None))):
+                view["to"] = "(no recipient - the call will refuse)"
+        except Exception:
+            pass
+        subject_value = args.get("subject", "")
+        if isinstance(subject_value, str) \
+                and len(subject_value.strip()) > 2000:
+            view["subject"] += (
+                " (over 2000 characters - the call will refuse)")
+        if isinstance(body_value, str):
+            if not body_value.strip() and name == "send_email":
+                view["body"] += (
+                    "\n(no message - the call will refuse)")
+            if len(body_value) > 5_000_000:
+                view["body"] += (
+                    "\n(over 5 million characters - the call "
+                    "will refuse)")
+        for key in ("cc", "thread_id", "in_reply_to"):
+            if key in view:
+                continue
+            shown = _shown_text(key, 10000)
+            if shown.strip():
+                view[key] = shown
+        attachments = args.get("attachments")
         if attachments:
-            shown = []
-            for item in attachments:
-                name_only = os.path.basename(str(item))
+            if isinstance(attachments, str):
+                attachments = [attachments]
+            if not isinstance(attachments, list):
+                view["attachments"] = [
+                    "not a list of file paths - the call "
+                    "will refuse"]
+            elif name == "save_email_draft":
+                view["attachments"] = [
+                    "drafts cannot carry attachments - "
+                    "the call will refuse"]
+            else:
+                shown = []
+                seen_paths = set()
+                total_size = 0
                 try:
-                    size = os.path.getsize(str(item))
-                    shown.append("%s (%d bytes)" % (name_only, size))
-                except OSError:
-                    shown.append(name_only)
-            view["attachments"] = shown
+                    from ..google_services_gmail import (
+                        secret_named_attachment)
+                except Exception:
+                    secret_named_attachment = lambda _n: False
+                for item in attachments[:10]:
+                    if not isinstance(item, str) \
+                            or not item.strip():
+                        shown.append(
+                            "not a file path - the call "
+                            "will refuse")
+                        continue
+                    full = item.strip()
+                    note = ""
+                    try:
+                        canonical = os.path.realpath(
+                            os.path.expanduser(full))
+                    except Exception:
+                        canonical = full
+                    if canonical in seen_paths:
+                        note = " (duplicate - the call will refuse)"
+                    seen_paths.add(canonical)
+                    base_name = os.path.basename(full)
+                    if ":" in base_name:
+                        note += (" (alternate-stream name - "
+                                 "the call will refuse)")
+                    elif _is_protected_path(full) \
+                            or secret_named_attachment(base_name):
+                        note += (" (protected credential or key "
+                                 "file - the call will refuse)")
+                    elif os.path.isdir(os.path.expanduser(full)):
+                        note += " (a folder - the call will refuse)"
+                    elif not os.path.isfile(
+                            os.path.expanduser(full)):
+                        note += " (no such file - the call will refuse)"
+                    else:
+                        try:
+                            size = os.path.getsize(
+                                os.path.expanduser(full))
+                            total_size += size
+                            note += " (%d bytes)" % size
+                            if size > 25 * 1024 * 1024:
+                                note += (
+                                    " (over Gmail's 25 MB "
+                                    "ceiling - the call will "
+                                    "refuse)")
+                        except OSError:
+                            note += (" (unreadable - the call "
+                                     "will refuse)")
+                    if canonical != full:
+                        note += " (resolves to %s)" % canonical
+                    shown.append(full + note)
+                if len(attachments) > 5:
+                    shown.append(
+                        "%d attachments named - at most 5, "
+                        "so the call will refuse"
+                        % len(attachments))
+                if total_size > 25 * 1024 * 1024 \
+                        and len(attachments) > 1:
+                    shown.append(
+                        "attachments together are %d bytes - "
+                        "over Gmail's 25 MB ceiling, so the "
+                        "call will refuse" % total_size)
+                view["attachments"] = shown
         return view
     if name == "create_calendar_event":
         view = {
@@ -1062,8 +1187,41 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
         return view
     if name == "social_send":
         from ..privacy_copy import message_with_disclosure
-        view = {"action": str(args.get("action") or ""),
-                "platform": str(args.get("platform") or "whatsapp")}
+        def _shown(value):
+            cleaned = "".join(
+                ch for ch in " ".join(str(value or "").split())
+                if ord(ch) >= 32 and ord(ch) != 127
+                and not 0x202A <= ord(ch) <= 0x202E
+                and not 0x2066 <= ord(ch) <= 0x2069
+                and ord(ch) not in (0x200B, 0xFEFF))
+            return cleaned
+        def _arg_text(key):
+            value = args.get(key)
+            if value is None:
+                return ""
+            if not isinstance(value, str):
+                return None
+            return value
+        _action_raw = _arg_text("action")
+        _platform_raw = _arg_text("platform")
+        view = {"action": (_action_raw or "").strip().lower()
+                if _action_raw is not None else
+                "not text - the call will refuse",
+                "platform": (_platform_raw or "whatsapp").strip().lower()
+                or "whatsapp"
+                if _platform_raw is not None else
+                "not text - the call will refuse"}
+        if _action_raw is not None and view["action"] not in (
+                "prepare", "open", "send", "verify", "status",
+                "events", "read"):
+            view["action"] = (view["action"]
+                              + " (unknown action - the call "
+                                "will refuse)")
+        if _platform_raw is not None and view["platform"] not in (
+                "whatsapp", "telegram"):
+            view["platform"] = (view["platform"]
+                                + " (not available - the call "
+                                  "will refuse)")
         if view["action"] in ("prepare", "read") and str(
                 args.get("recipient") or "").strip():
             try:
@@ -1073,16 +1231,16 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
             except Exception:
                 _name, _number = None, None
             if _name is None:
-                view["recipient"] = " ".join(
-                    str(args.get("recipient")).split())
+                view["recipient"] = _shown(args.get("recipient"))
                 view["number"] = ("could not be resolved - the "
                                   "call will refuse")
             else:
-                view["recipient"] = " ".join(str(_name).split())
+                view["recipient"] = _shown(_name)
                 view["number"] = str(_number)
-        elif str(args.get("recipient") or "").strip():
-            view["recipient"] = " ".join(
-                str(args.get("recipient")).split())
+        elif view["action"] in ("prepare", "read"):
+            view["recipient"] = ("no recipient given - the call "
+                                 "will refuse")
+        _matched_state = {}
         if view["action"] in ("open", "send", "verify"):
             try:
                 from .. import social_send as _social
@@ -1092,22 +1250,127 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
             if (_state and str(args.get("draft_id") or "").strip()
                     == str(_state.get("draft_id") or "")
                     and _social._state_shape_ok(_state)):
-                view["recipient"] = " ".join(
-                    str(_state.get("recipient")).split())
+                view["recipient"] = _shown(_state.get("recipient"))
                 view["number"] = str(_state.get("number"))
                 view["platform"] = str(
                     _state.get("platform") or "whatsapp")
+                _matched_state = _state
             else:
                 view["recipient"] = ("no matching pending draft - "
                                      "the call will refuse")
-        if str(args.get("text") or "").strip():
-            shown = str(args.get("text"))
+        if _arg_text("recipient") is None:
+            view["recipient"] = "not text - the call will refuse"
+        _text_raw = _arg_text("text")
+        if _text_raw is None:
+            view["text"] = "not text - the call will refuse"
+        elif view["action"] in ("prepare", "open", "send", "verify"):
+            if not _text_raw.strip():
+                view["text"] = ("no message text given - the "
+                                "call will refuse")
+        if _text_raw is not None and _text_raw.strip() and \
+                view["action"] in ("prepare", "open", "send",
+                                   "verify"):
+            shown = _text_raw
             if view["action"] == "prepare":
                 shown = message_with_disclosure(shown)
+                try:
+                    from .. import social_send as _social
+                    if _social._has_forbidden_chars(
+                            _text_raw.replace("\n", "")
+                            .replace("\t", "")):
+                        shown += ("\n[control or direction-"
+                                  "override characters - the "
+                                  "call will refuse]")
+                    elif len(shown) > 4000:
+                        shown += ("\n[too long: %d characters "
+                                  "with its disclosure line, "
+                                  "4000 maximum - the call "
+                                  "will refuse]" % len(shown))
+                except Exception:
+                    pass
+            elif view["action"] in ("open", "send", "verify"):
+                try:
+                    from .. import social_send as _social
+                    if _social._has_forbidden_chars(
+                            _text_raw.replace("\n", "")
+                            .replace("\t", "")):
+                        shown = _shown(_text_raw) + (
+                            "\n[control or direction-override "
+                            "characters - the call will refuse]")
+                    elif (_matched_state
+                          and _social.text_sha(_text_raw)
+                          != _matched_state.get("text_sha256")):
+                        shown += ("\n[does not match the approved "
+                                  "draft - the call will refuse]")
+                    elif (_matched_state
+                          and _social._disclosure_missing(_text_raw)):
+                        shown += ("\n[no AI disclosure line - the "
+                                  "call will refuse]")
+                except Exception:
+                    pass
             view["text"] = shown
-        if str(args.get("draft_id") or "").strip():
-            view["draft_id"] = " ".join(
-                str(args.get("draft_id")).split())
+        if _arg_text("draft_id") is None:
+            view["draft_id"] = "not text - the call will refuse"
+        elif view["action"] in ("open", "send", "verify"):
+            if str(args.get("draft_id") or "").strip():
+                view["draft_id"] = _shown(args.get("draft_id"))
+            else:
+                view["draft_id"] = ("no draft_id given - the call "
+                                    "will refuse")
+        if view["action"] == "prepare":
+            try:
+                from .. import social_send as _social
+                _pending = _social._load_state()
+                if _pending.get("state") in (
+                        "prepared", "opened", "sent"):
+                    if not _social._state_shape_ok(_pending):
+                        view["replaces_pending"] = (
+                            "approving this replaces a damaged "
+                            "pending draft - it cannot be sent")
+                    elif _social._draft_expired(_pending):
+                        view["replaces_pending"] = (
+                            "approving this replaces an expired "
+                            "pending %s send to %s - it cannot "
+                            "be sent"
+                            % (_pending.get("state"),
+                               _shown(_pending.get("recipient"))))
+                    else:
+                        view["replaces_pending"] = (
+                            "approving this abandons the pending "
+                            "%s send to %s - it will not be sent"
+                            % (_pending.get("state"),
+                               _shown(_pending.get("recipient"))))
+            except Exception:
+                pass
+        if view["action"] == "prepare":
+            try:
+                from .. import social_send as _social
+                _state = _social._load_state()
+                if (_state.get("reconfirm_pending") is True
+                        and not _social._draft_expired(_state)
+                        and (str(_state.get("number"))
+                             == view.get("number")
+                             or (str(view.get("number") or "")
+                                 .startswith("could not be resolved")
+                                 and _shown(_state.get("recipient"))
+                                 == view.get("recipient")))
+                        and (_shown(_state.get("recipient"))
+                             == view.get("recipient")
+                             or "".join(
+                                 ch for ch in str(
+                                     view.get("recipient") or "")
+                                 if ch.isdigit())
+                             == str(_state.get("number")))
+                        and (_state.get("platform") or "whatsapp")
+                        == view.get("platform")
+                        and _state.get("text_sha256")
+                        == _social.text_sha(view.get("text") or "")):
+                    view["reconfirm"] = (
+                        "this repeats a recent message to the same "
+                        "person - approving this popup is the "
+                        "re-confirmation")
+            except Exception:
+                pass
         return view
     if name == "restore_deleted_file":
         # Phase 16 (16f): a restore confirms the FILE — the human

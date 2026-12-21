@@ -382,9 +382,11 @@ def _clipboard_secret_shown(text: str):
     mixed = (any(c.isdigit() for c in t)
              and any(c.isalpha() for c in t))
     prefixed = t.startswith(
-        ("sk-", "sk-proj-", "ghp_", "gho_", "ghu_",
-         "github_pat_", "AIza", "xoxb-", "xoxp-", "xoxs-",
-         "AKIA", "eyJ"))
+        ("sk-", "sk-proj-", "sk_live_", "sk_test_", "rk_live_",
+         "rk_test_", "whsec_", "ghp_", "gho_", "ghu_", "ghs_",
+         "ghr_", "github_pat_", "glpat-", "AIza", "xoxb-",
+         "xoxp-", "xoxs-", "xoxa-", "xoxr-", "AKIA", "ASIA",
+         "npm_", "hf_", "dop_v1_", "SG.", "eyJ"))
     digit_only = t.isdigit() and len(t) >= 12
     if not (mixed or prefixed or digit_only):
         return None

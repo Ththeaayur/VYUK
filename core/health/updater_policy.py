@@ -9,7 +9,7 @@ from pathlib import Path
 from .. import power_policy  # Phase 3 H1: target stays flat in core/
 from .. import store_base
 from ..version import canonical_version
-from .updater_paths import _data_dir, _quarantine_state_file, _read_state_text
+from .updater_paths import _data_dir, _flatten_text, _parse_state_json, _quarantine_state_file, _read_state_text
 
 
 # ---------------------------------------------------------------------------
@@ -53,7 +53,7 @@ def install_id(data_dir: Path | None = None) -> str:
     path = root / _INSTALL_ID_NAME
     corrupt = False
     try:
-        existing = _read_state_text(path, 4096).strip()
+        existing = _read_state_text(path, 4096).strip().lower()
         if existing and len(existing) <= 128 and all(
                 c in "0123456789abcdef" for c in existing):
             return existing
@@ -66,10 +66,10 @@ def install_id(data_dir: Path | None = None) -> str:
     try:
         root.mkdir(parents=True, exist_ok=True)
         if corrupt and not _quarantine_state_file(path):
-            return fresh
+            return ""
         store_base.atomic_write(path, fresh)
     except Exception:
-        pass
+        return ""
     return fresh
 
 
@@ -86,11 +86,17 @@ def opted_in_cohorts(data_dir: Path | None = None) -> list[str]:
     mistake in one cannot silently grant the other."""
     root = Path(data_dir) if data_dir is not None else _data_dir()
     try:
-        data = json.loads(_read_state_text(root / _COHORTS_NAME))
+        data = _parse_state_json(_read_state_text(root / _COHORTS_NAME))
         if isinstance(data, dict) and isinstance(data.get("cohorts"),
                                                  list):
-            return [c for c in data["cohorts"]
-                    if c in COHORTS and c != "internal"]
+            found = []
+            for entry in data["cohorts"]:
+                if not isinstance(entry, str):
+                    continue
+                cohort = entry.strip().lower()
+                if cohort == "early" and cohort not in found:
+                    found.append(cohort)
+            return found
     except Exception:  # noqa: BLE001 — no opt-ins recorded
         pass
     return []
@@ -112,7 +118,7 @@ def is_internal_install(data_dir: Path | None = None) -> bool:
     check() passes only this local read."""
     root = Path(data_dir) if data_dir is not None else _data_dir()
     try:
-        data = json.loads(_read_state_text(root / _INTERNAL_NAME))
+        data = _parse_state_json(_read_state_text(root / _INTERNAL_NAME))
     except Exception:  # noqa: BLE001 — no marker: not internal
         return False
     return isinstance(data, dict) and data.get("internal") is True
@@ -126,13 +132,14 @@ def set_internal_install(on: bool,
     must never be called from a voice tool, a Settings handler,
     or any code path the feed can reach. Returns
     {"ok": True, "internal": bool}. Never raises."""
+    on = on is True
     root = Path(data_dir) if data_dir is not None else _data_dir()
     path = root / _INTERNAL_NAME
     try:
         root.mkdir(parents=True, exist_ok=True)
         if path.exists():
             try:
-                parsed = json.loads(_read_state_text(path))
+                parsed = _parse_state_json(_read_state_text(path))
                 usable = isinstance(parsed, dict)
             except Exception:
                 usable = False
@@ -162,8 +169,17 @@ def set_cohort_opt_in(cohort: str, on: bool,
     """Opt into (or out of) a cohort. "internal" cannot be opted
     into — it is the owner's cohort, assigned in the feed, not a
     user choice. Returns {"cohorts": [...]}. Never raises."""
-    if cohort not in COHORTS:
-        return {"ok": False, "reason": f"unknown cohort: {cohort!r}"}
+    on = on is True
+    if isinstance(cohort, str):
+        cohort = cohort.strip().lower()
+    if not isinstance(cohort, str) or cohort not in COHORTS:
+        return {"ok": False,
+                "reason": _flatten_text(
+                    f"unknown cohort: {cohort!r}", 200)}
+    if cohort == "general" and on:
+        return {"ok": False,
+                "reason": "the general rollout is not an opt-in "
+                          "cohort - opt into 'early' instead"}
     if cohort == "internal" and on:
         return {"ok": False,
                 "reason": "the internal cohort is the owner's only — "
@@ -172,7 +188,7 @@ def set_cohort_opt_in(cohort: str, on: bool,
     cohorts_path = root / _COHORTS_NAME
     if cohorts_path.exists():
         try:
-            parsed = json.loads(_read_state_text(cohorts_path))
+            parsed = _parse_state_json(_read_state_text(cohorts_path))
             usable = isinstance(parsed, dict) and isinstance(
                 parsed.get("cohorts"), list)
         except Exception:
@@ -218,20 +234,31 @@ def rollout_eligible(manifest: dict, install_id_value: str,
     marker. Revocation is decided before any of this, so a pulled
     version is never offered — internal included.
     """
-    version = str(manifest.get("version") or "")
+    if not isinstance(manifest, dict):
+        return {"eligible": False, "revoked": False,
+                "malformed": True,
+                "reason": "update feed manifest is not an object",
+                "cohort": None, "rollout_pct": 100}
+    raw_version = manifest.get("version")
+    version = _flatten_text(raw_version, 64).strip() \
+        if isinstance(raw_version, str) else ""
     revoked_versions = manifest.get("revoked_versions")
     if revoked_versions is not None and (
             not isinstance(revoked_versions, list) or any(
-                not isinstance(v, str) for v in revoked_versions)):
+                not isinstance(v, str)
+                or canonical_version(v) is None
+                for v in revoked_versions)):
         return {"eligible": False, "revoked": False, "malformed": True,
-                "reason": "update feed has unusable revoked_versions "
-                          f"({revoked_versions!r})",
+                "reason": _flatten_text(
+                    "update feed has unusable revoked_versions "
+                    f"({revoked_versions!r})", 300),
                 "cohort": None, "rollout_pct": _rollout_pct(manifest)}
     revoked_flag = manifest.get("revoked")
     if revoked_flag is not None and not isinstance(revoked_flag, bool):
         return {"eligible": False, "revoked": False, "malformed": True,
-                "reason": "update feed has an unusable revoked flag "
-                          f"({revoked_flag!r})",
+                "reason": _flatten_text(
+                    "update feed has an unusable revoked flag "
+                    f"({revoked_flag!r})", 300),
                 "cohort": None, "rollout_pct": _rollout_pct(manifest)}
     canonical = canonical_version(version)
     revoked_set = {canonical_version(v)
@@ -246,8 +273,9 @@ def rollout_eligible(manifest: dict, install_id_value: str,
     if not isinstance(pct, int) or isinstance(pct, bool) or \
             not 0 <= pct <= 100:
         return {"eligible": False, "revoked": False, "malformed": True,
-                "reason": "update feed has an unusable rollout_pct "
-                          f"({pct!r})",
+                "reason": _flatten_text(
+                    "update feed has an unusable rollout_pct "
+                    f"({pct!r})", 300),
                 "cohort": None, "rollout_pct": 100}
     cohorts = manifest.get("cohorts")
     if cohorts is None:
@@ -255,23 +283,43 @@ def rollout_eligible(manifest: dict, install_id_value: str,
     if not isinstance(cohorts, list) or any(
             not isinstance(c, str) for c in cohorts):
         return {"eligible": False, "revoked": False, "malformed": True,
-                "reason": "update feed has unusable cohorts "
-                          f"({cohorts!r})",
+                "reason": _flatten_text(
+                    "update feed has unusable cohorts "
+                    f"({cohorts!r})", 300),
                 "cohort": None, "rollout_pct": pct}
-    opted = opted_in if isinstance(opted_in, (list, tuple)) else []
+    cohorts = [c.strip().lower() if c.strip().lower() in COHORTS
+               else c for c in cohorts]
+    opted = [c.strip().lower() for c in opted_in
+             if isinstance(c, str)] \
+        if isinstance(opted_in, (list, tuple)) else []
     if is_internal is True and "internal" in cohorts:
         return {"eligible": True, "revoked": False,
                 "reason": f"you're on the internal build, so you "
                           f"got {version} first",
                 "cohort": "internal", "rollout_pct": pct}
     for cohort in opted:
-        if cohort != "internal" and cohort in cohorts:
+        if cohort == "early" and cohort in cohorts:
             return {"eligible": True, "revoked": False,
                     "reason": f"you're in the {cohort} group, so you "
                               f"got {version} first",
                     "cohort": cohort, "rollout_pct": pct}
+    install_key = install_id_value.strip() \
+        if isinstance(install_id_value, str) else ""
+    if pct >= 100:
+        return {"eligible": True, "revoked": False,
+                "reason": f"version {version} is rolling out to "
+                          f"{pct}% of installs",
+                "cohort": None, "rollout_pct": pct}
+    if not install_key:
+        return {"eligible": False, "revoked": False,
+                "reason": f"version {version} is rolling out to "
+                          f"{pct}% of installs and this install "
+                          f"has no stable rollout identity yet - "
+                          f"check again later",
+                "cohort": None, "rollout_pct": pct}
+    bucket_key = install_key + "\0" + (canonical or version)
     bucket = int(hashlib.sha256(
-        str(install_id_value or "").encode()).hexdigest(), 16) % 100
+        bucket_key.encode()).hexdigest(), 16) % 100
     if bucket < pct:
         return {"eligible": True, "revoked": False,
                 "reason": f"version {version} is rolling out to "

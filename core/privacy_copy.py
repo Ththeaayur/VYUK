@@ -451,35 +451,89 @@ def owner_name() -> str:
     return ""
 
 
+def _disclosure_owner(owner: str | None) -> str:
+    name = " ".join(str(owner or owner_name() or "").split())
+    name = "".join(
+        ch for ch in name
+        if ord(ch) >= 32 and ord(ch) != 127
+        and ch not in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\ufeff")
+    name = " ".join(name.replace(".", " ").split())
+    return name[:80].strip() or AI_DISCLOSURE_OWNER_FALLBACK
+
+
 def disclosure_voice(owner: str | None = None) -> str:
     """The spoken disclosure, first utterance of every call."""
-    name = (owner or owner_name() or "").strip()
     return AI_DISCLOSURE_VOICE_FMT.format(
-        owner=name or AI_DISCLOSURE_OWNER_FALLBACK)
+        owner=_disclosure_owner(owner))
 
 
 def disclosure_text(owner: str | None = None) -> str:
     """The written disclosure, first line of every message."""
-    name = (owner or owner_name() or "").strip()
     return AI_DISCLOSURE_TEXT_FMT.format(
-        owner=name or AI_DISCLOSURE_OWNER_FALLBACK)
+        owner=_disclosure_owner(owner))
 
 
-def text_carries_disclosure(text: str) -> bool:
-    """True when the text already opens with (or contains) the VYUK
-    AI disclosure — checked case-insensitively on the wording's
-    stable core, so a seam never double-discloses."""
-    lowered = (text or "").lower()
-    return "vyuk" in lowered and "ai assistant" in lowered
+_FAKE_DISCLOSURE_OWNERS = frozenset({
+    "nobody", "no one", "someone", "anyone", "everyone",
+    "the bank", "your bank", "a bank", "the police",
+    "your friend", "a friend", "the team", "support",
+})
+
+
+def _disclosure_first_line(text: str) -> str:
+    for line in str(text or "").splitlines():
+        first = " ".join(line.split()).strip(" \u2014-\u2013")
+        if first:
+            return first
+    return ""
+
+
+def text_carries_disclosure(text: str,
+                            owner: str | None = None) -> bool:
+    """True only when the first non-empty line is the VYUK AI
+    disclosure itself. A body that merely mentions VYUK and an AI
+    assistant somewhere inside it has not disclosed anything to
+    the recipient, so it still gets the disclosure line. When
+    ``owner`` is given the line must name that owner exactly, so
+    a hand-written line naming nobody, a bank, or an instruction
+    never suppresses the real disclosure."""
+    first = _disclosure_first_line(text)
+    if not first:
+        return False
+    if owner is not None:
+        expected = _disclosure_owner(owner)
+        return first.casefold() in (
+            disclosure_text(expected).strip(
+                " \u2014-\u2013").casefold(),
+            disclosure_voice(expected).casefold())
+    import re as _re
+    match = _re.fullmatch(
+        r"(?:\u2014 )?[Vv][Yy][Uu][Kk], an AI assistant "
+        r"(?:messaging|calling) for (.+)\.", first) or _re.fullmatch(
+        r"[Hh]i, I'?m [Vv][Yy][Uu][Kk], an AI assistant "
+        r"calling for (.+)\.", first)
+    if match is None:
+        return False
+    named = " ".join(match.group(1).split())
+    if not named or len(named) > 80:
+        return False
+    if named.casefold() in _FAKE_DISCLOSURE_OWNERS:
+        return False
+    if named.casefold().split()[0] in (
+            "send", "pay", "transfer", "give", "wire"):
+        return False
+    return all(
+        ch.isalnum() or ch in " '\u2019-." for ch in named)
 
 
 def message_with_disclosure(text: str, owner: str | None = None) -> str:
     """Compose a message with the disclosure first. Idempotent: a
     message that already carries it is returned unchanged."""
     given = str(text or "")
-    if text_carries_disclosure(given):
+    expected = _disclosure_owner(owner)
+    if text_carries_disclosure(given, owner=expected):
         return given
-    return f"{disclosure_text(owner)}\n{given}"
+    return f"{disclosure_text(expected)}\n{given}"
 
 
 def voice_opening(greeting: str, owner: str | None = None) -> list[str]:

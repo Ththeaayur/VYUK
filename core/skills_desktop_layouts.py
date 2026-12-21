@@ -90,7 +90,27 @@ def _tail(text: str, limit: int = 300) -> str:
 # ---------------------------------------------------------------------------
 
 _MAX_WINDOWS = 100
+_MAX_LAYOUTS = 100
+_MAX_STORE_BYTES = 8 * 1024 * 1024
 _NAME_MAX = 40
+_HIDDEN_CHARS = frozenset(chr(c) for c in (0x00ad, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff))
+
+
+def _clean_layout_text(value, cap=200) -> str:
+    text = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127
+        and not 128 <= ord(ch) <= 159
+        and ch not in _HIDDEN_CHARS else " "
+        for ch in str(value or ""))
+    return " ".join(text.split())[:cap]
+
+
+def _win32_flag(value):
+    if value is True or (type(value) is int and value != 0):
+        return True
+    if value is False or (type(value) is int and value == 0):
+        return False
+    return None
 
 
 def _layouts_path() -> Path:
@@ -114,6 +134,11 @@ def _name_error(name) -> str | None:
     if "/" in key or "\\" in key:
         return ("A layout name can't contain '/' or '\\' — it's a label "
                 "stored inside one data file, not a filename.")
+    if any(ord(ch) < 32 or ord(ch) == 127
+           or 128 <= ord(ch) <= 159 or ch in _HIDDEN_CHARS
+           for ch in key):
+        return ("A layout name can't contain hidden or control "
+                "characters — give it a plain visible name.")
     return None
 
 
@@ -139,18 +164,21 @@ def _sanitise_window(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
     title = raw.get("title")
-    if not isinstance(title, str) or not title.strip():
+    if not isinstance(title, str) or not title.strip() \
+            or len(title) > 1000:
         return None
     rect = {}
     for field in ("left", "top", "width", "height"):
         value = _as_int(raw.get(field))
-        if value is None:
+        if value is None or abs(value) > 1000000:
             return None
         rect[field] = value
     if rect["width"] <= 0 or rect["height"] <= 0:
         return None
-    return {"title": title, **rect,
-            "minimized": bool(raw.get("minimized", False))}
+    minimized = raw.get("minimized", False)
+    if not isinstance(minimized, bool):
+        return None
+    return {"title": title, **rect, "minimized": minimized}
 
 
 def _sanitise_layouts(raw) -> tuple[dict, int]:
@@ -160,8 +188,14 @@ def _sanitise_layouts(raw) -> tuple[dict, int]:
         return {}, 0
     layouts: dict = {}
     dropped = 0
+    seen_keys = set()
     for key, entry in raw.items():
-        if not isinstance(key, str) or not key.strip():
+        if not isinstance(key, str) or key != key.strip() \
+                or _name_error(key) is not None:
+            dropped += 1
+            continue
+        folded = key.casefold()
+        if folded in seen_keys or len(layouts) >= _MAX_LAYOUTS:
             dropped += 1
             continue
         if not isinstance(entry, dict) or not isinstance(entry.get("windows"), list):
@@ -170,13 +204,15 @@ def _sanitise_layouts(raw) -> tuple[dict, int]:
         windows = []
         for raw_window in entry["windows"]:
             window = _sanitise_window(raw_window)
-            if window is None:
+            if window is None or len(windows) >= _MAX_WINDOWS:
                 dropped += 1
             else:
                 windows.append(window)
         saved_at = entry.get("saved_at")
+        seen_keys.add(folded)
         layouts[key] = {
-            "saved_at": saved_at if isinstance(saved_at, str) else "",
+            "saved_at": _clean_layout_text(saved_at, 64)
+            if isinstance(saved_at, str) else "",
             "windows": windows,
         }
     return layouts, dropped
@@ -187,14 +223,24 @@ def _load_layouts(path: Path) -> tuple[dict, int, bool]:
     Missing file: ({}, 0, False). Unparseable or non-object JSON:
     ({}, 0, True) — reported and treated as empty, never a crash."""
     try:
+        if path.is_symlink() or path.stat().st_size > _MAX_STORE_BYTES:
+            return {}, 0, True
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}, 0, False
     except OSError:
         return {}, 0, True
+    def _no_duplicates(pairs):
+        seen = set()
+        for pair_key, _value in pairs:
+            if pair_key in seen:
+                raise ValueError("duplicate key")
+            seen.add(pair_key)
+        return dict(pairs)
+
     try:
-        raw = json.loads(text)
-    except ValueError:
+        raw = json.loads(text, object_pairs_hook=_no_duplicates)
+    except (ValueError, RecursionError):
         return {}, 0, True
     if not isinstance(raw, dict):
         return {}, 0, True
@@ -245,13 +291,13 @@ def _store_note(dropped: int, corrupt: bool) -> str:
 def _fmt_saved_at(iso: str) -> str:
     """'2026-10-21T14:03:22' -> '21 Oct 2026, 14:03'; raw text when the
     stored value isn't a recognisable timestamp."""
-    if not iso:
+    if not iso or not isinstance(iso, str):
         return "an unknown date"
     try:
         parsed = datetime.datetime.fromisoformat(iso)
         return parsed.strftime("%d %b %Y, %H:%M")
     except ValueError:
-        return iso
+        return _clean_layout_text(iso, 64) or "an unknown date"
 
 
 def _now_iso() -> str:
@@ -274,6 +320,9 @@ def _window_rect(user32, hwnd: int, minimized: bool) -> dict | None:
     import ctypes
     from ctypes import wintypes
 
+    if type(hwnd) is not int or hwnd <= 0 \
+            or not isinstance(minimized, bool):
+        return None
     rect = wintypes.RECT()
     if minimized:
         class WINDOWPLACEMENT(ctypes.Structure):
@@ -286,14 +335,22 @@ def _window_rect(user32, hwnd: int, minimized: bool) -> dict | None:
 
         placement = WINDOWPLACEMENT()
         placement.length = ctypes.sizeof(WINDOWPLACEMENT)
-        if not user32.GetWindowPlacement(hwnd, ctypes.byref(placement)):
+        if _win32_flag(user32.GetWindowPlacement(
+                hwnd, ctypes.byref(placement))) is not True:
             return None
         rect = placement.rcNormalPosition
-    elif not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+    elif _win32_flag(user32.GetWindowRect(
+            hwnd, ctypes.byref(rect))) is not True:
         return None
-    return {"left": rect.left, "top": rect.top,
-            "width": rect.right - rect.left,
-            "height": rect.bottom - rect.top}
+    result = {"left": rect.left, "top": rect.top,
+              "width": rect.right - rect.left,
+              "height": rect.bottom - rect.top}
+    if not all(type(result[f]) is int
+               and abs(result[f]) <= 1000000
+               for f in result) \
+            or result["width"] <= 0 or result["height"] <= 0:
+        return None
+    return result
 
 
 def _current_windows() -> list[dict]:
@@ -310,9 +367,25 @@ def _current_windows() -> list[dict]:
 
         user32 = ctypes.windll.user32
         windows = []
-        for hwnd, title in _enum_windows():
+        seen_hwnds = set()
+        raw_windows = _enum_windows()
+        if not isinstance(raw_windows, (list, tuple)):
+            return []
+        for entry in raw_windows:
             try:
-                minimized = bool(user32.IsIconic(hwnd))
+                hwnd, title = entry
+            except Exception:
+                continue
+            if type(hwnd) is not int or hwnd <= 0 \
+                    or not isinstance(title, str) \
+                    or not title.strip() or len(title) > 1000 \
+                    or hwnd in seen_hwnds:
+                continue
+            seen_hwnds.add(hwnd)
+            try:
+                minimized = _win32_flag(user32.IsIconic(hwnd))
+                if minimized is None:
+                    continue
                 rect = _window_rect(user32, hwnd, minimized)
             except Exception:  # noqa: BLE001 — one bad window skips, not all
                 continue
@@ -325,31 +398,66 @@ def _current_windows() -> list[dict]:
         return []
 
 
-def _apply_window_restore(win: dict, rect: dict) -> dict | None:
+def _apply_window_restore(win: dict, rect: dict,
+                          want_minimized=None) -> dict | None:
     """Move one current window to the recorded rect and read the result
     back: the actual rect afterwards, or None when Windows refused the
     move or the read-back failed. Un-minimizes first (SW_RESTORE),
     then SetWindowPos with SWP_NOZORDER, like monitor_control."""
     if not _is_windows():
         return None
+    if not isinstance(win, dict) or not isinstance(rect, dict):
+        return None
+    hwnd = win.get("hwnd")
+    if type(hwnd) is not int or hwnd <= 0:
+        return None
+    if not all(type(rect.get(f)) is int
+               and abs(rect[f]) <= 1000000
+               for f in ("left", "top", "width", "height")) \
+            or rect["width"] <= 0 or rect["height"] <= 0:
+        return None
+    if want_minimized is not None \
+            and not isinstance(want_minimized, bool):
+        return None
     try:
         import ctypes
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
-        hwnd = win["hwnd"]
-        if win.get("minimized"):
+        iconic = _win32_flag(user32.IsIconic(hwnd))
+        zoomed = _win32_flag(user32.IsZoomed(hwnd))
+        if iconic is None or zoomed is None:
+            return None
+        if iconic or zoomed:
             user32.ShowWindow(hwnd, _SW_RESTORE)
-        if not user32.SetWindowPos(hwnd, 0, rect["left"], rect["top"],
-                                   rect["width"], rect["height"],
-                                   _SWP_NOZORDER):
+            if _win32_flag(user32.IsIconic(hwnd)) is not False \
+                    or _win32_flag(user32.IsZoomed(hwnd)) is not False:
+                return None
+        if _win32_flag(user32.SetWindowPos(
+                hwnd, 0, rect["left"], rect["top"],
+                rect["width"], rect["height"],
+                _SWP_NOZORDER)) is not True:
             return None
         actual = wintypes.RECT()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(actual)):
+        if _win32_flag(user32.GetWindowRect(
+                hwnd, ctypes.byref(actual))) is not True:
             return None
-        return {"left": actual.left, "top": actual.top,
-                "width": actual.right - actual.left,
-                "height": actual.bottom - actual.top}
+        result = {"left": actual.left, "top": actual.top,
+                  "width": actual.right - actual.left,
+                  "height": actual.bottom - actual.top,
+                  "_minimized": False}
+        if not all(type(result[f]) is int
+                   and abs(result[f]) <= 1000000
+                   for f in ("left", "top", "width", "height")) \
+                or result["width"] <= 0 or result["height"] <= 0:
+            return None
+        if want_minimized:
+            user32.ShowWindow(hwnd, 6)
+            result["_minimized"] = (
+                _win32_flag(user32.IsIconic(hwnd)) is True)
+        elif _win32_flag(user32.IsIconic(hwnd)) is not False:
+            result["_minimized"] = True
+        return result
     except Exception:  # noqa: BLE001
         return None
 
@@ -370,22 +478,48 @@ def _plan_restore(recorded: list[dict], current: list[dict]) -> list[dict]:
     at the one window that happens to be open."""
     used: set = set()
     plan = []
-    for entry in recorded:
-        matches = [w for w in current
-                   if w["title"] == entry["title"] and w["hwnd"] not in used]
+    usable_current = []
+    seen_hwnds = set()
+    if isinstance(current, (list, tuple)):
+        for win in current:
+            if not isinstance(win, dict):
+                continue
+            hwnd = win.get("hwnd")
+            if type(hwnd) is not int or hwnd <= 0 \
+                    or hwnd in seen_hwnds \
+                    or not isinstance(win.get("title"), str):
+                continue
+            seen_hwnds.add(hwnd)
+            usable_current.append(win)
+    if not isinstance(recorded, (list, tuple)):
+        return plan
+    for entry in recorded[:_MAX_WINDOWS]:
+        clean = _sanitise_window(entry)
+        if clean is None:
+            title = _clean_layout_text(
+                entry.get("title") if isinstance(entry, dict)
+                else "") or "a window"
+            plan.append({"title": title, "status": "missing"})
+            continue
+        matches = [w for w in usable_current
+                   if w["title"] == clean["title"]
+                   and w["hwnd"] not in used]
         if len(matches) == 1:
             win = matches[0]
             used.add(win["hwnd"])
             plan.append({
-                "title": entry["title"], "status": "restore",
+                "title": clean["title"], "status": "restore",
                 "hwnd": win["hwnd"], "current": win,
-                "rect": {f: entry[f] for f in ("left", "top", "width", "height")},
+                "minimized": clean["minimized"],
+                "rect": {f: clean[f] for f in ("left", "top", "width", "height")},
             })
         elif len(matches) > 1:
-            plan.append({"title": entry["title"], "status": "ambiguous",
+            plan.append({"title": clean["title"],
+                         "status": "ambiguous",
                          "count": len(matches)})
         else:
-            plan.append({"title": entry["title"], "status": "missing"})
+            plan.append({"title": clean["title"],
+                         "status": "missing"})
     return plan
 
 
@@ -399,12 +533,33 @@ def _confirm_restore(title: str, wanted: dict,
     """Judge one moved window by its read-back rect -> (restored?, line).
     A window only counts as restored when it reads back exactly where
     it was saved."""
-    if actual is None:
-        return False, (f"• '{title}' couldn't be moved — Windows refused "
+    shown = _clean_layout_text(title) or "a window"
+    fields = ("left", "top", "width", "height")
+    def _valid(rect):
+        return (isinstance(rect, dict)
+                and all(type(rect.get(f)) is int
+                        and abs(rect[f]) <= 1000000
+                        for f in fields)
+                and rect["width"] > 0 and rect["height"] > 0)
+
+    if not _valid(actual) or not _valid(wanted):
+        return False, (f"• '{shown}' couldn't be moved — Windows refused "
                        "the move or its new position couldn't be read back.")
-    if all(actual[f] == wanted[f] for f in ("left", "top", "width", "height")):
-        return True, f"• Restored '{title}' to {_rect_text(wanted)}."
-    return False, (f"• '{title}' was moved, but it now sits at "
+    if all(actual[f] == wanted[f] for f in fields):
+        want_minimized = wanted.get("minimized")
+        if want_minimized is True \
+                and actual.get("_minimized") is not True:
+            return False, (f"• '{shown}' was placed at "
+                           f"{_rect_text(wanted)}, but it could not "
+                           "be minimised again as saved.")
+        if want_minimized is False \
+                and actual.get("_minimized") is True:
+            return False, (f"• '{shown}' was placed at "
+                           f"{_rect_text(wanted)}, but it is "
+                           "minimised, so it is not back in view.")
+        note = " and minimised as saved" if want_minimized else ""
+        return True, f"• Restored '{shown}' to {_rect_text(wanted)}{note}."
+    return False, (f"• '{shown}' was moved, but it now sits at "
                    f"{_rect_text(actual)} — not exactly the saved spot "
                    f"({_rect_text(wanted)}).")
 
@@ -414,30 +569,54 @@ def _summarise_restore(name: str, results: list[dict]) -> str:
     *results* covers every recorded window, in recorded order, each
     {"title", "status", "line"? , "count"?} with status one of
     restored / mismatch / failed / missing / ambiguous."""
-    total = len(results)
-    restored = sum(1 for r in results if r["status"] == "restored")
-    lines = [f"Restored {restored} of {total} windows from layout '{name}'."]
-    for r in results:
-        if r["status"] in ("restored", "mismatch", "failed"):
-            lines.append(r["line"])
-    missing = [r["title"] for r in results if r["status"] == "missing"]
+    clean_results = [r for r in results
+                     if isinstance(r, dict)
+                     and isinstance(r.get("status"), str)] \
+        if isinstance(results, (list, tuple)) else []
+    total = len(clean_results)
+    restored = sum(1 for r in clean_results
+                   if r["status"] == "restored")
+    shown_name = _clean_layout_text(name, 40) or "that layout"
+    lines = [f"Restored {restored} of {total} windows from layout '{shown_name}'."]
+    for r in clean_results:
+        if r["status"] in ("restored", "mismatch", "failed") \
+                and isinstance(r.get("line"), str):
+            lines.append(_clean_layout_text(r["line"], 500))
+    missing = [_clean_layout_text(r.get("title")) or "a window"
+               for r in clean_results if r["status"] == "missing"]
     if missing:
-        listed = ", ".join(f"'{t}'" for t in missing)
-        lines.append(f"Not open: {listed}.")
-    for r in results:
-        if r["status"] == "ambiguous":
-            lines.append(
-                f"Ambiguous: '{r['title']}' ({r['count']} windows share "
-                "that title) — skipped, so the wrong window is never moved.")
+        listed = ", ".join(f"'{t}'" for t in missing[:20])
+        extra = (f" and {len(missing) - 20} more"
+                 if len(missing) > 20 else "")
+        lines.append(f"Not open: {listed}{extra}.")
+    ambiguous = [r for r in clean_results
+                 if r["status"] == "ambiguous"]
+    for r in ambiguous[:20]:
+        count = r.get("count")
+        count = count if type(count) is int and count > 0 else 2
+        title = _clean_layout_text(r.get("title")) or "a window"
+        lines.append(
+            f"Ambiguous: '{title}' ({count} windows share "
+            "that title) — skipped, so the wrong window is never moved.")
+    if len(ambiguous) > 20:
+        lines.append(f"And {len(ambiguous) - 20} more ambiguous "
+                     "titles were skipped.")
     return "\n".join(lines)
 
 
 def _available_line(layouts: dict) -> str:
     """'Saved layouts: 'Desk', 'Morning'.' for unknown-name replies."""
-    if not layouts:
+    if not isinstance(layouts, dict) or not layouts:
         return "No layouts are saved yet."
-    names = ", ".join(f"'{k}'" for k in sorted(layouts, key=str.lower))
-    return f"Saved layouts: {names}."
+    keys = [k for k in layouts
+            if isinstance(k, str) and _name_error(k) is None]
+    if not keys:
+        return "No layouts are saved yet."
+    keys.sort(key=str.casefold)
+    names = ", ".join(f"'{_clean_layout_text(k, 40)}'"
+                      for k in keys[:20])
+    extra = f" and {len(keys) - 20} more" if len(keys) > 20 else ""
+    return f"Saved layouts: {names}{extra}."
 
 
 # ---------------------------------------------------------------------------
@@ -452,11 +631,43 @@ def save_window_layout(name: str) -> str:
     if not _is_windows():
         return f"Saving a window layout needs Windows — {_NOT_WINDOWS}"
     key = _layout_key(name)
-    current = _current_windows()
+    raw_current = _current_windows()
+    current = []
+    skipped_current = 0
+    seen_hwnds = set()
+    if isinstance(raw_current, (list, tuple)):
+        for entry in raw_current:
+            if not isinstance(entry, dict):
+                skipped_current += 1
+                continue
+            hwnd = entry.get("hwnd")
+            if type(hwnd) is not int or hwnd <= 0 \
+                    or hwnd in seen_hwnds:
+                skipped_current += 1
+                continue
+            seen_hwnds.add(hwnd)
+            clean = _sanitise_window(entry)
+            if clean is None:
+                skipped_current += 1
+                continue
+            current.append({"hwnd": hwnd, **clean})
     if not current:
         return "No visible windows with titles are open right now, so there is nothing to save."
     path = _layouts_path()
     layouts, dropped, corrupt = _load_layouts(path)
+    if not corrupt:
+        for existing in layouts:
+            if existing != key \
+                    and existing.casefold() == key.casefold():
+                return (f"A layout called '{existing}' already "
+                        f"exists, so '{key}' was not saved as a "
+                        "second layout with the same name in "
+                        "different case — save over the existing "
+                        "name or pick a different one.")
+        if key not in layouts and len(layouts) >= _MAX_LAYOUTS:
+            return (f"There are already {_MAX_LAYOUTS} saved "
+                    "layouts, so this one was not saved — delete "
+                    "one first.")
     if corrupt:
         # B-13: the old code treated a corrupt layouts file as
         # empty and saved over it, destroying every saved layout.
@@ -481,7 +692,7 @@ def save_window_layout(name: str) -> str:
     windows = [{
         "title": w["title"], "left": w["left"], "top": w["top"],
         "width": w["width"], "height": w["height"],
-        "minimized": bool(w["minimized"]),
+        "minimized": w["minimized"],
     } for w in current[:_MAX_WINDOWS]]
     previous = layouts.get(key)
     layouts[key] = {"saved_at": _now_iso(), "windows": windows}
@@ -498,7 +709,15 @@ def save_window_layout(name: str) -> str:
     if len(current) > _MAX_WINDOWS:
         result += (f" Only the first {_MAX_WINDOWS} windows were saved; "
                    f"{len(current) - _MAX_WINDOWS} were left out.")
-    return result + corrupt_note + _store_note(dropped, corrupt)
+    if skipped_current:
+        result += (f" {skipped_current} window(s) could not be "
+                   "read and were not recorded.")
+    rewrite_note = ""
+    if dropped and not corrupt:
+        rewrite_note = (" Those invalid entries were removed "
+                        "from the layouts file by this save.")
+    return result + corrupt_note + _store_note(dropped, corrupt) \
+        + rewrite_note
 
 
 def restore_window_layout(name: str) -> str:
@@ -522,8 +741,12 @@ def restore_window_layout(name: str) -> str:
     results = []
     for item in _plan_restore(recorded, current):
         if item["status"] == "restore":
-            actual = _apply_window_restore(item["current"], item["rect"])
-            ok, line = _confirm_restore(item["title"], item["rect"], actual)
+            actual = _apply_window_restore(
+                item["current"], item["rect"],
+                want_minimized=item.get("minimized"))
+            wanted = {**item["rect"],
+                      "minimized": item.get("minimized")}
+            ok, line = _confirm_restore(item["title"], wanted, actual)
             if actual is None:
                 status = "failed"
             elif ok:
@@ -548,12 +771,15 @@ def list_window_layouts() -> str:
                 "current layout under a name first."
                 + _store_note(dropped, corrupt))
     lines = [f"Saved window layouts ({len(layouts)}):"]
-    for key in sorted(layouts, key=str.lower):
+    keys = sorted(layouts, key=str.casefold)
+    for key in keys[:50]:
         entry = layouts[key]
         count = len(entry["windows"])
         lines.append(
-            f"• '{key}' — saved {_fmt_saved_at(entry.get('saved_at', ''))} "
+            f"• '{_clean_layout_text(key, 40)}' — saved {_fmt_saved_at(entry.get('saved_at', ''))} "
             f"— {count} window{'s' if count != 1 else ''}")
+    if len(keys) > 50:
+        lines.append(f"And {len(keys) - 50} more layouts.")
     return "\n".join(lines) + _store_note(dropped, corrupt)
 
 
@@ -573,9 +799,13 @@ def delete_window_layout(name: str) -> str:
     del layouts[key]
     if (write_error := _save_layouts(path, layouts)) is not None:
         return f"Could not update the layout file: {write_error}"
+    rewrite_note = ""
+    if dropped and not corrupt:
+        rewrite_note = (" Those invalid entries were removed "
+                        "from the layouts file by this delete.")
     return (f"Deleted layout '{key}' — it held {count} "
             f"window{'s' if count != 1 else ''}, saved {saved}."
-            + _store_note(dropped, corrupt))
+            + _store_note(dropped, corrupt) + rewrite_note)
 
 
 # ---------------------------------------------------------------------------

@@ -87,7 +87,7 @@ from pathlib import Path
 
 from ..version import VERSION, canonical_version
 from .updater_apply import _clear_staging, _restore_from_backup
-from .updater_paths import (_APPLIED_NAME, _VERSION_REL, _confined_child, _data_dir,
+from .updater_paths import (_APPLIED_NAME, _VERSION_REL, _backup_child, _confined_child, _data_dir,
                             _frozen_windows, _log,
                             _manual_install_message, _package_root,
                             _read_version_file)
@@ -121,12 +121,13 @@ def _run_smoke_import(root: Path, *, timeout: float) -> dict:
     if (root / "core" / "health" / "updater.py").is_file():
         parts.append("import core.health.updater")
     snippet = "; ".join(parts)
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(root) + os.pathsep + env.get(
-        "PYTHONPATH", "")
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("PYTHON")}
+    env["PYTHONPATH"] = str(root)
+    env["PYTHONNOUSERSITE"] = "1"
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", snippet],
+            [sys.executable, "-s", "-c", snippet],
             cwd=str(root), env=env, timeout=timeout,
             capture_output=True, text=True)
     except subprocess.TimeoutExpired:
@@ -151,7 +152,8 @@ def _compile_inventory(root: Path, inventory: list[str]) -> dict:
     fail-open). Never raises."""
     checked = 0
     for rel in inventory:
-        if not isinstance(rel, str) or not rel.endswith(".py"):
+        if not isinstance(rel, str) or \
+                not rel.lower().endswith(".py"):
             continue
         if checked >= 5000:
             return {"ok": None,
@@ -164,6 +166,10 @@ def _compile_inventory(root: Path, inventory: list[str]) -> dict:
                     "detail": f"inventory path {rel!r} points "
                               f"outside the install tree"}
         try:
+            if path.stat().st_size > 8 * 1024 * 1024:
+                return {"ok": None,
+                        "detail": f"{rel} is too large to "
+                                  "syntax-check at startup"}
             source = path.read_bytes()
         except OSError as exc:
             return {"ok": None,
@@ -185,9 +191,8 @@ def _restore_after_failed_boot(root: Path, applied: dict,
     Returns {"ok": True, "restored_to": ...} or {"ok": False,
     "detail": ...}. Never raises; the backup is kept on any
     failure so the restore can be retried or done by hand."""
-    backup_dir = _confined_child(
-        _data_dir(), applied.get("backup_dir"))
-    if backup_dir is None or not backup_dir.is_dir():
+    backup_dir = _backup_child(_data_dir(), applied.get("backup_dir"))
+    if backup_dir is None:
         return {"ok": False,
                 "detail": "the new version failed its first-boot "
                           "check and its backup is missing — "
@@ -262,9 +267,19 @@ def run_first_boot_gate(applied: dict | None, *,
     # pre-apply build, and in a test harness the two can differ
     # (fake root at 6.2.0 under a 6.3.0 tree). Prefer the backup;
     # fall back to the applied record's "from".
+    record_trusted = isinstance(record, dict) and \
+        canonical_version(record.get("to")) == \
+        canonical_version(new_version) and \
+        canonical_version(record.get("from")) == \
+        canonical_version(applied.get("from"))
+    if isinstance(record, dict) and not record_trusted:
+        _log("first-boot gate: applied record does not match "
+             "the applied update - its inventory and backup "
+             "are not trusted")
+        record = None
     old_version = None
     if isinstance(record, dict):
-        backup_dir = _confined_child(
+        backup_dir = _backup_child(
             _data_dir(), record.get("backup_dir"))
         if backup_dir is not None:
             old_version = _read_version_file(
@@ -286,7 +301,8 @@ def run_first_boot_gate(applied: dict | None, *,
     if fail_detail is None:
         if isinstance(record, dict) and \
                 isinstance(record.get("inventory"), list):
-            inventory = [str(r) for r in record["inventory"]]
+            inventory = [r for r in record["inventory"]
+                         if isinstance(r, str)]
             compiled = _compile_inventory(root, inventory)
             if compiled["ok"] is False:
                 fail_detail = compiled["detail"]

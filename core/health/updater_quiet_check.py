@@ -72,8 +72,10 @@ from ..voice_origin import (
     voice_turn_active_anywhere,
 )
 from .. import store_base
-from ..version import parse_version
-from .updater_paths import _data_dir, _read_state_text
+from ..version import VERSION, canonical_version, parse_version, version_newer
+from .updater_paths import (_data_dir, _flatten_text, _parse_state_json,
+                            _read_state_text)
+from .updater_transport import _transport_error
 from .updater_policy import _policy_refusal
 
 __all__ = [
@@ -119,7 +121,7 @@ def read_last_check(data_dir: Path | None = None) -> dict | None:
     Never raises; a missing or malformed file reads as "never
     checked", which is due."""
     try:
-        data = json.loads(_read_state_text(
+        data = _parse_state_json(_read_state_text(
             _root(data_dir) / _LAST_CHECK_NAME))
     except Exception:  # noqa: BLE001 — no record: never checked
         return None
@@ -140,6 +142,14 @@ def _parse_when(value) -> datetime | None:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _moment(now) -> datetime:
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            return now.replace(tzinfo=timezone.utc)
+        return now
+    return _now()
 
 
 def _write_last_check(result: dict, when: datetime,
@@ -172,33 +182,68 @@ def read_offer(data_dir: Path | None = None) -> dict | None:
     """The currently offered update (``"available"`` only), or
     None. Never raises; a missing or malformed file is no offer."""
     try:
-        data = json.loads(_read_state_text(_root(data_dir) / _OFFER_NAME))
+        data = _parse_state_json(_read_state_text(_root(data_dir) / _OFFER_NAME))
     except Exception:
         return None
     if not isinstance(data, dict) or parse_version(
-            data.get("version")) is None:
+            data.get("version")) is None or not version_newer(
+                data["version"], VERSION):
         return None
+    version = canonical_version(data["version"])
+    raw_min = data.get("min_version")
+    min_version = canonical_version(raw_min) \
+        if raw_min is not None else None
+    if raw_min is not None and (min_version is None or
+                                not version_newer(version,
+                                                  min_version)):
+        return None
+    bad_path = _root(data_dir) / "update_bad_versions.json"
+    if bad_path.exists():
+        try:
+            bad = _parse_state_json(_read_state_text(bad_path))
+            entries = bad.get("versions") if isinstance(bad, dict) else None
+            if not isinstance(entries, list):
+                return None
+            offer_sha = data.get("sha256")
+            offer_sha = offer_sha.strip().lower() \
+                if isinstance(offer_sha, str) else ""
+            for entry in entries:
+                if isinstance(entry, dict) and canonical_version(
+                        entry.get("version")) == version:
+                    entry_sha = entry.get("sha256")
+                    entry_sha = entry_sha.strip().lower() \
+                        if isinstance(entry_sha, str) else ""
+                    if not entry_sha or not offer_sha or \
+                            entry_sha == offer_sha:
+                        return None
+        except Exception:
+            return None
     url = data.get("download_url")
     applies_raw = data.get("applies", True)
-    applies = not (
-        applies_raw is None or applies_raw is False
-        or applies_raw == 0
-        or (isinstance(applies_raw, str)
-            and applies_raw.strip().lower() in ("false", "no", "0")))
+    applies = applies_raw is True or applies_raw == 1 or (
+        isinstance(applies_raw, str)
+        and applies_raw.strip().lower() in ("true", "yes", "1"))
+    if applies_raw is True:
+        applies = True
+    elif applies_raw is False or applies_raw is None or \
+            applies_raw == 0 or (isinstance(applies_raw, str)
+            and applies_raw.strip().lower()
+            in ("false", "no", "0")):
+        applies = False
+    if min_version is not None and version_newer(min_version, VERSION):
+        applies = False
     return {
-        "version": data["version"],
-        "notes": data["notes"][:4000]
-        if isinstance(data.get("notes"), str) else "",
-        "min_version": data.get("min_version")
-        if parse_version(data.get("min_version")) is not None else None,
+        "version": version,
+        "notes": _flatten_text(data.get("notes")),
+        "min_version": min_version,
         "applies": applies,
         "manual_install": data.get("manual_install") is True,
         "download_url": url[:2048] if isinstance(url, str)
-        and url.startswith("https://") else None,
-        "message": data["message"][:1000]
-        if isinstance(data.get("message"), str) else "",
-        "updated_at": data.get("updated_at")
-        if isinstance(data.get("updated_at"), str) else None,
+        and _transport_error(url) is None
+        and url.lower().startswith("https://") else None,
+        "message": _flatten_text(data.get("message"), 1000),
+        "updated_at": _flatten_text(data.get("updated_at"), 64)
+        or None,
     }
 
 
@@ -207,13 +252,19 @@ def _write_offer(result: dict, when: datetime,
     root = _root(data_dir)
     try:
         store_base.save_json_store(root / _OFFER_NAME, {
-            "version": str(result.get("version") or ""),
-            "notes": str(result.get("notes") or ""),
-            "min_version": result.get("min_version"),
-            "applies": result.get("applies") is not False,
-            "manual_install": bool(result.get("manual_install")),
+            "version": canonical_version(result.get("version"))
+            or "",
+            "sha256": result.get("sha256")
+            if isinstance(result.get("sha256"), str) else None,
+            "notes": _flatten_text(result.get("notes")),
+            "min_version": canonical_version(
+                result.get("min_version")),
+            "applies": result.get("applies") is True,
+            "manual_install": result.get("manual_install")
+            is True,
             "download_url": result.get("download_url"),
-            "message": str(result.get("message") or ""),
+            "message": _flatten_text(result.get("message"),
+                                     1000),
             "updated_at": when.isoformat(timespec="seconds"),
         }, expect=dict, sort_keys=True)
     except Exception:  # noqa: BLE001 — a lost offer never breaks a check
@@ -259,7 +310,7 @@ def quiet_check_due(now: datetime | None = None,
     Due when never checked, or 24 h after a completed non-error
     check, or 1 h after an ``"error"`` check (an offline morning
     must not burn the day). Never raises."""
-    moment = now or _now()
+    moment = _moment(now)
     last = read_last_check(data_dir)
     if not last:
         return True, "never checked"
@@ -339,7 +390,7 @@ def maybe_quiet_check(*, now: datetime | None = None,
 def _maybe_quiet_check_locked(*, now=None, data_dir=None,
                               check_fn=None,
                               voice_active_fn=None) -> dict:
-    moment = now or _now()
+    moment = _moment(now)
     due, reason = quiet_check_due(moment, data_dir)
     if not due:
         return {"checked": False, "reason": reason, "due": False}
@@ -390,16 +441,77 @@ def manual_check(*, now: datetime | None = None,
 
 def _manual_check_locked(*, now=None, data_dir=None,
                          check_fn=None) -> dict:
-    moment = now or _now()
+    moment = _moment(now)
     last = read_last_check(data_dir)
     if last:
         manual_at = _parse_when(last.get("manual_at"))
         cached = last.get("result") if isinstance(
             last.get("result"), dict) else None
         if (manual_at is not None and cached is not None
-                and timedelta(0) <= moment - manual_at < _MANUAL_DEBOUNCE):
-            out = dict(cached)
-            out["cached"] = True
+                and cached.get("state") in (
+                    "no_feed", "untrusted", "up_to_date",
+                    "available", "not_offered", "revoked",
+                    "error")
+                and timedelta(0) <= moment - manual_at
+                < _MANUAL_DEBOUNCE):
+            out = {"state": cached["state"], "cached": True}
+            version = canonical_version(cached.get("version"))
+            if version is not None:
+                out["version"] = version
+            current = canonical_version(
+                cached.get("current_version"))
+            if current is not None:
+                out["current_version"] = current
+            message = _flatten_text(cached.get("message"), 1000)
+            if message:
+                out["message"] = message
+            if out["state"] == "available" and (
+                    version is None or
+                    not version_newer(version, VERSION)):
+                out = {"state": "error", "cached": True,
+                       "message": "the saved update check "
+                                  "result was unusable - "
+                                  "check again"}
+            elif out["state"] == "available" and version is not None:
+                url = cached.get("url")
+                sha = cached.get("sha256")
+                if isinstance(url, str) and \
+                        _transport_error(url) is None and \
+                        isinstance(sha, str) and len(sha) == 64 \
+                        and all(c in "0123456789abcdef"
+                                for c in sha.lower()):
+                    out["url"] = url
+                    out["sha256"] = sha.lower()
+                    out["notes"] = _flatten_text(
+                        cached.get("notes"))
+                    raw_min = cached.get("min_version")
+                    min_version = canonical_version(raw_min) \
+                        if raw_min is not None else None
+                    if raw_min is not None and (
+                            min_version is None or
+                            not version_newer(version, min_version)):
+                        out = {"state": "error", "cached": True,
+                               "message": "the saved update check "
+                                          "result was unusable - "
+                                          "check again"}
+                        return out
+                    out["min_version"] = min_version
+                    out["applies"] = cached.get("applies") is True and \
+                        not (min_version is not None and
+                             version_newer(min_version, VERSION))
+                    out["manual_install"] = \
+                        cached.get("manual_install") is True
+                    download_url = cached.get("download_url")
+                    out["download_url"] = download_url[:2048] \
+                        if isinstance(download_url, str) and \
+                        _transport_error(download_url) is None \
+                        and download_url.lower().startswith(
+                            "https://") else None
+                else:
+                    out = {"state": "error", "cached": True,
+                           "message": "the saved update check "
+                                      "result was unusable — "
+                                      "check again"}
             return out
     if check_fn is None:
         from .updater_check import check as _check
@@ -431,7 +543,8 @@ def quiet_check_handler(payload) -> dict:
     try:
         result = maybe_quiet_check()
     except Exception as exc:  # noqa: BLE001 — the handler never raises
-        return {"ok": False, "reason": f"quiet check failed: {exc}"}
+        return {"ok": False, "reason": _flatten_text(
+            f"quiet check failed: {exc}", 300)}
     out = {"ok": True}
     out.update(result)
     return out
@@ -485,7 +598,12 @@ def ensure_quiet_check_job(*, timezone: str | None = None,
     except Exception as exc:  # noqa: BLE001 — registration failure is honest
         return {"ok": False, "reason": "handler registration failed",
                 "detail": str(exc)}
-    existing, listed = _find_job(engine, QUIET_CHECK_JOB_ID)
+    try:
+        existing, listed = _find_job(engine, QUIET_CHECK_JOB_ID)
+    except Exception as exc:
+        return {"ok": False,
+                "reason": "could not check existing jobs: %s"
+                          % _flatten_text(str(exc), 300)}
     if isinstance(listed, dict) and not listed.get("ok"):
         return {"ok": False,
                 "reason": "could not check existing jobs: %s"
@@ -495,12 +613,18 @@ def ensure_quiet_check_job(*, timezone: str | None = None,
                 "reason": ("daily update check is already set up "
                            "(next fire %s) — cancel it first"
                            % existing.get("next_fire"))}
-    scheduled = engine.schedule_cron(
-        job_id=QUIET_CHECK_JOB_ID, handler=QUIET_CHECK_HANDLER,
-        timezone=timezone or _local_timezone_name(),
-        payload={"job_id": QUIET_CHECK_JOB_ID, "kind": "update_quiet_check"},
-        misfire_grace_time=_MISFIRE_GRACE_SECONDS,
-        name="Daily update check", hour=hour, minute=minute)
+    try:
+        scheduled = engine.schedule_cron(
+            job_id=QUIET_CHECK_JOB_ID, handler=QUIET_CHECK_HANDLER,
+            timezone=timezone or _local_timezone_name(),
+            payload={"job_id": QUIET_CHECK_JOB_ID,
+                     "kind": "update_quiet_check"},
+            misfire_grace_time=_MISFIRE_GRACE_SECONDS,
+            name="Daily update check", hour=hour, minute=minute)
+    except Exception as exc:
+        return {"ok": False,
+                "reason": "could not schedule the daily update "
+                          "check: %s" % _flatten_text(str(exc), 300)}
     if not isinstance(scheduled, dict) or not scheduled.get("ok"):
         return {"ok": False,
                 "reason": "could not schedule the daily update "

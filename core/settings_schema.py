@@ -169,7 +169,44 @@ class NovaSettingsData:
 
     @classmethod
     def model_validate(cls, data: dict) -> "NovaSettingsData":
-        known = {name: data[name] for name in FIELD_SPECS if name in data}
+        if not isinstance(data, dict):
+            raise ValueError("settings data must be a mapping")
+        known = {}
+        for name, spec in FIELD_SPECS.items():
+            if name not in data:
+                continue
+            value = data[name]
+            if isinstance(spec[1], bool):
+                if isinstance(value, bool):
+                    known[name] = value
+                elif isinstance(value, (int, float)) \
+                        and value in (0, 1):
+                    known[name] = bool(value)
+                elif isinstance(value, str) \
+                        and value.strip().lower() in (
+                            "1", "true", "yes", "on"):
+                    known[name] = True
+                elif isinstance(value, str) \
+                        and value.strip().lower() in (
+                            "0", "false", "no", "off"):
+                    known[name] = False
+                else:
+                    raise ValueError(
+                        f"{name} must be on or off")
+            elif isinstance(spec[1], str):
+                if not isinstance(value, str) or not value.strip() \
+                        or len(value) > 200 \
+                        or any(ord(ch) < 32
+                               or 127 <= ord(ch) <= 159
+                               or "\u200b" <= ch <= "\u200f"
+                               or "\u202a" <= ch <= "\u202e"
+                               or "\u2066" <= ch <= "\u2069"
+                               or ch == "\ufeff" for ch in value):
+                    raise ValueError(
+                        f"{name} must be short plain text")
+                known[name] = value.strip()
+            else:
+                known[name] = value
         return cls(**known)
 
 
@@ -244,7 +281,18 @@ class SettingsStore:
             # Config-backed: this store has no value to report; the
             # model default stands until the owning path supplies one.
             return spec[1]
-        return qsettings_get(key, settings=self.settings)
+        value = qsettings_get(key, settings=self.settings)
+        if isinstance(spec[1], str) and (
+                not isinstance(value, str)
+                or not value.strip() or len(value) > 200
+                or any(ord(ch) < 32
+                       or 127 <= ord(ch) <= 159
+                       or "\u200b" <= ch <= "\u200f"
+                       or "\u202a" <= ch <= "\u202e"
+                       or "\u2066" <= ch <= "\u2069"
+                       or ch == "\ufeff" for ch in value)):
+            return spec[1]
+        return value
 
     def write(self, name: str, value) -> None:
         spec = FIELD_SPECS[name]
@@ -284,12 +332,50 @@ def apply_to_store(store: SettingsStore, model) -> list[str]:
     Config-backed fields are skipped (not written, not errored here —
     the seam documents that they travel via app_settings).
     """
-    dump = model.model_dump() if hasattr(model, "model_dump") else dict(model)
+    dump = model.model_dump() if hasattr(model, "model_dump") \
+        else dict(model) if isinstance(model, dict) else None
+    if dump is None:
+        raise ValueError("settings model must be a mapping")
+    unknown = [name for name in dump if name not in FIELD_SPECS]
+    if unknown:
+        raise ValueError(
+            "unknown settings: "
+            + ", ".join(str(name)[:40] for name in unknown[:5]))
+    validated = NovaSettingsData.model_validate(dump).model_dump()
+    planned = [(name, validated[name]) for name in dump
+               if QSETTINGS_KEYS.get(name) is not None]
+    prior = {}
+    for name, _value in planned:
+        backing = getattr(store, "settings", None)
+        present = None
+        if backing is not None and hasattr(backing, "contains"):
+            try:
+                present = bool(backing.contains(
+                    QSETTINGS_KEYS[name]))
+            except Exception:
+                present = None
+        prior[name] = (present, store.read(name))
     written = []
-    for name, value in dump.items():
-        if QSETTINGS_KEYS.get(name) is not None:
+    try:
+        for name, value in planned:
             store.write(name, value)
             written.append(name)
+    except Exception as exc:
+        rollback_failed = []
+        for name in written:
+            present, value = prior[name]
+            try:
+                if present is False:
+                    store.reset(name)
+                else:
+                    store.write(name, value)
+            except Exception:
+                rollback_failed.append(name)
+        if rollback_failed:
+            raise RuntimeError(
+                "settings write failed and rollback failed for: "
+                + ", ".join(rollback_failed)) from exc
+        raise
     return written
 
 
@@ -311,7 +397,8 @@ class SettingRow:
 
 def build_rows(store: SettingsStore, filter_text: str = "") -> list[SettingRow]:
     """Searchable settings rows: substring filter over label + name."""
-    needle = (filter_text or "").strip().lower()
+    needle = filter_text.strip().lower() \
+        if isinstance(filter_text, str) else ""
     rows = []
     for name, spec in FIELD_SPECS.items():
         label, default, kind, key, owner = spec
@@ -321,7 +408,9 @@ def build_rows(store: SettingsStore, filter_text: str = "") -> list[SettingRow]:
         known = key is not None
         rows.append(SettingRow(
             name=name, label=label, value=value, default=default,
-            modified=known and (value != default), kind=kind,
+            modified=known and (
+                type(value) is not type(default)
+                or value != default), kind=kind,
             qsettings_key=key, value_known=known, owner=owner,
         ))
     return rows

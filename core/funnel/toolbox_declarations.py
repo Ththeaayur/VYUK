@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from .toolbox_tokens import (CORE_TOOL_PRIORITY, NEGATIVE_PAIRS,
                              STOPWORD_STEMS, _expand,
                              _negative_forbidden, _stemmed, _tokens,
                              core_tool_names, negative_entry_fires,
-                             query_stems)
+                             _query_polarity, query_stems)
 
 
 
@@ -143,6 +144,16 @@ def _unsupported_task_message(query: str) -> str | None:
 INLINE_MIN_SCORE = 25.0
 
 
+def _finite_scores(scores: Any) -> dict[str, float]:
+    if not isinstance(scores, dict):
+        return {}
+    return {name: float(value) for name, value in scores.items()
+            if isinstance(name, str)
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)}
+
+
 def find_may_inline(query: str, scores: dict[str, float],
                     top_name: str) -> bool:
     """The inlining gate (Batch 2, ROUTE-01a): may _find inline
@@ -163,6 +174,7 @@ def find_may_inline(query: str, scores: dict[str, float],
     for a known unsupported task) — it never hands the model
     a callable wrong tool with the system's confidence on it.
     """
+    scores = _finite_scores(scores)
     if not scores or top_name not in scores:
         return False
     ordered = sorted(scores.values(), reverse=True)
@@ -190,6 +202,7 @@ def find_is_confident(query: str, scores: dict[str, float]) -> bool:
     match's full declaration. `scores` is ranking_scores()
     output. Only the top two VALUES are judged, so which tool
     wins a tie never matters — a tie is ambiguous."""
+    scores = _finite_scores(scores)
     if not scores:
         return False
     ordered = sorted(scores.values(), reverse=True)
@@ -256,7 +269,21 @@ def gemini_decl_for_names(registry: Any, names: Any,
     the conversion seam (test doubles) fall back to a deep
     copy of the canonical declaration, parameters untouched
     — the same fallback the old desktop builder had."""
-    names = tuple(names)
+    if isinstance(names, str):
+        names = (names,)
+    elif isinstance(names, (set, frozenset)):
+        names = tuple(sorted(
+            n for n in names if isinstance(n, str) and n))
+    elif isinstance(names, (list, tuple)):
+        names = tuple(dict.fromkeys(
+            n for n in names if isinstance(n, str) and n))
+    else:
+        return []
+    if description_cap is not None and (
+            isinstance(description_cap, bool)
+            or not isinstance(description_cap, int)
+            or description_cap < 0):
+        description_cap = None
     tools_map = getattr(registry, "_tools", None)
     cache_key = None
     if isinstance(tools_map, dict):
@@ -264,9 +291,13 @@ def gemini_decl_for_names(registry: Any, names: Any,
             id(registry), description_cap, names,
             hash(tuple(
                 (name,
-                 (tools_map.get(name) or {}).get("description", ""),
+                 (tools_map.get(name) if isinstance(
+                     tools_map.get(name), dict) else {}).get(
+                         "description", ""),
                  json.dumps(
-                     (tools_map.get(name) or {}).get("parameters"),
+                     (tools_map.get(name) if isinstance(
+                         tools_map.get(name), dict) else {}).get(
+                             "parameters"),
                      sort_keys=True, default=str))
                 for name in names)),
         )
@@ -283,13 +314,15 @@ def gemini_decl_for_names(registry: Any, names: Any,
     for name in names:
         if tools_map is not None and callable(safe_schema):
             entry = tools_map.get(name)
-            if entry is None:
+            if not isinstance(entry, dict):
                 continue
             decl: dict[str, Any] = {
                 "name": name,
-                "description": entry["description"],
+                "description": entry.get("description", "")
+                if isinstance(entry.get("description", ""), str)
+                else "",
             }
-            params = safe_schema(entry["parameters"])
+            params = safe_schema(entry.get("parameters") or {})
             if isinstance(params, dict) and params.get("properties"):
                 decl["parameters"] = params
         else:
@@ -455,6 +488,11 @@ def parse_activity_counts(text: str) -> dict[str, int]:
             continue
         if name in _NON_TOOL_LOG_SOURCES:
             continue
+        if "|" in line:
+            parts = [p.strip() for p in line.split("|")]
+            status = parts[2] if len(parts) >= 3 else ""
+            if status != "success":
+                continue
         counts[name] = counts.get(name, 0) + 1
     return counts
 
@@ -469,6 +507,9 @@ def activity_usage_counts(log_path: Any = None,
     (it may be cut mid-line) before parsing. A missing or
     unreadable log is {} — a fresh user — never an error."""
     try:
+        if isinstance(max_bytes, bool) \
+                or not isinstance(max_bytes, int) or max_bytes <= 0:
+            max_bytes = ACTIVITY_LOG_TAIL_BYTES
         path = Path(log_path) if log_path is not None \
             else activity_log_path()
         size = path.stat().st_size
@@ -525,7 +566,16 @@ def compute_resident_tool_names(
     candidates = [n for n in counts
                   if n not in core_set and n != "use_toolbox"]
     if known_names is not None:
-        known_order = {str(n): i for i, n in enumerate(known_names)}
+        if isinstance(known_names, str):
+            known_names = [known_names]
+        try:
+            known_list = list(known_names)
+        except TypeError:
+            known_list = []
+        known_order = {}
+        for i, n in enumerate(known_list):
+            if isinstance(n, str) and n not in known_order:
+                known_order[n] = i
         candidates = [n for n in candidates if n in known_order]
         candidates.sort(key=lambda n: (-counts[n], known_order[n]))
     else:
@@ -573,6 +623,7 @@ def resident_tool_names(usage_counts: dict[str, int] | None = None,
 
 def resident_declarations(registry: Any,
                           usage_counts: dict[str, int] | None = None,
+                          *, reserved_bytes: int = 0,
                           ) -> list[dict[str, Any]]:
     """Gemini declarations for the H6 resident set: the
     computed resident names in set order, then use_toolbox —
@@ -609,7 +660,11 @@ def resident_declarations(registry: Any,
         from .tool_profiles import HEADROOM_ALARM_BYTES as _alarm
     except Exception:
         _alarm = 10_000
-    ceiling = budget - _alarm
+    if isinstance(reserved_bytes, bool) \
+            or not isinstance(reserved_bytes, int) \
+            or reserved_bytes < 0:
+        reserved_bytes = 0
+    ceiling = budget - _alarm - reserved_bytes
     size_of = getattr(registry, "gemini_payload_size", None)
     if not callable(size_of):
         size_of = lambda decls: len(json.dumps(decls))  # noqa: E731
@@ -626,11 +681,39 @@ def resident_declarations(registry: Any,
     return decls
 
 
+def _canonical_tool_name(registry: Any, name: Any) -> str:
+    if not isinstance(name, str):
+        return ""
+    stripped = name.strip()
+    try:
+        raw_decls = registry.get_declarations()
+    except Exception:
+        return stripped
+    if not isinstance(raw_decls, (list, tuple)):
+        return stripped
+    names = [decl["name"] for decl in raw_decls
+             if isinstance(decl, dict)
+             and isinstance(decl.get("name"), str)]
+    if stripped in names:
+        return stripped
+    key = re.sub(r"[\s\-]+", "_", stripped.lower())
+    matches = {known for known in names if known.lower() == key}
+    if len(matches) == 1:
+        return matches.pop()
+    return stripped
+
+
 def _declaration(registry: Any, name: str) -> dict[str, Any] | None:
-    """One tool's full declaration from the registry, or None
-    when the name is unknown."""
-    for decl in registry.get_declarations():
-        if decl["name"] == name:
+    canonical = _canonical_tool_name(registry, name)
+    try:
+        raw_decls = registry.get_declarations()
+    except Exception:
+        return None
+    if not isinstance(raw_decls, (list, tuple)):
+        return None
+    for decl in raw_decls:
+        if isinstance(decl, dict) \
+                and decl.get("name") == canonical:
             return decl
     return None
 
@@ -655,14 +738,25 @@ def _mcp_declaration(entry: dict[str, Any]) -> dict[str, Any]:
     """
     from . import tools_gate as _tg  # Phase 3 F1: tools_gate moved to core/funnel/; Phase 3 F2a: toolbox now in core/funnel/ (intra-package sibling)
 
-    raw = entry.get("description", "") or ""
-    prefix = f"[External toolbox server '{entry['server']}'] "
-    desc = (_tg.wrap_mcp_content(entry["server"], prefix + raw)
+    if not isinstance(entry, dict):
+        return {}
+    server = entry.get("server")
+    composed = entry.get("composed")
+    if not isinstance(server, str) or not server.strip() \
+            or not isinstance(composed, str) or not composed.strip():
+        return {}
+    raw = entry.get("description", "")
+    if not isinstance(raw, str):
+        raw = ""
+    prefix = f"[External toolbox server '{server}'] "
+    desc = (_tg.wrap_mcp_content(server, prefix + raw)
             if raw.strip() else prefix)
+    parameters = entry.get("parameters")
     return {
-        "name": entry["composed"],
+        "name": composed,
         "description": desc,
-        "parameters": entry.get("parameters") or {},
+        "parameters": parameters if isinstance(parameters, dict)
+        else {},
     }
 
 
@@ -679,22 +773,47 @@ def _mcp_scores(query: str, bus: Any) -> dict[str, float]:
     q_raw = _tokens(query)
     if not q_raw:
         return {}
-    core = query_stems(query) if isinstance(query, str) else set()
-    expanded = (_expand(core) - core) - STOPWORD_STEMS
+    core, refused, _first = _query_polarity(query)
+    expanded = (_expand(core) - core - refused) - STOPWORD_STEMS
+    forbidden, _reasons = _negative_forbidden(query)
+    forbidden_sets = [
+        _stemmed(name.replace("_", " ")) - STOPWORD_STEMS
+        for name in forbidden]
     scores: dict[str, float] = {}
-    for entry in bus.list_tools():
-        composed = entry["composed"]
-        score = 0
-        if isinstance(query, str) and query.strip().lower() == composed:
-            score += 100
-        name_stems = _stemmed(entry["tool"].replace("_", " ")) \
+    try:
+        entries = bus.list_tools()
+    except Exception:
+        return {}
+    if not isinstance(entries, (list, tuple)):
+        return {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        composed = entry.get("composed")
+        tool = entry.get("tool")
+        if not isinstance(composed, str) or not composed.strip() \
+                or not isinstance(tool, str) or not tool.strip():
+            continue
+        description = entry.get("description", "")
+        if not isinstance(description, str):
+            description = ""
+        exact = isinstance(query, str) \
+            and query.strip().lower() == composed
+        score = 100 if exact else 0
+        name_stems = _stemmed(tool.replace("_", " ")) \
             - STOPWORD_STEMS
-        desc_stems = _stemmed(entry.get("description", "")) \
-            - STOPWORD_STEMS
+        desc_stems = _stemmed(description) - STOPWORD_STEMS
         score += 12 * len(core & name_stems)
         score += 6 * len(expanded & name_stems)
         score += 2 * len(core & desc_stems)
         score += len(expanded & desc_stems)
+        if not exact:
+            score -= 12 * len(refused & (name_stems | desc_stems))
+            if refused & name_stems:
+                score = min(score, -1)
+            if any(stems and stems <= name_stems
+                   for stems in forbidden_sets):
+                score -= 1000
         if score:
             scores[composed] = float(score)
     return scores

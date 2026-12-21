@@ -78,17 +78,28 @@ def _expand(stemmed: set[str]) -> set[str]:
 _BUILD_CACHE: dict = {}
 
 
-def build_index(group_members=None, declarations=None):
-    """Build the shared index.
+def _token_list(text) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    return _TOKEN_RE.findall(text.lower())
 
-    ``group_members`` defaults to the live GROUP_MEMBERS;
-    ``declarations`` defaults to the live registry. Pass both
-    explicitly in tests (a small fixture) instead of the live
-    catalogue. Returns an opaque dict: {"entries": [...]} where
-    each entry carries the tool name, its group, and a
-    {stemmed token: weight} map holding the BEST weight per
-    stem across its sources.
-    """
+
+def _copy_index(index):
+    return {
+        "_vyuk_index_version": 1,
+        "_entry_count": len(index["entries"]),
+        "entries": [
+            {"name": entry["name"], "group": entry["group"],
+             "tokens": dict(entry["tokens"]),
+             "phrases": frozenset(entry["phrases"])}
+            for entry in index["entries"]],
+        "inverted": {tok: list(hits)
+                     for tok, hits in index["inverted"].items()},
+        "sorted_tokens": list(index["sorted_tokens"]),
+    }
+
+
+def build_index(group_members=None, declarations=None):
     live_registry = None
     if group_members is None and declarations is None:
         from core.funnel.tools_registry import tools
@@ -103,33 +114,54 @@ def build_index(group_members=None, declarations=None):
             cached = _BUILD_CACHE.get("entry")
             if cached is not None and cached[0] == fingerprint \
                     and cached[2] is tools:
-                return cached[1]
+                return _copy_index(cached[1])
     if group_members is None:
         group_members = GROUP_MEMBERS
+    if not isinstance(group_members, dict):
+        group_members = {}
     group_of = {}
+    clean_groups = []
     for group, names in group_members.items():
-        for name in names:
-            group_of[name] = group
+        if not isinstance(group, str):
+            continue
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, (list, tuple)):
+            continue
+        clean_names = [name for name in names
+                       if isinstance(name, str) and name]
+        clean_groups.append((group, tuple(clean_names)))
+        for name in clean_names:
+            group_of.setdefault(name, group)
     if declarations is None:
         from core.funnel.tools_registry import tools
 
         declarations = tools.get_declarations()
-    descriptions = {d.get("name", ""): d.get("description", "")
-                    for d in declarations}
+    if not isinstance(declarations, (list, tuple)):
+        declarations = []
+    descriptions = {}
+    for declaration in declarations:
+        if not isinstance(declaration, dict):
+            continue
+        name = declaration.get("name")
+        if not isinstance(name, str) or not name \
+                or name in descriptions:
+            continue
+        description = declaration.get("description")
+        descriptions[name] = description \
+            if isinstance(description, str) else ""
     if live_registry is None or not (
             isinstance(getattr(live_registry, "generation", None),
                        int)):
-        fingerprint = hash((
-            tuple(sorted(
-                (group, tuple(names))
-                for group, names in group_members.items())),
+        fingerprint = (
+            tuple(sorted(clean_groups)),
             tuple(sorted(descriptions.items())),
-        ))
+        )
         cached = _BUILD_CACHE.get("entry")
         if cached is not None and cached[0] == fingerprint:
-            return cached[1]
+            return _copy_index(cached[1])
     entries = []
-    for name in sorted(group_of):
+    for name in sorted(set(group_of) & set(descriptions)):
         tokens: dict[str, int] = {}
 
         def _add(text, weight):
@@ -148,16 +180,18 @@ def build_index(group_members=None, declarations=None):
         entries.append({"name": name, "group": group_of[name],
                         "tokens": tokens,
                         "phrases": frozenset(
-                            " ".join(_tokens(phrase))
+                            " ".join(_token_list(phrase))
                             for phrase in TOOL_SYNONYMS.get(name, ()))})
     inverted: dict[str, list] = {}
     for position, entry in enumerate(entries):
         for tok, weight in entry["tokens"].items():
             inverted.setdefault(tok, []).append((position, weight))
-    index = {"entries": entries, "inverted": inverted,
+    index = {"_vyuk_index_version": 1,
+             "_entry_count": len(entries),
+             "entries": entries, "inverted": inverted,
              "sorted_tokens": sorted(inverted)}
     _BUILD_CACHE["entry"] = (fingerprint, index, live_registry)
-    return index
+    return _copy_index(index)
 
 
 def search(index, query, limit=50):
@@ -184,8 +218,38 @@ def search(index, query, limit=50):
         limit = 50
     if limit is not None and limit <= 0:
         return []
-    entries = (index or {}).get("entries") or []
-    raw = _tokens(query)
+    if not isinstance(index, dict):
+        return []
+    trusted_index = (
+        index.get("_vyuk_index_version") == 1
+        and isinstance(index.get("entries"), list)
+        and index.get("_entry_count") == len(index["entries"])
+        and isinstance(index.get("inverted"), dict)
+        and isinstance(index.get("sorted_tokens"), list))
+    raw_entries = index.get("entries")
+    entries = list(raw_entries) if trusted_index else []
+    entries_filtered = not isinstance(raw_entries, list)
+    if isinstance(raw_entries, list) and not trusted_index:
+        for entry in raw_entries:
+            if not isinstance(entry, dict) \
+                    or not isinstance(entry.get("name"), str) \
+                    or not isinstance(entry.get("group"), str) \
+                    or not isinstance(entry.get("tokens"), dict):
+                entries_filtered = True
+                continue
+            tokens = {tok: weight
+                      for tok, weight in entry["tokens"].items()
+                      if isinstance(tok, str)
+                      and isinstance(weight, int)
+                      and not isinstance(weight, bool)}
+            phrases = entry.get("phrases")
+            entries.append({
+                "name": entry["name"], "group": entry["group"],
+                "tokens": tokens,
+                "phrases": phrases if isinstance(
+                    phrases, (list, tuple, set, frozenset)) else ()})
+    raw_list = _token_list(query)
+    raw = set(raw_list)
     if not raw:
         return []
     core = {stem(t) for t in raw if t not in _STOPWORDS}
@@ -193,9 +257,34 @@ def search(index, query, limit=50):
         return []
     expanded = _expand(core) - core
     group_order = {g: i for i, g in enumerate(GROUP_MEMBERS)}
-    inverted = (index or {}).get("inverted")
+    inverted = index.get("inverted")
+    if entries_filtered:
+        inverted = None
+    if inverted is not None and not trusted_index:
+        valid_inverted = isinstance(inverted, dict)
+        if valid_inverted:
+            for tok, hits in inverted.items():
+                if not isinstance(tok, str) \
+                        or not isinstance(hits, (list, tuple)) \
+                        or any(not isinstance(hit, (list, tuple))
+                               or len(hit) != 2
+                               or not isinstance(hit[0], int)
+                               or isinstance(hit[0], bool)
+                               or not 0 <= hit[0] < len(entries)
+                               or not isinstance(hit[1], int)
+                               or isinstance(hit[1], bool)
+                               for hit in hits):
+                    valid_inverted = False
+                    break
+        if not valid_inverted:
+            inverted = None
     if inverted is not None:
-        sorted_tokens = index.get("sorted_tokens") or sorted(inverted)
+        raw_sorted = index.get("sorted_tokens")
+        sorted_tokens = raw_sorted if trusted_index or (
+            isinstance(raw_sorted, list)
+            and all(isinstance(tok, str) for tok in raw_sorted)
+            and set(raw_sorted) == set(inverted)) \
+            else sorted(inverted)
         totals: dict[int, int] = {}
         for qs in core:
             hits = inverted.get(qs) or []
@@ -225,7 +314,7 @@ def search(index, query, limit=50):
                 if weight // 2:
                     totals[position] = (
                         totals.get(position, 0) + weight // 2)
-        exact = " ".join(raw)
+        exact = " ".join(raw_list)
         for position, entry in enumerate(entries):
             if exact in entry.get("phrases", ()):
                 totals[position] = totals.get(position, 0) + 16
@@ -256,7 +345,7 @@ def search(index, query, limit=50):
             w = tokens.get(qs)
             if w:
                 score += w // 2
-        if " ".join(raw) in entry.get("phrases", ()):
+        if " ".join(raw_list) in entry.get("phrases", ()):
             score += 16
         if score:
             scored.append((-score, group_order.get(entry["group"], 99),
@@ -276,4 +365,4 @@ def get_index():
     global _INDEX
     if _INDEX is None:
         _INDEX = build_index()
-    return _INDEX
+    return _copy_index(_INDEX)

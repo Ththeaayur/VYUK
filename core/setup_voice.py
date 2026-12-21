@@ -86,12 +86,14 @@ SPOKEN_FORMS = {
     },
     "permissions": {
         "question": ("I need permission to hear your microphone. "
-                     "Is that OK? Say yes, or say 'skip' "
+                     "Say yes to always allow it — you can turn it "
+                     "off any time in Settings. Or say 'skip' "
                      "to decide later. Anything else, like your "
                      "screen or files, I will ask about separately "
                      "when you first ask me to use it."),
         "options": ("yes", "no", "skip"),
-        "help": ("Say yes to allow the microphone, "
+        "help": ("Say yes to always allow the microphone — "
+                 "Settings can turn it off again — "
                  "or skip to decide later. I won't listen "
                  "until you ask me to."),
     },
@@ -156,33 +158,61 @@ def parse_setup_answer(utterance: str) -> str:
     answer is "unknown", and the caller re-asks."""
     if not isinstance(utterance, str):
         return "unknown"
-    text = utterance.strip().lower()
-    if text.startswith("please "):
-        text = text[len("please "):].strip()
-    if text.endswith(" please"):
-        text = text[:-len(" please")].strip()
+    text = "".join(
+        ch for ch in utterance
+        if ch.isprintable()
+        and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                      "\u2066\u2067\u2068\u2069\u200e\u200f"
+                      "\u200b\u200c\u200d\ufeff")
+    text = text.strip().lower().replace("\u2019", "'")
+    text = text.strip("\"\u201c\u201d")
+    text = " ".join(text.replace("-", " ").split())
+    text = text.strip(" .!?")
+    while text.startswith("please "):
+        text = text[len("please "):].strip(" .!?")
+    while text.endswith(" please"):
+        text = text[:-len(" please")].strip(" .!?")
+    while text.endswith(" thanks") or text.endswith(" thank you"):
+        text = text.rsplit(" thank", 1)[0].strip(" .!?")
+    while text.endswith(" please"):
+        text = text[:-len(" please")].strip(" .!?")
     if not text:
+        return "unknown"
+    if text.startswith(("don't ", "do not ", "never ")) \
+            or (text.startswith("not ") and text != "not now"):
         return "unknown"
     if text in ("stop setup", "stop setup, i'll come back later",
                 "stop setup, i will come back later", "stop",
-                "cancel"):
+                "cancel", "cancel that", "cancel setup",
+                "stop setup now", "quit setup", "exit setup",
+                "pause setup", "stop for now", "come back later"):
         return "stop"
     if text in ("go back", "back"):
         return "back"
     if text in ("repeat that", "repeat", "say that again"):
         return "repeat"
-    if text in ("skip", "skip this step", "skip sign-in"):
+    if text in ("skip", "skip this step", "skip sign in",
+                "skip it", "skip this"):
         return "skip"
     if text in ("done", "finished", "i'm done", "i am done"):
         return "done"
-    if text in ("local only", "local", "this pc only"):
+    if text in ("local only", "local", "this pc only",
+                "on this pc", "offline"):
         return "local"
-    if text in ("cloud", "google"):
+    if text in ("cloud", "google", "cloud brain",
+                "google cloud"):
         return "cloud"
     if text == "both":
         return "both"
+    if text in ("always allow", "always allow microphone",
+                "always allow the microphone"):
+        return "always"
+    if text in ("allow once", "allow microphone once",
+                "allow the microphone once", "just this once"):
+        return "allow_once"
     if text in ("yes", "yeah", "yep", "ok", "okay", "sure",
-                "yeah sure", "yes please"):
+                "yeah sure", "yes please", "allow",
+                "allow microphone", "allow the microphone"):
         return "yes"
     if text in ("no", "nope", "not now", "no thanks",
                 "no thank you"):
@@ -214,8 +244,12 @@ def next_stage(current: str, action: str) -> str | None:
         return STAGES[idx - 1] if idx > 0 else current
     if action == "no" and current == "interaction":
         return current  # can't hear VYUK: stay, offer the helper path
+    if not isinstance(action, str):
+        return current
     if action in ("yes", "next", "done", "skip", "local", "cloud",
-                  "both") or action.startswith("task:"):
+                  "both", "always", "allow_once") or (
+                      action.startswith("task:")
+                              and action[5:].strip()):
         return STAGES[idx + 1] if idx + 1 < len(STAGES) else None
     return current
 
@@ -232,10 +266,19 @@ def normalize_states(states) -> dict:
         return out
     step_to_stage = {step: stage
                      for stage, step in STAGE_DIALOG_STEPS.items()}
+    rank = {"open": 0, "skipped": 1, "done": 2}
+    seen = {}
     for name, value in states.items():
         stage = name if name in out else step_to_stage.get(name)
-        if stage is not None and value in ("done", "skipped"):
-            out[stage] = value
+        if stage is None:
+            continue
+        cleaned = value.strip().lower() \
+            if isinstance(value, str) else "open"
+        if cleaned not in rank:
+            cleaned = "open"
+        if stage not in seen or rank[cleaned] < rank[seen[stage]]:
+            seen[stage] = cleaned
+    out.update(seen)
     return out
 
 
@@ -277,12 +320,24 @@ def voice_setup_requested(argv=None, environ=None) -> bool:
     process boundary (installer -> exe) and the env var survives
     a programmatic launch; either one alone is enough. Pure —
     argv/environ are injectable for tests."""
-    args = list(argv if argv is not None else sys.argv[1:])
+    raw_args = argv if argv is not None else sys.argv[1:]
+    if isinstance(raw_args, str):
+        args = [raw_args]
+    else:
+        try:
+            args = list(raw_args)
+        except Exception:
+            args = []
     if "--voice-setup" in args:
         return True
     env = environ if environ is not None else os.environ
-    return str(env.get("VYUK_VOICE_SETUP", "")).strip().lower() in (
-        "1", "true", "yes", "on")
+    try:
+        value = env.get("VYUK_VOICE_SETUP", "")
+    except Exception:
+        return False
+    if value is True:
+        return True
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def first_launch_voice_setup(stage_states, *,
@@ -302,7 +357,7 @@ def first_launch_voice_setup(stage_states, *,
     still resumes it (the driver takes the stored states).
     Pure — no Qt, no dialog.
     """
-    if voice_requested:
+    if voice_requested is True:
         return True
     states = normalize_states(stage_states)
     return all(states[name] == "open" for name in STAGES)
@@ -350,6 +405,9 @@ class VoiceSetupDriver:
         self.waiting: str | None = None  # unvoiceable step, if any
         self.brain_choice: str | None = None
         self.mic_allowed = False
+        self.mic_choice: str | None = None
+        self.first_task: str | None = None
+        self._finished = False
 
     @property
     def active(self) -> bool:
@@ -360,14 +418,34 @@ class VoiceSetupDriver:
         """Begin (or resume) voice setup: the first stage that is
         not done/skipped, its page shown and its question spoken.
         A run with nothing open finishes at once."""
-        if states:
-            self.states = normalize_states(states)
+        if self.stage is not None:
+            return
+        self._finished = False
+        self.waiting = None
+        self.brain_choice = None
+        self.mic_allowed = False
+        self.mic_choice = None
+        self.first_task = None
+        self.states = normalize_states(states) if states else {
+            name: "open" for name in STAGES}
         self.stage = resume_stage(self.states)
         if self.stage is None:
             self._finish()
             return
-        self._show_stage(self.stage)
-        self._speak(spoken_form(self.stage)["question"])
+        self._show(self.stage)
+        self._say(spoken_form(self.stage)["question"])
+
+    def _say(self, text) -> None:
+        try:
+            self._speak(text)
+        except Exception:
+            pass
+
+    def _show(self, stage) -> None:
+        try:
+            self._show_stage(stage)
+        except Exception:
+            pass
 
     def answer(self, utterance: str) -> None:
         """Feed one spoken answer in. Never raises; an unheard
@@ -392,15 +470,35 @@ class VoiceSetupDriver:
             # Cannot hear VYUK: stay on the stage and offer the
             # helper path (next_stage stays too — the line here
             # is the driver's half of that decision).
-            self._speak(_NO_HEAR_LINE)
+            self._say(_NO_HEAR_LINE)
             return
         if action == "unknown":
-            self._speak(spoken_form(self.stage)["help"])
+            self._say(spoken_form(self.stage)["help"])
             self._ask_current()
             return
         if action in ("local", "both", "cloud") \
                 and self.stage != "brain":
-            self._speak(spoken_form(self.stage)["help"])
+            self._say(spoken_form(self.stage)["help"])
+            self._ask_current()
+            return
+        if action in ("always", "allow_once") \
+                and self.stage != "permissions":
+            self._say(spoken_form(self.stage)["help"])
+            self._ask_current()
+            return
+        if self.stage == "brain" and action in (
+                "yes", "next", "done", "no"):
+            self._say(spoken_form(self.stage)["help"])
+            self._ask_current()
+            return
+        if self.stage == "permissions" and action in (
+                "next", "done"):
+            self._say(spoken_form(self.stage)["help"])
+            self._ask_current()
+            return
+        if self.stage == "first_mission" and action in (
+                "yes", "next", "done", "no"):
+            self._say(spoken_form(self.stage)["help"])
             self._ask_current()
             return
         if action == "cloud" and self.stage == "brain":
@@ -409,29 +507,51 @@ class VoiceSetupDriver:
             return
         if action in ("local", "both") and self.stage == "brain":
             self.brain_choice = action
-        if action == "yes" and self.stage == "permissions":
+        if action in ("yes", "always", "allow_once") \
+                and self.stage == "permissions":
             self.mic_allowed = True
+            self.mic_choice = "allow_once" \
+                if action == "allow_once" else "always"
         if action.startswith("task:"):
-            # A task is only an answer on the first-mission stage
-            # ("say a task" is its question). On interaction /
-            # brain / permissions a task-shaped utterance is not
-            # an answer to the question asked — re-ask instead of
-            # advancing on gibberish.
             if self.stage == "first_mission":
+                task = " ".join(action[5:].split())
+                if task in ("um", "uh", "er", "hmm", "help",
+                            "what", "hello", "hi", "hey",
+                            "never mind", "whatever"):
+                    self._say(spoken_form(self.stage)["help"])
+                    self._ask_current()
+                    return
+                self.first_task = task[:200]
                 self.states[self.stage] = "done"
-                self._move_to(next_stage(self.stage, action))
+                self._advance()
             else:
-                self._speak(spoken_form(self.stage)["help"])
+                self._say(spoken_form(self.stage)["help"])
                 self._ask_current()
             return
-        if action == "skip":
+        if action == "skip" or (
+                action == "no" and self.stage == "permissions"):
             self.states[self.stage] = "skipped"
-        elif action in ("yes", "next", "done", "local", "both"):
+            if self.stage == "brain":
+                self.brain_choice = None
+            if self.stage == "permissions":
+                self.mic_allowed = False
+                self.mic_choice = None
+            action = "skip"
+        elif action in ("yes", "next", "done", "local", "both",
+                        "always", "allow_once"):
             self.states[self.stage] = "done"
-        else:  # "no" anywhere but interaction: stay, re-ask
+        else:
             self._ask_current()
             return
-        self._move_to(next_stage(self.stage, action))
+        self._advance()
+
+    def _advance(self) -> None:
+        idx = STAGES.index(self.stage)
+        for stage in STAGES[idx + 1:]:
+            if self.states[stage] == "open":
+                self._move_to(stage)
+                return
+        self._move_to(None)
 
     def _answer_waiting(self, action: str) -> None:
         """An answer while the driver waits on an unvoiceable
@@ -443,40 +563,59 @@ class VoiceSetupDriver:
         if action == "stop":
             self._finish()
             return
+        if action == "back":
+            self.waiting = None
+            self.brain_choice = None
+            self._ask_current()
+            return
         if action == "repeat":
-            self._speak(unvoiceable_say(self.waiting))
+            self._say(unvoiceable_say(self.waiting))
             return
         if action == "done":
             self.states[self.stage] = "done"
             self.waiting = None
-            self._move_to(next_stage(self.stage, "done"))
+            self._advance()
             return
-        if action == "skip":
+        if action == "local":
+            self.states[self.stage] = "done"
+            self.waiting = None
+            self.brain_choice = "local"
+            self._advance()
+            return
+        if action in ("skip", "no"):
             self.states[self.stage] = "skipped"
             self.waiting = None
             if self.stage == "brain":
                 self.brain_choice = "both"
-            self._move_to(next_stage(self.stage, "skip"))
+            self._advance()
             return
-        self._speak(unvoiceable_say(self.waiting))
+        self._say(unvoiceable_say(self.waiting))
 
     def _start_cloud_wait(self) -> None:
         """The user chose the cloud brain: open the sign-in flow,
         speak the unvoiceable step, and wait for "done" or
         "skip sign-in". The brain stage is NOT marked done yet —
         it completes only when the sign-in is done or skipped."""
+        opened = False
         if self._on_cloud is not None:
             try:
-                self._on_cloud()
-            except Exception:  # noqa: BLE001 — the spoken wait
-                pass  # stands even if the browser never opened
+                opened = self._on_cloud() is not False
+            except Exception:
+                opened = False
         self.waiting = "google_sign_in"
-        self._speak(unvoiceable_say("google_sign_in"))
+        if opened:
+            self._say(unvoiceable_say("google_sign_in"))
+        else:
+            self._say(
+                "I could not open the Google sign-in for you. "
+                "Use the sign-in button on screen if you can, "
+                "then say 'done'. Or say 'skip sign-in' and "
+                "I'll work offline — you can sign in later.")
 
     def _ask_current(self) -> None:
         """Re-speak the current stage's question."""
         if self.stage is not None:
-            self._speak(spoken_form(self.stage)["question"])
+            self._say(spoken_form(self.stage)["question"])
 
     def _move_to(self, stage: str | None) -> None:
         """Move to the next stage (None = setup finished)."""
@@ -484,11 +623,17 @@ class VoiceSetupDriver:
         if stage is None:
             self._finish()
             return
-        self._show_stage(stage)
-        self._speak(spoken_form(stage)["question"])
+        self._show(stage)
+        self._say(spoken_form(stage)["question"])
 
     def _finish(self) -> None:
         """End the run: stage None, states handed to the GUI."""
+        if self._finished:
+            return
+        self._finished = True
         self.stage = None
         self.waiting = None
-        self._on_finish(dict(self.states))
+        try:
+            self._on_finish(dict(self.states))
+        except Exception:
+            pass

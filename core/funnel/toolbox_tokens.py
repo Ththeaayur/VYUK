@@ -53,7 +53,7 @@ ROUTER_PROMPT = (
 def _tokens(text: str) -> set[str]:
     if not isinstance(text, str):
         return set()
-    return set(_TOKEN.findall(text.lower()))
+    return set(_ordered_tokens(text))
 
 
 @lru_cache(maxsize=65536)
@@ -67,6 +67,15 @@ def stem(token: str) -> str:
     inflections, not to be Porter. Applied to BOTH the query
     and the tool side, so consistent over-stemming is harmless."""
     t = (token or "").lower()
+    t = {
+        "minimise": "minimize", "minimised": "minimized",
+        "maximise": "maximize", "maximised": "maximized",
+        "organise": "organize", "organised": "organized",
+        "summarise": "summarize", "summarised": "summarized",
+        "customise": "customize", "recognise": "recognize",
+        "behaviour": "behavior", "favourite": "favorite",
+        "colour": "color", "colours": "colors",
+    }.get(t, t)
     for suffix in ("ingly", "edly", "ing", "ed", "ies", "es", "er", "s"):
         if len(t) > len(suffix) + 2 and t.endswith(suffix):
             if suffix == "ies":
@@ -187,7 +196,10 @@ WORD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "read": ("open", "view", "speak"),
     "write": ("type", "create", "note"),
     "type": ("write", "keyboard", "text"),
-    "text": ("type", "write", "message"),
+    "text": ("type", "write", "message", "whatsapp"),
+    "dm": ("whatsapp", "message"),
+    "usd": ("dollar", "currency"),
+    "inr": ("rupee", "currency"),
     "message": ("text", "send", "chat"),
     "send": ("message", "email", "share"),
     "price": ("cost", "quote", "stock", "crypto"),
@@ -232,14 +244,34 @@ WORD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "copies": ("duplicate", "duplicates"),
     "secure": ("lock", "security", "protected"),
     "stored": ("remember", "memory", "recall"),
+    "percent": ("math", "calculate"),
+    "fan": ("home", "device", "switch"),
+    "thermostat": ("home", "temperature", "heating"),
+    "jacket": ("weather", "temperature", "outside"),
+    "umbrella": ("weather", "rain"),
+    "shares": ("stock", "price", "quote"),
+    "google": ("search", "web", "internet"),
+    "background": ("wallpaper", "desktop"),
+    "standup": ("meeting", "calendar", "event"),
+    "processor": ("cpu", "hardware"),
+    "ram": ("memory", "hardware", "system"),
+    "router": ("network", "wifi", "internet"),
+    "modem": ("network", "wifi", "internet"),
+    "dns": ("lookup", "resolve", "hostname"),
+    "headphones": ("bluetooth", "audio", "device"),
+    "earbuds": ("bluetooth", "audio", "device"),
 }
+
+
+_WORD_SYNONYMS_BY_STEM = {stem(key): values
+                          for key, values in WORD_SYNONYMS.items()}
 
 
 def _expand(tokens: set[str]) -> set[str]:
     """Query tokens plus their synonym tokens (all stemmed)."""
     out = set(tokens)
     for tok in list(tokens):
-        for phrase in WORD_SYNONYMS.get(tok, ()):
+        for phrase in _WORD_SYNONYMS_BY_STEM.get(tok, ()):
             out |= _stemmed(phrase)
     return out
 
@@ -259,8 +291,12 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                            "open spotify", "open discord", 'bring up an app', 'fire up an app'),
     "close_application": ("shut the app", "kill the program", "quit",
                           "close chrome", "shut down chrome",
-                          "close the app", 'get rid of that window', 'shut that app'),
-    "get_current_time_date": ("what time is it", "tell me the time", "current clock"),
+                          "close the app", 'get rid of that window', 'shut that app',
+                          "exit chrome", "exit the app",
+                          "quit chrome", "quit the app"),
+    "get_current_time_date": ("what time is it", "tell me the time", "current clock",
+                              "what day is it", "what date is it",
+                              "what day is it today", "what date is it today"),
     "world_clock": ("time in another city", "time zone",
                     "what time is it in", "time in tokyo",
                     "time in london", "time in new york"),
@@ -271,7 +307,9 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "set_volume_level": ("set the loudness", "volume to a level"),
     "media_control": ("pause the music", "next song", "play pause",
                       "resume the music", "resume music",
-                      "unpause the music", "resume playback", 'next track', 'skip track', 'previous track', 'hold the music', 'pause playback'),
+                      "unpause the music", "resume playback", 'next track', 'skip track', 'previous track', 'hold the music', 'pause playback',
+                      "stop the music", "stop music", "music off",
+                      "pause music"),
     # v5.52 (item 4): starting music had NO tool before this.
     "play_music": ("play some focus music", "focus music", "play music", "play some music", "play a song",
                    "put on some music", "play some jazz",
@@ -320,7 +358,9 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "forget_lesson": ("forget that lesson",
                       "forget the lesson about",
                       "unlearn that lesson"),
-    "set_brightness": ("dim the screen", "brighter display", 'screen is too dark', 'screen too bright', 'darken the display'),
+    "set_brightness": ("dim the screen", "brighter display", 'screen is too dark', 'screen too bright', 'darken the display',
+                       "darker screen", "screen darker",
+                       "dim screen"),
     "web_search": ("google this", "look it up online",
                    "search the internet", "book a table",
                    "restaurant booking", "reserve a table",
@@ -402,7 +442,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "notes": ("take a note", "show me my notes", "read my notes",
               "what did I note down", "note down", "jot down",
               "take notes", 'jot this down', 'jot it down',
-              "note this down"),
+              "note this down", "write a note", "write note",
+              "new note"),
     "wishlist": ("my wishlist", "what's on my wishlist",
                  "add that to my wishlist"),
     "watchlist": ("my watchlist", "what should I watch",
@@ -528,10 +569,17 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                     "whatsapp message", "message on whatsapp",
                     "send whatsapp", "whatsapp chat",
                     "whatsapp him", "whatsapp her",
-                    "whatsapp someone", 'whatsapp', 'shoot a whatsapp'),
+                    "whatsapp someone", 'whatsapp', 'shoot a whatsapp',
+                    "send a text", "text message", "direct message",
+                    "dm someone", "message someone", "text someone",
+                    "text him", "text her", "text them",
+                    "text", "dm"),
     "send_email": ("reply to that email", "reply to an email",
                    "send a reply", "answer that email",
-                   "email reply", 'send an email', 'email to', 'fire off an email', 'write an email to', 'email', 'email someone'),
+                   "email reply", 'send an email', 'email to', 'fire off an email', 'write an email to', 'email', 'email someone',
+                   "mail someone", "mail him", "mail her",
+                   "mail them", "send mail", "send a mail",
+                   "mail"),
     "write_file": ("write a python script", "write code",
                    "create a script", "write a program",
                    "write a script", "python script file",
@@ -563,7 +611,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "am i protected", "firewall status", 'security check', 'is this machine protected', 'am i protected', 'run a security check'),
     "recent_files": ("recent files", "recently opened files",
                      "my downloads", "files i opened recently",
-                     "downloads"),
+                     "downloads", "show downloads",
+                     "downloads folder"),
     "whats_pending": ("what is pending", "what should i do next",
                       "anything waiting", "pending items",
                       "waiting reminders"),
@@ -747,13 +796,94 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 
 
+_EXTRA_TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "home_control": ("turn the fan on", "fan on", "fan off",
+                     "dim the lights", "hallway lights",
+                     "front door locked", "door locked",
+                     "set the thermostat", "thermostat to",
+                     "living room fan", "turn on the fan"),
+    "file_control": ("move the folder", "move a folder",
+                     "move the invoices folder", "new folder",
+                     "make a folder", "create a folder"),
+    "quick_math": ("percent of", "percentage of"),
+    "media_control": ("pause the video", "pause video",
+                      "resume the video"),
+    "adjust_volume": ("turn it up", "turn it down",
+                      "a little louder", "a little quieter"),
+    "get_upcoming_events": ("on my calendar tomorrow",
+                            "calendar tomorrow",
+                            "what is on my calendar"),
+    "cancel_calendar_event": ("cancel the standup",
+                              "cancel tomorrows standup",
+                              "cancel the meeting tomorrow"),
+    "translations": ("translate into japanese",
+                     "how do you say", "say goodbye in",
+                     "translate thank you"),
+    "get_weather": ("need a jacket", "jacket today",
+                    "need an umbrella today"),
+    "search_email": ("check my email for", "emails from",
+                     "email from", "search my inbox for"),
+    "network_control": ("restart the router", "reboot the router",
+                        "restart the modem"),
+    "get_system_info": ("how much ram", "ram do i have",
+                        "memory usage"),
+    "hardware_info": ("what processor", "processor in this",
+                      "cpu model", "how much ram is installed"),
+    "set_startup_program": ("starting with windows",
+                            "stop starting with windows",
+                            "start with windows"),
+    "wifi_info": ("local ip address", "ip address on the local",
+                  "local network address"),
+    "dns_lookup": ("look up the dns", "dns for"),
+    "website_status": ("is this site down", "site down",
+                       "website down", "is it down"),
+    "search_file_contents": ("search my documents for",
+                             "documents containing",
+                             "search documents for the word"),
+    "set_wallpaper": ("desktop background",
+                      "change the background"),
+    "process_control": ("kill the process", "kill process",
+                        "terminate the process"),
+    "window_control": ("minimise this window",
+                       "maximise the window",
+                       "minimize this window",
+                       "maximize the window"),
+    "virtual_desktop": ("second desktop", "switch desktop",
+                        "other desktop"),
+    "press_hotkey": ("press ctrl", "press control",
+                     "press alt", "press the keys"),
+    "read_clipboard": ("what is on my clipboard",
+                       "on the clipboard"),
+    "get_stock_quote": ("shares doing", "how are shares",
+                        "share prices today"),
+    "web_search": ("google the", "google what", "google how"),
+    "launch_application": ("open task manager",
+                           "open the task manager",
+                           "open firefox", "task manager"),
+    "recall_memories": ("what is my dentists name",
+                        "what do you know about my"),
+    "power_control": ("restart the pc", "restart pc",
+                      "restart the computer"),
+    "write_file": ("create a presentation",
+                   "presentation about", "make a presentation"),
+}
+for _tool_name, _phrases in _EXTRA_TOOL_SYNONYMS.items():
+    TOOL_SYNONYMS[_tool_name] = tuple(
+        dict.fromkeys(TOOL_SYNONYMS.get(_tool_name, ()) + _phrases))
+
+
 def tool_search_text(decl: dict) -> str:
-    """The text a tool is ranked/embedded by: name words +
-    description + its TOOL_SYNONYMS phrases."""
+    if not isinstance(decl, dict):
+        return ""
     name = decl.get("name", "")
-    parts = [name.replace("_", " "), decl.get("description", "")]
+    if not isinstance(name, str):
+        name = ""
+    description = decl.get("description", "")
+    if not isinstance(description, str):
+        description = ""
+    parts = [name.replace("_", " "), description]
     parts.extend(TOOL_SYNONYMS.get(name, ()))
-    return " ".join(p for p in parts if p)
+    return " ".join(part for part in parts if part)
 
 
 _KEYWORD_TOKEN_CACHE: dict = {}
@@ -763,7 +893,15 @@ def _registry_cache_key(registry: Any):
     generation = getattr(registry, "generation", None)
     tools_map = getattr(registry, "_tools", None)
     if isinstance(generation, int) and isinstance(tools_map, dict):
-        return (id(registry), generation, len(tools_map))
+        return (id(registry), generation, len(tools_map),
+                hash(tuple(
+                    (name if isinstance(name, str) else "",
+                     entry.get("description", "")
+                     if isinstance(entry, dict)
+                     and isinstance(
+                         entry.get("description", ""), str)
+                     else "")
+                    for name, entry in tools_map.items())))
     return None
 
 
@@ -773,12 +911,26 @@ def _keyword_token_sets(registry: Any):
     if cache_key is not None and cached is not None \
             and cached[0] == cache_key and cached[2] is registry:
         return cached[1]
-    decls = registry.get_declarations()
+    try:
+        raw_decls = registry.get_declarations()
+    except Exception:
+        return ((), {}, {}, {}, {})
+    if not isinstance(raw_decls, (list, tuple)):
+        return ((), {}, {}, {}, {})
+    decls = [
+        decl for decl in raw_decls
+        if isinstance(decl, dict)
+        and isinstance(decl.get("name"), str)
+        and decl["name"].strip()]
     if cache_key is None:
         cache_key = hash(tuple(
-            (d.get("name", ""), d.get("description", ""))
+            (d["name"],
+             d.get("description", "")
+             if isinstance(d.get("description", ""), str)
+             else "")
             for d in decls))
-        if cached is not None and cached[0] == cache_key:
+        if cached is not None and cached[0] == cache_key \
+                and cached[2] is registry:
             return cached[1]
     rows = []
     for decl in decls:
@@ -803,10 +955,12 @@ def _keyword_token_sets(registry: Any):
             name_stems,
             frozenset(_stemmed(syn_text) - STOPWORD_STEMS)
             if syn_text else frozenset(),
-            frozenset(_stemmed(decl.get("description", ""))
-                      - STOPWORD_STEMS),
+            frozenset(_stemmed(
+                decl.get("description", "")
+                if isinstance(decl.get("description", ""), str)
+                else "") - STOPWORD_STEMS),
             syn_phrases,
-            frozenset(" ".join(_tokens(phrase))
+            frozenset(" ".join(dict.fromkeys(_ordered_tokens(phrase)))
                       for phrase in TOOL_SYNONYMS.get(name, ())),
         ))
     rows = tuple(rows)
@@ -849,42 +1003,147 @@ _NEGATORS = frozenset({
     "not", "never", "dont", "doesnt", "didnt", "wont",
     "isnt", "arent",
 })
+_NEGATION_FILLER = frozenset({
+    "ever", "really", "actually", "simply", "under",
+    "circumstances", "point", "life", "whatsoever",
+    "anymore", "all", "now",
+})
+_REFUSAL_VERBS = frozenset({"skip", "avoid", "forget"})
+_POLARITY_EXCLUDE = frozenset({
+    "instead", "don", "t", "without", "rather", "anything",
+    "everything", "ever", "whatsoever", "anymore",
+    "circumstances", "really", "actually", "simply",
+})
+_MERGED_TOKENS = {("whats", "app"): "whatsapp",
+                  ("e", "mail"): "email"}
+
+
+def _token_stream(query: str):
+    if not isinstance(query, str):
+        return [], set(), set(), set()
+    tokens: list[str] = []
+    boundaries: set[int] = set()
+    hard_boundaries: set[int] = set()
+    trailing_candidates: set[int] = set()
+    previous_end = 0
+    for match in _TOKEN.finditer(query.lower()):
+        word = match.group()
+        between = query[previous_end:match.start()]
+        previous_end = match.end()
+        merged = _MERGED_TOKENS.get(
+            (tokens[-1], word)) if tokens else None
+        if merged and between.strip() in ("", "-"):
+            tokens[-1] = merged
+            continue
+        if tokens and any(ch in between for ch in ",;:!?.\n"):
+            boundaries.add(len(tokens))
+            if any(ch in between for ch in ",!?.\n"):
+                hard_boundaries.add(len(tokens))
+            if word in ("no", "not", "never") and (
+                    any(ch in between for ch in "?.")
+                    or "," in between):
+                trailing_candidates.add(len(tokens))
+        tokens.append(word)
+    trailing = {pos for pos in trailing_candidates
+                if pos == len(tokens) - 1
+                or pos + 1 in boundaries}
+    return tokens, boundaries, hard_boundaries, trailing
 
 
 def _ordered_tokens(query: str) -> list[str]:
-    if not isinstance(query, str):
-        return []
-    return _TOKEN.findall(query.lower())
+    return _token_stream(query)[0]
 
 
-def _negated_indices(tokens: list[str]) -> set[int]:
+def _clause_boundaries(query: str) -> set[int]:
+    return _token_stream(query)[1]
+
+
+def _later_clause(tokens, boundaries, index) -> bool:
+    for boundary in boundaries:
+        if boundary > index + 1 and any(
+                word not in QUERY_STOPWORDS
+                for word in tokens[boundary:]):
+            return True
+    return False
+
+
+def _negated_indices(tokens: list[str],
+                     boundaries: frozenset | set = frozenset(),
+                     hard_boundaries: frozenset | set = frozenset(),
+                     trailing: frozenset | set = frozenset()) -> set[int]:
     negated: set[int] = set()
     index = 0
     while index < len(tokens):
         token = tokens[index]
+        if index in trailing:
+            negated.add(index)
+            clause_start = 0
+            for boundary in boundaries:
+                if boundary < index:
+                    clause_start = max(clause_start, boundary)
+            taken = 0
+            cursor = index - 1
+            while cursor >= clause_start and taken < 4:
+                if tokens[cursor] not in QUERY_STOPWORDS:
+                    negated.add(cursor)
+                    taken += 1
+                cursor -= 1
+            index += 1
+            continue
         span = 0
         start = index + 1
-        if token == "instead" and start < len(tokens) \
-                and tokens[start] == "of":
+        following = tokens[start] if start < len(tokens) else ""
+        after = tokens[start + 1] if start + 1 < len(tokens) else ""
+        if token == "instead" and following == "of":
             span = 2
             start += 1
-        elif token in _NEGATORS or (
-                token == "don" and start < len(tokens)
-                and tokens[start] == "t"):
+        elif token == "rather" and following == "than":
             span = 2
-            if token == "don":
+            start += 1
+        elif token in ("anything", "everything") \
+                and following == "but":
+            span = 2
+            start += 1
+        elif token == "without":
+            if following == "doubt" or (
+                    following == "a" and after == "doubt"):
+                span = 0
+            else:
+                span = 2
+        elif token == "no":
+            if following not in ("doubt", "problem", "worries"):
+                span = 2
+        elif token == "not" and following == "only":
+            span = 0
+        elif token in _NEGATORS or (
+                token in ("don", "doesn", "didn", "won",
+                          "isn", "aren")
+                and following == "t"):
+            if following not in ("worry", "worried"):
+                span = 2
+            if token in ("don", "doesn", "didn", "won",
+                         "isn", "aren"):
                 start += 1
-        elif token == "no" and index == 0:
-            span = 1
-        if not span:
+        elif token in _REFUSAL_VERBS and (
+                index in boundaries
+                or (index > 0 and tokens[index - 1] in (
+                    "and", "then", "but"))
+                or _later_clause(tokens, boundaries, index)):
+            span = 2
+        if not span or start in hard_boundaries:
             index += 1
             continue
         taken = 0
         cursor = start
         while cursor < len(tokens) and taken < span:
+            if taken and cursor in boundaries:
+                break
             word = tokens[cursor]
             if word in _SPAN_STOP:
                 break
+            if not taken and word in _NEGATION_FILLER:
+                cursor += 1
+                continue
             if word not in QUERY_STOPWORDS:
                 negated.add(cursor)
                 taken += 1
@@ -894,13 +1153,13 @@ def _negated_indices(tokens: list[str]) -> set[int]:
 
 
 def _query_polarity(query: str):
-    tokens = _ordered_tokens(query)
-    negated = _negated_indices(tokens)
+    tokens, boundaries, hard, trailing = _token_stream(query)
+    negated = _negated_indices(tokens, boundaries, hard, trailing)
     positive = {stem(word) for pos, word in enumerate(tokens)
                 if pos not in negated
                 and word not in QUERY_STOPWORDS
                 and word not in _NEGATORS
-                and word not in ("instead", "don", "t", "without")}
+                and word not in _POLARITY_EXCLUDE}
     refused = {stem(tokens[pos]) for pos in negated} - positive
     first_clause: set[str] = set()
     for pos, word in enumerate(tokens):
@@ -913,7 +1172,7 @@ def _query_polarity(query: str):
             continue
         if pos not in negated and word not in QUERY_STOPWORDS \
                 and word not in _NEGATORS \
-                and word not in ("instead", "don", "t", "without"):
+                and word not in _POLARITY_EXCLUDE:
             first_clause.add(stem(word))
     else:
         first_clause = set()
@@ -921,10 +1180,42 @@ def _query_polarity(query: str):
 
 
 def _positive_words(query: str) -> set[str]:
-    tokens = _ordered_tokens(query)
-    negated = _negated_indices(tokens)
+    tokens, boundaries, hard, trailing = _token_stream(query)
+    negated = _negated_indices(tokens, boundaries, hard, trailing)
     return {word for pos, word in enumerate(tokens)
             if pos not in negated}
+
+
+def _clause_initial_words(query: str) -> set[str]:
+    tokens, boundaries, hard, trailing = _token_stream(query)
+    negated = _negated_indices(tokens, boundaries, hard, trailing)
+    starts = {0} | set(boundaries)
+    starts.update(pos + 1 for pos, word in enumerate(tokens)
+                  if word in ("and", "then", "but"))
+    words: set[str] = set()
+    for start in starts:
+        cursor = start
+        while cursor < len(tokens) and tokens[cursor] in (
+                "please", "also", "then", "only", "not",
+                "never"):
+            cursor += 1
+        if cursor >= len(tokens) or cursor in negated:
+            continue
+        word = tokens[cursor]
+        if word in QUERY_STOPWORDS:
+            continue
+        words.add(word)
+        if word == "send":
+            for nxt in tokens[cursor + 1:cursor + 4]:
+                if nxt in ("email", "mail", "whatsapp"):
+                    if cursor + 1 + tokens[
+                            cursor + 1:cursor + 4].index(
+                                nxt) not in negated:
+                        words.add(nxt)
+                    break
+                if nxt not in QUERY_STOPWORDS:
+                    break
+    return words
 
 
 def keyword_scores(registry: Any, query: str) -> dict[str, float]:
@@ -943,6 +1234,8 @@ def keyword_scores(registry: Any, query: str) -> dict[str, float]:
     q_raw = _tokens(query)
     if not q_raw:
         return {}
+    ordered = list(dict.fromkeys(_ordered_tokens(query)))
+    exact_phrase = " ".join(ordered)
     core, refused, first_clause = _query_polarity(query)
     exact_name = query.strip().lower() if isinstance(query, str) else ""
     if not core and not exact_name:
@@ -955,17 +1248,19 @@ def keyword_scores(registry: Any, query: str) -> dict[str, float]:
     # document conversion to unit_convert). An exact-name
     # query is exempt: naming a tool is intent, not confusion.
     forbidden, _reasons = _negative_forbidden(query)
+    initial = _clause_initial_words(query)
     rows, weights, stem_index, exact_index, name_to_row = \
         _keyword_token_sets(registry)
 
     def weighted(query_stems, row_stems) -> float:
         return sum(weights.get(stem, 1.0)
-                   for stem in query_stems if stem in row_stems)
+                   for stem in sorted(query_stems)
+                   if stem in row_stems)
 
     candidates: set[int] = set()
     for stem in core | expanded | first_clause | refused:
         candidates.update(stem_index.get(stem, ()))
-    candidates.update(exact_index.get(" ".join(q_raw), ()))
+    candidates.update(exact_index.get(exact_phrase, ()))
     if exact_name in name_to_row:
         candidates.add(name_to_row[exact_name])
     for name in forbidden:
@@ -987,7 +1282,7 @@ def keyword_scores(registry: Any, query: str) -> dict[str, float]:
             matched = sum(1 for phrase in syn_phrases
                           if phrase <= core)
             score += 8 * min(matched, 2)
-            if " ".join(q_raw) in exact_phrases:
+            if exact_phrase in exact_phrases:
                 score += 12
         score += 2 * weighted(core, desc_stems)
         score += weighted(expanded, desc_stems)
@@ -996,9 +1291,17 @@ def keyword_scores(registry: Any, query: str) -> dict[str, float]:
             score += 8 * weighted(first_clause, syn_stems)
             score += 2 * weighted(first_clause, desc_stems)
         if refused:
-            score -= 12 * len(refused & name_stems)
+            penalty_stems = refused - (_expand(core) - core) \
+                - {"her", "him", "them", "he", "she"}
+            score -= 12 * len(
+                penalty_stems & (name_stems | syn_stems))
+            if exact_name != name and name_stems \
+                    and name_stems <= refused:
+                score = min(score, -1.0)
         if name in forbidden and exact_name != name:
             score -= NEGATIVE_PAIR_PENALTY
+        if name == "social_send" and initial & {"text", "dm"}:
+            score += 6
         if score:
             scores[name] = score
     return scores
@@ -1062,7 +1365,17 @@ def rank_tools_keyword(registry: Any, query: str, limit: int = 8) -> list[str]:
               if v > 0}
     if not scores:
         return []
-    order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
+    try:
+        raw_decls = registry.get_declarations()
+    except Exception:
+        raw_decls = []
+    order = {}
+    if isinstance(raw_decls, (list, tuple)):
+        for position, decl in enumerate(raw_decls):
+            if isinstance(decl, dict) and isinstance(
+                    decl.get("name"), str) \
+                    and decl["name"] not in order:
+                order[decl["name"]] = position
     ranked = sorted(scores, key=lambda n: (-scores[n], order.get(n, 0)))
     return ranked[:valid_rank_limit(limit)]
 
@@ -1435,6 +1748,133 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                         "tools cover Minesweeper, 2048 and "
                         "Solitaire only."),
     },
+    {
+        "id": "translate-vs-morse",
+        "groups": (("translat", "say"),),
+        "forbidden": ("morse_translate",),
+        "exclude_groups": (("morse",),),
+        "reason": "translating a language is not Morse code",
+        "unsupported": None,
+    },
+    {
+        "id": "local-ip-vs-public",
+        "groups": (("ip",), ("local", "lan")),
+        "forbidden": ("public_ip", "ip_geolocate"),
+        "reason": "the local address is not the public address",
+        "unsupported": None,
+    },
+    {
+        "id": "router-restart-vs-pc-power",
+        "groups": (("restart", "reboot"), ("router", "modem")),
+        "forbidden": ("power_control",),
+        "reason": "restarting the router is not restarting this PC",
+        "unsupported": None,
+    },
+    {
+        "id": "google-verb-vs-account",
+        "groups": (("google",),),
+        "forbidden": ("disconnect_google", "connect_google",
+                      "google_connection_status"),
+        "exclude_groups": (("account", "calendar", "drive",
+                            "gmail", "connect", "disconnect",
+                            "sign"),),
+        "reason": "searching with Google is not the Google account",
+        "unsupported": None,
+    },
+    {
+        "id": "calendar-read-vs-write",
+        "groups": (("calendar",),),
+        "phrases": ("on my calendar", "calendar tomorrow",
+                    "calendar today"),
+        "require_phrase": True,
+        "forbidden": ("create_calendar_event",
+                      "cancel_calendar_event",
+                      "reschedule_calendar_event"),
+        "exclude_groups": (("add", "create", "book", "cancel",
+                            "move", "reschedule", "delete",
+                            "remove", "put", "schedule", "set"),),
+        "reason": "reading the calendar is not changing it",
+        "unsupported": None,
+    },
+    {
+        "id": "hibernate-now-vs-setting",
+        "groups": (("hibernat",),),
+        "forbidden": ("hibernate_setting", "power_control"),
+        "exclude_groups": (("enable", "disable", "setting",
+                            "status", "turn"),),
+        "reason": "the hibernation setting is not hibernating now",
+        "unsupported": ("No tool hibernates this PC on request. "
+                        "hibernate_setting only reads or changes "
+                        "whether hibernation is enabled, and "
+                        "power_control covers shutdown, restart "
+                        "and sleep."),
+    },
+    {
+        "id": "bluetooth-pair-vs-list",
+        "groups": (("pair", "pairing"),
+                   ("bluetooth", "headphone", "earbud", "speaker")),
+        "forbidden": ("bluetooth_devices", "companion_pairing"),
+        "exclude_groups": (("phone",),),
+        "reason": "listing Bluetooth devices is not pairing one",
+        "unsupported": ("No tool pairs a Bluetooth device. "
+                        "bluetooth_devices only lists the devices "
+                        "Windows already knows about; pairing "
+                        "happens in Windows Bluetooth settings."),
+    },
+    {
+        "id": "email-search-vs-send",
+        "groups": (("email", "mail"),),
+        "phrases": ("email for", "emails from", "email from",
+                    "mail from", "inbox for"),
+        "require_phrase": True,
+        "forbidden": ("send_email", "save_email_draft",
+                      "get_email_triage", "get_unread_email"),
+        "exclude_groups": (("send", "write", "draft", "reply",
+                            "forward"),),
+        "reason": "looking for mail is not sending it",
+        "unsupported": None,
+    },
+    {
+        "id": "startup-vs-launch",
+        "groups": (("starting", "startup", "autostart"),
+                   ("windows", "boot")),
+        "forbidden": ("launch_application", "close_application"),
+        "reason": "starting with Windows is not starting now",
+        "unsupported": None,
+    },
+    {
+        "id": "site-down-vs-volume-down",
+        "groups": (("down",),
+                   ("com", "site", "website", "domain", "page")),
+        "forbidden": ("adjust_volume", "set_volume_level",
+                      "media_control"),
+        "reason": "a site being down is not turning sound down",
+        "unsupported": None,
+    },
+    {
+        "id": "clipboard-read-vs-write",
+        "groups": (("clipboard",),),
+        "phrases": ("on my clipboard", "clipboard contents",
+                    "what did i copy", "on the clipboard"),
+        "require_phrase": True,
+        "forbidden": ("write_clipboard", "clear_clipboard",
+                      "type_clipboard", "copy_file_to_clipboard"),
+        "exclude_groups": (("put", "clear", "wipe", "empty",
+                            "stick", "copy", "write", "paste"),),
+        "reason": "reading the clipboard is not writing it",
+        "unsupported": None,
+    },
+    {
+        "id": "booking-act-vs-booking-read",
+        "groups": (("book", "reserv", "order"),
+                   ("hotel", "flight", "cab", "taxi", "table",
+                    "restaurant", "food", "pizza")),
+        "forbidden": ("booking_trail", "my_itinerary",
+                      "pet_feeding_log", "mastery_table"),
+        "reason": "booking something new is not reading an "
+                  "existing booking",
+        "unsupported": None,
+    },
 )
 
 
@@ -1478,7 +1918,13 @@ def _negative_forbidden(query: str) -> tuple[set[str], list[str]]:
     reasons: list[str] = []
     raw = query.lower() if isinstance(query, str) else ""
     words = _positive_words(query)
+    initial = _clause_initial_words(query)
+    compound_channels = bool(
+        initial & {"email", "mail"} and "whatsapp" in initial)
     for entry in NEGATIVE_PAIRS:
+        if compound_channels and entry.get("id") == \
+                "whatsapp-vs-email":
+            continue
         if _negative_entry_fires(entry, raw, words):
             forbidden.update(entry["forbidden"])
             reasons.append(entry["id"])

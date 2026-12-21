@@ -161,8 +161,10 @@ import inspect
 import io
 import tokenize
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
+import math
 import re
 import threading
 
@@ -330,7 +332,11 @@ def capability_gate_class(capabilities) -> str:
     """The gate class for a declared capability list: "read",
     "egress" or "gated". No declaration, an empty list, or ANY
     unknown capability -> "gated" (the conservative default)."""
-    if not capabilities:
+    if not capabilities or isinstance(capabilities, (str, bytes)):
+        return "gated"
+    try:
+        capabilities = list(capabilities)
+    except TypeError:
         return "gated"
     worst = "read"
     for cap in capabilities:
@@ -360,6 +366,22 @@ _DERIVED_IMPORT_CAPS = {
     "importlib": "state", "webbrowser": "network",
     "sqlite3": "write", "multiprocessing": "shell",
     "zipfile": "write", "tarfile": "write",
+    "pickle": "state", "marshal": "state", "shelve": "write",
+    "dbm": "write", "runpy": "state", "code": "state",
+    "codeop": "state", "zipimport": "state",
+    "tempfile": "write", "mmap": "write", "signal": "state",
+    "keyring": "state", "asyncio": "network",
+    "builtins": "state", "gc": "state",
+    "win32api": "shell", "win32process": "shell",
+    "win32gui": "input", "win32security": "state",
+    "win32file": "write", "win32net": "state",
+    "win32service": "state", "win32com": "state",
+    "pythoncom": "state", "comtypes": "state", "wmi": "state",
+    "pywinauto": "input", "uiautomation": "input",
+    "playwright": "input", "selenium": "input",
+    "mss": "state", "cv2": "state", "sounddevice": "state",
+    "pyaudio": "state", "dns": "network", "cffi": "state",
+    "fcntl": "state", "termios": "state",
 }
 _DERIVED_CALL_CAPS = {
     "eval": "state", "exec": "state", "compile": "state",
@@ -370,6 +392,23 @@ _DERIVED_CALL_CAPS = {
 _DERIVED_ATTR_CAPS = {
     "write_text": "write", "write_bytes": "write",
     "unlink": "write", "rmtree": "write",
+    "touch": "write", "rename": "write", "replace": "write",
+    "mkdir": "write", "rmdir": "write", "symlink_to": "write",
+    "hardlink_to": "write", "write": "write",
+    "writelines": "write", "truncate": "write",
+    "chmod": "state",
+    "create_subprocess_exec": "shell",
+    "create_subprocess_shell": "shell",
+    "open_connection": "network",
+    "startfile": "shell",
+    "eval": "state", "exec": "state", "compile": "state",
+    "__import__": "state",
+    "environ": "state", "getenv": "state",
+    "__subclasses__": "state", "__globals__": "state",
+    "__builtins__": "state", "__dict__": "state",
+    "__code__": "state", "__closure__": "state",
+    "__base__": "state", "__bases__": "state",
+    "ProcessPoolExecutor": "shell",
 }
 _DERIVED_QUALIFIED_CAPS = {
     ("os", "system"): "shell", ("os", "popen"): "shell",
@@ -381,10 +420,41 @@ _DERIVED_QUALIFIED_CAPS = {
     ("os", "mkdir"): "write", ("os", "makedirs"): "write",
     ("os", "rmdir"): "write", ("os", "removedirs"): "write",
     ("os", "chmod"): "state", ("os", "chown"): "state",
+    ("os", "replace"): "write", ("os", "putenv"): "state",
+    ("os", "unsetenv"): "state",
     ("os", "kill"): "state", ("os", "truncate"): "write",
+    ("os", "startfile"): "shell",
+    ("os", "execle"): "shell", ("os", "execve"): "shell",
+    ("os", "execvpe"): "shell",
+    ("os", "spawnlp"): "shell", ("os", "spawnvp"): "shell",
+    ("os", "spawnlpe"): "shell", ("os", "spawnvpe"): "shell",
+    ("os", "posix_spawn"): "shell",
+    ("os", "posix_spawnp"): "shell",
+    ("os", "symlink"): "write", ("os", "link"): "write",
+    ("os", "mknod"): "write", ("os", "mkfifo"): "write",
+    ("os", "utime"): "write", ("os", "chflags"): "state",
+    ("os", "lchmod"): "state", ("os", "setuid"): "state",
+    ("os", "setgid"): "state", ("os", "chroot"): "state",
+    ("os", "fork"): "shell", ("os", "forkpty"): "shell",
+    ("os", "getenv"): "state",
     ("importlib", "import_module"): "state",
     ("pathlib", "write_text"): "write",
 }
+
+
+def _mode_string_is_write(value) -> bool:
+    return (isinstance(value, str) and 1 <= len(value) <= 4
+            and all(ch in "rwxab+t" for ch in value)
+            and any(ch in value for ch in "wax+"))
+
+
+def _attr_open_is_write(node) -> bool:
+    if _open_mode_is_write(node):
+        return True
+    if node.args and isinstance(node.args[0], ast.Constant):
+        return _mode_string_is_write(node.args[0].value)
+    return bool(node.args) and not isinstance(
+        node.args[0], ast.Constant)
 
 
 def _open_mode_is_write(node) -> bool:
@@ -402,6 +472,8 @@ def _open_mode_is_write(node) -> bool:
 
 
 def derived_capabilities(text: str) -> list[str]:
+    if not isinstance(text, str):
+        return ["state"]
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -423,6 +495,18 @@ def derived_capabilities(text: str) -> list[str]:
             if cap:
                 derived.add(cap)
             for alias in node.names:
+                if alias.name == "*":
+                    harmless = {
+                        "typing", "collections", "dataclasses",
+                        "enum", "math", "datetime", "decimal",
+                        "fractions", "itertools", "functools",
+                        "operator", "re", "json", "string",
+                        "textwrap", "unicodedata", "__future__"}
+                    if root == "os":
+                        derived.add("shell")
+                    elif root not in harmless:
+                        derived.add(cap or "state")
+                    continue
                 aliases[alias.asname or alias.name] = (
                     f"{module}.{alias.name}" if module else alias.name)
                 qualified = _DERIVED_QUALIFIED_CAPS.get(
@@ -456,8 +540,19 @@ def derived_capabilities(text: str) -> list[str]:
                 if func.id == "open" and _open_mode_is_write(node):
                     derived.add("write")
             elif isinstance(func, ast.Attribute):
-                if func.attr == "open" and _open_mode_is_write(node):
+                if func.attr == "open" and _attr_open_is_write(node):
                     derived.add("write")
+        elif isinstance(node, (ast.Assign, ast.AugAssign,
+                               ast.AnnAssign, ast.Delete)):
+            targets = (node.targets if isinstance(
+                node, (ast.Assign, ast.Delete)) else [node.target])
+            for target in targets:
+                for sub in ast.walk(target):
+                    if (isinstance(sub, ast.Subscript)
+                            and isinstance(sub.value, ast.Attribute)
+                            and sub.value.attr in ("environ",
+                                                   "modules")):
+                        derived.add("state")
     return sorted(derived)
 
 
@@ -507,6 +602,102 @@ except Exception:
         _version_newer = lambda a, b: False
 
 
+_SCHEMA_TYPES = {"string", "number", "integer", "boolean",
+                 "object", "array", "null"}
+_PROPERTY_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+
+
+_UNCLEAN_TEXT_RANGES = (
+    (0x200B, 0x200F), (0x2028, 0x202E), (0x2066, 0x2069),
+)
+
+
+def _clean_text(value, cap=2000) -> bool:
+    if not isinstance(value, str) or len(value) > cap:
+        return False
+    for ch in value:
+        code = ord(ch)
+        if code < 32 or 127 <= code <= 159 or code == 0xFEFF:
+            return False
+        if any(low <= code <= high
+               for low, high in _UNCLEAN_TEXT_RANGES):
+            return False
+    return True
+
+
+def _schema_text_bounded(value, depth=0) -> bool:
+    if depth > 8:
+        return False
+    if isinstance(value, str):
+        return _clean_text(value)
+    if isinstance(value, dict):
+        return len(value) <= 128 and all(
+            isinstance(key, str) and _clean_text(key, cap=128)
+            and _schema_text_bounded(item, depth + 1)
+            for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return len(value) <= 100 and all(
+            _schema_text_bounded(item, depth + 1)
+            for item in value)
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return abs(value) <= 10 ** 15
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def _valid_schema(schema, depth=0) -> bool:
+    if depth > 6 or not isinstance(schema, dict):
+        return False
+    if len(schema) > 32:
+        return False
+    kind = schema.get("type")
+    if kind is not None:
+        kinds = kind if isinstance(kind, list) else [kind]
+        if (not kinds or len(kinds) > 7
+                or len(set(map(str, kinds))) != len(kinds)
+                or any(k not in _SCHEMA_TYPES for k in kinds)):
+            return False
+    description = schema.get("description")
+    if description is not None and not _clean_text(description):
+        return False
+    properties = schema.get("properties")
+    if properties is not None:
+        if not isinstance(properties, dict) or len(properties) > 100:
+            return False
+        for key, sub in properties.items():
+            if (not isinstance(key, str)
+                    or not _PROPERTY_NAME_RE.match(key)
+                    or not _valid_schema(sub, depth + 1)):
+                return False
+    required = schema.get("required")
+    if required is not None:
+        if (not isinstance(required, list)
+                or len(required) > 100
+                or len(set(map(str, required))) != len(required)
+                or not all(isinstance(r, str)
+                           and _PROPERTY_NAME_RE.match(r)
+                           for r in required)):
+            return False
+    items = schema.get("items")
+    if items is not None and not _valid_schema(items, depth + 1):
+        return False
+    additional = schema.get("additionalProperties")
+    if additional is not None and not (
+            isinstance(additional, bool)
+            or _valid_schema(additional, depth + 1)):
+        return False
+    enum = schema.get("enum")
+    if enum is not None and (
+            not isinstance(enum, list) or len(enum) > 100
+            or not all(v is None or isinstance(
+                v, (str, int, float, bool)) for v in enum)):
+        return False
+    return _schema_text_bounded(schema)
+
+
 def static_plugin_meta(text: str) -> tuple[dict | None, str | None]:
     """The PLUGIN manifest read WITHOUT executing the file.
 
@@ -534,9 +725,11 @@ def static_plugin_meta(text: str) -> tuple[dict | None, str | None]:
     today. They stay post-exec/registrar concerns. The name —
     the collision-checked field — is the security-critical
     one, and it is fully determined here."""
+    if not isinstance(text, str):
+        return None, "plugin source must be text"
     try:
         tree = ast.parse(text)
-    except SyntaxError as exc:
+    except (SyntaxError, ValueError, RecursionError) as exc:
         return None, f"cannot parse the file (syntax error: {exc})"
     found = []
     for node in tree.body:
@@ -571,45 +764,63 @@ def static_plugin_meta(text: str) -> tuple[dict | None, str | None]:
                        "name cannot be validated before import")
     if not isinstance(literal, dict):
         return None, "PLUGIN is not a dict literal"
+    if len(literal) > 32 or not _schema_text_bounded(literal):
+        return None, ("PLUGIN manifest is not a bounded clean "
+                       "literal")
     name = literal.get("name")
     if not isinstance(name, str) or not name.strip():
         return None, "PLUGIN has no string 'name'"
-    if not _PLUGIN_NAME_RE.match(name):
+    if len(name) > 64 or not _PLUGIN_NAME_RE.match(name):
         return None, (f"PLUGIN name {name!r} is invalid — use "
                        "letters, digits, '_', '.' or '-'")
     description = literal.get("description")
-    if description is not None and (
-            not isinstance(description, str)
-            or len(description) > 2000):
-        return None, ("PLUGIN description must be text of at "
-                       "most 2000 characters")
+    if "description" in literal and not _clean_text(description):
+        return None, ("PLUGIN description must be one line of "
+                       "text of at most 2000 characters")
     parameters = literal.get("parameters")
-    if parameters is not None:
+    if "parameters" in literal:
         if not isinstance(parameters, dict):
             return None, "PLUGIN parameters must be a dict"
         if parameters.get("type", "object") != "object":
             return None, "PLUGIN parameters type must be object"
+        if not _valid_schema(parameters):
+            return None, ("PLUGIN parameters is not a valid "
+                           "bounded schema")
         properties = parameters.get("properties", {})
-        if not isinstance(properties, dict) or not all(
-                isinstance(k, str) and isinstance(v, dict)
-                for k, v in properties.items()):
-            return None, ("PLUGIN parameters properties must map "
-                           "names to schema dicts")
         required = parameters.get("required", [])
-        if (not isinstance(required, list) or not all(
-                isinstance(r, str) for r in required)
-                or not set(required) <= set(properties)):
+        if not set(required) <= set(properties):
             return None, ("PLUGIN parameters required must list "
                            "declared properties")
-    for field in ("version", "min_vyuk"):
+    for field in ("version", "min_vyuk", "max_vyuk"):
         value = literal.get(field)
-        if value is not None and _parse_version(value) is None:
+        if value is not None and (
+                not isinstance(value, str)
+                or value != value.strip()
+                or _parse_version(value) is None):
             return None, f"PLUGIN {field} is not a dotted-numeric version"
     min_vyuk = literal.get("min_vyuk")
     if min_vyuk is not None and _version_newer(min_vyuk, _VYUK_VERSION):
         return None, (f"PLUGIN needs VYUK {min_vyuk} or newer; "
                        f"this is {_VYUK_VERSION}")
-    return {"name": name, "description": description}, None
+    max_vyuk = literal.get("max_vyuk")
+    if max_vyuk is not None and _version_newer(_VYUK_VERSION, max_vyuk):
+        return None, (f"PLUGIN supports VYUK up to {max_vyuk}; "
+                       f"this is {_VYUK_VERSION}")
+    return {"name": name, "description": description,
+            "literal": copy.deepcopy(literal)}, None
+
+
+def _loads_no_duplicates(raw: bytes):
+    def build(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    return json.loads(raw.decode("utf-8"),
+                      object_pairs_hook=build)
 
 
 def load_hash_manifest(plugins_dir: Path | None = None) -> dict | None:
@@ -621,8 +832,11 @@ def load_hash_manifest(plugins_dir: Path | None = None) -> dict | None:
     passes over the same directory."""
     directory = plugins_dir or PLUGINS_DIR
     try:
-        data = json.loads(
-            (directory / HASH_MANIFEST_NAME).read_text(encoding="utf-8"))
+        with open(directory / HASH_MANIFEST_NAME, "rb") as handle:
+            raw = handle.read(1_000_001)
+        if len(raw) > 1_000_000:
+            return None
+        data = _loads_no_duplicates(raw)
     except Exception:  # noqa: BLE001
         return None
     return data if isinstance(data, dict) else None
@@ -645,12 +859,21 @@ def verify_shipped_manifest_signature(
     manifest_path = directory / HASH_MANIFEST_NAME
     sig_path = directory / HASH_MANIFEST_SIG_NAME
     try:
-        manifest_bytes = manifest_path.read_bytes()
+        with open(manifest_path, "rb") as handle:
+            manifest_bytes = handle.read(1_000_001)
     except Exception:  # noqa: BLE001
         return False, f"hash manifest {manifest_path} is missing " \
                       f"or unreadable"
+    if len(manifest_bytes) > 1_000_000:
+        return False, f"hash manifest {manifest_path.name} is " \
+                      f"oversized"
     try:
-        sig_text = sig_path.read_text(encoding="utf-8").strip()
+        with open(sig_path, "rb") as handle:
+            sig_raw = handle.read(4097)
+        if len(sig_raw) > 4096:
+            return False, f"signature sidecar {sig_path.name} is " \
+                          f"oversized"
+        sig_text = sig_raw.decode("utf-8").strip()
     except Exception:  # noqa: BLE001
         return False, f"signature sidecar {sig_path.name} is " \
                       f"missing or unreadable (unsigned manifest)"
@@ -706,38 +929,71 @@ def has_trust_prompt_handler() -> bool:
     return _trust_prompt_handler is not None
 
 
-def _user_trust_store_path() -> Path:
+def _user_trust_store_path(data_dir=None) -> Path:
     """Where user-approved plugin pins live: data/ — never the
     shipped manifest (rule (d2)). DATA_DIR is read fresh so
     suites can patch it to a fixture directory."""
-    return DATA_DIR / USER_TRUST_STORE_NAME
+    return (data_dir or DATA_DIR) / USER_TRUST_STORE_NAME
 
 
-def load_user_trusted_plugins() -> dict:
-    """The user store: {filename: pinned sha256} the human has
-    approved. {} when the store is missing or unreadable — an
-    unreadable store simply means everything unlisted prompts
-    (or refuses headless) again; it never grants anything."""
+def load_user_trusted_plugins(data_dir=None) -> dict:
     try:
-        data = json.loads(
-            _user_trust_store_path().read_text(encoding="utf-8"))
+        with open(_user_trust_store_path(data_dir), "rb") as handle:
+            raw = handle.read(1_000_001)
+        if len(raw) > 1_000_000:
+            return {}
+        data = _loads_no_duplicates(raw)
     except Exception:  # noqa: BLE001
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): str(v) for k, v in data.items()}
+    pins = {}
+    for key, value in data.items():
+        if (isinstance(key, str) and isinstance(value, str)
+                and Path(key).name == key
+                and "\\" not in key and ":" not in key
+                and key.casefold().endswith(".py")
+                and re.fullmatch(r"[0-9a-f]{64}", value)):
+            pins[key] = value
+    by_fold: dict = {}
+    for key, value in pins.items():
+        by_fold.setdefault(key.casefold(), set()).add(value)
+    return {key: value for key, value in pins.items()
+            if len(by_fold[key.casefold()]) == 1}
 
 
-def _pin_user_trusted_plugin(filename: str, sha256: str) -> bool:
+def _pin_user_trusted_plugin(filename: str, sha256: str,
+                             data_dir=None) -> bool:
     """Record one human approval in the user store. Returns True
     when the pin was written. A failed write is loud but not
     fatal to THIS load — the human did approve these exact
     bytes; the cost is only that the next load prompts again."""
-    store = load_user_trusted_plugins()
+    if (not isinstance(filename, str)
+            or Path(filename).name != filename
+            or "\\" in filename or ":" in filename
+            or not filename.casefold().endswith(".py")
+            or not isinstance(sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+        print(f"[Plugins] ERROR: refusing to pin a malformed "
+              f"plugin trust entry.")
+        return False
+    store_path = _user_trust_store_path(data_dir)
+    if store_path.exists():
+        try:
+            existing = _loads_no_duplicates(
+                store_path.read_bytes())
+        except Exception:  # noqa: BLE001
+            existing = None
+        if not isinstance(existing, dict):
+            print(f"[Plugins] ERROR: the user trust store is "
+                  f"unreadable; refusing to overwrite it while "
+                  f"pinning {filename}.")
+            return False
+    store = load_user_trusted_plugins(data_dir)
     store[filename] = sha256
     try:
         store_base.save_json_store(
-            _user_trust_store_path(), store, expect=dict,
+            store_path, store, expect=dict,
             indent=2, sort_keys=True)
         return True
     except Exception as e:  # noqa: BLE001
@@ -747,8 +1003,12 @@ def _pin_user_trusted_plugin(filename: str, sha256: str) -> bool:
         return False
 
 
+_UNSET = object()
+
+
 def _user_plugin_trusted(path: Path, actual: str,
-                         capabilities) -> bool:
+                         capabilities, handler=_UNSET,
+                         store=None, data_dir=None) -> bool:
     """The user-store verdict for one UNLISTED plugin file
     (v5.47, programme item 15, rule (d2)): True only when its
     exact bytes are already pinned from an earlier approval, or
@@ -757,7 +1017,9 @@ def _user_plugin_trusted(path: Path, actual: str,
     a handler that says no, a handler that raises — is a loud
     refusal. Called ONLY for files the shipped manifest does
     not list; see the governing rule (d3) in the docstring."""
-    pinned = load_user_trusted_plugins().get(path.name)
+    if store is None:
+        store = load_user_trusted_plugins(data_dir)
+    pinned = store.get(path.name)
     if pinned is not None and pinned == actual:
         print(f"[Plugins] {path.name}: user-added plugin, hash "
               f"matches its user-store pin — loading without a "
@@ -768,7 +1030,8 @@ def _user_plugin_trusted(path: Path, actual: str,
               f"hash CHANGED since it was trusted (pin "
               f"{pinned[:12]}…, file {actual[:12]}…) — it must "
               f"be approved again.")
-    handler = _trust_prompt_handler
+    if handler is _UNSET:
+        handler = _trust_prompt_handler
     if handler is None:
         print(f"[Plugins] ERROR: refusing {path.name}: it is a "
               f"user-added plugin (not in the signed shipped "
@@ -779,7 +1042,7 @@ def _user_plugin_trusted(path: Path, actual: str,
               f"core/plugin_loader.py.")
         return False
     try:
-        approved = bool(handler(path.name, actual, capabilities))
+        approved = handler(path.name, actual, capabilities) is True
     except Exception:  # noqa: BLE001 — a broken prompt denies
         print(f"[Plugins] ERROR: refusing {path.name}: the "
               f"trust-prompt handler raised:")
@@ -793,7 +1056,84 @@ def _user_plugin_trusted(path: Path, actual: str,
     print(f"[Plugins] {path.name}: user approved this "
           f"user-added plugin at the trust prompt — pinning its "
           f"hash in the user store ({USER_TRUST_STORE_NAME}).")
-    _pin_user_trusted_plugin(path.name, actual)
+    _pin_user_trusted_plugin(path.name, actual, data_dir=data_dir)
+    return True
+
+
+def decode_plugin_source(source_bytes):
+    if not isinstance(source_bytes, (bytes, bytearray)):
+        return None
+    try:
+        encoding, _consumed = tokenize.detect_encoding(
+            io.BytesIO(bytes(source_bytes)).readline)
+        return bytes(source_bytes).decode(encoding)
+    except Exception:
+        return None
+
+
+def _plugin_files(directory) -> list:
+    try:
+        entries = list(Path(directory).iterdir())
+    except OSError:
+        return []
+    files = [path for path in entries
+             if path.name.casefold().endswith(".py")
+             and not path.name.startswith("_")]
+    return sorted(files, key=lambda path: (path.name.casefold(),
+                                           path.name))
+
+
+def _clean_existing_names(existing_names) -> list:
+    if isinstance(existing_names, str):
+        return [existing_names]
+    try:
+        values = list(existing_names or ())
+    except TypeError:
+        return []
+    return [value for value in values if isinstance(value, str)]
+
+
+def _run_shape_ok(run, parameters) -> bool:
+    target = run
+    if (inspect.iscoroutinefunction(target)
+            or inspect.isgeneratorfunction(target)
+            or inspect.isasyncgenfunction(target)):
+        return False
+    call = getattr(target, "__call__", None)
+    if call is not None and not inspect.isfunction(target):
+        if (inspect.iscoroutinefunction(call)
+                or inspect.isgeneratorfunction(call)
+                or inspect.isasyncgenfunction(call)):
+            return False
+    try:
+        signature = inspect.signature(target)
+    except (TypeError, ValueError):
+        return True
+    properties = {}
+    if isinstance(parameters, dict):
+        props = parameters.get("properties")
+        if isinstance(props, dict):
+            properties = props
+    params = list(signature.parameters.values())
+    has_kwargs = any(param.kind is inspect.Parameter.VAR_KEYWORD
+                     for param in params)
+    accepted = {param.name for param in params
+                if param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                  inspect.Parameter.KEYWORD_ONLY)}
+    required_props = []
+    if isinstance(parameters, dict):
+        req = parameters.get("required")
+        if isinstance(req, list):
+            required_props = [r for r in req if isinstance(r, str)]
+    if not has_kwargs and not set(required_props) <= accepted:
+        return False
+    for param in params:
+        if (param.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                           inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                           inspect.Parameter.KEYWORD_ONLY)
+                and param.default is inspect.Parameter.empty
+                and param.name not in properties):
+            return False
     return True
 
 
@@ -811,17 +1151,29 @@ def regenerate_hash_manifest(plugins_dir: Path | None = None) -> dict:
     this tool must not be able to produce a loadable manifest
     on its own."""
     directory = plugins_dir or PLUGINS_DIR
-    directory.mkdir(exist_ok=True)
+    try:
+        directory.mkdir(exist_ok=True)
+    except OSError as exc:
+        print(f"[Plugins] ERROR: cannot use plugin directory "
+              f"{directory}: {plain_error_text(exc)}")
+        return {}
     previous = load_hash_manifest(directory) or {}
     manifest = {}
-    for path in sorted(directory.glob("*.py")):
-        if path.name.startswith("_"):
+    for path in _plugin_files(directory):
+        if path.is_symlink() or not path.is_file():
+            print(f"[Plugins] WARNING: {path.name} is not a "
+                  f"plain plugin file and was left out of the "
+                  f"hash manifest.")
             continue
-        if path.is_symlink():
-            print(f"[Plugins] WARNING: {path.name} is a symlink "
-                  f"and was left out of the hash manifest.")
+        try:
+            if path.stat().st_size > 1_000_000:
+                print(f"[Plugins] WARNING: {path.name} is over "
+                      f"the 1 MB plugin cap and was left out of "
+                      f"the hash manifest.")
+                continue
+            manifest[path.name] = _sha256_file(path)
+        except OSError:
             continue
-        manifest[path.name] = _sha256_file(path)
     added = sorted(set(manifest) - set(previous))
     if added:
         print(f"[Plugins] WARNING: regenerating adds "
@@ -861,13 +1213,16 @@ def _discover_fingerprint(plugins_dir: Path | None = None) -> tuple:
     the whole cost of a cache hit — no exec_module."""
     directory = plugins_dir or PLUGINS_DIR
     parts: list = []
-    for path in sorted(directory.glob("*.py")):
-        if path.name.startswith("_"):
-            continue
+    candidates = _plugin_files(directory)
+    parts.append(("plugin_file_count", len(candidates)))
+    for path in candidates[:200]:
         try:
-            parts.append((path.name, _sha256_file(path)))
+            size = path.stat().st_size
+            digest = (_sha256_file(path)
+                      if size <= 1_000_000 else None)
+            parts.append((path.name, size, digest))
         except Exception:  # noqa: BLE001 — unreadable is a change
-            parts.append((path.name, None))
+            parts.append((path.name, None, None))
     for name, path in (
             (HASH_MANIFEST_NAME, directory / HASH_MANIFEST_NAME),
             (HASH_MANIFEST_SIG_NAME, directory / HASH_MANIFEST_SIG_NAME),
@@ -879,7 +1234,26 @@ def _discover_fingerprint(plugins_dir: Path | None = None) -> tuple:
     return tuple(parts)
 
 
+_DISCOVER_LOCK = threading.RLock()
+_DISCOVER_LOCAL = threading.local()
+
+
 def discover_plugins(existing_names=None, refresh=False) -> list[dict[str, Any]]:
+    if (getattr(_DISCOVER_LOCAL, "depth", 0)
+            or getattr(_DISCOVER_LOCAL, "in_plugin_exec", False)):
+        print("[Plugins] ERROR: refusing a plugin discovery "
+              "requested from inside plugin discovery or plugin "
+              "import.")
+        return []
+    with _DISCOVER_LOCK:
+        _DISCOVER_LOCAL.depth = 1
+        try:
+            return _discover_plugins_locked(existing_names, refresh)
+        finally:
+            _DISCOVER_LOCAL.depth = 0
+
+
+def _discover_plugins_locked(existing_names=None, refresh=False) -> list[dict[str, Any]]:
     """Scans the plugins/ directory and loads all valid plugin modules.
 
     `existing_names` is the caller's snapshot of tool names that
@@ -914,17 +1288,37 @@ def discover_plugins(existing_names=None, refresh=False) -> list[dict[str, Any]]
         PLUGINS_DIR.mkdir(exist_ok=True)
     except OSError:
         return []
+    cleaned = _clean_existing_names(existing_names)
+    handler = _trust_prompt_handler
+    try:
+        hash(handler)
+        handler_key = handler
+    except TypeError:
+        handler_key = (type(handler).__name__, id(handler))
     key = (str(PLUGINS_DIR), str(DATA_DIR),
            _discover_fingerprint(),
-           frozenset(existing_names or ()),
-           id(_trust_prompt_handler))
+           frozenset(cleaned),
+           handler_key,
+           repr(PINNED_UPDATE_PUBLIC_KEY),
+           repr(PLUGIN_IMPORT_TIMEOUT_S))
     if not refresh and key in _DISCOVER_CACHE:
         return [copy.deepcopy(entry)
-                for entry in _DISCOVER_CACHE[key]]
-    discovered = _discover_plugins_uncached(existing_names)
+                for entry in _DISCOVER_CACHE[key][1]]
+    discovered = _discover_plugins_uncached(cleaned)
     _DISCOVER_CACHE.pop(key, None)
-    _DISCOVER_CACHE[key] = [copy.deepcopy(entry)
-                            for entry in discovered]
+    _DISCOVER_CACHE[key] = (handler, [copy.deepcopy(entry)
+                                      for entry in discovered])
+    settled_key = (str(PLUGINS_DIR), str(DATA_DIR),
+                   _discover_fingerprint(),
+                   frozenset(cleaned),
+                   handler_key,
+                   repr(PINNED_UPDATE_PUBLIC_KEY),
+                   repr(PLUGIN_IMPORT_TIMEOUT_S))
+    if settled_key != key:
+        _DISCOVER_CACHE.pop(settled_key, None)
+        _DISCOVER_CACHE[settled_key] = (
+            handler, [copy.deepcopy(entry)
+                      for entry in discovered])
     while len(_DISCOVER_CACHE) > 8:
         _DISCOVER_CACHE.pop(next(iter(_DISCOVER_CACHE)))
     return [copy.deepcopy(entry) for entry in discovered]
@@ -938,21 +1332,92 @@ def clear_plugin_cache() -> None:
     _DISCOVER_CACHE.clear()
 
 
+_LOADER_MUTABLE_GLOBALS = (
+    "_CAPABILITY_CLASS", "_CLASS_RANK", "_DERIVED_IMPORT_CAPS",
+    "_DERIVED_CALL_CAPS", "_DERIVED_ATTR_CAPS",
+    "_DERIVED_QUALIFIED_CAPS",
+)
+
+
+def _restore_loader_mutables(saved) -> None:
+    for name, contents in saved.items():
+        current = globals().get(name)
+        if isinstance(current, dict):
+            current.clear()
+            current.update(contents)
+        else:
+            globals()[name] = dict(contents)
+
+
 def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
+    saved_globals = dict(globals())
+    saved_mutables = {
+        name: dict(globals()[name])
+        for name in _LOADER_MUTABLE_GLOBALS
+        if isinstance(globals().get(name), dict)}
+    saved_cache = dict(_DISCOVER_CACHE)
+    try:
+        return _discover_plugins_scan(existing_names)
+    finally:
+        for name in list(globals()):
+            if name not in saved_globals:
+                del globals()[name]
+        globals().update(saved_globals)
+        _restore_loader_mutables(saved_mutables)
+        _DISCOVER_CACHE.clear()
+        _DISCOVER_CACHE.update(saved_cache)
+
+
+def _discover_plugins_scan(existing_names=None) -> list[dict[str, Any]]:
     """The full scan: hash/trust/collision checks, then
     exec_module per plugin. See discover_plugins() for the
     contract; this is the uncached half, called once per
     (fingerprint, snapshot) pair."""
+    global PLUGINS_DIR, DATA_DIR, _trust_prompt_handler
+    directory = PLUGINS_DIR
+    data_dir = DATA_DIR
+    handler = _trust_prompt_handler
+    load_pins = load_user_trusted_plugins
+    clean_names = _clean_existing_names
+    load_manifest = load_hash_manifest
+    verify_signature = verify_shipped_manifest_signature
+    plugin_files = _plugin_files
+    parse_caps = parse_capabilities
+    derive_caps = derived_capabilities
+    static_meta_of = static_plugin_meta
+    user_trusted = _user_plugin_trusted
+    run_shape_ok = _run_shape_ok
+    gate_class_of = effective_gate_class
+    decode_source = decode_plugin_source
+    discover_local = _DISCOVER_LOCAL
+    import_timeout = PLUGIN_IMPORT_TIMEOUT_S
+    saved_mutables = {
+        name: dict(globals()[name])
+        for name in _LOADER_MUTABLE_GLOBALS
+        if isinstance(globals().get(name), dict)}
+    pin_store = load_pins(data_dir)
     try:
-        PLUGINS_DIR.mkdir(exist_ok=True)
+        directory.mkdir(exist_ok=True)
     except OSError:
         return []
     discovered = []
-    taken = {str(n).casefold() for n in (existing_names or ())}
-    manifest = load_hash_manifest()
+    taken = {n.casefold()
+             for n in clean_names(existing_names)}
+    try:
+        manifest_bytes_before = (
+            directory / HASH_MANIFEST_NAME).read_bytes()
+    except OSError:
+        manifest_bytes_before = None
+    manifest = load_manifest(directory)
+    manifest_by_fold = {}
+    if isinstance(manifest, dict):
+        for manifest_name in manifest:
+            if isinstance(manifest_name, str):
+                manifest_by_fold.setdefault(
+                    manifest_name.casefold(), []).append(manifest_name)
     if manifest is None:
         print(f"[Plugins] ERROR: hash manifest "
-              f"{PLUGINS_DIR / HASH_MANIFEST_NAME} is missing or "
+              f"{directory / HASH_MANIFEST_NAME} is missing or "
               f"unreadable — refusing to load ANY plugin. If the "
               f"plugins are deliberate, regenerate it: "
               f"regenerate_hash_manifest() in core/plugin_loader.py.")
@@ -964,58 +1429,73 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
         # (d1) Authenticate the shipped manifest BEFORE trusting
         # any hash in it — once per scan, not once per file.
         shipped_sig_ok, shipped_sig_reason = \
-            verify_shipped_manifest_signature()
+            verify_signature(directory)
+        try:
+            manifest_bytes_after = (
+                directory / HASH_MANIFEST_NAME).read_bytes()
+        except OSError:
+            manifest_bytes_after = None
+        if manifest_bytes_after != manifest_bytes_before:
+            shipped_sig_ok = False
+            shipped_sig_reason = (
+                "the shipped manifest changed while it was "
+                "being verified")
         if not shipped_sig_ok:
             print(f"[Plugins] ERROR: the shipped plugin manifest "
-                  f"{PLUGINS_DIR / HASH_MANIFEST_NAME} is NOT "
+                  f"{directory / HASH_MANIFEST_NAME} is NOT "
                   f"trusted: {shipped_sig_reason}. Every plugin "
                   f"it lists is REFUSED. (A release manifest is "
                   f"signed offline — packaging/sign_manifest.py "
                   f"--plugin-manifest.)")
 
-    candidates = [path for path in sorted(PLUGINS_DIR.glob("*.py"))
-                  if not path.name.startswith("_")]
+    candidates = plugin_files(directory)
+    seen_stems = set()
     if len(candidates) > 200:
         print(f"[Plugins] ERROR: {len(candidates)} plugin files "
               f"found; only the first 200 are considered.")
         candidates = candidates[:200]
     for path in candidates:
+        _restore_loader_mutables(saved_mutables)
         if path.is_symlink():
             print(f"[Plugins] ERROR: refusing {path.name}: "
                   f"plugin files must not be symlinks.")
             continue
-        try:
-            if path.stat().st_size > 1_000_000:
-                print(f"[Plugins] ERROR: refusing {path.name}: "
-                      f"plugin files are capped at 1 MB.")
-                continue
-        except OSError as e:
+        if path.stem.casefold() in seen_stems:
             print(f"[Plugins] ERROR: refusing {path.name}: "
-                  f"could not stat it ({e}).")
+                  f"another plugin file already uses this "
+                  f"module name.")
             continue
+        seen_stems.add(path.stem.casefold())
         if manifest is None:
             print(f"[Plugins] ERROR: refusing {path.name}: no hash "
                   f"manifest to verify it against.")
             continue
         try:
-            actual = _sha256_file(path)
-        except Exception as e:  # noqa: BLE001
+            with open(path, "rb") as handle:
+                source_bytes = handle.read(1_000_001)
+        except Exception as e:
             print(f"[Plugins] ERROR: refusing {path.name}: could "
-                  f"not hash it ({e}).")
+                  f"not read it ({e}).")
             continue
+        if len(source_bytes) > 1_000_000:
+            print(f"[Plugins] ERROR: refusing {path.name}: "
+                  f"plugin files are capped at 1 MB.")
+            continue
+        actual = hashlib.sha256(source_bytes).hexdigest()
         # The capability declaration is parsed before the trust
         # branch: reading a file's head is not executing it, and
         # the trust prompt (d2) must show the human what the
         # plugin declares it needs.
-        try:
-            raw_text = path.read_text(encoding="utf-8",
-                                      errors="replace")
-        except Exception as e:  # noqa: BLE001
-            print(f"[Plugins] ERROR: refusing {path.name}: could "
-                  f"not read it ({e}).")
+        raw_text = decode_source(source_bytes)
+        if raw_text is None:
+            print(f"[Plugins] ERROR: refusing {path.name}: its "
+                  f"source cannot be decoded under its declared "
+                  f"encoding, so the scanned text would not be "
+                  f"the executed text — the file was NOT "
+                  f"imported.")
             continue
-        capabilities = parse_capabilities(raw_text)
-        derived = derived_capabilities(raw_text)
+        capabilities = parse_caps(raw_text)
+        derived = derive_caps(raw_text)
         effective = sorted(set(capabilities or ()) | set(derived))
         # Gate C (P2-1) — MANIFEST + COLLISION BEFORE IMPORT.
         # The plugin's name is read from the file's AST above
@@ -1024,7 +1504,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
         # plugin's top-level code — exactly what the old order
         # did for colliding or malformed plugins. A refusal
         # here means the file was NOT imported.
-        static_meta, static_err = static_plugin_meta(raw_text)
+        static_meta, static_err = static_meta_of(raw_text)
         if static_meta is None:
             print(f"[Plugins] ERROR: refusing {path.name}: its "
                   f"PLUGIN manifest cannot be validated before "
@@ -1038,7 +1518,13 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                   f"name — SKIPPED WITHOUT IMPORTING, the "
                   f"existing tool was NOT overridden.")
             continue
-        if path.name in manifest:
+        manifest_names = manifest_by_fold.get(path.name.casefold(), [])
+        if len(manifest_names) > 1:
+            print(f"[Plugins] ERROR: refusing {path.name}: the "
+                  f"shipped manifest lists this filename more "
+                  f"than once under different cases.")
+            continue
+        if manifest_names:
             # (d3) GOVERNING RULE: a listed file answers to the
             # shipped store ONLY — signature first, then hash.
             # The user store is never consulted for it, so a pin
@@ -1050,7 +1536,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                       f"manifest is not trusted "
                       f"({shipped_sig_reason}).")
                 continue
-            expected = manifest[path.name]
+            expected = manifest[manifest_names[0]]
             if actual != expected:
                 print(f"[Plugins] ERROR: refusing {path.name}: "
                       f"SHA-256 mismatch (manifest "
@@ -1065,8 +1551,11 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             # (d2) Not listed in the shipped manifest: a
             # user-added plugin. It needs a user-store pin for
             # these exact bytes or a fresh trust-prompt approval.
-            if not _user_plugin_trusted(path, actual, effective):
+            if not user_trusted(
+                    path, actual, effective, handler=handler,
+                    store=pin_store, data_dir=data_dir):
                 continue
+            pin_store[path.name] = actual
         try:
             # 10b ruling #21: namespaced module name. A plugin file
             # named e.g. json.py used to register as bare "json" in
@@ -1076,8 +1565,10 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             # single plugins/ dir makes same-stem collisions
             # impossible (one file per stem), so no suffix is needed.
             module_name = f"vyuk_plugin.{path.stem}"
+            loader = importlib.machinery.SourceFileLoader(
+                module_name, str(path))
             spec = importlib.util.spec_from_file_location(
-                module_name, path)
+                module_name, path, loader=loader)
             mod = importlib.util.module_from_spec(spec)
             # Register before exec_module (the importlib recipe):
             # a module-level @dataclass with string annotations
@@ -1089,9 +1580,8 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             sys.modules[module_name] = mod
             outcome = {}
 
-            source_bytes = path.read_bytes()
-
             def _exec_plugin():
+                discover_local.in_plugin_exec = True
                 try:
                     code = compile(source_bytes, str(path), "exec")
                     exec(code, mod.__dict__)
@@ -1102,13 +1592,16 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                 target=_exec_plugin, daemon=True,
                 name=f"vyuk-plugin-import-{path.stem}")
             worker.start()
-            worker.join(PLUGIN_IMPORT_TIMEOUT_S)
+            worker.join(import_timeout)
             if worker.is_alive():
                 sys.modules.pop(module_name, None)
+                mod.__dict__.clear()
                 print(f"[Plugins] ERROR: refusing {path.name}: "
                       f"import did not finish within "
-                      f"{PLUGIN_IMPORT_TIMEOUT_S:g} seconds and "
-                      f"was abandoned; discovery was not blocked.")
+                      f"{import_timeout:g} seconds and "
+                      f"was abandoned; discovery was not blocked, "
+                      f"but its code may still be running in the "
+                      f"background.")
                 continue
             if "error" in outcome:
                 sys.modules.pop(module_name, None)
@@ -1124,23 +1617,28 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                 sys.modules.pop(module_name, None)
                 print(f"[Plugins] Skipping {path.name}: missing PLUGIN dict or run() function")
                 continue
-            if inspect.iscoroutinefunction(plugin_run):
+            if not run_shape_ok(
+                    plugin_run,
+                    static_meta["literal"].get("parameters")):
                 sys.modules.pop(module_name, None)
                 print(f"[Plugins] ERROR: refusing {path.name}: "
-                      f"run() is async; plugin handlers must be "
-                      f"plain functions.")
+                      f"run() must be a plain function whose "
+                      f"required arguments match the declared "
+                      f"parameters.")
                 continue
+            runtime_name = plugin_meta.get("name")
+            plugin_meta = copy.deepcopy(static_meta["literal"])
 
             # Gate C (P2-1) — runtime/static consistency: the
             # executed PLUGIN name must be the statically
             # validated one. A plugin that rewrites its own
             # name after the literal (PLUGIN["name"] = ...) was
             # not the name that was collision-checked above.
-            if plugin_meta.get("name") != static_meta["name"]:
+            if runtime_name != static_meta["name"]:
                 sys.modules.pop(module_name, None)
                 print(f"[Plugins] ERROR: plugin from {path.name} "
                       f"declares a different name at runtime "
-                      f"({plugin_meta.get('name')!r}) than its "
+                      f"({runtime_name!r}) than its "
                       f"static manifest ({static_meta['name']!r}) "
                       f"— SKIPPED, the static check did not cover "
                       f"the runtime name.")
@@ -1164,7 +1662,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             plugin_meta["_capabilities"] = capabilities
             plugin_meta["_derived_capabilities"] = derived
             plugin_meta["_effective_capabilities"] = effective
-            plugin_meta["_gate_class"] = effective_gate_class(
+            plugin_meta["_gate_class"] = gate_class_of(
                 capabilities, derived)
             undeclared = sorted(set(derived) - set(capabilities or ()))
             if undeclared:
@@ -1178,6 +1676,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
                       f"it will be gated like a state-changing tool "
                       f"(the conservative default).")
             taken.add(str(name).casefold())
+            sys.modules[module_name] = mod
             discovered.append(plugin_meta)
             print(f"[Plugins] Loaded: {plugin_meta.get('name', path.stem)} from {path.name}")
 
@@ -1186,14 +1685,24 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             print(f"[Plugins] Error loading {path.name}:")
             traceback.print_exc()
 
+    if PLUGINS_DIR != directory:
+        PLUGINS_DIR = directory
+    if DATA_DIR != data_dir:
+        DATA_DIR = data_dir
+    if _trust_prompt_handler is not handler:
+        _trust_prompt_handler = handler
     return discovered
 
 
 def uninstall_user_plugin(filename) -> dict:
     if (not isinstance(filename, str)
+            or not filename or len(filename) > 255
             or Path(filename).name != filename
-            or not filename.endswith(".py")
-            or filename.startswith("_")):
+            or "/" in filename or "\\" in filename
+            or ":" in filename
+            or any(ord(ch) < 32 or ord(ch) == 127
+                   for ch in filename)
+            or not filename.casefold().endswith(".py")):
         return {"ok": False, "filename": filename,
                 "error": "Not a user plugin filename."}
     manifest = load_hash_manifest()
@@ -1207,36 +1716,66 @@ def uninstall_user_plugin(filename) -> dict:
         return {"ok": False, "filename": filename,
                 "error": "This is a shipped plugin; it cannot be "
                          "uninstalled through the user store."}
-    actual_name = filename
     try:
-        for entry in PLUGINS_DIR.iterdir():
-            if entry.name.casefold() == folded:
-                actual_name = entry.name
-                break
+        matches = [entry for entry in PLUGINS_DIR.iterdir()
+                   if entry.name.casefold() == folded]
     except OSError:
-        pass
-    path = PLUGINS_DIR / actual_name
-    removed_file = False
-    try:
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-            removed_file = True
-        elif path.exists():
+        matches = []
+    for entry in matches:
+        if not entry.is_symlink() and not entry.is_file():
             return {"ok": False, "filename": filename,
                     "error": "The plugin path is not a file."}
+    removed_files = []
+    try:
+        for entry in matches:
+            entry.unlink()
+            removed_files.append(entry.name)
     except OSError as exc:
+        for removed in removed_files:
+            sys.modules.pop(
+                f"vyuk_plugin.{Path(removed).stem}", None)
+        if removed_files:
+            clear_plugin_cache()
         return {"ok": False, "filename": filename,
+                "removed_files": removed_files,
                 "error": "Could not remove the plugin file. "
                 + plain_error_text(exc)}
+    removed_file = bool(removed_files)
+    actual_name = removed_files[0] if removed_files else filename
     removed_pycache = 0
+    pycache_skipped = False
     cache_dir = PLUGINS_DIR / "__pycache__"
-    try:
-        for cached in cache_dir.glob(
-                Path(actual_name).stem + ".*.pyc"):
-            cached.unlink()
-            removed_pycache += 1
-    except OSError:
-        pass
+    if cache_dir.is_symlink():
+        pycache_skipped = True
+    else:
+        stem_fold = Path(filename).stem.casefold()
+        cache_pattern = re.compile(
+            re.escape(stem_fold)
+            + r"\.(?:cpython-\d+(?:\.opt-\d+)?\.pyc|pyc)\Z")
+        try:
+            cached_entries = list(cache_dir.iterdir())
+        except OSError:
+            cached_entries = []
+        for cached in cached_entries:
+            if cache_pattern.match(cached.name.casefold()):
+                if cached.is_symlink() or not cached.is_file():
+                    pycache_skipped = True
+                    continue
+                try:
+                    cached.unlink()
+                    removed_pycache += 1
+                except OSError:
+                    pycache_skipped = True
+    store_path = _user_trust_store_path()
+    store_unreadable = False
+    if store_path.exists():
+        try:
+            existing_store = _loads_no_duplicates(
+                store_path.read_bytes())
+            store_unreadable = not isinstance(
+                existing_store, dict)
+        except Exception:
+            store_unreadable = True
     store = load_user_trusted_plugins()
     pin_keys = [name for name in store
                 if str(name).casefold() == folded]
@@ -1249,21 +1788,49 @@ def uninstall_user_plugin(filename) -> dict:
                 _user_trust_store_path(), store, expect=dict,
                 indent=2, sort_keys=True)
         except Exception as exc:
+            for removed in removed_files:
+                sys.modules.pop(
+                    f"vyuk_plugin.{Path(removed).stem}", None)
+            sys.modules.pop(
+                f"vyuk_plugin.{Path(filename).stem}", None)
+            clear_plugin_cache()
             return {"ok": False, "filename": filename,
                     "removed_file": removed_file,
+                    "removed_files": removed_files,
                     "error": "The plugin file was removed but its "
                              "trust pin could not be cleaned. "
                              + plain_error_text(exc)}
+    if store_unreadable:
+        for removed in removed_files:
+            sys.modules.pop(
+                f"vyuk_plugin.{Path(removed).stem}", None)
+        sys.modules.pop(f"vyuk_plugin.{Path(filename).stem}", None)
+        clear_plugin_cache()
+        return {"ok": False, "filename": filename,
+                "removed_file": removed_file,
+                "removed_files": removed_files,
+                "pin_removed": False,
+                "error": "The user trust store is unreadable, so "
+                         "any trust pin for this plugin could "
+                         "not be cleaned."}
     if not removed_file and not pin_removed:
         return {"ok": False, "filename": filename,
                 "removed_file": False, "pin_removed": False,
                 "error": "No such user plugin file or trust pin."}
-    sys.modules.pop(f"vyuk_plugin.{Path(actual_name).stem}", None)
+    for removed in removed_files:
+        sys.modules.pop(f"vyuk_plugin.{Path(removed).stem}", None)
+    sys.modules.pop(f"vyuk_plugin.{Path(filename).stem}", None)
     clear_plugin_cache()
     return {"ok": True, "filename": actual_name,
             "removed_file": removed_file,
+            "removed_files": removed_files,
             "pin_removed": pin_removed,
-            "removed_pycache": removed_pycache}
+            "removed_pycache": removed_pycache,
+            "pycache_skipped": pycache_skipped,
+            "reload_required": True,
+            "note": "A plugin tool already registered in this "
+                    "session stays callable until plugins are "
+                    "reloaded or the app restarts."}
 
 
 if __name__ == "__main__":  # documented regeneration path (H19c)

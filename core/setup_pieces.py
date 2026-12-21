@@ -27,6 +27,7 @@ grants, so tests never touch live data/ or the real grants store.
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,6 +47,13 @@ SETUP_PIECES: tuple[str, ...] = (
 )
 
 PIECE_IDS = SETUP_PIECES
+
+def _piece_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    folded = value.strip().casefold()
+    return folded if folded in PIECE_IDS else None
+
 
 PIECE_LABELS = {
     "google": "Google sign-in",
@@ -74,10 +82,11 @@ def piece_states(signals: dict[str, bool],
         signals = {}
     if not isinstance(declines, (set, frozenset, list, tuple)):
         declines = set()
-    declines = set(declines)
+    declines = {pid for pid in (_piece_id(d) for d in declines)
+                if pid is not None}
     out = {}
     for pid in PIECE_IDS:
-        if signals.get(pid):
+        if signals.get(pid) is True:
             out[pid] = "done"
         elif pid in declines:
             out[pid] = "declined"
@@ -104,7 +113,7 @@ def unfinished_labels(signals: dict[str, bool],
 def snooze_until(days: int = SNOOZE_DAYS,
                  now: datetime | None = None) -> str:
     """An ISO snooze deadline ``days`` from ``now``."""
-    base = now if now is not None else datetime.now()
+    base = now if isinstance(now, datetime) else datetime.now()
     try:
         span = float(days)
     except Exception:
@@ -128,6 +137,14 @@ def is_snoozed(until: str | None,
     except Exception:  # noqa: BLE001 — unparseable is not snoozed
         return False
     base = now if now is not None else datetime.now()
+    if not isinstance(base, datetime):
+        base = datetime.now()
+    if deadline.tzinfo is not None and base.tzinfo is None:
+        deadline = deadline.astimezone().replace(tzinfo=None)
+    elif deadline.tzinfo is None and base.tzinfo is not None:
+        base = base.astimezone().replace(tzinfo=None)
+    if deadline - base > timedelta(days=365):
+        return False
     return base < deadline
 
 
@@ -139,7 +156,7 @@ def card_visible(*, onboarded: bool, signals: dict[str, bool],
     at least one piece is still open, and the card is not
     snoozed. A fresh install that never ran the wizard reads
     False (the wizard itself is the way back there)."""
-    if not onboarded:
+    if onboarded is not True:
         return False
     if not unfinished_pieces(signals, declines):
         return False
@@ -158,7 +175,7 @@ def setup_card_state(*, onboarded: bool, signals: dict[str, bool],
     try:
         states = piece_states(signals, declines)
         unfin = [pid for pid in PIECE_IDS if states[pid] == "open"]
-        visible = bool(onboarded and unfin
+        visible = bool(onboarded is True and unfin
                        and not is_snoozed(snoozed_until, now=now))
         return {
             "visible": visible,
@@ -183,6 +200,9 @@ def record_declines(pieces: set[str] | frozenset[str], *,
             from .config_spec import (qsettings_get as _get,
                                       qsettings_set as _set)
             get_fn, set_fn = _get, _set
+        if isinstance(pieces, str) or not isinstance(
+                pieces, (set, frozenset, list, tuple)):
+            return
         store = {DECLINED_KEY: str(get_fn(DECLINED_KEY) or "")}
         write_declines(store, set(pieces))
         set_fn(DECLINED_KEY, store[DECLINED_KEY])
@@ -206,8 +226,8 @@ def read_declines(store: dict) -> set[str]:
     Never raises."""
     try:
         raw = str(store.get(DECLINED_KEY) or "")
-        return {pid for pid in (p.strip() for p in raw.split(";"))
-                if pid in PIECE_IDS}
+        return {pid for pid in (_piece_id(p) for p in raw.split(";"))
+                if pid is not None}
     except Exception:  # noqa: BLE001 — unreadable is undeclined
         return set()
 
@@ -218,8 +238,12 @@ def write_declines(store: dict,
     what is already there — a decline is never undone by
     recording another). Returns the store. Never raises."""
     try:
-        merged = read_declines(store) | {p for p in pieces
-                                         if p in PIECE_IDS}
+        if isinstance(pieces, str) or not isinstance(
+                pieces, (set, frozenset, list, tuple)):
+            return store
+        merged = read_declines(store) | {
+            pid for pid in (_piece_id(p) for p in pieces)
+            if pid is not None}
         store[DECLINED_KEY] = ";".join(sorted(merged))
     except Exception:  # noqa: BLE001 — a broken store keeps memory
         pass
@@ -239,21 +263,70 @@ def write_snooze(store: dict, until: str) -> dict:
     """Record a snooze deadline in the store. Returns the store.
     Never raises."""
     try:
-        store[SNOOZED_UNTIL_KEY] = str(until or "")
+        text = str(until or "")
+        if len(text) > 64:
+            text = ""
+        store[SNOOZED_UNTIL_KEY] = text
     except Exception:  # noqa: BLE001 — a broken store keeps memory
         pass
     return store
 
 
-def _token_present(path: Path) -> bool:
-    """A sign-in token file counts when it exists and parses as
-    a JSON object — a corrupt or empty file is not a sign-in.
-    Never raises."""
-    try:
-        if not path.is_file():
+_TOKEN_BACKENDS = ("keyring", "dpapi", "machine-key", "none-plaintext")
+
+
+def _token_text_usable(text: str) -> bool:
+    text = text.strip()
+    if text.startswith("VYUKENC1:"):
+        backend, sep, payload = text[len("VYUKENC1:"):].partition(":")
+        if not sep or backend not in _TOKEN_BACKENDS or not payload:
             return False
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return isinstance(data, dict) and bool(data)
+        try:
+            decoded = base64.b64decode(payload, validate=True)
+        except Exception:
+            return False
+        if backend == "none-plaintext":
+            return _token_text_usable(decoded.decode("utf-8", "replace"))
+        return len(decoded) >= 16
+    def no_duplicates(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate key")
+            obj[key] = value
+        return obj
+
+    try:
+        data = json.loads(text, object_pairs_hook=no_duplicates)
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    hidden = frozenset(
+        chr(code) for code in (
+            *range(0x200B, 0x2010), *range(0x202A, 0x202F),
+            *range(0x2060, 0x2065), 0xFEFF, *range(0x80, 0xA0)))
+    return any(
+        isinstance(data.get(key), str)
+        and "".join(ch for ch in data[key]
+                    if ch not in hidden).strip()
+        for key in ("refresh_token", "token", "access_token"))
+
+
+def _token_present(path: Path, token_name: str | None = None,
+                   allow_keyring: bool = False) -> bool:
+    try:
+        if allow_keyring and token_name:
+            from .google_services_token import _keyring_token_read
+
+            stored = _keyring_token_read(token_name)
+            if isinstance(stored, str) and _token_text_usable(stored):
+                return True
+        if path.is_symlink() or not path.is_file():
+            return False
+        if path.stat().st_size > 1_000_000:
+            return False
+        return _token_text_usable(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 — unparseable is not signed in
         return False
 
@@ -267,14 +340,14 @@ def browser_connected() -> bool:
         from .browser.extension_route import extension_probe
 
         available, _reason = extension_probe()
-        if available:
+        if available is True:
             return True
     except Exception:
         pass
     try:
         from .desktop.browser_enable import _is_connected
 
-        return bool(_is_connected())
+        return _is_connected() is True
     except Exception:
         return False
 
@@ -302,20 +375,31 @@ def live_signals(*, data_dir: str | Path | None = None,
     ``browser_probe`` is an injectable zero-arg callable for
     tests. Never raises - a failed probe reads as not done."""
     try:
-        if data_dir is None:
+        default_dir = data_dir is None
+        blank_dir = isinstance(data_dir, str) \
+            and not data_dir.strip()
+        if default_dir:
             from .config import DATA_DIR
 
             data_dir = DATA_DIR
-        data_dir = Path(data_dir)
-        google = _token_present(data_dir / "gemini_token.json")
-        services = _token_present(data_dir / "google_token.json")
+        if blank_dir:
+            google = False
+            services = False
+        else:
+            data_dir = Path(data_dir)
+            google = _token_present(
+                data_dir / "gemini_token.json",
+                "gemini_token.json", default_dir)
+            services = _token_present(
+                data_dir / "google_token.json",
+                "google_token.json", default_dir)
         if grants is None:
             from . import permission_grants as _pg
 
             grants = _pg
         try:
             if browser_probe is not None:
-                browser = bool(browser_probe())
+                browser = browser_probe() is True
             else:
                 browser = browser_connected()
         except Exception:
@@ -326,7 +410,7 @@ def live_signals(*, data_dir: str | Path | None = None,
                 has_session = getattr(
                     grants, "has_session_grant", None)
                 if callable(has_session):
-                    mic = bool(has_session("microphone"))
+                    mic = has_session("microphone") is True
         except Exception:
             mic = False
         return {"google": google, "gmail": services,

@@ -13,7 +13,8 @@ from typing import Any
 # (same objects), except _embedder_singleton, which is read live through
 # the embeddings module object in _find (see the INTENTIONAL comment there).
 from . import toolbox_embeddings as _embeddings_mod
-from .toolbox_declarations import (_declaration, _mcp_declaration,
+from .toolbox_declarations import (_canonical_tool_name,
+                                  _declaration, _mcp_declaration,
                                   _mcp_scores, _unsupported_task_message,
                                   find_is_confident, find_may_inline)
 from .toolbox_embeddings import ranking_scores
@@ -49,7 +50,23 @@ def _resident_names(registry: Any = None) -> set[str]:
     return set(core_tool_names())
 
 
+def _echo_query(query: Any) -> str:
+    text = query if isinstance(query, str) else ""
+    text = "".join(ch for ch in text
+                   if ch.isprintable()
+                   and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                                 "\u2066\u2067\u2068\u2069\ufeff")
+    text = " ".join(text.split())
+    if len(text) > 160:
+        text = text[:160] + "..."
+    return text
+
+
 def _find(registry: Any, query: str) -> str:
+    if not isinstance(query, str) or not query.strip():
+        return ("No tool matches ''. Try different "
+                "words — a verb and the thing it acts on.")
+    shown = _echo_query(query)
     scores = ranking_scores(registry, query)
     # v5.55 (Wave 1, HE-1): MCP tools join the same ranking.
     # ensure_all_enabled connects idle servers once (bounded;
@@ -65,13 +82,21 @@ def _find(registry: Any, query: str) -> str:
         _bus.ensure_all_enabled()
         for _entry in _bus.list_tools():
             _decl = _mcp_declaration(_entry)
-            mcp_decls[_decl["name"]] = _decl
+            if _decl.get("name"):
+                mcp_decls[_decl["name"]] = _decl
         scores = {**scores, **_mcp_scores(query, _bus)}
     except Exception:  # noqa: BLE001 — MCP never breaks find
         mcp_decls = {}
-    order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
-    hits = sorted((n for n in scores if scores[n] > 0),
-                  key=lambda n: (-scores[n], order.get(n, 0)))[:8]
+    order = {d["name"]: i for i, d in enumerate(registry.get_declarations())
+             if isinstance(d, dict) and isinstance(d.get("name"), str)}
+    hits = sorted(
+        (n for n in scores
+         if isinstance(scores[n], (int, float))
+         and not isinstance(scores[n], bool)
+         and scores[n] == scores[n]
+         and scores[n] not in (float("inf"), float("-inf"))
+         and scores[n] > 0),
+        key=lambda n: (-scores[n], order.get(n, len(order)), n))[:8]
     core = _resident_names(registry)
     # Audit fix Batch 2 (ROUTE-01): the ranking mode is stated,
     # never left to look embedding-backed. ranking_scores()
@@ -92,12 +117,12 @@ def _find(registry: Any, query: str) -> str:
                     and not find_may_inline(query, scores, hits[0])):
         _unsupported = _unsupported_task_message(query)
         if _unsupported is not None:
-            return (f"No suitable tool for '{query}' ({_mode}): "
+            return (f"No suitable tool for '{shown}' ({_mode}): "
                     f"{_unsupported}")
     if not hits:
-        return (f"No tool matches '{query}'. Try different "
+        return (f"No tool matches '{shown}'. Try different "
                 "words — a verb and the thing it acts on.")
-    lines = [f"Tools matching '{query}' (best first, {_mode}):"]
+    lines = [f"Tools matching '{shown}' (best first, {_mode}):"]
     for name in hits:
         if name in core:
             where = "call it directly — it is loaded this session"
@@ -150,6 +175,11 @@ def _find(registry: Any, query: str) -> str:
 
 
 def _describe(registry: Any, name: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        return {"status": "error", "kind": "validation",
+                "message": "Say which tool to describe: tool is "
+                           "required for action 'describe'."}
+    name = _canonical_tool_name(registry, name)
     decl = _declaration(registry, name)
     if decl is not None:
         return ("Full declaration for "
@@ -182,7 +212,7 @@ def _describe(registry: Any, name: str) -> str:
                 "tool set to this name, and args matching "
                 "the parameters above.")
     return {"status": "error", "kind": "unknown_tool",
-            "message": (f"Unknown tool: {name}. Use action "
+            "message": (f"Unknown tool: {_echo_query(name)}. Use action "
                         "'find' with a few words of what you "
                         "want to do.")}
 
@@ -237,14 +267,22 @@ def _coerce_call_args(dispatcher: str, name: str,
 
 def _call(registry: Any, name: str, args: Any,
           cancel_token=None) -> str:
-    if not name:
+    if not isinstance(name, str) or not name.strip():
         return {"status": "error", "kind": "validation",
                 "message": "Say which tool to call: tool is "
                            "required for action 'call'."}
+    name = _canonical_tool_name(registry, name)
     if name == "use_toolbox":
         return {"status": "error", "kind": "refused",
                 "message": "Refused: use_toolbox cannot call itself."}
-    known = {d["name"] for d in registry.get_declarations()}
+    try:
+        raw_decls = registry.get_declarations()
+    except Exception:
+        raw_decls = []
+    known = {decl["name"] for decl in raw_decls
+             if isinstance(decl, dict)
+             and isinstance(decl.get("name"), str)} \
+        if isinstance(raw_decls, (list, tuple)) else set()
     # v5.55 (Wave 1, HE-1): MCP names bypass the native known
     # check — execute()'s MCP branch resolves (and, when the
     # server is idle, connects) them itself, and reports an
@@ -255,9 +293,9 @@ def _call(registry: Any, name: str, args: Any,
         # string return as success, so the string form told
         # Gemini the call succeeded when nothing ran.
         return {"status": "error", "kind": "unknown_tool",
-                "message": (f"Unknown tool: {name}. Use action "
-                            "'find' with a few words of what you "
-                            "want to do.")}
+                "message": (f"Unknown tool: {_echo_query(name)}. "
+                            "Use action 'find' with a few words "
+                            "of what you want to do.")}
     args, problem = _coerce_call_args("use_toolbox", name, args)
     if problem is not None:
         # VYUK's own rejection, not server-sourced content, so
@@ -323,13 +361,16 @@ def use_toolbox(action: str = "", query: str = "", tool: str = "",
     """
     from .tools_registry import tools as registry  # Phase 3 F2a: toolbox now in core/funnel/; tools.py stays flat; Phase 4 S1b INTENTIONAL: registry split to funnel (intra-package)
 
-    act = (action or "").strip().lower()
+    act = action.strip().lower() if isinstance(action, str) else ""
     if act == "find":
-        return _find(registry, query or tool)
+        return _find(registry, query if isinstance(query, str)
+                     and query.strip() else tool)
     if act == "describe":
-        return _describe(registry, (tool or query or "").strip())
+        return _describe(
+            registry,
+            tool if isinstance(tool, str) and tool.strip() else query)
     if act == "call":
-        return _call(registry, (tool or "").strip(), args,
+        return _call(registry, tool, args,
                      cancel_token=cancel_token)
     return {"status": "error", "kind": "validation",
             "message": ("use_toolbox needs an action: 'find' "

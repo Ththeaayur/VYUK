@@ -227,14 +227,42 @@ def verify_manifest(skill_dir, manifest):
     (True, []) when every file matches, else (False, reasons)
     naming missing, changed, and extra files."""
     root = Path(skill_dir)
+    if not isinstance(manifest, dict):
+        return False, ["manifest is not a JSON object"]
     reasons = []
+    for rel, expected in manifest.items():
+        if not isinstance(rel, str) \
+                or not isinstance(expected, str):
+            reasons.append("manifest entry has an unexpected shape")
+            break
+    folded = [rel.casefold() for rel in manifest
+              if isinstance(rel, str)]
+    if len(folded) != len(set(folded)):
+        reasons.append(
+            "manifest has case-colliding file entries")
+    if not root.is_dir() or root.is_symlink():
+        return False, reasons + ["skill directory does not exist"]
     for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
         if path.is_symlink():
             reasons.append(
-                f"symlink not allowed in signed skill: "
-                f"{path.relative_to(root).as_posix()}")
-    actual = build_manifest(skill_dir)
-    for rel, expected in sorted(manifest.items()):
+                f"symlink not allowed in signed skill: {rel}")
+        elif path.is_dir():
+            if not any(path.iterdir()):
+                reasons.append(
+                    f"empty directory not in manifest: {rel}")
+        elif not path.is_file():
+            reasons.append(
+                f"special file not allowed in signed skill: {rel}")
+    try:
+        actual = build_manifest(skill_dir)
+    except OSError:
+        return False, reasons + ["skill files could not be read"]
+    for rel, expected in sorted(
+            (item for item in manifest.items()
+             if isinstance(item[0], str)
+             and isinstance(item[1], str)),
+            key=lambda item: item[0]):
         if rel not in actual:
             reasons.append(f"missing file: {rel}")
         elif actual[rel] != expected:
@@ -317,9 +345,20 @@ def verify_signed_manifest(skill_dir, public_key):
 # Trust store (withdrawable trust) + local kill list (SK4-14)
 # ---------------------------------------------------------------------------
 
+def _no_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
 def _load_json_file(path, default):
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(
+            Path(path).read_text(encoding="utf-8"),
+            object_pairs_hook=_no_duplicate_keys)
     except Exception:  # noqa: BLE001
         return default
     return data if isinstance(data, dict) else default
@@ -339,14 +378,40 @@ def load_trust_store(store_path):
 def is_trusted(store_path, key_id):
     """True only for an explicitly trusted key-id. Unknown keys
     are NOT trusted (deny-by-default)."""
-    entry = load_trust_store(store_path).get(key_id)
-    return bool(entry and entry.get("trusted") is True)
+    entry = load_trust_store(store_path).get(key_id) \
+        if isinstance(key_id, str) else None
+    return bool(isinstance(entry, dict)
+                and entry.get("trusted") is True)
+
+
+def _clean_key_id(key_id):
+    if not isinstance(key_id, str) or not key_id.strip() \
+            or len(key_id) > 200 \
+            or any(ord(ch) < 32 or ord(ch) == 127
+                   or ch in "\u200e\u200f\u202a\u202b\u202c"
+                   "\u202d\u202e\u2066\u2067\u2068\u2069"
+                   for ch in key_id):
+        raise ValueError("key-id must be plain bounded text")
+    return key_id.strip()
+
+
+def _clean_reason(reason):
+    if not isinstance(reason, str):
+        raise ValueError("reason must be text")
+    cleaned = "".join(
+        ch for ch in reason
+        if ord(ch) >= 32 and ord(ch) != 127
+        and ch not in "\u200e\u200f\u202a\u202b\u202c"
+        "\u202d\u202e\u2066\u2067\u2068\u2069")
+    return " ".join(cleaned.split())[:500]
 
 
 def trust_key(store_path, key_id, reason=""):
     """Mark a key-id trusted. Returns the stored entry."""
+    key_id = _clean_key_id(key_id)
     store = load_trust_store(store_path)
-    store[key_id] = {"trusted": True, "reason": reason}
+    store[key_id] = {"trusted": True,
+                     "reason": _clean_reason(reason)}
     _save_json_file(store_path, store)
     return store[key_id]
 
@@ -355,8 +420,10 @@ def untrust(store_path, key_id, reason=""):
     """Withdraw trust: hard-disables every skill signed with this
     key (the gate consults is_trusted(); an untrusted key's
     skills are refused). Returns the stored entry."""
+    key_id = _clean_key_id(key_id)
     store = load_trust_store(store_path)
-    store[key_id] = {"trusted": False, "reason": reason}
+    store[key_id] = {"trusted": False,
+                     "reason": _clean_reason(reason)}
     _save_json_file(store_path, store)
     return store[key_id]
 
@@ -368,11 +435,15 @@ def load_kill_list(kill_list_path):
 
 
 def kill_list_state(kill_list_path):
+    if not isinstance(kill_list_path, (str, Path)):
+        return {}, "kill list path is not a file path"
     path = Path(kill_list_path)
     if not path.exists():
         return {}, None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_no_duplicate_keys)
     except Exception as exc:
         return {}, ("kill list is unreadable. "
                     + plain_error_text(exc))
@@ -383,7 +454,8 @@ def kill_list_state(kill_list_path):
 
 def is_revoked(kill_list_path, key_id):
     """True when the key-id is on the local kill list."""
-    return key_id in load_kill_list(kill_list_path)
+    return isinstance(key_id, str) \
+        and key_id in load_kill_list(kill_list_path)
 
 
 def revoke_local(kill_list_path, key_id, reason):
@@ -391,6 +463,8 @@ def revoke_local(kill_list_path, key_id, reason):
     plain-language notice record. Nothing is deleted -- the
     record states what was turned off and why, so the disable
     is visible, not silent. Returns the notice record."""
+    key_id = _clean_key_id(key_id)
+    reason = _clean_reason(reason)
     notice = (
         f"Skill signed with key {key_id[:16]}... has been turned "
         f"off: {reason}. It was not deleted; it will not run, "

@@ -6,9 +6,10 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from ..version import VERSION, parse_version, version_newer
+from .. import store_base
+from ..version import VERSION, canonical_version, parse_version, version_newer
 from .updater_manifest import _read_manifest_map, _verify_staged_manifest  # INTENTIONAL: shared helpers
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _data_dir, _frozen_windows, _confined_child, _log, _manual_install_result, _now_iso, _package_root, _read_state_text, _read_version_file, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _backup_child, _data_dir, _flatten_text, _frozen_windows, _confined_child, _log, _parse_state_json, _manual_install_result, _now_iso, _package_root, _read_state_text, _read_version_file, _sha256_of, _staging_dir
 from .updater_pending import _read_marker  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel, _protected_in_inventory  # INTENTIONAL: shared helpers
 from .updater_records import (is_version_bad, record_rollback,
@@ -25,14 +26,13 @@ def _journal_path() -> Path:
 
 def _write_journal(record: dict) -> None:
     path = _journal_path()
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store_base.atomic_write(path, json.dumps(record, indent=2))
 
 
 def _read_journal() -> dict | None:
     try:
-        record = json.loads(_read_state_text(_journal_path()))
+        record = _parse_state_json(_read_state_text(_journal_path()))
     except Exception:  # noqa: BLE001 — missing/unreadable = no journal
         return None
     return record if isinstance(record, dict) else None
@@ -55,24 +55,60 @@ def _restore_from_backup(root: Path, backup_dir: Path,
     (empty = clean). Never raises."""
     failures: list[str] = []
     backed: set[str] = set()
+    try:
+        backup_root = backup_dir.resolve()
+        live_root = root.resolve()
+    except (OSError, RuntimeError):
+        return ["backup or install tree could not be resolved"]
+    failed_rels: set[str] = set()
     for path in backup_dir.rglob("*"):
+        if path.is_symlink():
+            rel = path.relative_to(backup_dir).as_posix()
+            failed_rels.add(rel)
+            failures.append(
+                f"{rel}: symlinked backup entry refused")
+            continue
         if path.is_file():
             rel = path.relative_to(backup_dir).as_posix()
             backed.add(rel)
-            if _is_protected_rel(rel) or rel == "data" or \
-                    rel.startswith("data/"):
+            lowered = rel.lower()
+            if _is_protected_rel(rel) or lowered == "data" or \
+                    lowered.startswith("data/"):
                 continue
-            dst = root / rel
+            dst = live_root / rel
             try:
+                parent = live_root
+                escaped = False
+                for part in Path(rel).parts[:-1]:
+                    parent = parent / part
+                    if parent.is_symlink():
+                        escaped = True
+                        break
+                if escaped:
+                    failed_rels.add(rel)
+                    failures.append(
+                        f"{rel!r}: outside the install tree")
+                    continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
+                if not dst.parent.resolve().is_relative_to(
+                        live_root):
+                    failed_rels.add(rel)
+                    failures.append(
+                        f"{rel!r}: outside the install tree")
+                    continue
+                if dst.is_symlink():
+                    dst.unlink()
                 shutil.copy2(path, dst)
             except Exception as exc:  # noqa: BLE001
+                failed_rels.add(rel)
                 failures.append(f"{rel}: {exc}")
     for rel in inventory:
-        if not isinstance(rel, str) or rel in backed:
+        if not isinstance(rel, str) or rel in backed or \
+                rel in failed_rels:
             continue
-        if _is_protected_rel(rel) or rel == "data" or \
-                rel.startswith("data/"):
+        lowered = rel.lower()
+        if _is_protected_rel(rel) or lowered == "data" or \
+                lowered.startswith("data/"):
             continue
         target = _confined_child(root, rel)
         if target is None:
@@ -125,9 +161,21 @@ def _perform_rollback(journal: dict) -> dict:
         return {"state": "error",
                 "message": "the rollback request is malformed — "
                            "nothing was changed"}
-    backup_dir = _confined_child(
-        _data_dir(), journal.get("backup_dir"))
-    if backup_dir is None or not backup_dir.is_dir():
+    if not isinstance(leaving_version, str) or \
+            not version_newer(leaving_version, version):
+        _remove_journal()
+        _log("rollback target is not older than the running "
+             "build - journal discarded, nothing changed")
+        write_startup_notice(
+            "The rollback request did not name an older build - "
+            "nothing was changed.")
+        return {"state": "error", "version": version,
+                "message": "the rollback target is not older than "
+                           "the running build - nothing was changed"}
+    backup_dir = _backup_child(_data_dir(), journal.get("backup_dir"))
+    if backup_dir is None or canonical_version(
+            _read_version_file(backup_dir / _VERSION_REL)) != \
+            canonical_version(version):
         _remove_journal()
         _log(f"rollback to {version} cannot run: its backup is "
              f"missing")
@@ -153,7 +201,7 @@ def _perform_rollback(journal: dict) -> dict:
                 "message": "the rollback was incomplete — "
                            "reinstall VYUK by hand to be safe"}
     live_version = _read_version_file(root / _VERSION_REL)
-    if live_version != version:
+    if canonical_version(live_version) != canonical_version(version):
         _remove_journal()
         _log(f"rollback to {version} restored files but the "
              f"version file reads {live_version!r}")
@@ -205,6 +253,19 @@ def _recover_interrupted(journal: dict) -> dict:
     from_version = journal.get("from_version")
     root = _package_root()
     if journal.get("phase") == "done":
+        live_version = _read_version_file(root / _VERSION_REL)
+        if canonical_version(live_version) != \
+                canonical_version(version):
+            _log("completed-update journal does not match the "
+                 "live version file - refusing to claim it applied")
+            write_startup_notice(
+                "A previous update record does not match the "
+                "installed version - reinstall VYUK by hand to "
+                "be safe.")
+            return {"state": "error", "version": version,
+                    "message": "a previous update record does not "
+                               "match the installed version - "
+                               "reinstall VYUK by hand to be safe"}
         _clear_staging()
         _remove_journal()
         _log(f"previous update to {version} had completed before "
@@ -212,9 +273,10 @@ def _recover_interrupted(journal: dict) -> dict:
         return {"state": "applied", "from": from_version, "to": version,
                 "detail": "a previous update had completed before "
                           "startup was interrupted; staging cleaned up"}
-    backup_dir = _confined_child(
-        _data_dir(), journal.get("backup_dir"))
-    if backup_dir is None or not backup_dir.is_dir():
+    backup_dir = _backup_child(_data_dir(), journal.get("backup_dir"))
+    if backup_dir is None or canonical_version(
+            _read_version_file(backup_dir / _VERSION_REL)) != \
+            canonical_version(from_version):
         _log(f"interrupted update to {version} cannot be recovered: "
              f"its backup is missing")
         write_startup_notice(
@@ -229,7 +291,9 @@ def _recover_interrupted(journal: dict) -> dict:
     inventory = journal.get("inventory")
     if not isinstance(inventory, list):
         inventory = []
-    failures = _restore_from_backup(root, backup_dir, inventory)
+    failures = _restore_from_backup(
+        root, backup_dir,
+        [r for r in inventory if isinstance(r, str)])
     _clear_staging()
     _remove_journal()
     if failures:
@@ -300,12 +364,18 @@ def _verify_staging(marker: dict) -> str | None:
 
 
 def _writable_probe(root: Path) -> bool:
-    probe = root / ".nova_update_probe"
+    import uuid
+    probe = root / f".nova_update_probe-{uuid.uuid4().hex[:12]}"
     try:
-        probe.write_text("probe", encoding="utf-8")
+        with open(probe, "x", encoding="utf-8") as fh:
+            fh.write("probe")
         probe.unlink()
         return True
     except OSError:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
 
@@ -692,9 +762,8 @@ def _apply_staged() -> dict:
               "backup_dir": f"{_BACKUP_DIRNAME}/{VERSION}"}
     try:
         applied_path = data_dir / _APPLIED_NAME
-        tmp = applied_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
-        os.replace(tmp, applied_path)
+        store_base.atomic_write(
+            applied_path, json.dumps(record, indent=2))
     except Exception:  # noqa: BLE001 — the swap itself already succeeded
         pass
     _clear_staging()

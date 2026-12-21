@@ -16,7 +16,9 @@ from typing import Any
 # B37 INTENTIONAL: embeddings blends the keyword ranking, so it imports
 # keyword_scores + tool_search_text from the tokens module (same objects).
 from .. import store_base
-from .toolbox_tokens import keyword_scores, tool_search_text, valid_rank_limit
+from .toolbox_tokens import (_query_polarity, _stemmed,
+                             keyword_scores, tool_search_text,
+                             valid_rank_limit)
 
 
 # ---------------------------------------------------------------------------
@@ -422,18 +424,58 @@ def _set_embedder_impl(embedder) -> None:
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a)) or 1.0
-    nb = math.sqrt(sum(y * y for y in b)) or 1.0
+    if not isinstance(a, (list, tuple)) \
+            or not isinstance(b, (list, tuple)) \
+            or not a or len(a) != len(b):
+        return 0.0
+    try:
+        av = [float(x) for x in a]
+        bv = [float(x) for x in b]
+    except (TypeError, ValueError):
+        return 0.0
+    if not all(math.isfinite(x) for x in av + bv):
+        return 0.0
+    dot = sum(x * y for x, y in zip(av, bv))
+    na = math.sqrt(sum(x * x for x in av)) or 1.0
+    nb = math.sqrt(sum(y * y for y in bv)) or 1.0
     return dot / (na * nb)
+
+
+def _valid_vectors(names: list[str], vectors: Any,
+                   ) -> dict[str, list[float]] | None:
+    if not isinstance(vectors, (list, tuple)) \
+            or len(vectors) != len(names):
+        return None
+    out: dict[str, list[float]] = {}
+    dims = None
+    for name, vec in zip(names, vectors):
+        if not isinstance(vec, (list, tuple)) or not vec:
+            return None
+        try:
+            vals = [float(x) for x in vec]
+        except (TypeError, ValueError):
+            return None
+        if not all(math.isfinite(x) for x in vals):
+            return None
+        if dims is None:
+            dims = len(vals)
+        elif len(vals) != dims:
+            return None
+        out[name] = vals
+    return out
 
 
 def _tool_embedding_vectors(registry: Any, embedder) -> dict[str, list[float]]:
     """Tool name -> embedding, cached under data/embeddings/
     keyed by a hash of all search texts. A bad cache is ignored
     (recomputed), never fatal."""
-    decls = [d for d in registry.get_declarations()
-             if d["name"] != "use_toolbox"]
+    raw_decls = registry.get_declarations()
+    if not isinstance(raw_decls, (list, tuple)):
+        return {}
+    decls = [decl for decl in raw_decls
+             if isinstance(decl, dict)
+             and isinstance(decl.get("name"), str)
+             and decl["name"] != "use_toolbox"]
     fingerprint_src = "minilm-v2-128tok\n" + "\n".join(
         f"{d['name']}|{tool_search_text(d)}" for d in decls)
     fingerprint = hashlib.sha256(fingerprint_src.encode()).hexdigest()
@@ -444,20 +486,32 @@ def _tool_embedding_vectors(registry: Any, embedder) -> dict[str, list[float]]:
     use_cache = isinstance(embedder, OnnxEmbedder)
     if not use_cache:
         texts = [tool_search_text(d) for d in decls]
-        vectors = embedder.embed(texts)
-        return {d["name"]: v for d, v in zip(decls, vectors)}
+        vectors = _valid_vectors(
+            [d["name"] for d in decls], embedder.embed(texts))
+        if vectors is None:
+            raise ValueError("embedder returned malformed vectors")
+        return vectors
     try:
         import json as _json
 
         cached = _json.loads(cache_path.read_text(encoding="utf-8"))
         if cached.get("fingerprint") == fingerprint:
-            return {k: [float(x) for x in v]
-                    for k, v in cached.get("vectors", {}).items()}
+            raw = cached.get("vectors", {})
+            if isinstance(raw, dict) \
+                    and set(raw) == {d["name"] for d in decls}:
+                vectors = _valid_vectors(
+                    [d["name"] for d in decls],
+                    [raw[d["name"]] for d in decls])
+                if vectors is not None:
+                    return vectors
     except Exception:  # noqa: BLE001 — cache is a nicety
         pass
     texts = [tool_search_text(d) for d in decls]
-    vectors = embedder.embed(texts)
-    out = {d["name"]: v for d, v in zip(decls, vectors)}
+    vectors = _valid_vectors(
+        [d["name"] for d in decls], embedder.embed(texts))
+    if vectors is None:
+        raise ValueError("embedder returned malformed vectors")
+    out = vectors
     try:
         import json as _json
 
@@ -477,11 +531,31 @@ def semantic_scores(registry: Any, query: str, embedder=None) -> dict[str, float
         return {}
     try:
         vectors = _tool_embedding_vectors(registry, embedder)
-        query_vec = embedder.embed([query])[0]
+        raw_query = embedder.embed([query])
+        query_vec = _valid_vectors(["query"], raw_query)
+        if query_vec is None:
+            return {}
+        query_vec = query_vec["query"]
+        return {name: _cosine(query_vec, vec)
+                for name, vec in vectors.items()}
     except Exception as e:  # noqa: BLE001
         print(f"[Toolbox] Semantic ranking failed ({e}); keyword only.")
         return {}
-    return {name: _cosine(query_vec, vec) for name, vec in vectors.items()}
+
+
+def _registry_order(registry: Any) -> dict[str, int]:
+    try:
+        raw_decls = registry.get_declarations()
+    except Exception:
+        return {}
+    order: dict[str, int] = {}
+    if isinstance(raw_decls, (list, tuple)):
+        for position, decl in enumerate(raw_decls):
+            if isinstance(decl, dict) and isinstance(
+                    decl.get("name"), str) \
+                    and decl["name"] not in order:
+                order[decl["name"]] = position
+    return order
 
 
 def rank_tools_semantic(registry: Any, query: str, limit: int = 8,
@@ -493,7 +567,7 @@ def rank_tools_semantic(registry: Any, query: str, limit: int = 8,
     if not cos:
         return []
     kw = keyword_scores(registry, query)
-    order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
+    order = _registry_order(registry)
     ranked = sorted(cos, key=lambda n: (-cos[n], -kw.get(n, 0), order.get(n, 0)))
     return ranked[:valid_rank_limit(limit)]
 
@@ -516,7 +590,7 @@ def rank_tools(registry: Any, query: str, limit: int = 8) -> list[str]:
                 if v > 0}
     if not combined:
         return []
-    order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
+    order = _registry_order(registry)
     ranked = sorted(combined, key=lambda n: (-combined[n], order.get(n, 0)))
     return ranked[:valid_rank_limit(limit)]
 
@@ -535,9 +609,29 @@ def ranking_scores(registry: Any, query: str) -> dict[str, float]:
     cos = semantic_scores(registry, query)
     if not kw and not cos:
         return {}
-    names = set(kw) | {n for n, c in cos.items() if c > 0.05}
+    positive, refused, _first = _query_polarity(query)
+    blocked = set()
+    if refused and cos:
+        try:
+            raw_decls = registry.get_declarations()
+        except Exception:
+            raw_decls = []
+        if isinstance(raw_decls, (list, tuple)):
+            for decl in raw_decls:
+                if not isinstance(decl, dict) or not isinstance(
+                        decl.get("name"), str):
+                    continue
+                name = decl["name"]
+                if name in kw:
+                    continue
+                stems = _stemmed(tool_search_text(decl))
+                if refused & stems and not positive & stems:
+                    blocked.add(name)
+    names = set(kw) | {n for n, c in cos.items()
+                       if c > 0.05 and n not in blocked}
     return {
-        n: kw.get(n, 0) + 100.0 * max(0.0, cos.get(n, 0.0))
+        n: kw.get(n, 0) + (100.0 * max(0.0, cos.get(n, 0.0))
+                           if kw.get(n, 0) >= 0 else 0.0)
         for n in names
     }
 

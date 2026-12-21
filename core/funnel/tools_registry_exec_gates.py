@@ -792,9 +792,13 @@ class ToolRegistryExecGatesMixin:
                                     "first — no confirmation handler is "
                                     "active, so nothing was run.")})
                 verbatim = ({"command"} if ctx.name == "run_command"
-                            else {"text"} if ctx.name in ("type_text",
-                                                       "paste_text",
-                                                       "social_send")
+                            else ({"text", "number", "reconfirm",
+                                   "replaces_pending"}
+                                  if ctx.name == "social_send"
+                                  else {"text"})
+                            if ctx.name in ("type_text",
+                                            "paste_text",
+                                            "social_send")
                             else {"routine", "schedule", "steps",
                                   "replaces"}
                             if ctx.name == "scheduled_agents"

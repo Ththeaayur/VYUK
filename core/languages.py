@@ -813,9 +813,12 @@ def reply_looks_english(text: str | None) -> bool:
 
 
 _NEGATION_EXCEPTIONS = (
-    "no problem", "no worries", "sin problema", "pas de problème",
-    "pas de probleme", "nessun problema", "sem problema",
-    "कोई बात नहीं", "कोई समस्या नहीं",
+    "no problem", "no worries", "no doubt", "sin problema",
+    "no hay problema", "ningún problema", "ningun problema",
+    "sin duda", "pas de problème", "pas de probleme", "pas mal",
+    "nessun problema", "non male", "sem problema",
+    "कोई बात नहीं", "कोई समस्या नहीं", "問題ない", "問題ありません",
+    "没问题",
 )
 _NEGATION_WORDS = frozenset({
     "no", "not", "never", "don't", "dont", "cannot", "can't",
@@ -853,7 +856,8 @@ def utterance_negates(text: str | None) -> bool:
     if not low:
         return False
     for exception in _NEGATION_EXCEPTIONS:
-        low = low.replace(exception, " ")
+        low = re.sub(r"(?<!\w)" + re.escape(exception) + r"(?!\w)",
+                     " ", low)
     if any(marker in low for marker in _NEGATION_SUBSTRINGS):
         return True
     padded = " " + " ".join(

@@ -384,7 +384,10 @@ _PROTECTED_BASENAMES = frozenset({
     "assistant.db", "activity.log",
     # SSH private keys by name, anywhere (previously only a key
     # inside a .ssh directory was caught).
-    "id_rsa", "id_ed25519",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    "secrets.json", "secret.json", "token.json", "tokens.json",
+    "auth.json", "passwords.txt", "password.txt", ".envrc",
+    "wallet.dat", ".pypirc", ".htpasswd", ".vault-token",
     # Dotfile credential stores: netrc passwords, git's plaintext
     # credential helper file, npm's auth-token file, and the
     # Windows registry hive (a credential store in file form).
@@ -393,7 +396,9 @@ _PROTECTED_BASENAMES = frozenset({
 
 # v5.47 (programme item 9): key / vault files judged by SUFFIX —
 # PEM and private-key files, and KeePass password databases.
-_PROTECTED_SUFFIXES = (".pem", ".key", ".kdbx")
+_PROTECTED_SUFFIXES = (
+    ".pem", ".key", ".kdbx", ".p12", ".pfx", ".jks", ".keystore",
+    ".key.txt", ".pem.txt")
 
 # v5.47 (programme item 9): container/tool config files that hold
 # registry / cluster credentials. These are judged as a component
@@ -478,6 +483,7 @@ def _is_protected_path(raw: Any) -> bool:
     if any(part in _PROTECTED_BASENAMES
            or part.endswith(_PROTECTED_SUFFIXES)
            or part.startswith("credentials")
+           or part.startswith("client_secret")
            or part == ".env" or part.startswith(".env.")
            or part.endswith(".env")
            for part in lower):
@@ -492,7 +498,8 @@ def _is_protected_path(raw: Any) -> bool:
             and (lower[-2], base) in _PROTECTED_DIR_FILE_PAIRS:
         return True
     # Key / credential directories, wherever they appear.
-    if any(p in (".ssh", ".aws", ".gnupg") for p in lower):
+    if any(p in (".ssh", ".aws", ".gnupg", ".azure", ".kube")
+           for p in lower):
         return True
     # .env files: ".env", ".env.local", "prod.env".
     if base == ".env" or base.startswith(".env.") \

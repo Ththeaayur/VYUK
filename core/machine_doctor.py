@@ -82,6 +82,14 @@ def default_readers() -> dict:
     }
 
 
+def _clean_text(value, cap=200):
+    if not isinstance(value, str):
+        return None
+    flat = " ".join(value.split())
+    flat = "".join(ch for ch in flat if ch.isprintable())
+    return flat[:cap] or None
+
+
 def _call(reader, default):
     """Call an injected reader; exceptions and None mean unknown."""
     if not callable(reader):
@@ -102,9 +110,15 @@ def _battery_section(reading) -> dict:
         return section
     design = reading.get("design_capacity_mwh")
     full = reading.get("full_charge_mwh")
-    section["design_capacity"] = design
-    section["full_charge"] = full
-    section["source"] = reading.get("source")
+    section["design_capacity"] = (
+        design if isinstance(design, (int, float))
+        and not isinstance(design, bool)
+        and math.isfinite(design) else None)
+    section["full_charge"] = (
+        full if isinstance(full, (int, float))
+        and not isinstance(full, bool)
+        and math.isfinite(full) else None)
+    section["source"] = _clean_text(reading.get("source"))
     if (isinstance(design, (int, float))
             and not isinstance(design, bool)
             and isinstance(full, (int, float))
@@ -140,11 +154,18 @@ def _disk_section(reading) -> dict:
     if not isinstance(reading, dict):
         return section
     status = reading.get("smart_status")
-    section["smart_status"] = status
-    section["predictive_failure"] = reading.get("predictive_failure")
-    section["reallocated_sectors"] = reading.get("reallocated_sectors")
-    section["pending_sectors"] = reading.get("pending_sectors")
-    section["source"] = reading.get("source")
+    section["smart_status"] = _clean_text(status, 80)
+    section["predictive_failure"] = (
+        reading.get("predictive_failure")
+        if isinstance(reading.get("predictive_failure"), bool)
+        else None)
+    for _key in ("reallocated_sectors", "pending_sectors"):
+        _val = reading.get(_key)
+        section[_key] = (
+            _val if isinstance(_val, int)
+            and not isinstance(_val, bool) and _val >= 0
+            else None)
+    section["source"] = _clean_text(reading.get("source"))
     failing = (
         (isinstance(status, str)
          and status.strip().lower() in DISK_FAILING_STATUSES)
@@ -183,13 +204,14 @@ def _gpu_section(reading) -> list[dict]:
     if not isinstance(reading, list):
         return []
     out = []
-    for entry in reading:
+    for entry in reading[:32]:
         if not isinstance(entry, dict):
             continue
         out.append({
-            "name": entry.get("name"),
-            "driver_version": entry.get("driver_version"),
-            "source": entry.get("source"),
+            "name": _clean_text(entry.get("name")),
+            "driver_version": _clean_text(
+                entry.get("driver_version"), 80),
+            "source": _clean_text(entry.get("source")),
             "status": ("ok" if isinstance(
                 entry.get("driver_version"), str)
                 and entry["driver_version"].strip()
@@ -202,29 +224,37 @@ def _temperature_sections(reading) -> list[dict]:
     sections = []
     if not isinstance(reading, list):
         return sections
-    for entry in reading:
+    for entry in reading[:64]:
         if not isinstance(entry, dict):
             continue
         value = entry.get("value_c")
-        section: dict = {"sensor": entry.get("sensor"),
-                         "value_c": value,
-                         "source": entry.get("source"),
+        section: dict = {"sensor": _clean_text(
+                             entry.get("sensor"), 80),
+                         "value_c": (
+                             value if isinstance(
+                                 value, (int, float))
+                             and not isinstance(value, bool)
+                             and math.isfinite(value)
+                             and -50 <= value <= 200 else None),
+                         "source": _clean_text(
+                             entry.get("source")),
                          "threshold_c": TEMP_WARN_C,
                          "status": "unknown", "warnings": []}
         if (isinstance(value, (int, float))
                 and not isinstance(value, bool)
-                and math.isfinite(value)):
+                and math.isfinite(value)
+                and -50 <= value <= 200):
             if value > TEMP_WARN_C:
                 section["status"] = "warn"
                 section["warnings"].append({
-                    "sensor": entry.get("sensor"),
+                    "sensor": section["sensor"],
                     "value": value,
                     "unit": "celsius",
-                    "source": entry.get("source"),
+                    "source": section["source"],
                     "threshold": TEMP_WARN_C,
                     "message": (
                         f"Temperature {value}C on "
-                        f"{entry.get('sensor')} exceeds the "
+                        f"{section['sensor']} exceeds the "
                         f"{TEMP_WARN_C:.0f}C warn threshold"),
                 })
             else:

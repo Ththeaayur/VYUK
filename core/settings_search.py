@@ -113,13 +113,15 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "Notices": (
         "notices", "notifications", "notify", "reminders",
+        "watchers", "watcher",
     ),
     "Suggestions": (
         "suggestions", "suggestion chips", "chips",
     ),
     "Privacy & security": (
         "privacy", "security", "continuous", "screen watching",
-        "what she remembers", "memory",
+        "what she remembers", "memory", "lock", "voice pin",
+        "session lock", "private mode", "pin",
     ),
     "Screen watching": (
         "screen", "watch my screen", "see my screen",
@@ -144,6 +146,8 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
         "connect", "cloud", "api key", "key", "gemini", "groq",
         "brain", "how she thinks", "connection", "fix the connection",
         "can't reach the cloud", "cloud key", "get a key",
+        "google", "sign in", "sign-in", "account",
+        "google account", "sign in with google",
     ),
     "Local brain": (
         "language", "reply language", "home language",
@@ -155,7 +159,8 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
         "settings file", "export settings", "import settings",
     ),
     "Keyboard shortcuts": (
-        "shortcuts", "keyboard", "hotkeys", "keys",
+        "shortcuts", "shortcut", "keyboard", "hotkeys", "keys",
+        "shortcut key", "shortcut keys",
     ),
     "Theme packs": (
         "theme packs", "theme pack",
@@ -194,7 +199,7 @@ CARD_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "Devices": (
         "devices", "my devices", "phone companion",
-        "paired phone", "network devices",
+        "paired phone", "network devices", "phone",
     ),
     "Feedback & crash reports": (
         "feedback", "crash reports", "crash reporting",
@@ -249,7 +254,7 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
     # spoken name against the offered list).
     "Voice": (CLASS_B, "You can also say: “change her voice to Aoede”."),
     "Whisper hours": (
-        CLASS_B, "You can also say: “speak softer at night”."),
+        CLASS_D, "Settings only — voice can't change this one."),
     # Stage 0 features batch 6 (2026-11-23): class B — voice
     # CAN flip calendar quiet through the §5 propose →
     # confirm protocol ("calendar quiet" / "meeting quiet").
@@ -259,13 +264,13 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
     "Quiet hours": (
         CLASS_B, "You can also say: “turn calendar quiet off”."),
     "Briefing voice": (
-        CLASS_B, "You can also say: “slow the briefing down”."),
+        CLASS_D, "Settings only — voice can't change this one."),
     "Microphone": (
         CLASS_A, "Change this here — voice can't flip it, for safety, "
         "and voice can't grant it either: grants are made on "
         "screen only, in Settings → Permissions."),
     "Voice bridge": (
-        CLASS_B, "You can also say: “turn the voice bridge on”."),
+        CLASS_D, "Settings only — voice can't change this one."),
     "Sounds": (
         CLASS_B, "You can also say: “turn the sounds off”."),
     "Appearance": (
@@ -273,11 +278,12 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
     "Presence": (
         CLASS_B, "You can also say: “turn the morning briefing on”."),
     "Notices": (
-        CLASS_B, "You can also say: “turn notices off”."),
+        CLASS_D, "Settings only — voice can't change this one."),
     "Suggestions": (
         CLASS_B, "You can also say: “turn suggestion chips off”."),
     "Privacy & security": (
-        CLASS_A, "Change this here — voice can't flip it, for safety."),
+        CLASS_A, "Change this here — voice can't flip it, for safety, "
+        "except private mode: say “turn private mode on”."),
     "Screen watching": (
         CLASS_A, "Change this here — voice can't flip it, for safety. "
         "Voice can't grant it either — grants are made on screen "
@@ -298,7 +304,8 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
     "How VYUK thinks": (
         CLASS_C, "Voice opens this screen — the key goes in by "
         "typing, never spoken. Say “fix the connection” and VYUK "
-        "opens it for you."),
+        "opens it for you. Switching the cloud brain itself can "
+        "be asked by voice."),
     "Local brain": (
         CLASS_B, "You can also say: “change the language to Hindi”."),
     "Your settings file": (
@@ -341,7 +348,8 @@ CARD_VOICE: dict[str, tuple[str, str]] = {
         CLASS_A, "Change this here — voice can't flip it, for "
         "safety. Grants are made on screen only."),
     "Usage & cost": (
-        CLASS_D, "Settings only — voice can't touch this."),
+        CLASS_D, "Settings only — except the per-provider "
+        "monthly caps, which voice can set."),
     "Your own model keys": (
         CLASS_C, "Voice opens this screen — the key goes in by "
         "typing, never spoken."),
@@ -366,13 +374,13 @@ _CLASS_DEFAULT_LINE = {
 
 def card_class(title: str) -> str:
     """The voice class of a card title (D when unlisted)."""
-    entry = CARD_VOICE.get(str(title or ""))
+    entry = CARD_VOICE.get(title.strip() if isinstance(title, str) else "")
     return entry[0] if entry else CLASS_D
 
 
 def card_voice_line(title: str) -> str:
     """The voice line a card carries (class default when unlisted)."""
-    entry = CARD_VOICE.get(str(title or ""))
+    entry = CARD_VOICE.get(title.strip() if isinstance(title, str) else "")
     if entry:
         return entry[1]
     return _CLASS_DEFAULT_LINE[CLASS_D]
@@ -390,6 +398,10 @@ def card_voice_line(title: str) -> str:
 # immediate while Import applies per-setting.)
 _EFFECT_INSTANT = "Applies instantly."
 _EFFECT_NEXT_CONNECT = "Takes effect the next time you connect."
+_EFFECT_SESSION = ("Applies instantly — this session only, "
+                   "off again at the next launch.")
+_EFFECT_APPEARANCE = ("Applies instantly — except the boot "
+                      "screen, which shows from the next start.")
 
 CARD_EFFECT: dict[str, str] = {
     # Next connect (3): the brain pick, the cloud provider pick
@@ -405,8 +417,7 @@ CARD_EFFECT: dict[str, str] = {
     # matters (Microphone's wake phrase is the restart
     # exception, labelled inline on the card itself).
     "A choice about watching what you do": _EFFECT_INSTANT,
-    "About": _EFFECT_INSTANT,
-    "Appearance": _EFFECT_INSTANT,
+    "Appearance": _EFFECT_APPEARANCE,
     "Audit": _EFFECT_INSTANT,
     "Backup passphrase": _EFFECT_INSTANT,
     "Briefing voice": _EFFECT_INSTANT,
@@ -425,14 +436,13 @@ CARD_EFFECT: dict[str, str] = {
     "Quiet hours": _EFFECT_INSTANT,
     "Remembered approvals": _EFFECT_INSTANT,
     "Report a problem": _EFFECT_INSTANT,
-    "Screen watching": _EFFECT_INSTANT,
+    "Screen watching": _EFFECT_SESSION,
     "Settings store": _EFFECT_INSTANT,
     "Sounds": _EFFECT_INSTANT,
     "Suggestions": _EFFECT_INSTANT,
     "System status": _EFFECT_INSTANT,
     "Theme packs": _EFFECT_INSTANT,
-    "Voice bridge": _EFFECT_INSTANT,
-    "What's new": _EFFECT_INSTANT,
+    "Voice bridge": _EFFECT_SESSION,
     "Whisper hours": _EFFECT_INSTANT,
     "Your world": _EFFECT_INSTANT,
     "Folders VYUK may use": _EFFECT_INSTANT,
@@ -444,12 +454,12 @@ CARD_EFFECT: dict[str, str] = {
 def card_effect_line(title: str) -> str:
     """The effect line a card carries ("" when the timing is
     not established — the line stays hidden, never guessed)."""
-    return CARD_EFFECT.get(str(title or ""), "")
+    return CARD_EFFECT.get(title.strip() if isinstance(title, str) else "", "")
 
 
 def card_synonyms(title: str) -> tuple[str, ...]:
     """The plain-words phrases that find a card title."""
-    return CARD_SYNONYMS.get(str(title or ""), ())
+    return CARD_SYNONYMS.get(title.strip() if isinstance(title, str) else "", ())
 
 
 _FOLD = {
@@ -462,7 +472,9 @@ def fold_search_text(text) -> str:
     import re
     import unicodedata
 
-    folded = "".join(_FOLD.get(ch, ch) for ch in str(text or ""))
+    if not isinstance(text, str):
+        return ""
+    folded = "".join(_FOLD.get(ch, ch) for ch in text)
     folded = unicodedata.normalize("NFKD", folded)
     folded = "".join(
         ch for ch in folded if not unicodedata.combining(ch))
@@ -470,28 +482,44 @@ def fold_search_text(text) -> str:
     return re.sub(r"\s+", " ", folded).strip()
 
 
+def _clean_titles(titles) -> list[str]:
+    if isinstance(titles, str) or not isinstance(
+            titles, (list, tuple)):
+        return []
+    out = []
+    for title in titles:
+        if isinstance(title, str) and title and title not in out:
+            out.append(title)
+    return out
+
+
 def match_cards(query: str, titles) -> list[str]:
     """Card titles matching a plain-words query, in given order.
 
-    A title matches when the query (lowercased, stripped) is a
-    substring of the title, of any of its synonyms, or when any
-    synonym is a substring of the query ("make her quieter"
-    contains "quieter"). An empty query matches everything.
-    Pure — no Qt, no store.
+    A title matches when the query starts a word of the title
+    or of any of its synonyms, or when any synonym appears in
+    the query as whole words ("make her quieter please"
+    contains "quieter"; "keyboard" does not contain the
+    synonym "key", and "phone" does not match "Microphone"
+    mid-word). An empty query matches everything. Pure — no
+    Qt, no store.
     """
+    if not isinstance(query, str) or len(query) > 500:
+        return []
     q = fold_search_text(query)
-    titles = [str(t) for t in (titles or [])]
+    titles = _clean_titles(titles)
     if not q:
         return list(titles)
     out = []
     for title in titles:
         low = fold_search_text(title)
-        if q in low:
+        if _word_start_contains(low, q):
             out.append(title)
             continue
         for phrase in CARD_SYNONYMS.get(title, ()):
             folded = fold_search_text(phrase)
-            if q in folded or folded in q:
+            if (_word_start_contains(folded, q)
+                    or _whole_words_contains(q, folded)):
                 out.append(title)
                 break
     return out
@@ -519,8 +547,11 @@ def match_tier(query: str, title: str, hay: str = "") -> int | None:
     synonyms (either direction), or in its text — so the
     visible SET never changes, only the order. Pure — no Qt,
     no store."""
+    if not isinstance(query, str) or len(query) > 500:
+        return None
     q = fold_search_text(query)
-    title = str(title or "")
+    if not isinstance(title, str):
+        return None
     if not q:
         return None
     low = fold_search_text(title)
@@ -530,10 +561,11 @@ def match_tier(query: str, title: str, hay: str = "") -> int | None:
             for s in CARD_SYNONYMS.get(title, ())]
     if q in syns:
         return TIER_SYNONYM_EXACT
-    if q in low:
+    if _word_start_contains(low, q):
         return TIER_TITLE_CONTAINS
     for s in syns:
-        if q in s or s in q:
+        if (_word_start_contains(s, q)
+                or _whole_words_contains(q, s)):
             return TIER_PHRASE
     folded_hay = fold_search_text(hay)
     if _word_start_contains(folded_hay, q):
@@ -555,16 +587,29 @@ def _word_start_contains(text: str, needle: str) -> bool:
         r"(?<![a-z0-9])" + re.escape(needle), text) is not None
 
 
+def _whole_words_contains(text: str, needle: str) -> bool:
+    import re
+
+    if not needle:
+        return False
+    return re.search(
+        r"(?<![a-z0-9])" + re.escape(needle)
+        + r"(?![a-z0-9])", text) is not None
+
+
 def rank_cards(query, titles, hay_by_title=None) -> list[str]:
     """Matched titles in relevance order: best tier first,
     page order within a tier. Titles that do not match are
     dropped. An empty query returns every title in given
     order. Pure — no Qt, no store."""
+    if not isinstance(query, str) or len(query) > 500:
+        return []
     q = fold_search_text(query)
-    titles = [str(t) for t in (titles or [])]
+    titles = _clean_titles(titles)
     if not q:
         return list(titles)
-    hay_by_title = hay_by_title or {}
+    if not isinstance(hay_by_title, dict):
+        hay_by_title = {}
     scored = []
     for idx, title in enumerate(titles):
         tier = match_tier(

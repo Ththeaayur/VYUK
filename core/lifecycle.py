@@ -100,7 +100,13 @@ def default_data_dir() -> Path:
 
 
 def _resolve_data_dir(data_dir: Path | str | None) -> Path:
-    return Path(data_dir) if data_dir is not None else default_data_dir()
+    if data_dir is None:
+        return default_data_dir()
+    if isinstance(data_dir, Path):
+        return data_dir
+    if isinstance(data_dir, str) and data_dir.strip():
+        return Path(data_dir)
+    raise ValueError("data dir must be a real path, not blank")
 
 
 def _now_iso() -> str:
@@ -125,10 +131,25 @@ def read_record(data_dir: Path | str | None = None) -> dict:
     Unknown extra keys are dropped on read so a hand-edited file
     cannot smuggle in a new decision field.
     """
-    path = _resolve_data_dir(data_dir) / CONSENT_FILENAME
     record = _blank_record()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        path = _resolve_data_dir(data_dir) / CONSENT_FILENAME
+    except ValueError:
+        return record
+    try:
+        if path.is_symlink() or path.stat().st_size > 65536:
+            return record
+
+        def no_duplicates(pairs):
+            obj = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError("duplicate key")
+                obj[key] = value
+            return obj
+
+        raw = json.loads(path.read_text(encoding="utf-8"),
+                         object_pairs_hook=no_duplicates)
     except (OSError, ValueError):
         return record
     if not isinstance(raw, dict):
@@ -136,11 +157,13 @@ def read_record(data_dir: Path | str | None = None) -> dict:
     if raw.get("autostart_consent") is True:
         record["autostart_consent"] = True
         ts = raw.get("autostart_consent_ts")
-        record["autostart_consent_ts"] = ts if isinstance(ts, str) else None
+        record["autostart_consent_ts"] = \
+            ts if isinstance(ts, str) and len(ts) <= 64 else None
     if raw.get("uninstall_data_choice") in UNINSTALL_CHOICES:
         record["uninstall_data_choice"] = raw["uninstall_data_choice"]
         ts = raw.get("uninstall_data_choice_ts")
-        record["uninstall_data_choice_ts"] = ts if isinstance(ts, str) else None
+        record["uninstall_data_choice_ts"] = \
+            ts if isinstance(ts, str) and len(ts) <= 64 else None
     return record
 
 
@@ -175,7 +198,9 @@ def record_autostart_consent(
     """Persist the user's autostart consent decision (either way)."""
     resolved = _resolve_data_dir(data_dir)
     record = read_record(resolved)
-    record["autostart_consent"] = bool(consented)
+    if not isinstance(consented, bool):
+        return record
+    record["autostart_consent"] = consented
     record["autostart_consent_ts"] = _now_iso()
     return _write_record(resolved, record)
 
@@ -196,12 +221,15 @@ class FakeAutostartAdapter:
     """
 
     def __init__(self, enabled: bool = False) -> None:
-        self.enabled = enabled
+        self.enabled = enabled if isinstance(enabled, bool) else False
         self.calls: list[bool] = []
 
     def set_autostart(self, enabled: bool) -> str:
-        self.calls.append(bool(enabled))
-        self.enabled = bool(enabled)
+        if not isinstance(enabled, bool):
+            return ("Auto-start needs a plain yes or no \u2014 "
+                    "nothing was changed.")
+        self.calls.append(enabled)
+        self.enabled = enabled
         if enabled:
             return "Auto-start is on (fake mechanism)."
         return "Auto-start is off (fake mechanism)."
@@ -244,7 +272,10 @@ class RealMechanismAdapter:
         return self._presence.autostart_enabled
 
     def set_autostart(self, enabled: bool) -> str:
-        return self._presence.set_autostart(bool(enabled))
+        if not isinstance(enabled, bool):
+            return ("Auto-start needs a plain yes or no \u2014 "
+                    "nothing was changed.")
+        return self._presence.set_autostart(enabled)
 
     def autostart_enabled(self) -> bool | None:
         return self._presence.autostart_enabled()
@@ -260,9 +291,10 @@ def current_autostart_state(
     """Mechanism state via the adapter; None = unavailable here."""
     adapter = adapter if adapter is not None else _default_adapter()
     try:
-        return adapter.autostart_enabled()
+        state = adapter.autostart_enabled()
     except Exception:
         return None
+    return state if isinstance(state, bool) else None
 
 
 @dataclass(frozen=True)
@@ -312,15 +344,33 @@ def set_autostart(
     try:
         message = adapter.set_autostart(enabled)
     except Exception as exc:  # noqa: BLE001 — report, never raise
+        detail = " ".join(str(exc).split())[:200]
         return AutostartResult(
             applied=False,
-            message=f"Could not change auto-start: {exc}",
+            message=f"Could not change auto-start: {detail}",
             enabled=current_autostart_state(adapter),
+        )
+    try:
+        raw_state = adapter.autostart_enabled()
+    except Exception:
+        raw_state = None
+    state = raw_state if isinstance(raw_state, bool) else None
+    if raw_state is not None and state is None:
+        return AutostartResult(
+            applied=False,
+            message=" ".join(str(message).split())[:300],
+            enabled=None,
+        )
+    if state is not None and state is not enabled:
+        return AutostartResult(
+            applied=False,
+            message=" ".join(str(message).split())[:300],
+            enabled=state,
         )
     return AutostartResult(
         applied=True,
-        message=str(message),
-        enabled=current_autostart_state(adapter),
+        message=" ".join(str(message).split())[:300],
+        enabled=state,
     )
 
 
@@ -342,9 +392,10 @@ def withdraw_autostart(
     try:
         record_autostart_consent(False, resolved)
     except Exception as exc:  # noqa: BLE001 — report, never raise
+        detail = " ".join(str(exc).split())[:200]
         return AutostartResult(
             applied=False,
-            message=f"Could not withdraw auto-start consent: {exc}",
+            message=f"Could not withdraw auto-start consent: {detail}",
             enabled=current_autostart_state(adapter),
         )
     return set_autostart(False, resolved, adapter)
@@ -371,9 +422,10 @@ def record_uninstall_data_choice(
     never be persisted as if it were a decision.
     """
     if choice not in UNINSTALL_CHOICES:
+        shown = " ".join(repr(choice).split())[:120]
         raise ValueError(
             f"uninstall data choice must be one of {UNINSTALL_CHOICES}, "
-            f"got {choice!r}"
+            f"got {shown}"
         )
     resolved = _resolve_data_dir(data_dir)
     record = read_record(resolved)

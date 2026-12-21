@@ -1,9 +1,9 @@
 """Paths, constants, log + hash helpers — split from updater.py (B24)."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
-import re
 import shutil
 import sys
 import threading
@@ -201,7 +201,8 @@ def _log(message: str) -> None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().isoformat(timespec="seconds")
         with open(log_path, "a", encoding="utf-8") as fh:
-            fh.write(f"{timestamp} | updater | {message}\n")
+            fh.write(f"{timestamp} | updater | "
+                     f"{_flatten_text(message, 2000)}\n")
     except Exception:  # noqa: BLE001 — logging must never break an update
         pass
 
@@ -209,6 +210,22 @@ def _log(message: str) -> None:
 # ---------------------------------------------------------------------------
 # Small shared helpers
 # ---------------------------------------------------------------------------
+
+
+_BIDI_AND_FORMAT = frozenset(
+    "\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067"
+    "\u2068\u2069\ufeff")
+
+
+def _flatten_text(value, cap: int = 4000) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(
+        c if c >= " " and c != "\x7f"
+        and not "\x80" <= c <= "\x9f"
+        and c not in _BIDI_AND_FORMAT else " "
+        for c in value)[:cap]
 
 
 def _sha256_of(path: Path) -> str:
@@ -233,6 +250,42 @@ def _read_state_text(path: Path, cap: int = _STATE_MAX_BYTES) -> str:
     if len(raw) > cap:
         raise ValueError(f"{path.name} is larger than {cap} bytes")
     return raw.decode("utf-8")
+
+
+def _parse_state_json(text: str):
+    import json
+
+    def no_duplicates(pairs):
+        seen = set()
+        out = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError(f"duplicate key {key!r} in state file")
+            seen.add(key)
+            out[key] = value
+        return out
+
+    return json.loads(text, object_pairs_hook=no_duplicates)
+
+
+def _backup_child(data_dir: Path, rel) -> Path | None:
+    if not isinstance(rel, str) or len(rel) > 512:
+        return None
+    parts = rel.replace("\\", "/").split("/")
+    if len(parts) != 2 or parts[0] != _BACKUP_DIRNAME or \
+            parts[1] in ("", ".", ".."):
+        return None
+    try:
+        root = (Path(data_dir) / _BACKUP_DIRNAME).resolve()
+        child = Path(data_dir) / _BACKUP_DIRNAME / parts[1]
+        if child.is_symlink():
+            return None
+        resolved = child.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved.parent != root or not resolved.is_dir():
+        return None
+    return resolved
 
 
 def _quarantine_state_file(path: Path) -> bool:
@@ -265,17 +318,29 @@ def _confined_child(base: Path, rel) -> Path | None:
 
 
 def _read_version_file(path: Path) -> str | None:
-    """The VERSION string from a version.py file, or None when
-    the file is missing or unparseable. Rollback reads the
-    BACKUP's version file (loophole batch 6, #9) — the directory
-    name is never trusted as the version; a backup whose version
-    file is missing or garbled is not a rollback target."""
     try:
         text = _read_state_text(path, 64 * 1024)
-    except (OSError, ValueError):
+        tree = ast.parse(text)
+    except (OSError, ValueError, SyntaxError):
         return None
-    match = re.search(r"""^VERSION\s*=\s*["']([^"']{1,64})["']""",
-                      text, re.M)
-    if match is None:
-        return None
-    return match.group(1)
+    found = None
+    for node in tree.body:
+        targets = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+            value = node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+            value = node.value
+        if value is None or not any(
+                isinstance(t, ast.Name) and t.id == "VERSION"
+                for t in targets):
+            continue
+        if isinstance(value, ast.Constant) and \
+                isinstance(value.value, str) and \
+                0 < len(value.value) <= 64:
+            found = value.value
+        else:
+            found = None
+    return found

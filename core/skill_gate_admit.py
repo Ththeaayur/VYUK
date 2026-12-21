@@ -5,6 +5,15 @@ from .skill_gate_grants import evaluate_grants  # INTENTIONAL (skill_gate split 
 from .skill_gate_helpers import CLASS_HYBRID_FETCH_EXECUTE, CLASS_SCRIPT, EXECUTION_REFUSED_REASON, TYPOSQUAT_MAX_DISTANCE, WARNING_SCOPES, _CONFUSABLES, _finding, _is_blocked, _sha256_bytes  # INTENTIONAL (skill_gate split B3): cross-part name from the helpers module.
 from .skill_gate_scan import scan_skill_dir  # INTENTIONAL (skill_gate split B3): cross-part name from the scan module.
 
+def _stat_identity(path):
+    try:
+        stat = path.lstat()
+    except OSError:
+        return b"unknown"
+    return (f"{stat.st_mode}:{stat.st_dev}:{stat.st_ino}:"
+            f"{stat.st_size}:{stat.st_mtime_ns}").encode()
+
+
 def pin_skill_dir(skill_dir):
     """Record the pin for a skill directory: per-file SHA-256
     hashes plus the derived warning-level capabilities and class.
@@ -18,32 +27,38 @@ def pin_skill_dir(skill_dir):
     except (OSError, RuntimeError):
         root_resolved = root
     for path in sorted(root.rglob("*")):
-        # Tier 7 (M8): pin in-dir symlinks by their target's
-        # bytes, like the scan does — a symlinked file that is
-        # never pinned can change without the pin noticing.
-        # Outside-pointing or broken symlinks are not pinned
-        # (the scan already flags them).
+        rel = str(path.relative_to(root))
         if path.is_symlink():
             try:
                 target = path.resolve()
             except (OSError, RuntimeError):
+                files[rel] = _sha256_bytes(b"symlink-unreadable")
                 continue
             if (root_resolved not in target.parents
                     and target != root_resolved) \
                     or not target.is_file():
+                files[rel] = _sha256_bytes(
+                    b"symlink:" + str(path.readlink()).encode(
+                        "utf-8", "replace"))
                 continue
             try:
-                files[str(path.relative_to(root))] = _sha256_bytes(
-                    target.read_bytes())
+                files[rel] = _sha256_bytes(target.read_bytes())
             except OSError:
-                pass
+                files[rel] = _sha256_bytes(
+                    b"unreadable:" + _stat_identity(target))
+            continue
+        if path.is_dir():
+            files[rel + "/"] = _sha256_bytes(b"directory")
             continue
         if path.is_file():
             try:
-                files[str(path.relative_to(root))] = _sha256_bytes(
-                    path.read_bytes())
+                files[rel] = _sha256_bytes(path.read_bytes())
             except OSError:
-                pass
+                files[rel] = _sha256_bytes(
+                    b"unreadable:" + _stat_identity(path))
+            continue
+        files[rel] = _sha256_bytes(
+            b"special-file:" + _stat_identity(path))
     return {"files": files,
             "capabilities": scan.get("derived_capabilities", []),
             "warning_capabilities": sorted(
@@ -192,11 +207,18 @@ def check_skill_name(name, existing_names):
     if isinstance(existing_names, str):
         existing_names = [existing_names]
     folded = _fold_confusables(name)
-    for existing in existing_names or ():
+    if isinstance(existing_names, (list, tuple, set, frozenset)):
+        candidates = existing_names
+    else:
+        candidates = ()
+    for existing in candidates:
         if not isinstance(existing, str) or not existing:
             continue
-        if _fold_confusables(existing) == folded and \
-                name.casefold() != existing.casefold():
+        if name.casefold() == existing.casefold():
+            findings.append(_finding(
+                name, "duplicate-name", "suspicious",
+                f"Name duplicates existing skill {existing!r}."))
+        elif _fold_confusables(existing) == folded:
             findings.append(_finding(
                 name, "typosquat-confusable", "suspicious",
                 f"Name folds to the same characters as existing "
@@ -229,8 +251,14 @@ def admit_skill(skill_dir, requested_grants=None, denied_grants=(),
     scan = scan_skill_dir(skill_dir)
     if isinstance(trusted_key_ids, str):
         trusted_key_ids = [trusted_key_ids]
+    elif not isinstance(trusted_key_ids,
+                        (list, tuple, set, frozenset)):
+        trusted_key_ids = []
     if isinstance(revoked_key_ids, str):
         revoked_key_ids = [revoked_key_ids]
+    elif not isinstance(revoked_key_ids,
+                        (list, tuple, set, frozenset)):
+        revoked_key_ids = []
     effective_signed = bool(
         signed_by_vyuk is True and signing_key_id is not None
         and signing_key_id in (trusted_key_ids or ())

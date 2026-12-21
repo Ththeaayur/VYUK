@@ -42,6 +42,7 @@ module carries no product-version constant of its own.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
@@ -90,6 +91,138 @@ def _collect_milestones(data_dir: str):
     return _collect(data_dir)
 
 
+def _bad_text_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        (code < 32 and ch not in "\n\t")
+        or 127 <= code <= 159
+        or 0x202A <= code <= 0x202E
+        or 0x2060 <= code <= 0x206F
+        or 0xD800 <= code <= 0xDFFF
+        or 0xE0000 <= code <= 0xE0FFF
+        or code in (0x200B, 0xFEFF, 0x180E))
+
+
+def _consent_setting_keys(settings) -> list[str]:
+    try:
+        from .settings_portability import (
+            _CONSENT_KEYS, _CONSENT_PREFIXES, _STATE_KEYS)
+    except Exception:
+        _CONSENT_KEYS = frozenset()
+        _CONSENT_PREFIXES = ()
+        _STATE_KEYS = frozenset()
+    extra = {"PRIVATE_MODE", "FEEDBACK_REPORTING_ENABLED",
+             "telemetry_enabled"}
+    held_names = {name.casefold() for name in
+                  _CONSENT_KEYS | _STATE_KEYS | extra}
+    prefixes = tuple(
+        prefix.casefold() for prefix in _CONSENT_PREFIXES) + (
+        "suggestions/auto_act", "coach_marks/", "firstrun/")
+    held = []
+    for key in settings:
+        text = str(key)
+        folded = text.strip().replace("\\", "/").casefold()
+        if folded in ("watchers/enabled", "memory/view"):
+            continue
+        if folded in held_names or folded.startswith(prefixes):
+            held.append(text)
+    return sorted(held)
+
+
+def _secret_keys_union(settings) -> list[str]:
+    from .backup import _secret_setting_keys
+
+    found = set(_secret_setting_keys(settings))
+    try:
+        from .settings_portability import secret_shaped_key
+    except Exception:
+        return sorted(found)
+    seen: set[int] = set()
+    stack = [(settings, "")]
+    while stack:
+        value, prefix = stack.pop()
+        if isinstance(value, dict):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            for key, item in value.items():
+                path = "%s.%s" % (prefix, key) if prefix \
+                    else str(key)
+                if secret_shaped_key(key):
+                    found.add(path)
+                stack.append((item, path))
+        elif isinstance(value, (list, tuple)):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            for index, item in enumerate(value):
+                stack.append((item, "%s[%d]" % (prefix, index)))
+    return sorted(found)
+
+
+def _settings_value_problems(settings) -> list[str]:
+    problems = []
+    stack = [(settings, "", 0)]
+    while stack:
+        value, path, depth = stack.pop()
+        if depth > 10:
+            problems.append(path or "settings")
+            continue
+        if isinstance(value, dict):
+            folded_seen = set()
+            for key, item in value.items():
+                item_path = "%s.%s" % (path, key) if path else str(key)
+                if not isinstance(key, str):
+                    problems.append(item_path)
+                    continue
+                if not key.strip() or len(key) > 500 or any(
+                        _bad_text_char(ch) or ch in "\n\t"
+                        for ch in key):
+                    problems.append(item_path)
+                    continue
+                if key.casefold() in folded_seen:
+                    problems.append(item_path)
+                    continue
+                folded_seen.add(key.casefold())
+                stack.append((item, item_path, depth + 1))
+        elif isinstance(value, (list, tuple)):
+            if len(value) > 1000:
+                problems.append(path or "settings")
+                continue
+            for index, item in enumerate(value):
+                stack.append(
+                    (item, "%s[%d]" % (path, index), depth + 1))
+        elif isinstance(value, str):
+            if len(value) > 262144 or any(
+                    _bad_text_char(ch) for ch in value):
+                problems.append(path or "settings")
+        elif isinstance(value, bool) or value is None \
+                or isinstance(value, int):
+            continue
+        elif isinstance(value, float):
+            if value != value or value in (float("inf"),
+                                           float("-inf")):
+                problems.append(path or "settings")
+        else:
+            problems.append(path or "settings")
+    return sorted(set(problems))
+
+
+def _loads_object(blob: bytes):
+    duplicates: list[str] = []
+
+    def _pairs(pairs):
+        obj = {}
+        for name, value in pairs:
+            if name in obj:
+                duplicates.append(str(name))
+            obj[name] = value
+        return obj
+
+    value = json.loads(blob.decode("utf-8"), object_pairs_hook=_pairs)
+    return value, duplicates
+
+
 def export_bundle(data_dir: str, settings: dict, out_path: str,
                   passphrase: str | None = None) -> dict:
     """Write a portability bundle and return an export report.
@@ -107,7 +240,7 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
     core/backup.py); the report carries ``encrypted: True``.
     """
     from .backup import _NO_PASSPHRASE_MSG
-    from .backup import _secret_setting_keys, _valid_passphrase
+    from .backup import _valid_passphrase
     from .backup import encrypt_backup_blob
 
     if not _valid_passphrase(passphrase):
@@ -117,6 +250,12 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         raise ValueError(
             "settings must be an object with text keys - "
             "nothing was written")
+    if not isinstance(data_dir, str) or not data_dir.strip() \
+            or not isinstance(out_path, str) \
+            or not out_path.strip():
+        raise ValueError(
+            "the data folder and bundle destination must be "
+            "named - nothing was written")
     _data_abs = os.path.realpath(str(data_dir))
     _out_parent = os.path.realpath(
         os.path.dirname(os.path.abspath(str(out_path))))
@@ -134,12 +273,25 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         raise ValueError(
             "Export refused: %s is a folder - name a bundle "
             "file to write instead." % out_path)
-    _secret_keys = _secret_setting_keys(settings)
+    _secret_keys = _secret_keys_union(settings)
     if _secret_keys:
         raise ValueError(
             "settings carry secret-shaped keys (%s) - a bundle "
             "never holds keys or tokens, so nothing was written"
             % ", ".join(_secret_keys))
+    _consent_keys = _consent_setting_keys(settings)
+    if _consent_keys:
+        raise ValueError(
+            "settings carry choices that must be made on the "
+            "other PC (%s) - consent does not travel in a "
+            "bundle, so nothing was written"
+            % ", ".join(_consent_keys))
+    _value_problems = _settings_value_problems(settings)
+    if _value_problems:
+        raise ValueError(
+            "settings carry values in the wrong shape (%s) - "
+            "nothing was written"
+            % ", ".join(_value_problems[:5]))
     try:
         settings_blob = json.dumps(
             settings, indent=2, sort_keys=True,
@@ -150,6 +302,12 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         _collect_memories(data_dir))
     milestones_blob, milestones_skipped, milestones_error = (
         _collect_milestones(data_dir))
+    for name in sorted(memories):
+        if any(_bad_text_char(ch) for ch in name):
+            del memories[name]
+            memories_unreadable.append(
+                "%s (name carries hidden characters)"
+                % name[len(MEMORIES_PREFIX):])
 
     entries: dict[str, bytes] = {SETTINGS_NAME: settings_blob}
     entries.update(memories)
@@ -161,6 +319,8 @@ def export_bundle(data_dir: str, settings: dict, out_path: str,
         "memory_files": sorted(memories.keys()),
         "milestone_lines": len(milestones_blob.decode("utf-8").splitlines()) if milestones_blob else 0,
         "milestones_skipped_malformed": milestones_skipped,
+        "incomplete": list(memories_unreadable) + (
+            [milestones_error] if milestones_error else []),
         "hashes": {name: _sha256(blob) for name, blob in entries.items()},
     }
     manifest_blob = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
@@ -220,7 +380,7 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
     """
     from .backup import (
         _MAX_BUNDLE_ENTRIES, _MAX_BUNDLE_UNCOMPRESSED_BYTES,
-        _parse_utc, _read_bundle_zip, _secret_setting_keys,
+        _parse_utc, _read_bundle_zip,
         _unsafe_entry_name)
 
     result: dict = {"ok": False, "manifest": None, "failed": [],
@@ -258,14 +418,37 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 "the restore limit"]
             return result
         try:
-            manifest = json.loads(zf.read(MANIFEST_NAME).decode("utf-8"))
-        except (KeyError, ValueError, UnicodeDecodeError) as exc:
+            manifest, manifest_duplicates = _loads_object(
+                zf.read(MANIFEST_NAME))
+        except (KeyError, ValueError, UnicodeDecodeError,
+                RecursionError) as exc:
             result["failed"] = [f"manifest-unreadable: {exc}"]
+            return result
+        if manifest_duplicates:
+            result["failed"] = [
+                "manifest lists the same entry more than once (%s)"
+                % ", ".join(sorted(set(manifest_duplicates))[:5])]
             return result
         if not isinstance(manifest, dict):
             result["failed"] = ["manifest-not-an-object"]
             return result
         result["manifest"] = manifest
+        known_manifest_keys = {
+            "format", "exported_at", "created_at", "backup_kind",
+            "app_version", "settings_keys", "memory_files",
+            "milestone_lines", "milestones_skipped_malformed",
+            "incomplete", "hashes", "transcripts_stripped"}
+        extra_manifest_keys = sorted(
+            str(key) for key in manifest
+            if key not in known_manifest_keys)
+        if extra_manifest_keys:
+            shown = [
+                "".join(ch for ch in key
+                        if not _bad_text_char(ch))[:80]
+                for key in extra_manifest_keys[:5]]
+            result["failed"].append(
+                "manifest carries entries a VYUK bundle does "
+                "not hold (%s)" % ", ".join(shown))
         if manifest.get("format") not in (
                 BUNDLE_FORMAT, "vyuk-backup-v2"):
             result["failed"].append(
@@ -295,6 +478,15 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                 result["failed"].append(
                     "manifest-%s-not-a-count: %r"
                     % (count_key, count))
+        incomplete = manifest.get("incomplete")
+        if incomplete is not None and (
+                not isinstance(incomplete, list)
+                or not all(isinstance(item, str) and item
+                           and len(item) <= 500
+                           for item in incomplete)):
+            result["failed"].append(
+                "manifest-incomplete-not-a-list: %r"
+                % (incomplete,))
         hashes = manifest.get("hashes") or {}
         if not isinstance(hashes, dict) or not all(
                 isinstance(k, str) and isinstance(v, str)
@@ -337,11 +529,18 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
             blobs[name] = blob
             if name == SETTINGS_NAME:
                 try:
-                    value = json.loads(blob.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
+                    value, duplicates = _loads_object(blob)
+                except (ValueError, UnicodeDecodeError,
+                        RecursionError):
                     result["failed"].append(
                         f"{name}: not valid JSON")
                 else:
+                    if duplicates:
+                        result["failed"].append(
+                            "%s: lists the same setting more "
+                            "than once (%s)"
+                            % (name, ", ".join(
+                                sorted(set(duplicates))[:5])))
                     if not isinstance(value, dict):
                         result["failed"].append(
                             f"{name}: not a JSON object")
@@ -353,13 +552,72 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
                                 "manifest-settings_keys-mismatch: "
                                 "the manifest does not list the "
                                 "settings the bundle holds")
-                        secret_keys = _secret_setting_keys(value)
+                        secret_keys = _secret_keys_union(value)
                         if secret_keys:
                             result["failed"].append(
                                 "settings carry secret-shaped "
                                 "keys (%s) - a bundle never "
                                 "holds keys or tokens"
                                 % ", ".join(secret_keys))
+                        consent_keys = _consent_setting_keys(value)
+                        if consent_keys:
+                            result["failed"].append(
+                                "settings carry choices that "
+                                "must be made on this PC (%s) - "
+                                "consent does not travel in a "
+                                "bundle" % ", ".join(consent_keys))
+                        value_problems = _settings_value_problems(
+                            value)
+                        if value_problems:
+                            result["failed"].append(
+                                "settings carry values in the "
+                                "wrong shape (%s)"
+                                % ", ".join(value_problems[:5]))
+            elif name.startswith(MEMORIES_PREFIX):
+                if any(_bad_text_char(ch) for ch in name):
+                    result["failed"].append(
+                        "%s: memory file name carries hidden "
+                        "characters" % "".join(
+                            ch for ch in name
+                            if not _bad_text_char(ch))[:200])
+                elif not name.lower().endswith(".md") \
+                        or os.path.basename(name).startswith("."):
+                    result["failed"].append(
+                        "%s: not a memory file this import "
+                        "restores" % name)
+                else:
+                    try:
+                        blob.decode("utf-8")
+                    except UnicodeDecodeError:
+                        result["failed"].append(
+                            "%s: memory file is not UTF-8 "
+                            "text" % name)
+            elif name == MILESTONES_NAME and blob:
+                try:
+                    lines = blob.decode("utf-8").splitlines()
+                except UnicodeDecodeError:
+                    result["failed"].append(
+                        "%s: milestones are not UTF-8 text"
+                        % name)
+                else:
+                    for line in lines:
+                        if not line.strip():
+                            continue
+                        try:
+                            event, line_duplicates = _loads_object(
+                                line.encode("utf-8"))
+                        except (ValueError, UnicodeDecodeError,
+                                RecursionError):
+                            event, line_duplicates = None, []
+                        if line_duplicates \
+                                or not isinstance(event, dict) \
+                                or not isinstance(
+                                    event.get("event"), str) \
+                                or not event["event"].strip():
+                            result["failed"].append(
+                                "%s: milestone line is not a "
+                                "recorded event" % name)
+                            break
         claimed_memories = manifest.get("memory_files")
         if claimed_memories is not None and claimed_memories != sorted(
                 n for n in hashes
@@ -409,6 +667,12 @@ def import_bundle(bundle_path: str, target_data_dir: str,
                     "failed": [], "settings": None,
                     "memory_files": 0, "milestone_lines": 0,
                     "milestones_skipped_malformed": 0}
+    if not isinstance(target_data_dir, str) \
+            or not target_data_dir.strip():
+        report["failed"] = [
+            "the target data folder must be named - "
+            "nothing was applied"]
+        return report
     check = verify_bundle(bundle_path, passphrase=passphrase)
     manifest = check["manifest"]
     if manifest is None:
@@ -429,6 +693,12 @@ def import_bundle(bundle_path: str, target_data_dir: str,
         return report
     report["extra"] = check["extra"]
     report["missing"] = check["missing"]
+    incomplete = manifest.get("incomplete")
+    if isinstance(incomplete, list):
+        for item in incomplete:
+            if isinstance(item, str) and item:
+                report["missing"].append(
+                    "incomplete in bundle: %s" % item)
     manifest_names = set((manifest.get("hashes") or {}).keys())
 
     inner, error = _read_bundle_zip(bundle_path, passphrase)
@@ -441,12 +711,16 @@ def import_bundle(bundle_path: str, target_data_dir: str,
     settings = None
     if SETTINGS_NAME in names:
         try:
-            settings = json.loads(
-                blobs[SETTINGS_NAME].decode("utf-8"))
+            settings, duplicates = _loads_object(
+                blobs[SETTINGS_NAME])
+            if duplicates:
+                raise ValueError(
+                    "settings.json lists a setting twice")
             if not isinstance(settings, dict):
                 raise ValueError(
                     "settings.json is not a JSON object")
-        except (ValueError, UnicodeDecodeError) as exc:
+        except (ValueError, UnicodeDecodeError,
+                RecursionError) as exc:
             report["failed"].append(
                 f"{SETTINGS_NAME}: not readable as settings")
     elif SETTINGS_NAME not in report["missing"]:
@@ -577,29 +851,113 @@ def apply_settings(settings: dict, store) -> list[str]:
     bridge back into the real QSettings store; import_bundle
     deliberately does not touch QSettings itself.
     """
-    from .backup import _secret_setting_keys
-
     if not isinstance(settings, dict):
         raise TypeError("settings must be a dict")
-    secret_keys = _secret_setting_keys(settings)
+    secret_keys = _secret_keys_union(settings)
     if secret_keys:
         raise ValueError(
             "settings carry secret-shaped keys (%s) - a bundle "
             "never holds keys or tokens, so nothing was applied"
             % ", ".join(secret_keys))
+    consent_keys = _consent_setting_keys(settings)
+    if consent_keys:
+        raise ValueError(
+            "settings carry choices that must be made on this "
+            "PC (%s) - consent does not travel in a bundle, so "
+            "nothing was applied" % ", ".join(consent_keys))
+    value_problems = _settings_value_problems(settings)
+    if value_problems:
+        raise ValueError(
+            "settings carry values in the wrong shape (%s) - "
+            "nothing was applied"
+            % ", ".join(value_problems[:5]))
     written = []
     if isinstance(store, dict):
-        for key in sorted(settings):
-            store[key] = settings[key]
-            written.append(key)
+        prior = {key: store.get(key, _ABSENT) for key in settings}
+        try:
+            for key in sorted(settings):
+                store[key] = copy.deepcopy(settings[key])
+                written.append(key)
+        except Exception:
+            for key, old in prior.items():
+                if old is _ABSENT:
+                    store.pop(key, None)
+                else:
+                    store[key] = old
+            raise
         return written
     set_value = getattr(store, "setValue", None)
     if callable(set_value):
-        for key in sorted(settings):
-            set_value(key, settings[key])
-            written.append(key)
-        sync = getattr(store, "sync", None)
-        if callable(sync):
-            sync()
+        value_fn = getattr(store, "value", None)
+        all_keys_fn = getattr(store, "allKeys", None)
+        stored = set()
+        if callable(all_keys_fn):
+            try:
+                stored = set(str(key) for key in all_keys_fn())
+            except Exception:
+                stored = set()
+        prior = {}
+        for key in settings:
+            if callable(value_fn) and key in stored:
+                try:
+                    prior[key] = value_fn(key)
+                except Exception:
+                    prior[key] = _ABSENT
+            else:
+                prior[key] = _ABSENT
+        remove_fn = getattr(store, "remove", None)
+        try:
+            for key in sorted(settings):
+                set_value(key, copy.deepcopy(settings[key]))
+                written.append(key)
+            sync = getattr(store, "sync", None)
+            if callable(sync):
+                sync_result = sync()
+                if sync_result is not None \
+                        and sync_result is not True:
+                    raise RuntimeError(
+                        "the settings could not be saved")
+            status_fn = getattr(store, "status", None)
+            if callable(status_fn):
+                status = status_fn()
+                name = getattr(status, "name", None) or str(status)
+                if status is not None and name not in (
+                        "0", "Status.NoError", "NoError"):
+                    raise RuntimeError(
+                        "the settings could not be saved "
+                        "(QSettings status %s)" % (name,))
+        except Exception as exc:
+            rollback_failed = []
+            for key in written:
+                try:
+                    if prior[key] is _ABSENT:
+                        if callable(remove_fn):
+                            remove_fn(key)
+                        else:
+                            rollback_failed.append(key)
+                    else:
+                        set_value(key, prior[key])
+                except Exception:
+                    rollback_failed.append(key)
+            sync = getattr(store, "sync", None)
+            if callable(sync):
+                try:
+                    sync()
+                except Exception:
+                    rollback_failed.append("sync")
+            if rollback_failed:
+                raise RuntimeError(
+                    "applying settings failed and these could "
+                    "not be put back: %s"
+                    % ", ".join(sorted(set(rollback_failed))[:5])
+                ) from exc
+            raise
         return written
     raise TypeError("store must be a dict or a QSettings-like object")
+
+
+class _Absent:
+    pass
+
+
+_ABSENT = _Absent()

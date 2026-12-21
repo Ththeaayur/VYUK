@@ -157,14 +157,17 @@ def _verify_feed_signature(feed_url: str,
     not verify are deliberately the SAME outcome to the caller: the
     feed cannot be trusted. Loopback feeds follow the rule too —
     there is no development exemption."""
-    sig_url = feed_url + ".sig"
+    base, sep, query = feed_url.partition("?")
+    sig_url = base + ".sig" + (sep + query if sep else "")
     try:
         request = urllib.request.Request(
             sig_url, headers={"User-Agent": f"VYUK-Updater/{VERSION}"})
         with _opener_for(sig_url).open(
                 request, timeout=_CHECK_TIMEOUT_S) as resp:
-            sig_raw = resp.read(4096)
+            sig_raw = resp.read(4097)
     except Exception:  # noqa: BLE001 — unverifiable is unverifiable
+        return _UNTRUSTED_MESSAGE
+    if len(sig_raw) > 4096:
         return _UNTRUSTED_MESSAGE
     try:
         signature = base64.b64decode(sig_raw.strip(), validate=True)

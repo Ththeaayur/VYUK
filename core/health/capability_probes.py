@@ -33,6 +33,7 @@ crash a caller.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 
 PROBE_TEXT = "VYUK PROBE 12345"
@@ -113,7 +114,7 @@ def probe_ocr() -> list[dict]:
         engine = local_assets.tesseract_path()
     except Exception:  # noqa: BLE001
         engine = None
-    if engine is None:
+    if not engine or not isinstance(engine, (str, os.PathLike)):
         return [{"capability": "ocr",
                  "status": "absent",
                  "detail": "no Tesseract engine resolves on this "
@@ -213,7 +214,7 @@ def probe_vlm() -> dict:
         ready = local_assets.vlm_ready()
     except Exception:  # noqa: BLE001
         ready = False
-    if not ready:
+    if ready is not True:
         return {"capability": "vlm", "status": "absent",
                 "detail": "the local vision model pair is not "
                           "provisioned on this machine"}
@@ -228,10 +229,16 @@ def probe_vlm() -> dict:
         return {"capability": "vlm", "status": "fail",
                 "detail": f"the inference leg raised "
                           f"({type(e).__name__}: {e})"}
-    if reply:
+    reply_text = " ".join(reply.split()).lower() if isinstance(reply, str) else ""
+    if reply_text and "red" in reply_text.split():
         return {"capability": "vlm", "status": "ok",
-                "detail": f"fixed-image inference answered: "
-                          f"{reply[:80]!r}"}
+                "detail": "fixed-image inference answered: "
+                          f"{reply_text[:80]!r}"}
+    if reply_text:
+        return {"capability": "vlm", "status": "fail",
+                "detail": "the model answered the fixed-image "
+                          "probe but did not name the red circle: "
+                          f"{reply_text[:80]!r}"}
     return {"capability": "vlm", "status": "fail",
             "detail": "the model pair is provisioned but the "
                       "fixed-image inference returned no "
@@ -259,7 +266,7 @@ def probe_vosk() -> dict:
     try:
         from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/
 
-        ready = local_assets.wake_model_ready()
+        ready = local_assets.wake_model_ready() is True
         path = local_assets.wake_model_path()
     except Exception as e:  # noqa: BLE001
         return {"capability": "vosk", "status": "fail",
@@ -292,7 +299,7 @@ def run_probes(include_vlm: bool = False) -> list[dict]:
         results.append({"capability": "vosk", "status": "fail",
                         "detail": f"probe crashed "
                                   f"({type(e).__name__}: {e})"})
-    if include_vlm:
+    if include_vlm is True:
         try:
             results.append(probe_vlm())
         except Exception as e:  # noqa: BLE001
@@ -308,10 +315,17 @@ def summary_line(results: list[dict]) -> str:
     words = {"ok": "ok", "fail": "FAILED", "absent": "absent"}
     labels = {"ocr": "OCR", "vlm": "VLM", "vosk": "Vosk"}
     parts = []
-    for r in results:
-        label = labels.get(r["capability"], r["capability"])
-        state = words.get(r["status"], r["status"])
-        if r["status"] == "absent" and r["capability"] == "vlm":
+    if not isinstance(results, (list, tuple)):
+        return "probes unreadable"
+    for r in results[:20]:
+        if not isinstance(r, dict):
+            parts.append("unknown unreadable")
+            continue
+        capability = str(r.get("capability") or "unknown")[:40]
+        status = str(r.get("status") or "unknown")[:20]
+        label = labels.get(capability, capability)
+        state = words.get(status, "unknown")
+        if status == "absent" and capability == "vlm":
             state = "not provisioned"
         parts.append(f"{label} {state}")
     return " · ".join(parts)
@@ -394,10 +408,13 @@ def capability_for(signed_in, online, models) -> str:
     reads as the bottom row (app opens, explains, offers retry),
     never a blank and never a crash. Pure; never raises."""
     try:
-        key = (bool(signed_in), bool(online), str(models))
+        if not isinstance(signed_in, bool) or not isinstance(online, bool):
+            return CAPABILITY_FALLBACK
+        models = str(models).strip().lower()
+        key = (signed_in, online, models)
         if key in CAPABILITY_MATRIX:
             return CAPABILITY_MATRIX[key]
-        if str(models) == "all":
+        if models == "all":
             resolved = (key[0], key[1], "whisper+gguf")
             if resolved in CAPABILITY_MATRIX:
                 return CAPABILITY_MATRIX[resolved]

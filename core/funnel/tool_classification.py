@@ -2693,4 +2693,8 @@ def tier_destination(tool: str, args: dict[str, Any] | None) \
                 text = str(item).strip()
                 if text:
                     return text
+    if tool == "social_send" and args.get("action") in (
+            "status", "read"):
+        _platform = str(args.get("platform") or "whatsapp")
+        return _platform.strip().title() or "WhatsApp"
     return _TIER3_INHERENT_DESTINATIONS.get(tool)

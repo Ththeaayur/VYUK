@@ -11,8 +11,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from ..resilience.resilience_power import preflight_free_space
-from ..version import VERSION, parse_version, version_newer
-from .updater_paths import _DOWNLOAD_TIMEOUT_S, _RUN_LOCK, _MARKER_NAME, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .. import store_base
+from ..version import VERSION, canonical_version, parse_version, version_newer
+from .updater_paths import _DOWNLOAD_TIMEOUT_S, _RUN_LOCK, _MARKER_NAME, _flatten_text, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_policy import _policy_refusal, metered_state  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel  # INTENTIONAL: shared helper
 from .updater_transport import _opener_for, _transport_error  # INTENTIONAL: shared helpers
@@ -47,6 +48,8 @@ broken or hostile server, not an update, and must not fill the
 disk. Refused by name, .part deleted (bytes past the cap can
 never become a valid update)."""
 
+_MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_EXTRACTED_FILES = 20000
 _PROGRESS_LOG_MIN_INTERVAL_S = 1.0
 _PROGRESS_LOG_MIN_PCT = 5.0
 _PROGRESS_CALLBACK_MIN_INTERVAL_S = 0.25
@@ -227,6 +230,27 @@ def cancel_download() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _content_range(header):
+    if not isinstance(header, str):
+        return None
+    text = header.strip().lower()
+    if not text.startswith("bytes "):
+        return None
+    span, sep, total = text[6:].partition("/")
+    start, dash, end = span.partition("-")
+    if not sep or not dash:
+        return None
+    start = start.strip()
+    end = end.strip()
+    total = total.strip()
+    if not start.isdigit() or not end.isdigit():
+        return None
+    if total != "*" and not total.isdigit():
+        return None
+    return (int(start), int(end),
+            None if total == "*" else int(total))
+
+
 def _content_range_start(header) -> int | None:
     """The start offset of a Content-Range header
     ("bytes 100-199/200"), or None when absent/unparseable."""
@@ -312,6 +336,8 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
                 last_log_pct = pct
 
     for attempt in (0, 1):
+        if part.is_symlink():
+            part.unlink()
         have = part.stat().st_size if part.exists() else 0
         downloaded = have
         headers = {"User-Agent": f"VYUK-Updater/{VERSION}"}
@@ -322,25 +348,46 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
             with _opener_for(url).open(
                     request, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
                 status = getattr(resp, "status", 200)
-                if have > 0 and status == 200:
-                    have = 0  # server ignored the range: restart
-                    downloaded = 0
-                if have > 0 and status == 206:
-                    range_start = _content_range_start(
+                if status not in (200, 206):
+                    _set_progress(state="error")
+                    _emit("error", force=True)
+                    return (f"download failed: the server "
+                            f"answered HTTP {status!r} instead "
+                            f"of the update file")
+                range_total = None
+                if status == 206:
+                    parsed_range = _content_range(
                         resp.headers.get("Content-Range"))
-                    if range_start != have:
-                        # The server resumed from a different
-                        # offset than the .part holds: appending
-                        # would splice two different byte ranges
-                        # into a corrupt file. Restart fresh once,
-                        # like the 416 path.
-                        if attempt == 0 and part.exists():
+                    length_head = resp.headers.get(
+                        "Content-Length")
+                    length_ok = True
+                    if length_head is not None:
+                        try:
+                            length_ok = int(length_head) == (
+                                parsed_range[1]
+                                - parsed_range[0] + 1) \
+                                if parsed_range else False
+                        except (TypeError, ValueError):
+                            length_ok = False
+                    if parsed_range is None or \
+                            parsed_range[0] != have or \
+                            parsed_range[1] < parsed_range[0] or \
+                            (parsed_range[2] is not None and
+                             parsed_range[2]
+                             <= parsed_range[1]) or \
+                            not length_ok:
+                        if attempt == 0 and part.exists() \
+                                and have > 0:
                             part.unlink()
                             continue
                         _set_progress(state="error")
                         _emit("error", force=True)
                         return ("download failed: the server "
                                 "resumed from the wrong place")
+                    range_total = parsed_range[2]
+                if have > 0 and status == 200:
+                    have = 0  # server ignored the range: restart
+                    downloaded = 0
                 mode = "ab" if (have > 0 and status == 206) else "wb"
                 length = resp.headers.get("Content-Length")
                 expected = None
@@ -352,6 +399,8 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
                     if parsed_length >= 0:
                         expected = have + parsed_length \
                             if mode == "ab" else parsed_length
+                if range_total is not None:
+                    expected = range_total
                 if expected is not None and \
                         expected > _MAX_DOWNLOAD_BYTES:
                     part.unlink(missing_ok=True)
@@ -451,7 +500,29 @@ def _extract_staged(zip_path: Path, version: str) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"error": f"update download is not a readable zip: {exc}"}
     with archive:
-        names = [n for n in archive.namelist() if n and not n.endswith("/")]
+        infos = [i for i in archive.infolist()
+                 if i.filename and not i.filename.endswith("/")]
+        names = [i.filename for i in infos]
+        if len(names) > _MAX_EXTRACTED_FILES:
+            return {"error": "update zip contains too many files"}
+        if sum(max(0, i.file_size) for i in infos) > \
+                _MAX_EXTRACTED_BYTES:
+            return {"error": "update zip expands larger than "
+                             "any real VYUK update"}
+        for info in infos:
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000 or info.flag_bits & 0x1:
+                return {"error": "update zip contains a link or "
+                                 "encrypted entry: "
+                                 f"{info.filename!r}"}
+            if "\\" in info.filename:
+                return {"error": "update zip contains a "
+                                 "backslash path: "
+                                 f"{info.filename!r}"}
+        lowered = [n.lower() for n in names]
+        if len(set(lowered)) != len(lowered):
+            return {"error": "update zip contains duplicate "
+                             "file entries"}
         # Release zips wrap the tree in a single top folder named
         # after the package (voice_assistant/…); descend into it when
         # present so the staged tree IS the package tree.
@@ -471,6 +542,7 @@ def _extract_staged(zip_path: Path, version: str) -> dict:
                                  f"the update so your .env and tokens "
                                  f"can never be overwritten by it"}
         inventory: dict[str, str] = {}
+        extracted_bytes = 0
         resolved_tree = tree.resolve()
         for name in names:
             rel = name[len(prefix):] if prefix else name
@@ -488,6 +560,10 @@ def _extract_staged(zip_path: Path, version: str) -> dict:
                     shutil.copyfileobj(src, dst, 1024 * 1024)
             except Exception as exc:  # noqa: BLE001
                 return {"error": f"couldn't extract {name!r}: {exc}"}
+            extracted_bytes += target.stat().st_size
+            if extracted_bytes > _MAX_EXTRACTED_BYTES:
+                return {"error": "update zip expands larger "
+                                 "than any real VYUK update"}
             inventory[Path(rel).as_posix()] = _sha256_of(target)
     if not inventory:
         return {"error": "update zip contained no package files"}
@@ -540,7 +616,7 @@ def _download_and_stage_impl(info: dict, extract=None,
     if extract is None and _frozen_windows():
         version = info.get("version") if isinstance(info, dict) else None
         result = _manual_install_result(
-            str(version) if version else None)
+            canonical_version(version))
         _log("update download refused on frozen Windows: "
              + result["message"])
         return result
@@ -568,7 +644,7 @@ def _download_and_stage_impl(info: dict, extract=None,
     # and the quiet daily check must keep working — the large
     # download is where the bytes are, and this gate is where
     # they are stopped.
-    if not allow_on_unknown_metered and \
+    if allow_on_unknown_metered is not True and \
             metered_state() == "unknown":
         return {"state": "metered_unknown",
                 "message": "couldn't tell if this connection is "
@@ -582,23 +658,35 @@ def _download_and_stage_impl(info: dict, extract=None,
     if parse_version(version) is None:
         return {"state": "error",
                 "message": f"update info has no usable version "
-                           f"({version!r})"}
+                           f"({version!r})"[:300]}
+    version = canonical_version(version)
     if not version_newer(version, VERSION):
         return {"state": "error",
                 "message": f"update {version} is not newer than the "
                            f"running build ({VERSION})"}
     min_version = info.get("min_version")
     if min_version is not None and \
+            parse_version(min_version) is None:
+        return {"state": "error",
+                "message": "update info has an unusable "
+                           f"min_version ({min_version!r})"[:300]}
+    if min_version is not None:
+        min_version = canonical_version(min_version)
+    if min_version is not None and \
             version_newer(min_version, VERSION):
         return {"state": "error",
                 "message": f"this update needs VYUK {min_version} or "
                            f"newer first (running {VERSION})"}
-    url = (info.get("url") or "").strip()
+    raw_url = info.get("url")
+    url = raw_url.strip() if isinstance(raw_url, str) else ""
     refusal = _transport_error(url) if url else "update info names no URL"
     if refusal is not None:
         return {"state": "error", "message": refusal}
-    expected_sha = (info.get("sha256") or "").strip().lower()
-    if len(expected_sha) != 64:
+    raw_sha = info.get("sha256")
+    expected_sha = raw_sha.strip().lower() \
+        if isinstance(raw_sha, str) else ""
+    if len(expected_sha) != 64 or any(
+            c not in "0123456789abcdef" for c in expected_sha):
         return {"state": "error",
                 "message": "update info has no valid sha256 — "
                            "refusing to download an unverifiable file"}
@@ -664,30 +752,58 @@ def _download_and_stage_impl(info: dict, extract=None,
                            "integrity check and was deleted; "
                            "nothing was staged"}
     extracted = (extract or _extract_staged)(dest, version)
+    if not isinstance(extracted, dict) or \
+            ("error" not in extracted and
+             not isinstance(extracted.get("files"), dict)):
+        return {"state": "error",
+                "message": "update extraction gave no usable result"}
     if "error" in extracted:
         _log(f"update {version}: {extracted['error']}")
         return {"state": "error", "message": extracted["error"]}
+    files = extracted["files"]
+    if not files or len(files) > _MAX_EXTRACTED_FILES:
+        return {"state": "error",
+                "message": "update extraction gave no usable "
+                           "file inventory"}
+    for rel, sha in files.items():
+        parts = rel.split("/") if isinstance(rel, str) else []
+        if not isinstance(rel, str) or not rel or \
+                "\\" in rel or rel.startswith("/") or \
+                any(part in ("", ".", "..") for part in parts) or \
+                parts[0].lower() == "data" or \
+                _is_protected_rel(rel) or \
+                not isinstance(sha, str) or len(sha) != 64 or \
+                any(c not in "0123456789abcdef"
+                    for c in sha.lower()):
+            return {"state": "error",
+                    "message": "update extraction gave an "
+                               "unusable file inventory"}
+    if len({rel.lower() for rel in files}) != len(files):
+        return {"state": "error",
+                "message": "update extraction gave duplicate "
+                           "file entries"}
     marker = {
         "version": version,
         "sha256": actual_sha,
-        "notes": str(info.get("notes") or ""),
+        "notes": _flatten_text(info.get("notes")),
         "min_version": min_version,
         "staged_at": _now_iso(),
-        "files": extracted["files"],
+        "files": {rel: sha.lower() for rel, sha in files.items()},
     }
     # Mac seam: a bundle extractor carries its bundle name and
     # kind, so the marker says what was staged; the Windows
     # extractor carries neither, so a Windows marker is
     # unchanged.
     for _key in ("bundle", "kind"):
-        if extracted.get(_key) is not None:
-            marker[_key] = extracted[_key]
+        _value = extracted.get(_key)
+        if isinstance(_value, str) and _value.strip() and \
+                "/" not in _value and "\\" not in _value:
+            marker[_key] = _flatten_text(_value, 128).strip()
     stage_dir = staging_dir if staging_dir is not None \
         else _staging_dir()
     marker_path = stage_dir / _MARKER_NAME
-    tmp = marker_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(marker, indent=2), encoding="utf-8")
-    os.replace(tmp, marker_path)
+    store_base.atomic_write(
+        marker_path, json.dumps(marker, indent=2))
     _log(f"update {version} staged "
          f"({len(extracted['files'])} files, sha256 verified)")
     return {"state": "staged", "version": version,

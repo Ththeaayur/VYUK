@@ -230,6 +230,11 @@ _BASIC_AUTH_RE = re.compile(
     r"(?i)(\bAuthorization\s*:\s*Basic\s+)\S+")
 _URL_CREDENTIAL_RE = re.compile(r"(?i)(://[^:/@\s]+:)[^@\s]+@")
 _LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{32,}")
+_PREFIXED_TOKEN_RE = re.compile(
+    r"\b(?:sk_live_|sk_test_|rk_live_|rk_test_|whsec_|glpat-"
+    r"|xoxa-|xoxr-|ghs_|ghr_|dop_v1_)[A-Za-z0-9_\-]{8,}"
+    r"|\b(?:npm_|hf_)[A-Za-z0-9_\-]{16,}"
+    r"|\bSG\.[A-Za-z0-9_\-]{16,}(?:\.[A-Za-z0-9_\-]+)?")
 
 # Loophole batch 3 (L-33): credential shapes the original scrub
 # missed — a password in a run_command lands in the receipt, the
@@ -275,6 +280,7 @@ def _scrub_text(text: str) -> str:
     text = _PASSWORD_FLAG_RE.sub(r"\1[redacted]", text)
     text = _PASSWORD_IS_RE.sub(r"\1 is [redacted]", text)
     text = _BARE_CREDENTIAL_RE.sub(r"\1:[redacted]@\3", text)
+    text = _PREFIXED_TOKEN_RE.sub("[redacted]", text)
     text = _LONG_TOKEN_RE.sub(_long_token_replacement, text)
     return text
 

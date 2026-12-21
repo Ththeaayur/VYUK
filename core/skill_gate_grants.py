@@ -1,5 +1,10 @@
 # Part of the skill_gate split (Phase B batch B3): grants family, moved verbatim from core/skill_gate.py.
+import re  # INTENTIONAL (skill_gate split B3): stdlib import travelling with the moved code.
 from .skill_gate_helpers import SCOPES, SIGNATURE_TIER_SCOPES, _CREDENTIAL_ENV, _SCOPE_SENTENCES  # INTENTIONAL (skill_gate split B3): cross-part name from the helpers module.
+
+_UNSAFE_TARGET = re.compile(
+    "[\u0000-\u001f\u007f-\u009f\u200e\u200f"
+    "\u202a-\u202e\u2066-\u2069\ufeff]")
 
 def parse_grant(grant):
     """Parse one ``scope:target`` grant. Returns (scope, target)
@@ -10,6 +15,10 @@ def parse_grant(grant):
     scope, target = scope.strip(), target.strip()
     if scope not in SCOPES or not target:
         return None, f"unknown scope or empty target: {grant!r}"
+    if len(target) > 500 or _UNSAFE_TARGET.search(target):
+        return None, ("grant target is too long or carries "
+                      "control or text-direction characters: "
+                      f"{grant!r}")
     return (scope, target), ""
 
 
@@ -31,8 +40,12 @@ def evaluate_grants(requested, denied=(), signed_by_vyuk=False):
     Returns {"granted": [...], "refused": [{"grant", "reason"}]}."""
     if isinstance(requested, str):
         requested = [requested]
+    elif not isinstance(requested, (list, tuple, set, frozenset)):
+        requested = [requested] if requested is not None else []
     if isinstance(denied, str):
         denied = [denied]
+    elif not isinstance(denied, (list, tuple, set, frozenset)):
+        denied = [denied] if denied is not None else []
     denied_norm = set()
     granted, refused = [], []
     for grant in denied or ():
@@ -68,7 +81,8 @@ def evaluate_grants(requested, denied=(), signed_by_vyuk=False):
                             "grantable to a VYUK-signed skill; "
                             "this skill is unsigned, so the grant "
                             "is refused, not downgraded"})
-        elif norm not in granted:
+        elif norm.casefold() not in {
+                g.casefold() for g in granted}:
             granted.append(norm)
     return {"granted": granted, "refused": refused}
 
@@ -89,9 +103,21 @@ def build_skill_card(scan, declared_grants=None):
     vs derived mismatches are labelled as such; permissions are
     plain-language sentences, never raw scopes. Returns a dict
     with a ``text`` rendering plus structured fields."""
-    declared = sorted(set(declared_grants if declared_grants is not None
-                          else scan.get("declared_capabilities", [])))
-    derived_scopes = set(scan.get("derived_capabilities", []))
+    if not isinstance(scan, dict):
+        scan = {}
+    raw_declared = declared_grants if declared_grants is not None \
+        else scan.get("declared_capabilities", [])
+    if isinstance(raw_declared, str):
+        raw_declared = [raw_declared]
+    elif not isinstance(raw_declared, (list, tuple, set, frozenset)):
+        raw_declared = []
+    declared = sorted({g for g in raw_declared
+                       if isinstance(g, str)})
+    raw_derived = scan.get("derived_capabilities", [])
+    derived_scopes = {s for s in raw_derived
+                      if isinstance(s, str)} \
+        if isinstance(raw_derived, (list, tuple, set, frozenset)) \
+        else set()
     declared_scopes = set()
     for grant in declared:
         parsed, _ = parse_grant(grant)
@@ -107,8 +133,13 @@ def build_skill_card(scan, declared_grants=None):
         sentences.append(
             f"Found in the scan but not declared by the author: "
             f"{_sentence_for(scope, 'this skill')}")
-    lines = [f"Skill class: {scan.get('class')} "
-             f"({'declarative only' if scan.get('class') == 0 else 'carries code or fetches it at runtime'})",
+    skill_class = scan.get("class")
+    if not isinstance(skill_class, int) \
+            or isinstance(skill_class, bool) \
+            or skill_class not in (0, 1, 2):
+        skill_class = None
+    lines = [f"Skill class: {skill_class} "
+             f"({'declarative only' if skill_class == 0 else 'carries code or fetches it at runtime' if skill_class in (1, 2) else 'unknown, not verified'})",
              "This skill is default-admissible, not trusted, and "
              "not exempt from safety checks."]
     lines.extend(f"- {sentence}" for sentence in sentences)
@@ -119,13 +150,15 @@ def build_skill_card(scan, declared_grants=None):
     if derived_not_declared:
         lines.append("Found in the scan but NOT declared by the "
                      "author (declared-vs-derived mismatch).")
-    if scan.get("findings"):
-        blocked = [f for f in scan["findings"]
-                   if f["disposition"] == "blocked"]
+    findings = scan.get("findings")
+    if isinstance(findings, list) and findings:
+        blocked = [f for f in findings
+                   if isinstance(f, dict)
+                   and f.get("disposition") == "blocked"]
         lines.append(f"Scan findings: {len(scan['findings'])} "
                      f"({len(blocked)} blocking).")
     return {"text": "\n".join(lines),
             "sentences": sentences,
             "declared_not_derived": declared_not_derived,
             "derived_not_declared": derived_not_declared,
-            "skill_class": scan.get("class")}
+            "skill_class": skill_class}

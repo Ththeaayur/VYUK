@@ -743,22 +743,80 @@ def clear_clipboard():
     """
     from . import tool_outcome as _outcome  # R1a: seam wiring
 
+    try:
+        from .desktop.desktop_clipboard import (
+            clear_clipboard_formats, clipboard_backend_active,
+            clipboard_format_kinds)
+
+        if clipboard_backend_active():
+            if not clear_clipboard_formats():
+                return ("Could not clear the clipboard, so its "
+                        "contents are unchanged.")
+            kinds = clipboard_format_kinds()
+            if kinds is None:
+                return _outcome.unverified(
+                    "The clipboard was cleared, but it could "
+                    "not be read back to confirm it stayed "
+                    "empty, so check before pasting.",
+                    "clipboard unreadable after the clear")
+            if kinds != {"empty"}:
+                return _outcome.failed(
+                    "The clipboard was cleared, but content is "
+                    "present again already — another app may have "
+                    "re-populated it, so check before pasting.",
+                    "clipboard not empty after the clear")
+            return _outcome.verified(
+                "Clipboard cleared \u2014 verified empty (no formats "
+                "remain on it). Earlier copies already in clipboard "
+                "history (Win+V) or cloud clipboard sync are not "
+                "removed by clearing the current clipboard.",
+                "0 clipboard formats remain")
+    except Exception:
+        try:
+            from .desktop.desktop_clipboard import (
+                clipboard_backend_active)
+
+            if clipboard_backend_active():
+                return ("Could not clear the clipboard, so its "
+                        "contents may be unchanged.")
+        except Exception:
+            pass
     if not _is_windows():
         return f"Clearing the clipboard this way needs Windows — {_NOT_WINDOWS}"
     import ctypes
 
     user32 = ctypes.windll.user32
-    if not user32.OpenClipboard(None):
+    try:
+        opened = user32.OpenClipboard(None)
+    except Exception:
+        opened = None
+    if opened is not True and not (
+            isinstance(opened, int)
+            and not isinstance(opened, bool) and opened != 0):
         return ("Could not open the clipboard — another app is holding it "
                 "right now, so nothing was cleared. Try again in a moment.")
     try:
-        if not user32.EmptyClipboard():
+        emptied = user32.EmptyClipboard()
+        if emptied is not True and not (
+                isinstance(emptied, int)
+                and not isinstance(emptied, bool) and emptied != 0):
             return "Windows refused to empty the clipboard, so its contents are unchanged."
-        # Verify-after-act (#38): count what is actually on
-        # the clipboard now, while it is still open.
         remaining = user32.CountClipboardFormats()
+        if isinstance(remaining, bool) \
+                or not isinstance(remaining, int) or remaining < 0:
+            return _outcome.unverified(
+                "Windows emptied the clipboard, but the formats "
+                "left on it could not be counted to confirm it "
+                "stayed empty.",
+                "format count unreadable after the clear")
+    except Exception:
+        return ("Could not clear the clipboard, so its contents "
+                "may be unchanged. Try again in a moment.")
     finally:
-        user32.CloseClipboard()
+        try:
+            user32.CloseClipboard()
+        except Exception:
+            pass
     if remaining:
         return _outcome.failed(
             f"Windows emptied the clipboard, but {remaining} "
@@ -835,9 +893,11 @@ def _remember_tag(tag_key: str, heading: str, body: str) -> None:
     dict grow without bound, one entry per tagged notification.
     The oldest tag is dropped first (dicts keep insertion order)."""
     with _ACTIVE_TAGS_LOCK:
+        earlier = _ACTIVE_TAGS.get(tag_key)
         while len(_ACTIVE_TAGS) >= _MAX_ACTIVE_TAGS and tag_key not in _ACTIVE_TAGS:
             _ACTIVE_TAGS.pop(next(iter(_ACTIVE_TAGS)))
         _ACTIVE_TAGS[tag_key] = (heading, body)
+        return earlier
 
 
 _MAX_TOAST_TITLE = 120
@@ -850,8 +910,9 @@ _RECENT_TOAST_TIMES: list = []
 
 
 _TOAST_FORMAT_CHARS = frozenset(
-    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
-    "\u2066\u2067\u2068\u2069\ufeff")
+    "\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067"
+    "\u2068\u2069\u206a\u206b\u206c\u206d\u206e\u206f\ufeff")
 _MAX_TOAST_INPUT_CHARS = 20000
 
 
@@ -859,9 +920,15 @@ def _clean_toast_text(value, limit):
     if value is None:
         return "", False
     if isinstance(value, bool) or isinstance(
-            value, (list, tuple, dict, set, frozenset)):
+            value, (list, tuple, dict, set, frozenset, bytes,
+                    bytearray)):
         return "", False
-    if isinstance(value, float) and value != value:
+    if isinstance(value, float) and (
+            value != value or value in (float("inf"), float("-inf"))):
+        return "", False
+    if not isinstance(value, (str, int, float)):
+        return "", False
+    if isinstance(value, int) and abs(value) > 10 ** 18:
         return "", False
     text = value if isinstance(value, str) else str(value)
     raw_cut = len(text) > _MAX_TOAST_INPUT_CHARS
@@ -869,13 +936,15 @@ def _clean_toast_text(value, limit):
         text = text[:_MAX_TOAST_INPUT_CHARS]
     text = "".join(ch for ch in text
                    if ch not in _TOAST_FORMAT_CHARS
+                   and not 0xe0000 <= ord(ch) <= 0xe007f
                    and (ch in "\t\n\r"
-                        or ord(ch) >= 0x20 and ord(ch) != 0x7f))
+                        or ord(ch) >= 0x20
+                        and not 0x7f <= ord(ch) <= 0x9f))
     text = text.encode("utf-8", "replace").decode("utf-8")
     text = " ".join(text.split())
     if len(text) > limit:
         return text[:limit - 1].rstrip() + "…", True
-    return text, raw_cut and len(text) >= limit
+    return text, raw_cut
 
 
 def _notify_quiet_gate():
@@ -890,20 +959,41 @@ def _notify_quiet_gate():
                        "the notification was held rather than "
                        "risk breaking them.")
     if allowed is not True:
-        clean_reason = " ".join(str(reason or "").split())[:200]
+        clean_reason = _clean_toast_text(reason, 200)[0] \
+            if isinstance(reason, str) else ""
         return False, clean_reason or "quiet hours are on."
     return True, ""
 
 
+def _valid_toast_now(now):
+    if isinstance(now, bool) or not isinstance(
+            now, (int, float)) or now != now \
+            or now in (float("inf"), float("-inf")):
+        return None
+    try:
+        return float(now)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _prune_toast_history(now):
+    stale = [k for k, at in _RECENT_TOASTS.items()
+             if _valid_toast_now(at) is None
+             or not 0 <= now - at < _TOAST_DEDUPE_SECONDS]
+    for k in stale:
+        del _RECENT_TOASTS[k]
+    _RECENT_TOAST_TIMES[:] = [
+        at for at in _RECENT_TOAST_TIMES
+        if _valid_toast_now(at) is not None
+        and 0 <= now - at < _TOAST_FLOOD_WINDOW]
+
+
 def _toast_flood_check(key, now):
+    now = _valid_toast_now(now)
+    if now is None:
+        return "flood"
     with _ACTIVE_TAGS_LOCK:
-        stale = [k for k, at in _RECENT_TOASTS.items()
-                 if now - at >= _TOAST_DEDUPE_SECONDS]
-        for k in stale:
-            del _RECENT_TOASTS[k]
-        while len(_RECENT_TOAST_TIMES) and \
-                now - _RECENT_TOAST_TIMES[0] >= _TOAST_FLOOD_WINDOW:
-            _RECENT_TOAST_TIMES.pop(0)
+        _prune_toast_history(now)
         if key in _RECENT_TOASTS:
             return "duplicate"
         if len(_RECENT_TOAST_TIMES) >= _TOAST_FLOOD_LIMIT:
@@ -912,28 +1002,31 @@ def _toast_flood_check(key, now):
 
 
 def _toast_record_shown(key, now):
+    now = _valid_toast_now(now)
+    if now is None:
+        return
     with _ACTIVE_TAGS_LOCK:
+        _prune_toast_history(now)
         _RECENT_TOASTS[key] = now
         _RECENT_TOAST_TIMES.append(now)
+        del _RECENT_TOAST_TIMES[:-100]
         while len(_RECENT_TOASTS) > 100:
             _RECENT_TOASTS.pop(next(iter(_RECENT_TOASTS)))
 
 
 def _toast_reserve(key, now):
+    now = _valid_toast_now(now)
+    if now is None:
+        return "flood"
     with _ACTIVE_TAGS_LOCK:
-        stale = [k for k, at in _RECENT_TOASTS.items()
-                 if now - at >= _TOAST_DEDUPE_SECONDS]
-        for k in stale:
-            del _RECENT_TOASTS[k]
-        while len(_RECENT_TOAST_TIMES) and \
-                now - _RECENT_TOAST_TIMES[0] >= _TOAST_FLOOD_WINDOW:
-            _RECENT_TOAST_TIMES.pop(0)
+        _prune_toast_history(now)
         if key in _RECENT_TOASTS:
             return "duplicate"
         if len(_RECENT_TOAST_TIMES) >= _TOAST_FLOOD_LIMIT:
             return "flood"
         _RECENT_TOASTS[key] = now
         _RECENT_TOAST_TIMES.append(now)
+        del _RECENT_TOAST_TIMES[:-100]
         while len(_RECENT_TOASTS) > 100:
             _RECENT_TOASTS.pop(next(iter(_RECENT_TOASTS)))
         return ""
@@ -941,8 +1034,9 @@ def _toast_reserve(key, now):
 
 def _toast_release(key, now):
     with _ACTIVE_TAGS_LOCK:
-        if _RECENT_TOASTS.get(key) == now:
-            del _RECENT_TOASTS[key]
+        if _RECENT_TOASTS.get(key) != now:
+            return
+        del _RECENT_TOASTS[key]
         if now in _RECENT_TOAST_TIMES:
             _RECENT_TOAST_TIMES.remove(now)
 
@@ -979,7 +1073,7 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
         ["powershell", "-NoProfile", "-Command", command], timeout=30)
     if rc != 0:
         _toast_release((heading, body, tag_display, tag_key), now)
-        detail = _tail(err or out)
+        detail = _clean_toast_text(_tail(err or out), 400)[0]
         return ("The notification could not be shown"
                 + (f": {detail}" if detail else
                    f" (PowerShell exited with code {rc})."))
@@ -992,9 +1086,7 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
     from . import tool_outcome as _outcome  # R1b: seam wiring
 
     if tag_key:
-        with _ACTIVE_TAGS_LOCK:
-            earlier = _ACTIVE_TAGS.get(tag_key)
-        _remember_tag(tag_key, heading, body)
+        earlier = _remember_tag(tag_key, heading, body)
         if earlier is not None:
             return _outcome.unverified(
                 f"Notification shown: '{heading}' — it replaces "

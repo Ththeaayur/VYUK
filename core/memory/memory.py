@@ -88,10 +88,13 @@ def as_user_note(text: str) -> str:
 
 _CREDENTIAL_KEY_WORDS = {
     "password", "passwd", "passphrase", "token", "secret",
-    "credential", "credentials", "pin", "apikey",
+    "credential", "credentials", "pin", "apikey", "otp", "totp",
+    "mnemonic", "privatekey", "bearer", "cvv", "mpin", "pwd",
+    "passcode",
 }
 _CREDENTIAL_VALUE_RE = re.compile(
-    r"\b(?:password|passphrase|api[-_ ]?key|access[-_ ]?token|secret)\b"
+    r"\b(?:password|passphrase|passcode|pin|otp|mpin|cvv|"
+    r"api[-_ ]?key|access[-_ ]?token|secret)\b"
     r"\s*(?:is|:|=)",
     re.IGNORECASE,
 )
@@ -118,6 +121,14 @@ def looks_like_credential(key, value) -> bool:
     if any(t in _CREDENTIAL_KEY_WORDS for t in tokens):
         return True
     if "api" in tokens and "key" in tokens:
+        return True
+    if "pass" in tokens and "phrase" in tokens:
+        return True
+    if "seed" in tokens and "phrase" in tokens:
+        return True
+    if "pass" in tokens and any(
+            token in ("wifi", "wi", "account", "login", "email",
+                      "bank", "app", "user") for token in tokens):
         return True
     if _CREDENTIAL_VALUE_RE.search(str(value or "")):
         return True
@@ -1153,7 +1164,7 @@ class MemoryStore:
                          or int(limit) != limit)):
                 return []
             try:
-                cap = max(0, int(limit))
+                cap = max(0, min(1000, int(limit)))
             except (TypeError, ValueError, OverflowError):
                 cap = 0
             out: list[dict[str, Any]] = []
@@ -1184,13 +1195,18 @@ class MemoryStore:
             partial_query, partial_params = build(
                 " OR ".join(clauses), f"({matched}) DESC,")
             rows = fetch(partial_query, partial_params)
+            for row in rows:
+                row["partial_match"] = True
         if rows or _corrected:
             return rows
         corrected = self._typo_corrected_terms(terms)
         if corrected == terms:
             return rows
-        return self.search_facts(
+        rows = self.search_facts(
             " ".join(corrected), limit, _corrected=True)
+        for row in rows:
+            row["typo_corrected"] = True
+        return rows
 
     def _typo_corrected_terms(self, terms):
         import re as _re
@@ -1277,12 +1293,18 @@ class MemoryStore:
             VALUES (?, ?)
         """, (role, content.strip()))
 
+    @staticmethod
+    def _history_limit(value, default):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return default
+        return max(0, min(value, 1000))
+
     def get_recent_history(self, limit: int = 15) -> list[dict[str, Any]]:
         rows = self._execute("""
             SELECT id, role, content, timestamp 
             FROM conversation_logs 
             ORDER BY id DESC LIMIT ?
-        """, (limit,), fetch=True)
+        """, (self._history_limit(limit, 15),), fetch=True)
         return list(reversed(rows)) if rows else []
 
     def search_history(self, query: str,
@@ -1293,21 +1315,25 @@ class MemoryStore:
         carries its id so the transcript can jump to it. An
         empty query matches nothing (the GUI guards this too).
         Read-only: no row is created, moved, or deleted."""
-        query = (query or "").strip()
-        if not query:
+        if not isinstance(query, str) or not query.strip():
+            return []
+        query = query.strip()
+        if len(query) > 1000:
             return []
         rows = self._execute("""
             SELECT id, role, content, timestamp
             FROM conversation_logs
             WHERE content LIKE ? ESCAPE '\\'
             ORDER BY id DESC LIMIT ?
-        """, (f"%{query.replace(chr(92), chr(92) * 2).replace('%', chr(92) + '%').replace('_', chr(92) + '_')}%", limit),
+        """, (f"%{query.replace(chr(92), chr(92) * 2).replace('%', chr(92) + '%').replace('_', chr(92) + '_')}%", self._history_limit(limit, 50)),
             fetch=True)
         return list(rows) if rows else []
 
     def count_history_matches(self, query: str) -> int:
-        query = (query or "").strip()
-        if not query:
+        if not isinstance(query, str) or not query.strip():
+            return 0
+        query = query.strip()
+        if len(query) > 1000:
             return 0
         pattern = "%{}%".format(
             query.replace(chr(92), chr(92) * 2)
@@ -1326,10 +1352,14 @@ class MemoryStore:
         history — ``before`` rows before it, the row itself,
         ``after`` rows after it, in time order. Returns [] for
         an unknown id. Read-only."""
-        try:
-            row_id = int(row_id)
-        except (TypeError, ValueError):
+        if isinstance(row_id, bool):
             return []
+        if isinstance(row_id, str) and row_id.strip().isdigit():
+            row_id = int(row_id.strip())
+        if not isinstance(row_id, int) or row_id < 1:
+            return []
+        before = self._history_limit(before, 10)
+        after = self._history_limit(after, 10)
         rows = self._execute("""
             SELECT id, role, content, timestamp
             FROM conversation_logs

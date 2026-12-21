@@ -121,6 +121,8 @@ def _scan_archive_bytes(rel, data, depth, findings, derived, code_seen,
         elif _is_code_name(name):
             code_seen.add(member_rel)
             derived.add("run")
+            derived.update(_scan_text_bytes(
+                member_rel, blob, findings, code_seen, fetch_seen))
         else:
             derived.update(_scan_text_bytes(member_rel, blob, findings,
                                             code_seen, fetch_seen))
@@ -138,6 +140,15 @@ def _scan_archive_bytes(rel, data, depth, findings, derived, code_seen,
                 total = 0
                 for name in names:
                     if name.endswith("/"):
+                        continue
+                    info = zf.getinfo(name)
+                    if (info.external_attr >> 16) & 0o170000 \
+                            == 0o120000:
+                        findings.append(_finding(
+                            f"{rel}!{name}", "archive-link-member",
+                            "suspicious",
+                            "An archive member is a symbolic "
+                            "link; its target was never scanned."))
                         continue
                     with zf.open(name) as stream:
                         blob, over = _read_capped(stream)
@@ -161,7 +172,15 @@ def _scan_archive_bytes(rel, data, depth, findings, derived, code_seen,
                     return False
                 total = 0
                 for member in members_list:
+                    if member.isdir():
+                        continue
                     if not member.isfile():
+                        findings.append(_finding(
+                            f"{rel}!{member.name}",
+                            "archive-link-member", "suspicious",
+                            "An archive member is a link or "
+                            "special file; its target was never "
+                            "scanned."))
                         continue
                     extracted = tf.extractfile(member)
                     if extracted is None:
@@ -191,7 +210,7 @@ def _read_declared(skill_dir):
     Returns (grants list, version str). Declarations are claims
     only -- the card labels them against the derived scan."""
     manifest_path = skill_dir / "skill-manifest.json"
-    if manifest_path.is_file():
+    if manifest_path.is_file() and not manifest_path.is_symlink():
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -199,13 +218,14 @@ def _read_declared(skill_dir):
             caps = data.get("capabilities", [])
             if not isinstance(caps, list):
                 caps = []
-            grants = [str(g) for g in caps]
-            return grants, str(data.get("version", ""))
+            grants = [g for g in caps if isinstance(g, str)]
+            version = data.get("version", "")
+            return grants, version if isinstance(version, str) else ""
         except Exception:  # noqa: BLE001 -- bad manifest = no grants
             return [], ""
     skill_md = skill_dir / "SKILL.md"
     grants = []
-    if skill_md.is_file():
+    if skill_md.is_file() and not skill_md.is_symlink():
         for line in skill_md.read_text(encoding="utf-8",
                                        errors="replace").splitlines():
             match = re.match(r"\s*Grant:\s*(\S+:\S+)\s*$", line)
@@ -237,6 +257,11 @@ def scan_skill_dir(skill_dir):
     base = {"class": None, "admitted": False, "trusted": False,
             "taint_exempt": False, "findings": [], "derived_capabilities": [],
             "declared_capabilities": [], "files": [], "rejected": ""}
+    if root.is_symlink():
+        base["rejected"] = "skill directory is a symlink"
+        base["findings"] = [_finding(str(root), "symlink-root",
+                                     "block", base["rejected"])]
+        return base
     if not root.is_dir():
         base["rejected"] = "skill directory does not exist"
         base["findings"] = [_finding(str(root), "missing-directory",
@@ -245,8 +270,6 @@ def scan_skill_dir(skill_dir):
     files = []
     total = 0
     for path in sorted(root.rglob("*")):
-        if path.is_dir():
-            continue
         if path.is_symlink():
             # Tier 7 (M8): symlinks are no longer skipped
             # unscanned. A symlink whose target stays inside
@@ -285,6 +308,14 @@ def scan_skill_dir(skill_dir):
                 total += target.stat().st_size
             except OSError:
                 pass
+            continue
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            base["findings"].append(_finding(
+                path.relative_to(root), "special-file",
+                "suspicious", "A non-regular file in the skill "
+                "was not scanned."))
             continue
         files.append(path)
         try:
@@ -344,6 +375,9 @@ def scan_skill_dir(skill_dir):
                              b"\xca\xfe\xba\xbe"):
             derived.add("run")
             code_seen.add(rel)
+        elif data and b"\x00" not in data[:8192]:
+            derived.update(_scan_text_bytes(rel, data, findings,
+                                            code_seen, fetch_seen))
     declared, version = _read_declared(root)
     if fetch_seen:
         skill_class = CLASS_HYBRID_FETCH_EXECUTE

@@ -64,12 +64,15 @@ contract and its tests are untouched.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import uuid
 
 #: Undo window for a voice-applied change (thinking doc §5).
 UNDO_WINDOW_S = 60.0
+PROPOSAL_WINDOW_S = 300.0
+GUI_ACTION_WINDOW_S = 120.0
 
 #: One pending proposal at a time: a new proposal replaces the
 #: old one (the old one is then dead — confirming it answers
@@ -229,6 +232,45 @@ _DENY_WORDS = ("off", "disable", "disabled", "deny", "denied",
                "revoke", "revoked", "no", "turn off")
 
 
+def _phrase_in(phrase: str, text: str) -> bool:
+    return re.search(
+        r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])",
+        text) is not None
+
+
+def _any_phrase(phrases, text: str) -> bool:
+    return any(_phrase_in(phrase, text) for phrase in phrases)
+
+
+_NEGATORS = ("don't", "do not", "never", "not", "no",
+             "dont", "cannot", "can't", "stop")
+
+
+def _unnegated_phrase(phrases, text: str) -> bool:
+    for phrase in phrases:
+        for match in re.finditer(
+                r"(?<![a-z0-9])" + re.escape(phrase)
+                + r"(?![a-z0-9])", text):
+            before = text[:match.start()].rstrip()
+            before = re.split(r"[,;]", before)[-1]
+            words = before.split()
+            window = " ".join(words[-3:])
+            if not any(_phrase_in(neg, window)
+                       for neg in _NEGATORS):
+                return True
+    return False
+
+
+def _clean_echo(text: str, cap: int) -> str:
+    cleaned = re.sub(
+        "[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff"
+        "\u206a-\u206f\u180e]", "", str(text))
+    cleaned = "".join(
+        ch for ch in cleaned
+        if ord(ch) >= 32 and not 127 <= ord(ch) <= 159)
+    return " ".join(cleaned.split())[:cap]
+
+
 # ------------------------------------------------------------------ receipts
 
 def _record(tool: str, args: dict, status: str, summary: str,
@@ -261,7 +303,7 @@ def _validate_value(key: str, value: str):
                "briefing_enabled", "show_boot", "private_mode"):
         wanted = _as._parse_bool(value)
         if wanted is None:
-            return None, (f"'{value}' isn't on or off — tell me "
+            return None, (f"'{_as._shown(value)}' isn't on or off — tell me "
                           "'on' or 'off' to change it.")
         return ("on" if wanted else "off"), None
     if key == "briefing_time":
@@ -272,7 +314,7 @@ def _validate_value(key: str, value: str):
         # read-back and the read-back verify can never disagree.
         wanted = _as._parse_briefing_time(value)
         if wanted is None:
-            return None, (f"'{value}' isn't a time I can set the "
+            return None, (f"'{_as._shown(value)}' isn't a time I can set the "
                           "briefing to — tell me a time like 8 am "
                           "or 07:30.")
         return wanted, None
@@ -288,11 +330,14 @@ def _validate_value(key: str, value: str):
                    "remove the cap", "clear", "clear it", "unset"):
             return "no cap set", None
         amount = _as.parse_dollars(value)
-        if amount is None or amount <= 0 or amount != amount \
-                or amount == float("inf"):
-            return None, (f"'{value}' isn't a dollar amount — "
-                          "tell me a cap like $10.")
-        return _as._cap_text(amount), None
+        if amount is None or amount != amount \
+                or not _as.CAP_MIN_USD <= amount \
+                <= _as.CAP_MAX_USD:
+            return None, (f"'{_as._shown(value)}' isn't a dollar amount "
+                          "I can store — tell me a cap "
+                          "between $0.01 and $1000000, "
+                          "like $10.")
+        return _as._cap_text(round(float(amount), 2)), None
     if key == "theme":
         wanted = _as._match_name(_as.migrate_theme_name(value),
                                  _as._themes())
@@ -301,14 +346,14 @@ def _validate_value(key: str, value: str):
             if colour and colour in _as._themes():
                 wanted = colour
         if wanted is None:
-            return None, (f"'{value}' doesn't name one theme "
+            return None, (f"'{_as._shown(value)}' doesn't name one theme "
                           "unambiguously. Choices: "
                           + ", ".join(_as._themes()) + ".")
         return _as.migrate_theme_name(wanted), None
     if key == "orb":
         wanted = _as._match_name(value, _as.ORB_STYLES)
         if wanted is None:
-            return None, (f"'{value}' isn't an orb style I know. "
+            return None, (f"'{_as._shown(value)}' isn't an orb style I know. "
                           f"Choices: {', '.join(_as.ORB_STYLES)}.")
         return wanted, None
     if key == "live_voice":
@@ -318,7 +363,7 @@ def _validate_value(key: str, value: str):
             _config, "available_voices", [])]
         wanted = _as._match_name(value, offered)
         if wanted is None:
-            return None, (f"'{value}' isn't one of the Live voices. "
+            return None, (f"'{_as._shown(value)}' isn't one of the Live voices. "
                           f"Choices: {', '.join(offered)}.")
         return wanted, None
     if key == "local_voice":
@@ -331,7 +376,7 @@ def _validate_value(key: str, value: str):
                 return voice_id, None
         if re.fullmatch(r"[a-z]{2}_[a-z]+", value.lower()):
             return value.lower(), None
-        return None, (f"'{value}' isn't a Kokoro voice I know. "
+        return None, (f"'{_as._shown(value)}' isn't a Kokoro voice I know. "
                       f"Choices: "
                       + ", ".join(v for v, _ in roster) + ".")
     if key == "language":
@@ -339,7 +384,7 @@ def _validate_value(key: str, value: str):
 
         entry = language_by_name(value)
         if entry is None:
-            return None, (f"'{value}' doesn't name one language "
+            return None, (f"'{_as._shown(value)}' doesn't name one language "
                           "unambiguously. Choices: "
                           + ", ".join(e.label for e in LANGUAGES)
                           + ".")
@@ -357,7 +402,7 @@ def _validate_value(key: str, value: str):
             return None, _as._cheapest_provider_refusal()
         matched = _as._match_cloud_provider(value)
         if matched is None:
-            return None, (f"'{value}' isn't a brain I know. "
+            return None, (f"'{_as._shown(value)}' isn't a brain I know. "
                           f"Choices: {_as._choices_for(key)}.")
         pid, display = matched
         refusal = _as._cloud_provider_key_refusal(pid)
@@ -414,6 +459,7 @@ def propose_setting_change(setting: str, value: str):
         "label": _as.SETTINGS[key][0],
         "old": old,
         "new": wanted,
+        "expires_at": time.monotonic() + PROPOSAL_WINDOW_S,
     }
     _PENDING = proposal
     message = (f"Change {proposal['label']} from {old} to {wanted}? "
@@ -431,10 +477,26 @@ def propose_setting_change(setting: str, value: str):
     return dict(proposal), message
 
 
+def _live_pending() -> dict | None:
+    global _PENDING
+
+    if _PENDING is None:
+        return None
+    expires = _PENDING.get("expires_at")
+    if not isinstance(expires, (int, float)) \
+            or isinstance(expires, bool) \
+            or not math.isfinite(expires) \
+            or expires <= time.monotonic():
+        _PENDING = None
+        return None
+    return _PENDING
+
+
 def pending_proposal() -> dict | None:
     """The pending proposal, or None. A copy — the store is
     never handed out."""
-    return dict(_PENDING) if _PENDING is not None else None
+    pending = _live_pending()
+    return dict(pending) if pending is not None else None
 
 
 def confirm_proposal(proposal_id: str) -> str:
@@ -444,18 +506,24 @@ def confirm_proposal(proposal_id: str) -> str:
     or an honest failure."""
     global _PENDING, _LAST_CHANGE
 
-    if _PENDING is None or str(proposal_id or "") != _PENDING["id"]:
+    pending = _live_pending()
+    if pending is None or not isinstance(proposal_id, str) \
+            or proposal_id != pending["id"]:
         return ("There's no change waiting to confirm — tell me "
                 "what to change and I'll propose it first.")
-    proposal = _PENDING
+    proposal = dict(pending)
     _PENDING = None
     from . import app_settings as _as
 
     try:
-        proposal = dict(proposal)
-        proposal["old"] = _as._current(proposal["key"])
-    except Exception:  # noqa: BLE001
-        pass
+        current = _as._current(proposal["key"])
+    except Exception:
+        current = proposal["old"]
+    if current != proposal["old"]:
+        return (f"I didn't apply it — {proposal['label']} is "
+                f"{current} now, not {proposal['old']} as when "
+                "I proposed it. Tell me the change again and "
+                "I'll propose it from the current value.")
     try:
         result = _as.set_setting(proposal["key"], proposal["new"])
     except Exception:
@@ -465,10 +533,18 @@ def confirm_proposal(proposal_id: str) -> str:
                 "The change is still waiting; say yes to retry "
                 "or no to leave it.")
     text = str(result or "")
-    if "unchanged" in text or "Couldn't" in text \
-            or "isn't" in text or "doesn't" in text:
+    try:
+        landed = _as._current(proposal["key"])
+    except Exception:
+        landed = None
+    if landed != proposal["new"] or "unchanged" in text \
+            or "Couldn't" in text or "isn't" in text \
+            or "doesn't" in text \
+            or "nothing was changed" in text:
         return (f"I couldn't apply it — {text} Nothing was "
                 "changed.")
+    session_only = "session only" in text \
+        or "saving it failed" in text
     _LAST_CHANGE = {
         "key": proposal["key"],
         "label": proposal["label"],
@@ -490,6 +566,11 @@ def confirm_proposal(proposal_id: str) -> str:
                 "from the next time you connect. The on-PC brain "
                 f"is still there if {proposal['new']} fails. Say "
                 "'undo that' or tap Undo — you've got a minute.")
+    if session_only:
+        return (f"{proposal['label']} is now {proposal['new']} "
+                "for this session only — saving it failed, so "
+                "it reverts on restart. Say 'undo that' or tap "
+                "Undo — you've got a minute.")
     return (f"{proposal['label']} is now {proposal['new']}. Say "
             "'undo that' or tap Undo — you've got a minute.")
 
@@ -500,10 +581,18 @@ def deny_proposal(proposal_id: str) -> str:
     can tell a declined proposal from a never-proposed one."""
     global _PENDING
 
-    if _PENDING is None or str(proposal_id or "") != _PENDING["id"]:
+    pending = _live_pending()
+    if pending is None or not isinstance(proposal_id, str) \
+            or proposal_id != pending["id"]:
         return "There's no change waiting — nothing to decline."
-    proposal = _PENDING
+    proposal = pending
     _PENDING = None
+    from . import app_settings as _as
+
+    try:
+        current = _as._current(proposal["key"])
+    except Exception:
+        current = proposal["old"]
     _record("app_settings",
             {"action": "set", "setting": proposal["key"],
              "value": proposal["new"], "via": "voice-decline"},
@@ -513,7 +602,7 @@ def deny_proposal(proposal_id: str) -> str:
             "declined — nothing changed",
             dispatched=False)
     return (f"Left as it is — {proposal['label']} stays "
-            f"{proposal['old']}.")
+            f"{current}.")
 
 
 def undo_available() -> dict | None:
@@ -522,7 +611,12 @@ def undo_available() -> dict | None:
     as a stale one)."""
     if _LAST_CHANGE is None:
         return None
-    left = _LAST_CHANGE["expires_at"] - time.monotonic()
+    expires = _LAST_CHANGE.get("expires_at")
+    if not isinstance(expires, (int, float)) \
+            or isinstance(expires, bool) \
+            or not math.isfinite(expires):
+        return None
+    left = expires - time.monotonic()
     if left <= 0:
         return None
     out = dict(_LAST_CHANGE)
@@ -559,16 +653,29 @@ def undo_last_change() -> str:
         return ("I couldn't undo it — saving the setting "
                 "failed, so it may not survive a restart.")
     text = str(result or "")
-    if "unchanged" in text or "Couldn't" in text \
-            or "isn't" in text or "doesn't" in text:
+    try:
+        landed = _as._current(change["key"])
+    except Exception:
+        landed = None
+    if landed != change["old"] or "unchanged" in text \
+            or "Couldn't" in text or "isn't" in text \
+            or "doesn't" in text \
+            or "nothing was changed" in text:
         _LAST_CHANGE = change
         return (f"I couldn't undo it — {text}")
+    session_only = "session only" in text \
+        or "saving it failed" in text
     _record("app_settings",
             {"action": "set", "setting": change["key"],
              "value": change["old"], "via": "voice-undo"},
             "succeeded",
             f"{change['label']}: {change['new']} → {change['old']} "
             "(voice undo)")
+    if session_only:
+        return (f"Undone for this session only — "
+                f"{change['label']} is back to "
+                f"{change['old']}, but saving it failed, so "
+                "it reverts on restart.")
     return (f"Undone — {change['label']} is back to "
             f"{change['old']}.")
 
@@ -577,19 +684,62 @@ def undo_last_change() -> str:
 
 def permission_named(text: str) -> str | None:
     """The permission id named in text, or None."""
-    low = (text or "").strip().lower()
+    if not isinstance(text, str):
+        return None
+    low = text.strip().lower()
     for pid, word in _PERMISSION_WORDS:
-        if word in low:
+        if _phrase_in(word, low):
+            return pid
+    return None
+
+
+def _permission_setting_named(text: str) -> str | None:
+    if not isinstance(text, str):
+        return None
+    low = re.sub(r"\s+", " ", text.strip().lower()).strip(" .!?")
+    for prefix in ("the ", "my "):
+        if low.startswith(prefix):
+            low = low[len(prefix):]
+            break
+    for pid, word in _PERMISSION_WORDS:
+        forms = {word, word + " permission",
+                 word + " access", "grant " + word,
+                 "allow " + word, "revoke " + word,
+                 "deny " + word, "disable " + word,
+                 "enable " + word, "turn " + word,
+                 "turn the " + word, "the " + word}
+        if low in forms:
             return pid
     return None
 
 
 def _direction(value: str) -> str | None:
     """'grant' | 'deny' | None from a value's words."""
-    low = (value or "").strip().lower()
-    if any(w in low for w in _DENY_WORDS):
+    if not isinstance(value, str):
+        return None
+    low = value.strip().lower().replace("\u2019", "'")
+    if _any_phrase(("not off", "don't turn off",
+                    "do not turn off", "never off"), low):
+        return "grant"
+    if _any_phrase(("don't revoke", "do not revoke",
+                    "never revoke", "don't deny", "do not deny",
+                    "never deny", "don't disable",
+                    "do not disable", "never disable",
+                    "not revoked", "not denied",
+                    "not disabled"), low):
+        return None
+    if _any_phrase(("don't", "do not", "never", "not"), low) \
+            and _any_phrase(
+                ("on", "enable", "enabled", "allow", "grant",
+                 "turn on"), low):
         return "deny"
-    if any(w in low for w in _GRANT_WORDS):
+    deny = _any_phrase(_DENY_WORDS, low)
+    grant = _any_phrase(_GRANT_WORDS, low)
+    if deny and grant:
+        return None
+    if deny:
+        return "deny"
+    if grant:
         return "grant"
     return None
 
@@ -615,71 +765,107 @@ def route_voice_settings_request(setting: str, value: str) -> dict:
     Never raises, never applies a Class A/C/D change, never
     writes the durable store.
     """
+    if setting is not None and not isinstance(setting, str):
+        return {"kind": "unknown",
+                "message": ("Tell me what to change in words — "
+                            "a setting like the theme or the "
+                            "voice, or a permission like the "
+                            "camera.")}
+    if value is not None and not isinstance(value, str):
+        return {"kind": "unknown",
+                "message": ("Tell me the new value in words — "
+                            "nothing was changed.")}
     raw = (setting or "").strip()
     val = (value or "").strip()
     low = (raw + " " + val).lower()
-    # Deny-all is free (R1 overrides §5 for the OFF direction);
-    # a grant-all is refused, always.
-    if "everything" in low or low.strip() in ("all", "all settings"):
-        if _direction(val) == "deny" or "off" in low:
-            return {"kind": "deny_all",
-                    "message": revoke_all_session_grants()}
-        return {"kind": "blanket",
-                "message": ("I can't turn everything on at once — "
-                            "a grant is per thing, not per "
-                            "everything. Tell me one thing, like "
-                            "“turn the camera on”.")}
-    if any(w in low for w in _DESTRUCTIVE_WORDS):
-        return {"kind": "class_d",
-                "message": ("That one is Settings only, with a typed "
-                            "confirmation — voice can't touch it. "
-                            "Open Settings to do it.")}
-    # Wave 2 Track A (Phase 11, 11-6): a provider SWITCH names
-    # a brain ("switch my cloud brain to Claude") — it is a
-    # Class B setting change, not a key/connection request,
-    # even though the bare word "cloud" is a secret word
-    # below. The exemption is narrow: the setting must
-    # canonicalise to cloud_provider AND the value must be
-    # empty (a "what is it / change it" ask, answered by the
-    # proposal path) or name a real provider. "Add a cloud
-    # key" or "connect to the cloud" names no provider, so it
-    # still opens Connect.
     from . import app_settings as _as_route
 
+    _known_setting = bool(_as_route._canonical_key(raw))
+    raw_low = raw.lower()
+    from . import always_allow as _aa
+
+    if not _known_setting and _aa.is_always_allow_utterance(low):
+        return {"kind": "always_allow",
+                "message": _aa.ALWAYS_ALLOW_VOICE_REFUSAL}
+    if not _known_setting and _any_phrase(
+            ("don't always", "do not always", "not always",
+             "never always", "no always"), low):
+        return {"kind": "unknown",
+                "message": ("Left as it is - nothing was "
+                            "changed.")}
+    _blanket_named = (
+        _phrase_in("everything", raw_low)
+        or raw_low.strip(" .!?") in ("all", "all settings")
+        or _phrase_in("all settings", raw_low))
+    if not _known_setting and _blanket_named:
+        if _any_phrase(("except", "but not", "other than"), low):
+            return {"kind": "blanket",
+                    "message": ("I can't do everything-but-one "
+                                "at once - tell me the one "
+                                "thing to change, and I will "
+                                "leave the rest as it is.")}
+        if _any_phrase(("don't turn off", "do not turn off",
+                        "not off", "never off",
+                        "don't delete", "never delete",
+                        "don't wipe", "never wipe"), low):
+            return {"kind": "unknown",
+                    "message": ("Left as it is - nothing was "
+                                "changed.")}
+        if _direction(val) == "deny" \
+                or _direction(raw) == "deny":
+            return {"kind": "deny_all",
+                    "message": revoke_all_session_grants()}
+        if _direction(val) == "grant" \
+                or _direction(raw) == "grant":
+            return {"kind": "blanket",
+                    "message": ("I can't turn everything on at "
+                                "once - a grant is per thing, "
+                                "not per everything. Tell me "
+                                "one thing, like turn the "
+                                "camera on.")}
+        return {"kind": "blanket",
+                "message": ("Tell me one thing to change - I "
+                            "can't do everything at once, and "
+                            "nothing was changed.")}
+    if not _known_setting and _any_phrase(
+            _DESTRUCTIVE_WORDS, low) \
+            and not _unnegated_phrase(_DESTRUCTIVE_WORDS, low):
+        return {"kind": "unknown",
+                "message": ("Left as it is - nothing was "
+                            "changed.")}
+    if not _known_setting and _unnegated_phrase(
+            _DESTRUCTIVE_WORDS, low):
+        return {"kind": "class_d",
+                "message": ("That one is Settings only, with a "
+                            "typed confirmation - voice can't "
+                            "touch it. Open Settings to do it.")}
     _provider_switch = (
         _as_route._canonical_key(raw) == "cloud_provider"
         and (not val
              or _as_route._match_cloud_provider(val) is not None))
-    if not _provider_switch and any(w in low for w in _SECRET_WORDS):
+    if not _provider_switch and (
+            not _known_setting
+            or _as_route._canonical_key(raw) == "cloud_provider") \
+            and _any_phrase(_SECRET_WORDS, low) \
+            and not _unnegated_phrase(_SECRET_WORDS, low):
+        return {"kind": "unknown",
+                "message": ("Left as it is - nothing was "
+                            "changed.")}
+    if not _provider_switch and (
+            not _known_setting
+            or _as_route._canonical_key(raw) == "cloud_provider") \
+            and _unnegated_phrase(_SECRET_WORDS, low):
         request_gui_action("open_connect")
         return {"kind": "class_c",
                 "action": "open_connect",
-                "message": ("I'll open the Connect screen — paste "
-                            "the key there. I can't take a key by "
-                            "voice; spoken keys leak into the room "
-                            "and the transcript.")}
-    # UI rethink Build 4 §4.7 (D8): a spoken "always allow"
-    # is refused in words, naming the screen — voice can
-    # never set, widen or restore an always-allow. This
-    # check comes BEFORE the permission branch: "allow" is
-    # a grant word, so without it "always allow the camera"
-    # would silently become a session-only grant — a yes to
-    # something the user did not ask for. The predicate is
-    # always_allow.is_always_allow_utterance — the same one
-    # the confirm dialog's voice hook uses, so both surfaces
-    # refuse the same phrasings.
-    from . import always_allow as _aa
-
-    if _aa.is_always_allow_utterance(low):
-        return {"kind": "always_allow",
-                "message": _aa.ALWAYS_ALLOW_VOICE_REFUSAL}
-    pid = permission_named(raw) or permission_named(val)
-    pid = permission_named(raw) or permission_named(val)
-    # Wave 4e (W-89): a known setting name wins over the
-    # permission-word guard — "boot screen" contains "screen"
-    # but it is a setting, not the screen permission. A bare
-    # permission word still routes to the Permissions screen.
-    if pid is not None and not _as_route._canonical_key(raw):
+                "message": ("I'll open the Connect screen - paste "
+                            "the key there. I can't take a key "
+                            "by voice; spoken keys leak into "
+                            "the room and the transcript.")}
+    pid = _permission_setting_named(raw)
+    if pid is None and _direction(raw) is not None:
+        pid = permission_named(val)
+    if pid is not None and not _known_setting:
         direction = _direction(val) or _direction(raw)
         if direction == "grant":
             return {"kind": "class_a",
@@ -693,11 +879,11 @@ def route_voice_settings_request(setting: str, value: str) -> dict:
                 "action": "open_settings",
                 "card": "Permissions",
                 "permission": pid,
-                "message": ("Voice can't flip that switch — say "
-                            "“off” to revoke it for this session, "
-                            "or open Settings → Permissions for the "
-                            "permanent switch. Voice can't grant "
-                            "it.")}
+                "message": ("Voice can't flip that switch - say "
+                            "off to revoke it for this session, "
+                            "or open Settings, Permissions for "
+                            "the permanent switch. Voice can't "
+                            "grant it.")}
     if not raw:
         return {"kind": "unknown",
                 "message": ("Tell me what to change — a setting "
@@ -730,9 +916,11 @@ def grant_session_by_voice(permission_id: str) -> str:
     """
     from . import permission_grants as _pg
 
-    pid = str(permission_id or "").strip().lower()
+    pid = permission_id.strip().lower() \
+        if isinstance(permission_id, str) else ""
     if pid not in _pg.PERMISSION_IDS:
-        return f"There's no permission called '{permission_id}'."
+        shown = _clean_echo(permission_id, 60)
+        return f"There's no permission called '{shown}'."
     request_gui_action("open_settings", card="Permissions",
                        permission=pid)
     return (f"I can't grant {pid} by voice — permission grants "
@@ -747,9 +935,11 @@ def revoke_session_by_voice(permission_id: str) -> str:
     plainly and offers the Settings deep link."""
     from . import permission_grants as _pg
 
-    pid = str(permission_id or "").strip().lower()
+    pid = permission_id.strip().lower() \
+        if isinstance(permission_id, str) else ""
     if pid not in _pg.PERMISSION_IDS:
-        return f"There's no permission called '{permission_id}'."
+        shown = _clean_echo(permission_id, 60)
+        return f"There's no permission called '{shown}'."
     _pg.revoke_session_grant(pid)
     _record("settings_voice",
             {"action": "revoke", "permission": pid, "via": "voice"},
@@ -821,7 +1011,17 @@ def session_only_grants() -> list[str]:
 def pending_gui_action() -> dict | None:
     """The queued GUI action (open_connect / open_settings),
     or None. A copy — the store is never handed out."""
-    return dict(_GUI_ACTION) if _GUI_ACTION else None
+    if not _GUI_ACTION:
+        return None
+    expires = _GUI_ACTION.get("expires_at")
+    if not isinstance(expires, (int, float)) \
+            or isinstance(expires, bool) \
+            or not math.isfinite(expires) \
+            or expires <= time.monotonic():
+        _GUI_ACTION.clear()
+        return None
+    return {key: value for key, value in _GUI_ACTION.items()
+            if key != "expires_at"}
 
 
 def clear_gui_action() -> None:
@@ -834,11 +1034,15 @@ def request_gui_action(action: str, card: str | None = None,
                        permission: str | None = None) -> None:
     """Queue a GUI action (the strip consumes it once)."""
     _GUI_ACTION.clear()
-    _GUI_ACTION["action"] = str(action or "")
-    if card:
-        _GUI_ACTION["card"] = str(card)
-    if permission:
-        _GUI_ACTION["permission"] = str(permission)
+    if action not in ("open_connect", "open_settings"):
+        return
+    _GUI_ACTION["action"] = action
+    if isinstance(card, str) and card.strip():
+        _GUI_ACTION["card"] = _clean_echo(card, 80)
+    if isinstance(permission, str) and permission.strip():
+        _GUI_ACTION["permission"] = _clean_echo(permission, 40)
+    _GUI_ACTION["expires_at"] = \
+        time.monotonic() + GUI_ACTION_WINDOW_S
 
 
 def reset_for_tests() -> None:
