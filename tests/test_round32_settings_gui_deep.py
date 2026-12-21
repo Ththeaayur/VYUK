@@ -60,10 +60,10 @@ class SearchCompletenessTests(unittest.TestCase):
             "gain", "Privacy & security", "against the rules"))
         self.assertEqual(ss.match_tier(
             "pin", "Privacy & security", "voice pin set"),
-            ss.TIER_BODY)
+            ss.TIER_SYNONYM_EXACT)
         self.assertEqual(ss.match_tier(
             "lock", "Privacy & security", "session locked"),
-            ss.TIER_BODY)
+            ss.TIER_SYNONYM_EXACT)
 
     def test_multi_word_query_matches_scattered_words(self):
         self.assertEqual(ss.match_tier(

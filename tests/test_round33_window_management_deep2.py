@@ -168,7 +168,7 @@ class WrapperHonestyTests(unittest.TestCase):
         self.assertEqual(bottom["top"] + bottom["height"], 1041)
 
     def test_resolve_candidates_capped_with_total(self):
-        wins = [_Win(handle=i, title="Same") for i in range(300)]
+        wins = [_Win(handle=i, title="Same") for i in range(1, 301)]
         got = pw.resolve("Same", backend=_Backend(wins))
         self.assertEqual(len(got["candidates"]), 20)
         self.assertEqual(got["candidates_total"], 300)

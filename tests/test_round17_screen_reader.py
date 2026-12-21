@@ -396,8 +396,8 @@ class ScreenReaderWindowTests(WindowBase):
         orb = MiniOrb()
         self.addCleanup(orb.close)
         self.addCleanup(orb.deleteLater)
-        orb.set_state("CONNECTED")
-        self.assertIn("Connected", orb.accessibleName())
+        orb.set_state("LISTENING")
+        self.assertIn("Listening", orb.accessibleName())
         orb.set_nudge(True, "an approval")
         self.assertIn("something waits", orb.accessibleName())
         self.assertEqual(

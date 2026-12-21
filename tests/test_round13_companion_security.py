@@ -54,7 +54,7 @@ class PinLifecycleTests(unittest.TestCase):
                     "", None, 123456, ["123456"], "１２３４５６"):
             outcome, token, _snap = session.attempt_pair(
                 "192.168.1.9", pin)
-            self.assertIn(outcome, ("wrong", "locked"), repr(pin))
+            self.assertEqual(outcome, "malformed", repr(pin))
             self.assertIsNone(token)
 
     def test_lockout_refuses_even_correct_pin_then_expires(self):
@@ -254,7 +254,7 @@ class CompanionHttpSecurityTests(unittest.TestCase):
         status, _h, _d = self.request(
             "POST", "/api/pair", body=json.dumps({"pin": 123456}),
             headers={"Content-Type": "application/json"})
-        self.assertEqual(status, 401)
+        self.assertEqual(status, 400)
 
     def test_unpair_replay_refused(self):
         headers = self.paired_headers()

@@ -437,8 +437,12 @@ class FirstTaskCardTests(_WindowBase):
     def test_example_commands_send_their_text(self):
         self._show_card()
         sent = []
-        self.window._send_typed_message = lambda: sent.append(
-            self.window.input_cmd.text())
+
+        def _send():
+            sent.append(self.window.input_cmd.text())
+            self.window.input_cmd.setText("")
+
+        self.window._send_typed_message = _send
         for btn in self.window._first_task_examples:
             btn.click()
         self.assertEqual(

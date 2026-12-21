@@ -898,7 +898,9 @@ class PriceTableFreshnessTests(unittest.TestCase):
             path.write_text(raw, encoding="utf-8")
         else:
             path.write_text(json.dumps(
-                {"version": 1, "checked_date": checked_date}),
+                {"version": 1, "checked_date": checked_date,
+                 "providers": {"claude": {"rate_in_per_m": 2.0,
+                                          "rate_out_per_m": 10.0}}}),
                 encoding="utf-8")
 
     def _statuses(self):

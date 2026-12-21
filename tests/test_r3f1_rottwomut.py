@@ -169,12 +169,12 @@ class TestConfirmationArgsViews(_RotTwomutBase):
     def test_curated_views_stay_decision_shaped(self):
         # send_email + type_text: the curated views are unchanged
         # by the fix, and writing into one never reaches the args.
-        args = {"to": "a@b.c", "subject": "s", "body": "b",
+        args = {"to": "a@example.com", "subject": "s", "body": "b",
                 "extra": "untouched"}
         view = _confirmation_args("send_email", args)
         self.assertEqual(
             view, {"from": "your connected Google account",
-                   "to": "a@b.c", "subject": "s",
+                   "to": "a@example.com", "subject": "s",
                    "body": "— VYUK, an AI assistant messaging "
                            "for my owner.\nb"})
         self.assertIsNot(view, args)

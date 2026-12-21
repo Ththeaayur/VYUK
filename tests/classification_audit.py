@@ -228,12 +228,66 @@ def _scan_handler_source(name: str, source: str) -> list[str]:
 
 def _handler_source(name: str) -> str | None:
     """One tool's handler source, or None when it cannot be
-    read (a plugin tool, a bound builtin, a missing handler)."""
+    read (a plugin tool, a bound builtin, a missing handler).
+    Same-module helpers a thin delegating wrapper handler calls
+    by bare name are appended (bounded, cycle-safe) so a locking
+    or delegating wrapper cannot hide the effect it forwards to.
+    A handler with a real body keeps the stated scan limit: its
+    helpers are not followed."""
     try:
         from core.funnel.tools_registry import tools as _tools
 
         handler = _tools._tools[name]["handler"]
-        return inspect.getsource(handler)
+        parts = [inspect.getsource(handler)]
+        seen = {id(handler)}
+        queue = [(handler, parts[0], 0)]
+        while queue:
+            fn, source, depth = queue.pop(0)
+            if depth >= 3:
+                continue
+            try:
+                tree = ast.parse(source)
+            except SyntaxError:
+                continue
+            funcs = [n for n in tree.body
+                     if isinstance(n, (ast.FunctionDef,
+                                       ast.AsyncFunctionDef))]
+            if len(funcs) != 1:
+                continue
+            body = [n for n in funcs[0].body
+                    if not (isinstance(n, ast.Expr)
+                            and isinstance(n.value, ast.Constant)
+                            and isinstance(n.value.value, str))]
+            if len(body) == 1 and isinstance(body[0], ast.With):
+                body = body[0].body
+            if len(body) != 1 or not isinstance(
+                    body[0], (ast.Return, ast.Expr)):
+                continue
+            module = getattr(fn, "__module__", None)
+            import sys as _sys
+            module_obj = _sys.modules.get(module)
+            globals_ = getattr(module_obj, "__dict__", None) or getattr(
+                fn, "__globals__", {})
+            for node in ast.walk(body[0]):
+                if not isinstance(node, ast.Call):
+                    continue
+                if not isinstance(node.func, ast.Name):
+                    continue
+                callee = globals_.get(node.func.id)
+                if not inspect.isfunction(callee):
+                    continue
+                if getattr(callee, "__module__", None) != module:
+                    continue
+                if id(callee) in seen:
+                    continue
+                seen.add(id(callee))
+                try:
+                    callee_source = inspect.getsource(callee)
+                except (OSError, TypeError):
+                    continue
+                parts.append(callee_source)
+                queue.append((callee, callee_source, depth + 1))
+        return "\n".join(parts)
     except Exception:  # noqa: BLE001 — unresolvable: the caller decides
         return None
 

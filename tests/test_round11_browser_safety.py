@@ -563,6 +563,7 @@ const form = formInputs.length ? {
 const el = makeEl(Object.assign({}, scenario.el, {form: form}));
 const sandbox = {
   console,
+  URL,
   PointerEvent: class {},
   KeyboardEvent: class {},
   Event: class {},
@@ -574,7 +575,8 @@ const sandbox = {
     querySelector() { return el; },
   },
   window: {
-    __vyukAct: scenario.descriptor,
+    location: {href: 'https://example.com/page'},
+    __vyukAct: Object.assign({denied_origins: []}, scenario.descriptor),
     __vyukRefs: {},
     getComputedStyle() {
       return {display: 'block', visibility: 'visible',

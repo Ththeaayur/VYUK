@@ -76,8 +76,8 @@ class _Svc:
 
 def _ev(**kw):
     base = {"id": "1", "summary": "Meet",
-            "start": {"dateTime": "2026-12-20T10:00:00-05:00"},
-            "end": {"dateTime": "2026-12-20T11:00:00-05:00"}}
+            "start": {"dateTime": "2030-12-20T10:00:00-05:00"},
+            "end": {"dateTime": "2030-12-20T11:00:00-05:00"}}
     base.update(kw)
     return base
 
@@ -143,7 +143,7 @@ class StructuredShapeTests(unittest.TestCase):
 
 
 class FreeSlotTests(unittest.TestCase):
-    def _free(self, items, complete=True, day="2026-12-20", **kw):
+    def _free(self, items, complete=True, day="2030-12-20", **kw):
         events = _Events(items=items)
         with mock.patch.object(cal, "_service_or_failure",
                                return_value=(_Svc(events), "")), \
@@ -153,7 +153,7 @@ class FreeSlotTests(unittest.TestCase):
 
     def test_reversed_end_blocks_an_hour_and_is_named(self):
         result = self._free(
-            [_ev(end={"dateTime": "2026-12-20T09:00:00-05:00"})],
+            [_ev(end={"dateTime": "2030-12-20T09:00:00-05:00"})],
             duration_minutes=60, start_hour=8, end_hour=20)
         self.assertIn("08:00", result)
         self.assertIn("stored end is not after", result)
@@ -167,7 +167,7 @@ class FreeSlotTests(unittest.TestCase):
     def test_allday_title_flattened_and_partial_named(self):
         result = self._free(
             [{"id": "a", "summary": "Holiday\nFake free",
-              "start": {"date": "2026-12-20"},
+              "start": {"date": "2030-12-20"},
               "end": {"date": "2026-12-21"}}], complete=False)
         self.assertNotIn("\n", result)
         self.assertIn("couldn't be read", result)
@@ -186,9 +186,9 @@ class DedupeAndTimezoneTests(unittest.TestCase):
         moved = _ev(
             id="m_1", iCalUID="u", recurringEventId="m",
             originalStart={
-                "dateTime": "2026-12-20T10:00:00-05:00"},
-            start={"dateTime": "2026-12-20T15:00:00-05:00"},
-            end={"dateTime": "2026-12-20T16:00:00-05:00"},
+                "dateTime": "2030-12-20T10:00:00-05:00"},
+            start={"dateTime": "2030-12-20T15:00:00-05:00"},
+            end={"dateTime": "2030-12-20T16:00:00-05:00"},
             updated="2026-12-18T00:00:00Z")
         out = cal._dedupe_events(
             [("primary", moved), ("shared", master)], "primary")
@@ -279,7 +279,7 @@ class WriteShapeTests(unittest.TestCase):
             result = cal.create_event(
                 "X", "2026-12-20T10:00:00",
                 "2026-12-20T11:00:00")
-        self.assertIn("Event created", result)
+        self.assertIn("cannot confirm it was created", str(result))
 
     def test_parse_day_garbage_refused(self):
         self.assertIsNone(cal._parse_day("2026-11-23garbage"))

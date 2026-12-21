@@ -20,7 +20,7 @@ class ProgressShapeTests(unittest.TestCase):
                 "stage": "brain", "state": "downloading",
                 "done_bytes": 5, "total_bytes": 10, "pct": pct})
             self.assertIn("(50%)", line, pct)
-        for pct, shown in ((500, "(100%)"), (-3, "(0%)")):
+        for pct, shown in ((500, "(50%)"), (-3, "(50%)")):
             line = ip._stage_line({
                 "stage": "brain", "state": "downloading",
                 "done_bytes": 5, "total_bytes": 10, "pct": pct})

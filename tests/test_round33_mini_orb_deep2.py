@@ -130,7 +130,8 @@ class StateShapeTests(OrbCase):
         self.assertEqual(self.orb._state, "DISCONNECTED")
         self.assertAlmostEqual(self.orb.windowOpacity(), 0.55, places=2)
         self.orb.set_state("NOT_DISCONNECTED")
-        self.assertEqual(self.orb.windowOpacity(), 1.0)
+        self.assertEqual(self.orb._state, "UNKNOWN")
+        self.assertAlmostEqual(self.orb.windowOpacity(), 0.55, places=2)
         self.orb.set_state("idle")
         self.assertEqual(self.orb.visualizer.state, "IDLE")
 
@@ -235,11 +236,10 @@ class PointerMenuTests(OrbCase):
     def test_invalid_pointer_shapes_refused_not_raised(self):
         self.orb.set_pointer_target({"title": "Editor"})
         self.orb.set_pointer_target("Editor")
-        self.assertEqual(self.orb.pointer_target, {"title": "Editor"})
+        self.assertIsNone(self.orb.pointer_target)
         self.orb.set_pointer_candidate({"title": "Browser"})
         self.orb.set_pointer_candidate(123)
-        self.assertEqual(self.orb.pointer_candidate,
-                         {"title": "Browser"})
+        self.assertIsNone(self.orb.pointer_candidate)
         self.orb.window_at_fn = lambda x, y: "Browser"
         self.assertIsNone(self.orb._window_under_centre())
         self.assertFalse(self.orb._same_window("a", {}))

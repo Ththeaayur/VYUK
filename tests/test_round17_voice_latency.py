@@ -238,8 +238,9 @@ class FillerTimingTests(unittest.TestCase):
         bridge.note_voice(at=0.0)
         bridge.arm_tools(at=0.2)
         bridge.note_voice(at=0.5)
-        self.assertTrue(bridge.due(now=0.81))
-        self.assertFalse(bridge.due(now=0.79))
+        self.assertFalse(bridge.due(now=0.81))
+        self.assertFalse(bridge.due(now=1.09))
+        self.assertTrue(bridge.due(now=1.11))
 
     def test_broken_gap_degrades_to_default(self):
         for gap in (float("nan"), float("inf"), -5.0, 0.0, "soon"):

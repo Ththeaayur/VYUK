@@ -90,9 +90,9 @@ def _whisper_small_sha256() -> str | None:
 
 def _tree_bytes(root: Path) -> int:
     total = 0
-    if root.is_dir():
+    if root.is_dir() and not root.is_symlink():
         for path in root.rglob("*"):
-            if path.is_file():
+            if path.is_file() and not path.is_symlink():
                 try:
                     total += path.stat().st_size
                 except OSError:
@@ -135,6 +135,10 @@ def check_lite_pack(assets_dir: str | Path,
     gate proves both files are present, over their floors, and
     (with --verify-sha) matching the SHA-256 pins in
     core/voice/local_assets_kokoro.py."""
+    verify_sha = verify_sha is True
+    without_whisper = without_whisper is True
+    whisper_only = whisper_only is True
+    kokoro_only = kokoro_only is True
     root = Path(assets_dir)
     lines: list[str] = []
     total = 0
@@ -160,7 +164,8 @@ def check_lite_pack(assets_dir: str | Path,
         path = root / rel
         if kind == "file":
             try:
-                size = path.stat().st_size if path.is_file() else 0
+                size = path.stat().st_size if (
+                    path.is_file() and not path.is_symlink()) else 0
             except OSError:
                 size = 0
             total += size
@@ -206,7 +211,8 @@ def check_lite_pack(assets_dir: str | Path,
             acoustic = path / "am" / "final.mdl"
             try:
                 acoustic_size = acoustic.stat().st_size \
-                    if acoustic.is_file() else 0
+                    if acoustic.is_file() \
+                    and not acoustic.is_symlink() else 0
             except OSError:
                 acoustic_size = 0
             if size <= floor or acoustic_size <= 1_000_000:
@@ -222,15 +228,36 @@ def check_lite_pack(assets_dir: str | Path,
             model_bin = path / "model.bin"
             try:
                 size = model_bin.stat().st_size \
-                    if model_bin.is_file() else 0
+                    if model_bin.is_file() \
+                    and not model_bin.is_symlink() else 0
             except OSError:
                 size = 0
             total += _tree_bytes(path)
+            companions = []
+            for name in ("config.json", "tokenizer.json",
+                         "vocabulary.txt"):
+                mate = path / name
+                try:
+                    mate_size = mate.stat().st_size \
+                        if mate.is_file() \
+                        and not mate.is_symlink() else 0
+                except OSError:
+                    mate_size = 0
+                if mate_size <= 0:
+                    companions.append(name)
             if size <= floor:
                 ok = False
                 lines.append(f"MISSING/SHORT: {rel}/model.bin — "
                              f"{format_bytes(size) if size else 'missing'}, "
                              f"needs over {format_bytes(floor)}")
+            elif companions:
+                ok = False
+                lines.append(
+                    f"MISSING/SHORT: {rel} — model.bin is staged "
+                    "but the snapshot cannot load without "
+                    + ", ".join(companions)
+                    + "; stage the whole faster-whisper-small "
+                    "snapshot.")
             else:
                 lines.append(f"OK: {rel}/model.bin — {format_bytes(size)}")
                 if verify_sha:
@@ -257,6 +284,26 @@ def check_lite_pack(assets_dir: str | Path,
                                          "release.")
         else:  # pragma: no cover — table kinds are fixed above
             raise ValueError(f"unknown Lite pack kind: {kind!r}")
+    if any(row[0].startswith("voices/kokoro/") for row in rows):
+        kokoro_dir = root / "voices" / "kokoro"
+        counted = 0
+        for rel, _floor, kind in rows:
+            if kind == "file" and rel.startswith("voices/kokoro/"):
+                staged = root / rel
+                try:
+                    counted += staged.stat().st_size \
+                        if staged.is_file() \
+                        and not staged.is_symlink() else 0
+                except OSError:
+                    pass
+        extra = _tree_bytes(kokoro_dir) - counted
+        if extra > 0:
+            total += extra
+            lines.append(
+                "NOTE: voices/kokoro carries "
+                f"{format_bytes(extra)} of extra staged files "
+                "beyond the two voice files; the freeze bundles "
+                "the whole folder, so they count in the total.")
     lines.append(f"Total staged Lite pack: {format_bytes(total)}")
     if whisper_only:
         # Wave 4c (W-73): the slim gate judges the staged
@@ -288,6 +335,22 @@ def check_lite_pack(assets_dir: str | Path,
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    known = {"--require", "--verify-sha", "--without-whisper",
+             "--whisper-only", "--kokoro-only", "--assets-dir"}
+    seen = set()
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg not in known or arg in seen:
+            print(f"FAIL: unknown or repeated argument: {arg}")
+            return 1
+        seen.add(arg)
+        if arg == "--assets-dir":
+            if idx + 1 >= len(args) or args[idx + 1] in known:
+                print("FAIL: --assets-dir needs a directory value.")
+                return 1
+            idx += 1
+        idx += 1
     require = "--require" in args
     verify_sha = "--verify-sha" in args
     without_whisper = "--without-whisper" in args
@@ -308,6 +371,11 @@ def main(argv: list[str] | None = None) -> int:
         print("FAIL: --kokoro-only and --whisper-only contradict "
               "each other — one checks only Kokoro, the other "
               "only Whisper.")
+        return 1
+    if kokoro_only and without_whisper:
+        print("FAIL: --kokoro-only and --without-whisper contradict "
+              "each other — one checks only Kokoro, the other "
+              "skips Whisper from the full pack.")
         return 1
     assets_dir: str = str(_TREE_ROOT / "assets")
     if "--assets-dir" in args:

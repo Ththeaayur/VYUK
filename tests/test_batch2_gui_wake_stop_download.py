@@ -162,7 +162,7 @@ class StopReachTests(unittest.TestCase):
         stub = SimpleNamespace(
             _live_reply=None,
             _typed_send_future=None,
-            _thinking_row=object(),
+            _thinking_row=SimpleNamespace(itemAt=lambda i: None),
             _chat_send_generation=3,
             _chat_send_text="hello",
         )

@@ -267,7 +267,8 @@ class CompanionSessionTests(unittest.TestCase):
                 "ctypes", "ipaddress", "json", "secrets", "shutil",
                 "socket", "subprocess", "sys", "threading", "time",
                 "http", "pathlib", "io", "urllib", "__future__", "re",
-                "PIL", "pyperclip", "core",
+                "PIL", "pyperclip", "core", "os", "stat",
+                "unicodedata",
             }
             self.assertTrue(imported <= allowed,
                             f"{module_path} imports {sorted(imported - allowed)}")

@@ -322,7 +322,7 @@ class WindowControlTests(unittest.TestCase):
         self.assertIn("between -65536 and 65536", problem)
         _geom, problem = cw._window_geometry_args(
             "resize", None, None, 10 ** 9, 10)
-        self.assertIn("at most 65536", problem)
+        self.assertIn("between -65536 and 65536", problem)
         geom, problem = cw._window_geometry_args(
             "move", -1920, 0, 800, 600)
         self.assertIsNone(problem)

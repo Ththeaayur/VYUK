@@ -408,7 +408,7 @@ class _StoreCase(unittest.TestCase):
         oversized = self.store.search(
             "bounded", limit=500, embedder=self.emb)
 
-        self.assertEqual(len(negative["results"]), 1)
+        self.assertEqual(len(negative["results"]), 0)
         self.assertEqual(len(oversized["results"]), 50)
 
     def test_search_rejects_non_integer_limit(self):

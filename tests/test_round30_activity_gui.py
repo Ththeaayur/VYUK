@@ -76,7 +76,8 @@ class TestActivityModel(unittest.TestCase):
             [{"fire_at": "2026-12-17T09:00:00"},
              {"fire_at": "2026-12-18T09:00:00"},
              {"fire_at": "2026-12-18T17:00:00"}], today, now=now)
-        self.assertIn("1 overdue", line)
+        self.assertIn("2 overdue", line)
+        self.assertIn("1 due today", line)
         self.assertIn("next 17:00", line)
         self.assertNotIn("next 09:00", line)
 

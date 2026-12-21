@@ -54,10 +54,11 @@ class VerifyBoxOnlyTests(_Isolated):
         out = ss.social_send(
             "verify", draft_id=draft["draft_id"],
             text=draft["text"], _reader=lambda: probe)
-        self.assertFalse(out.get("ok"))
-        self.assertEqual(out.get("outcome"), "unverified")
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertEqual(out.get("outcome"), "pending")
+        self.assertEqual(ss._load_state().get("state"), "opened")
 
-    def test_sent_copy_plus_box_copy_is_done(self):
+    def test_sent_copy_plus_box_copy_is_pending_not_done(self):
         draft = self.prepare_open_tap()
         pane = draft["text"] + " " + draft["text"]
         probe = self.probe("Mum\nonline", pane=pane,
@@ -66,7 +67,9 @@ class VerifyBoxOnlyTests(_Isolated):
             "verify", draft_id=draft["draft_id"],
             text=draft["text"], _reader=lambda: probe)
         self.assertTrue(out.get("ok"), str(out))
-        self.assertEqual(out.get("outcome"), "done")
+        self.assertEqual(out.get("outcome"), "pending")
+        self.assertIn("compose box still holds", out["reason"])
+        self.assertEqual(ss._load_state().get("state"), "opened")
 
 
 class BoxExactnessTests(_Isolated):

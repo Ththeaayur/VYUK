@@ -561,18 +561,27 @@ class _ComposerEdit(QTextEdit):
     def text(self) -> str:
         return self.toPlainText()
 
+    def _call_hook(self, hook):
+        if hook is not None:
+            try:
+                hook()
+            except Exception:
+                pass
+
     def setText(self, value: str):  # noqa: N802 (Qt naming)
         text = value if isinstance(value, str) else ""
         if len(text) > self._MAX_CHARS:
             text = text[:self._MAX_CHARS]
-            if self.on_text_capped is not None:
-                self.on_text_capped()
+            self._call_hook(self.on_text_capped)
         self.setPlainText(text)
 
     def canInsertFromMimeData(self, source):  # noqa: N802 (Qt naming)
-        if source is not None and (source.hasImage()
-                                   or source.hasUrls()):
-            return True
+        try:
+            if source is not None and (source.hasImage()
+                                       or source.hasUrls()):
+                return True
+        except Exception:
+            return False
         return super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source):  # noqa: N802 (Qt naming)
@@ -581,25 +590,34 @@ class _ComposerEdit(QTextEdit):
         _url_text = ""
         if source is not None and source.hasUrls():
             _url_text = "\n".join(
-                url.toString() for url in source.urls())
+                url.toString() for url in list(source.urls())[:20])
         if source is not None and (source.hasImage()
-                                   or source.hasUrls()) \
-                and not (_text and _text.strip() != _url_text.strip()):
-            if self.on_attach_refused is not None:
-                self.on_attach_refused()
-            return
+                                   or source.hasUrls()):
+            _has_file_url = False
+            if source.hasUrls():
+                try:
+                    _has_file_url = any(
+                        url.isLocalFile()
+                        for url in list(source.urls())[:100])
+                except Exception:
+                    _has_file_url = False
+            if source.hasImage() or _has_file_url:
+                self._call_hook(self.on_attach_refused)
+                if not (_text and _text.strip() != _url_text.strip()):
+                    return
+            elif not (_text and _text.strip() != _url_text.strip()):
+                self._call_hook(self.on_attach_refused)
+                return
         if source is not None and source.hasText():
             selected = len(self.textCursor().selectedText())
             room = self._MAX_CHARS - len(self.toPlainText()) + selected
             text = source.text()
             if room <= 0:
-                if self.on_text_capped is not None:
-                    self.on_text_capped()
+                self._call_hook(self.on_text_capped)
                 return
             if len(text) > room:
                 text = text[:room]
-                if self.on_text_capped is not None:
-                    self.on_text_capped()
+                self._call_hook(self.on_text_capped)
             self.insertPlainText(text)
             return
         super().insertFromMimeData(source)
@@ -609,10 +627,18 @@ class _ComposerEdit(QTextEdit):
         # window's recall hook offers a line (it declines while a
         # draft is being typed, so cursor movement is untouched).
         if (event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
-                and self.on_recall is not None):
-            offered = self.on_recall(
-                -1 if event.key() == Qt.Key.Key_Up else 1)
-            if offered is not None:
+                and self.on_recall is not None
+                and not (event.modifiers() & (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier
+                    | Qt.KeyboardModifier.ShiftModifier))):
+            try:
+                offered = self.on_recall(
+                    -1 if event.key() == Qt.Key.Key_Up else 1)
+            except Exception:
+                offered = None
+            if isinstance(offered, str):
                 self.setText(offered)
                 cursor = self.textCursor()
                 cursor.movePosition(cursor.MoveOperation.End)
@@ -627,16 +653,33 @@ class _ComposerEdit(QTextEdit):
             selected = len(self.textCursor().selectedText())
             if len(self.toPlainText()) - selected \
                     + len(event.text()) > self._MAX_CHARS:
-                if self.on_text_capped is not None:
-                    self.on_text_capped()
+                self._call_hook(self.on_text_capped)
                 event.accept()
                 return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.isAutoRepeat():
+                event.accept()
+                return
+            if event.modifiers() & (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier):
+                event.accept()
+                return
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                selected = len(self.textCursor().selectedText())
+                if len(self.toPlainText()) - selected + 1 \
+                        > self._MAX_CHARS:
+                    self._call_hook(self.on_text_capped)
+                    event.accept()
+                    return
                 super().keyPressEvent(event)
                 return
             if self.on_send is not None:
-                self.on_send()
+                try:
+                    self.on_send()
+                except Exception:
+                    pass
             event.accept()
             return
         super().keyPressEvent(event)

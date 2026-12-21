@@ -139,6 +139,7 @@ class PendingShapes(unittest.TestCase):
             tree = root / "staging" / "9.9.9"
             tree.mkdir(parents=True)
             marker = {"version": "9.9.9",
+                      "files": {"core/version.py": "b" * 64},
                       "notes": {"forged": True},
                       "staged_at": 12345}
             with mock.patch.object(updater_pending, "_read_marker",

@@ -89,8 +89,8 @@ class _FakeShell:
 def _seed_data_dir(data_dir: Path, *, with_coverage=True):
     """A data dir with the stores the coverage list protects."""
     (data_dir / "memories").mkdir(parents=True, exist_ok=True)
-    (data_dir / "memories" / "fact-1.json").write_text(
-        '{"fact": "likes tea"}', encoding="utf-8")
+    (data_dir / "memories" / "fact-1.md").write_text(
+        "likes tea", encoding="utf-8")
     (data_dir / "milestones.jsonl").write_text(
         '{"event": "started"}\n', encoding="utf-8")
     if with_coverage:

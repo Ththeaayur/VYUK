@@ -364,7 +364,11 @@ class EmissionSiteTests(unittest.TestCase):
 
         class _Insert:
             def execute(self):
-                return {"id": "ev-1"}
+                return {"id": "ev-1",
+                        "start": {"dateTime":
+                                  "2026-12-05T10:00:00"},
+                        "end": {"dateTime":
+                                "2026-12-05T10:30:00"}}
 
         class _Events:
             def insert(self, calendarId=None, body=None):

@@ -177,7 +177,8 @@ class DialogFocusTests(unittest.TestCase):
         seen = {}
 
         def probe():
-            dialog = self.app.activeWindow()
+            dialog = self.app.activeModalWidget() or \
+                self.app.activeWindow()
             try:
                 seen["focus_type"] = type(self.app.focusWidget())
                 seen["focus_name"] = \

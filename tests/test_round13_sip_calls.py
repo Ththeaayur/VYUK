@@ -407,6 +407,7 @@ class FakeUa:
 
     def bye(self, dialog):
         self.byes += 1
+        return True
 
     def refer(self, dialog, target):
         self.refers += 1
@@ -640,7 +641,7 @@ class TestInboundLifecycle(StoreCase):
             lambda: self.store.counts()["calls"] >= 1, timeout=5))
         call = self.store.list_calls(1)[0]
         self.assertEqual(call["outcome"], "remote-hangup")
-        self.assertEqual(call["disclosure"], "spoken")
+        self.assertEqual(call["disclosure"], "interrupted")
         self.assertNotIn("BYE", peer.methods())
 
     def test_cancel_before_ack_records_cancelled(self):

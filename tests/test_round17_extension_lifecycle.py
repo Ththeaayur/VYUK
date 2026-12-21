@@ -83,12 +83,12 @@ class TestHostIdentity(_ChannelMixin):
         token = self.channel.token
         status, _payload = self.request(
             "POST", "/handshake",
-            {"v": 1, "host_id": "host-a", "dpi_awareness": "unknown"},
+            {"v": 1, "host_id": "host-a", "extension_id": "ext", "dpi_awareness": "unknown"},
             token=token)
         self.assertEqual(status, 200)
         status, _payload = self.request(
             "POST", "/handshake",
-            {"v": 1, "host_id": "host-b", "dpi_awareness": "unknown"},
+            {"v": 1, "host_id": "host-b", "extension_id": "ext", "dpi_awareness": "unknown"},
             token=token)
         self.assertEqual(status, 200)
         status, _payload = self.request(

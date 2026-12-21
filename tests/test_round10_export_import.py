@@ -101,6 +101,7 @@ def _craft(root, entries, manifest_entries=None, manifest_obj=None,
                   for n, b in entries.items()
                   if manifest_entries is None or n in manifest_entries}
         manifest_obj = {"format": "vyuk-backup-v2", "hashes": hashes,
+                        "created_at": "2026-12-20T00:00:00Z",
                         "milestones_skipped_malformed": 0}
     inner = io.BytesIO()
     with zipfile.ZipFile(inner, "w") as zf:
@@ -255,6 +256,7 @@ class IntegrityTests(_Base):
             "hashes": {
                 "settings.json": hashlib.sha256(b"{}").hexdigest(),
                 "assistant.db": "0" * 64},
+            "created_at": "2026-12-20T00:00:00Z",
             "milestones_skipped_malformed": 0}
         path = _craft(self.tmp.name, {"settings.json": b"{}"},
                       manifest_obj=manifest_obj)

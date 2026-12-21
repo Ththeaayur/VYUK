@@ -180,7 +180,13 @@ class SharedLoopTests(unittest.TestCase):
                if i >= 1 else None)
         self.assertEqual(fake.interrupts, 0)
         self.assertEqual(len(fake.utterances), 1)
-        self.assertEqual(fake.utterances[0], LOUD * COUNTS.n_speech + QUIET * COUNTS.n_silence)
+        guard_into_last = _barge_in_guard_s() - \
+            (COUNTS.n_guard - 1) * COUNTS.chunk_s
+        remainder = LOUD[int(guard_into_last
+                             * config.sample_rate_in) * 2:]
+        self.assertEqual(fake.utterances[0],
+                         remainder + LOUD * COUNTS.n_speech
+                         + QUIET * COUNTS.n_silence)
 
     def test_adaptive_floor_is_the_live_truth(self):
         est = NoiseFloorEstimator()

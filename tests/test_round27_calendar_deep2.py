@@ -90,10 +90,14 @@ def _invite(**kw):
 
 class InviteResponseTests(unittest.TestCase):
     def test_self_false_string_is_not_declined(self):
-        for value in ("false", "no", 0, "true", 1):
+        for value in ("false", "no", 0):
             event = _ev(attendees=[
                 {"self": value, "responseStatus": "declined"}])
             self.assertFalse(cal._is_self_declined(event), value)
+        for value in ("true", 1):
+            event = _ev(attendees=[
+                {"self": value, "responseStatus": "declined"}])
+            self.assertTrue(cal._is_self_declined(event), value)
         event = _ev(attendees=[
             {"self": True, "responseStatus": "declined"}])
         self.assertTrue(cal._is_self_declined(event))

@@ -743,7 +743,7 @@ class TestTier5CFixes(_AppDataMixin):
             "127.0.0.1", rendezvous["port"], timeout=5)
         try:
             conn.request("POST", "/disconnect",
-                         body=json.dumps({"v": 1}),
+                         body=json.dumps({"v": 1, "host_id": "test-host"}),
                          headers={"X-VYUK-Browser-Token": rendezvous["token"],
                                   "Content-Type": "application/json"})
             resp = conn.getresponse()

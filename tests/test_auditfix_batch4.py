@@ -239,7 +239,7 @@ class FocusSearchTests(unittest.TestCase):
             result = h3.focus_window_by_text("quarterly report")
         self.assertIn("Brought 'Browser' to the front", result)
         self.assertEqual(fake.setfg_calls, [22])
-        self.assertEqual(fake.show_calls, [(22, 9)])
+        self.assertEqual(fake.show_calls, [])
         self.assertEqual(fake.fg, 22)
 
     def test_single_window_multi_centre_lists_every_place(self):

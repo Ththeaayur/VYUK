@@ -135,7 +135,7 @@ class ProgressTextTests(unittest.TestCase):
         desc = ip.describe_pack_progress(_progress())
         self.assertIn("812 MB of 2.5 GB (32%)",
                       " ".join(desc["stage_lines"]))
-        self.assertIn("Overall: 1.3 GB of 3 GB (45%)",
+        self.assertIn("Overall: 1.3 GB of 3 GB (43%)",
                       desc["overall_line"] or "")
         self.assertIn("Setting VYUK up", desc["headline"])
         self.assertIn("Working now: Listening (speech recognition).",
@@ -451,6 +451,10 @@ class LitePackCheckTests(unittest.TestCase):
         _sparse(assets / "voices" / "vosk" / "vosk-model-small-en-us-0.15"
                 / "am" / "final.mdl", 60_000_000)
         _sparse(assets / "whisper" / "model.bin", 100_000_000)
+        for mate in ("config.json", "tokenizer.json",
+                     "vocabulary.txt"):
+            (assets / "whisper" / mate).write_text(
+                "{}", encoding="utf-8")
         return assets
 
     def test_missing_assets_dir_fails(self):

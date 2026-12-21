@@ -95,7 +95,7 @@ class TestSetCapByVoice(unittest.TestCase):
             self.assertIn("Cap set to $10", speech)
             self.assertIn("OpenAI", speech)
             self.assertEqual(config.openai_monthly_cap_usd, 10.0)
-            self.assertIn(("OPENAI_MONTHLY_CAP_USD", "10"),
+            self.assertIn(("OPENAI_MONTHLY_CAP_USD", "10.00"),
                           guard.written)
             readback = str(_result(_call(
                 "app_settings",

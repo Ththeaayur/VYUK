@@ -536,7 +536,7 @@ class TestSearchRelevance(unittest.TestCase):
                             "Notes and follow up actions recorded "
                             "here for reference.")
                     store.add_document("doc:" + title, title, body,
-                                       source="/tmp/" + title)
+                                       source="")
             recall = mrr = top1 = 0.0
             misses = []
             for query, relevant in SEARCH_QUERIES:

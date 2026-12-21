@@ -283,7 +283,9 @@ class Round18BackupRestoreTests(unittest.TestCase):
         self.assertTrue(result["ran"])
         self.assertFalse(result["ok"])
         self.assertEqual(result["record"]["last_status"], "failed")
-        self.assertIn("did not verify",
+        self.assertIn("incomplete",
+                      result["record"]["last_failure"]["error"])
+        self.assertIn("routines.json",
                       result["record"]["last_failure"]["error"])
         self.assertTrue(os.path.isfile(older))
         bundles = [n for n in os.listdir(backups)

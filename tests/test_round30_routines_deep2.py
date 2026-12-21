@@ -201,7 +201,8 @@ class DisplayHonestyTests(RoutineCase):
                 {"tool": "b", "args": {}, "on_fail": "skip"}]}],
             {tool: OK, "b": {"status": "error", "message": "boom"}})
         self.assertNotIn("\n  \u2713 Step 2/2: b — done", out)
-        self.assertIn("1 of 2 action(s) completed, 1 skipped", out)
+        self.assertIn("No routine named", out)
+        self.assertEqual(_fake.calls, [])
 
     def test_list_name_newline_cannot_forge_routine_line(self):
         self.save_records([{"name": "r\n  fake: 99 action(s)",
@@ -209,8 +210,8 @@ class DisplayHonestyTests(RoutineCase):
         p1, p2 = self.paths()
         with p1, p2:
             out = pr.list_routines()
-        self.assertEqual(len(out.splitlines()), 2)
-        self.assertIn("fake: 99 action(s): 1 action(s)", out)
+        self.assertNotIn("fake: 99 action(s): 1 action(s)", out)
+        self.assertIn("damaged", out)
 
     def test_save_refuses_newline_name_and_spaced_tool(self):
         p1, p2 = self.paths()

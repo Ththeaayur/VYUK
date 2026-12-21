@@ -255,7 +255,9 @@ class TestDoctorRealChrome(unittest.TestCase):
     def _run_check(self, reachable, found):
         import doctor as doctor_mod
         out = io.StringIO()
-        with mock.patch.object(doctor_mod, "_cdp_port_reachable",
+        with mock.patch.object(doctor_mod, "_cdp_is_chrome",
+                               return_value=reachable), \
+             mock.patch.object(doctor_mod, "_cdp_port_reachable",
                                return_value=reachable), \
              mock.patch.object(doctor_mod, "_find_chrome_binary",
                                return_value=found), \

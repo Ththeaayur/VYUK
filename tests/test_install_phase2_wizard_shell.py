@@ -544,14 +544,13 @@ class CloseSkipResumeTests(_ShellMixin):
         self.assertIs(resumed.pages.currentWidget(),
                       resumed._hello_page)
 
-    def test_brain_choice_survives_a_close_choice_only(self):
+    def test_brain_choice_not_saved_on_close_choice_only(self):
         dlg = self._dialog(choice_only=True)
         dlg._select_choice("local")
         dlg.close()
         _QA.processEvents()
         self.assertEqual(dlg.result(), _QDialog.Rejected)
-        self.assertEqual(
-            self._qs.value("setup/brain_choice"), "local")
+        self.assertIsNone(self._qs.value("setup/brain_choice"))
         # Reopening the choice shows the stored one picked.
         reopened = OnboardingDialog(choice_only=True,
                                     initial_choice="local")

@@ -135,6 +135,7 @@ class VirtualDesktopTests(unittest.TestCase):
         desks = [FakeDesk(1, "Work"), FakeDesk(2, "Play")]
         with DesktopEnv(desks) as env:
             view = FakeView(7)
+            view.pinned = False
             view.desk = desks[1]
             env.views[7] = view
             out = dp.desktop_action("desktop_move", "Notes @2",
@@ -146,7 +147,7 @@ class VirtualDesktopTests(unittest.TestCase):
         windows = [(1, "A\nForged"), (2, "A B")]
         _h, _t, refusal = dp._match_window(windows, "A")
         self.assertNotIn("\nForged", refusal)
-        many = [(i, f"W{i}") for i in range(100)]
+        many = [(i, f"W{i}") for i in range(1, 101)]
         _h, _t, refusal = dp._match_window(many, "W")
         self.assertIn("and 80 more", refusal)
         self.assertLess(len(refusal), 600)

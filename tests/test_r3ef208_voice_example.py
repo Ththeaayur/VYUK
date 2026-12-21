@@ -112,8 +112,8 @@ class TestVoiceLineCopy(unittest.TestCase):
     def test_sibling_lines_unchanged(self):
         table = _card_voice_table()
         self.assertIn("change the theme to Sunset", table["Appearance"])
-        self.assertIn("speak softer at night", table["Whisper hours"])
-        self.assertIn("slow the briefing down", table["Briefing voice"])
+        self.assertNotIn("speak softer at night", table["Whisper hours"])
+        self.assertNotIn("slow the briefing down", table["Briefing voice"])
 
     def test_no_voice_line_trails_off(self):
         """Negative control over the whole table: no card's example

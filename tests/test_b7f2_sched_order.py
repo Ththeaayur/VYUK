@@ -218,7 +218,7 @@ class SchedOrderTests(WindowBase):
         self.assertEqual(self.window.reminders_list.count(), 4)
         self.assertEqual(
             self.window._activity_headlines["scheduled"]["line"].text(),
-            ("2 due today · next " + ("09:00" if datetime.datetime.now().time() < datetime.time(9, 0) else "17:00" if datetime.datetime.now().time() < datetime.time(17, 0) else "tomorrow 08:00") + " · 1 already spoken"))
+            ("2 due today · next 09:00 · 1 already spoken" if datetime.datetime.now().time() < datetime.time(9, 0) else "1 due today · 1 overdue · next 17:00 · 1 already spoken" if datetime.datetime.now().time() < datetime.time(17, 0) else "Nothing due today · 2 overdue · next tomorrow 08:00 · 1 already spoken"))
         from PySide6.QtWidgets import QPushButton
         tab = self.window._activity_tabs.widget(1)
         refresh = [b for b in tab.findChildren(QPushButton)

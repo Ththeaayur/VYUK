@@ -134,8 +134,10 @@ class VisionBackendTestCase(unittest.TestCase):
         model = self.models_dir / vb.QWEN3_VL_MODEL_FILE
         mmproj = self.models_dir / vb.QWEN3_VL_MMPROJ_FILE
         with open(model, "wb") as f:
+            f.write(b"GGUF")
             f.truncate(vb.MIN_QWEN3_MODEL_BYTES + 1)
         with open(mmproj, "wb") as f:
+            f.write(b"GGUF")
             f.truncate(vb.MIN_QWEN3_MMPROJ_BYTES + 1)
         return model, mmproj
 
@@ -143,7 +145,8 @@ class VisionBackendTestCase(unittest.TestCase):
         snap = self.models_dir / vb.GRANITE_DIR_NAME
         (snap / "onnx").mkdir(parents=True)
         for name in vb.GRANITE_ONNX_FILES:
-            (snap / name).touch()
+            with open(snap / name, "wb") as f:
+                f.truncate(10000001 if name.endswith("_data") else 1)
         for name in vb.GRANITE_META_FILES:
             (snap / name).write_text("{}", encoding="utf-8")
         return snap

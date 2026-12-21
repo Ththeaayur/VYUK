@@ -279,8 +279,8 @@ class CaptureEmitsTests(_BusCase):
         capture_guard.note_capture_ended(self.KIND)
         started = self.drained("CaptureStarted")
         finished = self.drained("CaptureFinished")
-        self.assertEqual([s.scope for s in started], [self.KIND])
-        self.assertEqual([s.scope for s in finished], [self.KIND])
+        self.assertEqual([s.scope for s in started], [self.KIND.lower()])
+        self.assertEqual([s.scope for s in finished], [self.KIND.lower()])
 
     def test_unmatched_end_emits_nothing(self):
         capture_guard.note_capture_ended(self.KIND)

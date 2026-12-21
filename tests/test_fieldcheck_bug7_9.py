@@ -486,9 +486,9 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
     'el-0-3': { selector: deepSel, selector_truncated: false, name: 'Download Python 3.14.0', role: 'link' },
     'el-0-4': { selector: 'html > body > div:nth-of-type(1)', selector_truncated: true, name: 'Something deep', role: 'link' },
   };
-  win.__vyukAct = { action: 'click', ref: 'el-0-3' };
+  win.__vyukAct = { action: 'click', ref: 'el-0-3', denied_origins: [] };
   const sandbox = {
-    window: win, document: doc, console,
+    window: win, document: doc, console, URL,
     PointerEvent: fakeEvent('PointerEvent'),
     KeyboardEvent: fakeEvent('KeyboardEvent'),
     Event: fakeEvent('Event'),
@@ -498,7 +498,7 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
   check('deep ref-click lands', result && result.ok === true && result.status === 'clicked', JSON.stringify(result));
   check('download link click carries download flag', result && result.download === true, JSON.stringify(result));
   check('deep link actually clicked', page.deep.clicked === true);
-  win.__vyukAct = { action: 'click', ref: 'el-0-4' };
+  win.__vyukAct = { action: 'click', ref: 'el-0-4', denied_origins: [] };
   const refused = vm.runInContext(actSrc, sandbox);
   check('truncated ref still refuses', refused && refused.ok === false, JSON.stringify(refused));
 })();
@@ -556,7 +556,7 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
           }
           if (opts.files) {
             const sb = {
-              window: ctx.win, document: ctx.doc, console,
+              window: ctx.win, document: ctx.doc, console, URL,
               PointerEvent: fakeEvent('PointerEvent'),
               KeyboardEvent: fakeEvent('KeyboardEvent'),
               Event: fakeEvent('Event'),
@@ -585,7 +585,7 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
     check('background registers host listener', false);
   } else {
     check('background registers host listener', true);
-    hostListener({ v: 1, kind: 'act', command_id: 'c1', action: 'click', ref: 'el-0-9', by: 'ref' });
+    hostListener({ v: 1, kind: 'act', command_id: 'c1', action: 'click', ref: 'el-0-9', by: 'ref', denied_origins: [] });
     await new Promise((r) => setTimeout(r, 50));
     const actCalls = calls.filter((c) => c.files);
     check('ref click probes frames then acts in one frame',
@@ -599,13 +599,13 @@ const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'
     check('iframe link actually clicked', framedLink.clicked === true);
     posted.length = 0;
     calls.length = 0;
-    hostListener({ v: 1, kind: 'act', command_id: 'c2', action: 'press', key: 'Tab' });
+    hostListener({ v: 1, kind: 'act', command_id: 'c2', action: 'press', key: 'Tab', denied_origins: [] });
     await new Promise((r) => setTimeout(r, 50));
     const pressCalls = calls.filter((c) => c.files);
     check('press stays top-frame only', pressCalls.length === 1 && !pressCalls[0].target.allFrames, JSON.stringify(pressCalls.map((c) => c.target)));
     posted.length = 0;
     calls.length = 0;
-    hostListener({ v: 1, kind: 'act', command_id: 'c3', action: 'click', by: 'point', point: { x: 100, y: 100, frame: 'viewport' } });
+    hostListener({ v: 1, kind: 'act', command_id: 'c3', action: 'click', by: 'point', point: { x: 100, y: 100, frame: 'viewport' }, denied_origins: [] });
     await new Promise((r) => setTimeout(r, 50));
     const pointCalls = calls.filter((c) => c.files);
     check('point click stays top-frame only', pointCalls.length === 1 && !pointCalls[0].target.allFrames, JSON.stringify(pointCalls.map((c) => c.target)));

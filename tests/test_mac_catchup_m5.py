@@ -158,7 +158,7 @@ class TestNewProtocolKinds:
                 client_target.read_text(encoding="utf-8"))
             from core.browser.bridge_host import ChannelClient
             client = ChannelClient(rendezvous)
-            status, payload = client.post_disconnect()
+            status, payload = client.post_disconnect("mac-host")
             assert status == 200
             assert payload.get("disconnected") is True
             assert channel.last_handshake_at is None
@@ -278,7 +278,8 @@ class TestGrantSiteAgainstMacHost:
             self, mac_home, monkeypatch):
         monkeypatch.setattr(
             route, "send_act_command",
-            lambda command, timeout=10.0: {"ok": True})
+            lambda command, timeout=10.0: {
+                "ok": True, "origin": "https://example.com"})
         grants = route.request_site_grant("https://example.com/page")
         assert "example.com" in grants
         assert site_grants.is_granted("example.com") is True

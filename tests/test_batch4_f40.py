@@ -292,8 +292,8 @@ class _RegisterPeer:
                       'Digest realm="test", nonce="abc123", '
                       'qop="auth", algorithm=MD5')]))
             else:
-                contact = ("<sip:alice@127.0.0.1:5060>;expires=%d"
-                           % self.granted)
+                echoed = (msg.header("contact") or "").split(";")[0]
+                contact = "%s;expires=%d" % (echoed, self.granted)
                 self._send(addr, va.build_sip_response(
                     200, "OK", msg, [("Contact", contact)]))
 

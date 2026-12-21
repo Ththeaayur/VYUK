@@ -164,6 +164,12 @@ class TestListingHonesty(SnippetStoreCase):
 class TestPasteHonesty(SnippetStoreCase):
     def paste_with_clip(self, clip_result):
         from core.desktop import control as hub
+        from core.desktop import desktop_clipboard as dc
+
+        dc.set_clipboard_backend(
+            {"formats": {13: "IBAN DE00 1234".encode("utf-16-le")
+                         + b"\x00\x00"}})
+        self.addCleanup(dc.set_clipboard_backend, None)
         self.write_store({
             "bank": {"text": "IBAN DE00 1234", "saved_at": ""}})
         seen = {}

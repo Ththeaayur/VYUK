@@ -322,6 +322,8 @@ class GrabScopeTests(unittest.TestCase):
         _cg.foreground_capture_block = lambda **kw: None
         self.addCleanup(
             setattr, _cg, "foreground_capture_block", orig_block)
+        _cg.set_windows_probe(lambda: [])
+        self.addCleanup(_cg.clear_windows_probe)
         orig_loader = _sc._imagegrab_module
         # GAPS-19: _grab_image delegates to the capture owner, and
         # the owner resolves ImageGrab through exactly one seam

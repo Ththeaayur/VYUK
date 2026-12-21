@@ -93,7 +93,7 @@ class BridgeShapeTests(unittest.TestCase):
         class Resp:
             status = 200
 
-            def read(self):
+            def read(self, amount=None):
                 return b"[1,2,3]"
 
         class Conn:
@@ -165,7 +165,7 @@ class ChannelHttpShapeTests(unittest.TestCase):
             "dpi_awareness": "unknown"}), 400)
         self.assertEqual(self.channel.hosts_connected(), 0)
         self.assertEqual(self.request("POST", "/handshake", {
-            "v": 1, "host_id": "h1", "dpi_awareness": "unknown"}), 200)
+            "v": 1, "host_id": "h1", "extension_id": "ext", "dpi_awareness": "unknown"}), 200)
         self.assertEqual(self.channel.hosts_connected(), 1)
 
     def test_disconnect_shapes_keep_hosts(self):

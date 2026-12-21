@@ -536,7 +536,8 @@ class TestPerSiteQt(_DegradedReset):
         stub = SimpleNamespace(
             settings=self._readonly_store(),
             MOTION_LEVELS=mod.SettingsAppearanceMixin.MOTION_LEVELS,
-            _sync_motion_controls=lambda level: None,
+            _sync_motion_controls=lambda level=None: None,
+            _note_settings_feedback=lambda message: None,
             _apply_ambience=lambda: None,
         )
         mod.SettingsAppearanceMixin._on_motion_selected(stub, "subtle")

@@ -158,6 +158,9 @@ class _FakeUser32:
 
     def ShowWindow(self, hwnd, cmd):
         self.show_calls.append((hwnd, cmd))
+        if cmd == 9:
+            self.zoomed = False
+            self.iconic = False
         return True
 
     def IsZoomed(self, hwnd):
@@ -593,7 +596,7 @@ class TestTileWindows(unittest.TestCase):
         # Contrast with snap: tile_windows treats None as the default.
         calls = _tile_fakes(self, _wins(1))
         out = skills_desktop_tiling.tile_windows(None)
-        self.assertEqual(out, "Tiled 1 window in a grid (1×1).")
+        self.assertEqual(out, "Tiled 1 window in a grid (1×1) on the primary monitor.")
         self.assertEqual(calls[0][1],
                          {"left": 4, "top": 4, "width": 1912,
                           "height": 1032})
@@ -601,7 +604,7 @@ class TestTileWindows(unittest.TestCase):
     def test_layout_normalization(self):
         _tile_fakes(self, _wins(1))
         self.assertEqual(skills_desktop_tiling.tile_windows("  GRID "),
-                         "Tiled 1 window in a grid (1×1).")
+                         "Tiled 1 window in a grid (1×1) on the primary monitor.")
 
     def test_non_windows_fallback(self):
         # No patching: the lab is Linux, so the real guard fires, and
@@ -630,7 +633,7 @@ class TestTileWindows(unittest.TestCase):
     def test_single_window_grid_cell(self):
         calls = _tile_fakes(self, _wins(1))
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertEqual(out, "Tiled 1 window in a grid (1×1).")
+        self.assertEqual(out, "Tiled 1 window in a grid (1×1) on the primary monitor.")
         self.assertEqual(len(calls), 1)
         # 4px gap inset on every side of the full area.
         self.assertEqual(calls[0][1],
@@ -640,7 +643,7 @@ class TestTileWindows(unittest.TestCase):
     def test_two_windows_grid_cells_row_major(self):
         calls = _tile_fakes(self, _wins(2))
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertEqual(out, "Tiled 2 windows in a grid (2×1).")
+        self.assertEqual(out, "Tiled 2 windows in a grid (2×1) on the primary monitor.")
         self.assertEqual(calls[0][1],
                          {"left": 4, "top": 4, "width": 952,
                           "height": 1032})
@@ -651,7 +654,7 @@ class TestTileWindows(unittest.TestCase):
     def test_four_windows_grid(self):
         calls = _tile_fakes(self, _wins(4))
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertEqual(out, "Tiled 4 windows in a grid (2×2).")
+        self.assertEqual(out, "Tiled 4 windows in a grid (2×2) on the primary monitor.")
         self.assertEqual(len(calls), 4)
         self.assertEqual(calls[3][1],
                          {"left": 964, "top": 524, "width": 952,
@@ -660,7 +663,7 @@ class TestTileWindows(unittest.TestCase):
     def test_columns_layout(self):
         calls = _tile_fakes(self, _wins(3))
         out = skills_desktop_tiling.tile_windows("columns")
-        self.assertEqual(out, "Tiled 3 windows in 3 columns.")
+        self.assertEqual(out, "Tiled 3 windows in 3 columns on the primary monitor.")
         self.assertEqual([c[1]["left"] for c in calls], [4, 644, 1284])
         self.assertTrue(all(c[1]["width"] == 632 for c in calls))
         self.assertTrue(all(c[1]["height"] == 1032 for c in calls))
@@ -668,7 +671,7 @@ class TestTileWindows(unittest.TestCase):
     def test_rows_layout(self):
         calls = _tile_fakes(self, _wins(3))
         out = skills_desktop_tiling.tile_windows("rows")
-        self.assertEqual(out, "Tiled 3 windows in 3 rows.")
+        self.assertEqual(out, "Tiled 3 windows in 3 rows on the primary monitor.")
         # Row boundaries: round(1040/3)=347, round(2080/3)=693.
         self.assertEqual([c[1]["top"] for c in calls], [4, 351, 697])
         self.assertEqual([c[1]["height"] for c in calls], [339, 338, 339])
@@ -676,7 +679,7 @@ class TestTileWindows(unittest.TestCase):
     def test_minimized_window_noted_as_restored(self):
         _tile_fakes(self, _wins(1, minimized={0}))
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertEqual(out, "Tiled 1 window in a grid (1×1).\n"
+        self.assertEqual(out, "Tiled 1 window in a grid (1×1) on the primary monitor.\n"
                               "1 of them were minimized and had to be "
                               "restored to be tiled.")
 
@@ -684,7 +687,7 @@ class TestTileWindows(unittest.TestCase):
         _tile_fakes(self, _wins(1),
                     place=lambda w, c: None)
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertEqual(out, "Tiled 0 of 1 windows in a grid (1×1).\n"
+        self.assertEqual(out, "Tiled 0 of 1 windows in a grid (1×1) on the primary monitor.\n"
                               "• 'App 0' couldn't be moved — Windows "
                               "refused it or its new position couldn't "
                               "be read back.")
@@ -697,7 +700,7 @@ class TestTileWindows(unittest.TestCase):
 
         _tile_fakes(self, _wins(1), place=_drift)
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertIn("Tiled 0 of 1 windows in a grid (1×1).", out)
+        self.assertIn("Tiled 0 of 1 windows in a grid (1×1) on the primary monitor.", out)
         self.assertIn("• 'App 0' was moved, but it now sits at "
                       "(13, 4) 1912x1032 — not exactly its tile "
                       "((4, 4) 1912x1032).", out)
@@ -710,7 +713,7 @@ class TestTileWindows(unittest.TestCase):
 
         _tile_fakes(self, _wins(1), place=_close)
         self.assertEqual(skills_desktop_tiling.tile_windows("grid"),
-                         "Tiled 1 window in a grid (1×1).")
+                         "Tiled 1 window in a grid (1×1) on the primary monitor.")
 
     def test_mixed_results(self):
         # 3 windows tile into a grid (2x2); cell0 is (4, 4, 952x512).
@@ -724,7 +727,7 @@ class TestTileWindows(unittest.TestCase):
 
         _tile_fakes(self, _wins(3), place=_scripted)
         out = skills_desktop_tiling.tile_windows("grid")
-        self.assertIn("Tiled 1 of 3 windows in a grid (2×2).", out)
+        self.assertIn("Tiled 1 of 3 windows in a grid (2×2) on the primary monitor.", out)
         self.assertIn("• 'App 1' couldn't be moved", out)
         self.assertIn("• 'App 2' was moved, but it now sits at", out)
 
@@ -732,7 +735,7 @@ class TestTileWindows(unittest.TestCase):
         calls = _tile_fakes(self, _wins(14))
         out = skills_desktop_tiling.tile_windows("grid")
         self.assertEqual(len(calls), 12)
-        self.assertIn("Tiled 12 windows in a grid (4×3).", out)
+        self.assertIn("Tiled 12 windows in a grid (4×3) on the primary monitor.", out)
         self.assertIn("14 windows are open; only the first 12 were "
                       "tiled.", out)
 

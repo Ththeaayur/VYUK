@@ -237,10 +237,10 @@ class AnticipationExecutorTests(unittest.TestCase):
         self.assertIn("list_routines", out)
 
     def test_unresolvable_step_refuses_naming_the_step(self):
-        w7.plan_routine("weather-check", "at 7am", ["read the weather"])
+        w7.plan_routine("weather-check", "at 7am", ["open Notepad"])
         out = _run("weather-check")
         self.assertNotIn("completed", out.lower())
-        self.assertIn("read the weather", out)
+        self.assertIn("open Notepad", out)
         self.assertIn("stopped at step 1 of 1", out)
         self.assertNotIn("✓", out)
 
@@ -319,7 +319,7 @@ class AnticipationExecutorTests(unittest.TestCase):
 
     def test_first_failure_halts_and_later_steps_named_not_run(self):
         w7.plan_routine("mixed", "at 7am",
-                        ["tell me the time", "read the weather",
+                        ["tell me the time", "open Notepad",
                          "tell me the time"])
         out = _run("mixed")
         self.assertEqual(out.count("✓"), 1)
@@ -334,10 +334,10 @@ class AnticipationExecutorTests(unittest.TestCase):
     def test_resolution_happens_at_run_time_not_save_time(self):
         # An unresolvable step stores fine — the refusal only
         # happens when the routine is run.
-        w7.plan_routine("weather-check", "at 7am", ["read the weather"])
+        w7.plan_routine("weather-check", "at 7am", ["open Notepad"])
         self.assertIsNotNone(w7.routine_store().get("weather-check"))
         out = _run("weather-check")
-        self.assertIn("read the weather", out)
+        self.assertIn("open Notepad", out)
         self.assertNotIn("completed", out.lower())
 
     # -- the plan-only contract is unchanged -----------------------

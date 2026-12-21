@@ -12,7 +12,7 @@ def _brute_scores(tt, registry, query):
     core, refused, first_clause = tt._query_polarity(query)
     expanded = (tt._expand(core) - core - refused) - tt.STOPWORD_STEMS
     forbidden, _reasons = tt._negative_forbidden(query)
-    q_raw = tt._tokens(query)
+    q_raw = list(dict.fromkeys(tt._ordered_tokens(query)))
     exact = (query or "").strip().lower()
 
     def weighted(stems):
@@ -38,9 +38,16 @@ def _brute_scores(tt, registry, query):
             score += 8 * weighted(first_clause & ss)
             score += 2 * weighted(first_clause & ds)
         if refused:
-            score -= 12 * len(refused & ns)
+            penalty = refused - (tt._expand(core) - core) \
+                - {"her", "him", "them", "he", "she"}
+            score -= 12 * len(penalty & (ns | ss))
+            if exact != name and ns and ns <= refused:
+                score = min(score, -1.0)
         if name in forbidden and exact != name:
             score -= tt.NEGATIVE_PAIR_PENALTY
+        if name == "social_send" and tt._clause_initial_words(
+                query) & {"text", "dm"}:
+            score += 6
         if score:
             want[name] = score
     return want

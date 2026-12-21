@@ -311,10 +311,14 @@ class TestWhatsAppVerifyRecordsNonUndoable(_Base):
         payload = tools.execute(
             "social_send", {"action": "status", "recipient": "Mum"})
         self.assertEqual(payload["status"], "success", payload)
+        out = self._ss.social_send(
+            "prepare", recipient="Mum", text="hello Mum, test",
+            _contacts_loader=self._loader)
+        self.assertTrue(out.get("ok"), out)
         payload = tools.execute("social_send", {
             "action": "send",
             "recipient": "Mum",
-            "text": "hello Mum, test",
+            "text": out["text"],
             "draft_id": "ss-none",
         })
         self.assertEqual(payload["status"], "success", payload)

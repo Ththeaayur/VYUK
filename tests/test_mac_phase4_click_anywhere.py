@@ -277,7 +277,7 @@ def test_platform_outputs_from_displays():
 def test_platform_outputs_fallback_to_virtual_bounds():
     stub = _StubDarwinBackend(
         image=Image.new("RGB", (100, 50), (1, 2, 3)),
-        displays=None, bounds=(0, 0, 99, 49))
+        displays=None, bounds=(0, 0, 100, 50))
     be = _sc._PlatformBackend(stub)
     assert be.outputs() == [
         {"index": 1, "x": 0, "y": 0, "width": 100,

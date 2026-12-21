@@ -363,7 +363,7 @@ class UpdaterTests(_Base):
         staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "1.1.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {"app.py": "0" * 64}}),
             encoding="utf-8")
         res = updater.rollback_to_previous()
         self.assertEqual(res.get("state"), "error")
@@ -385,7 +385,7 @@ class UpdaterTests(_Base):
         staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "1.1.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {"app.py": "0" * 64}}),
             encoding="utf-8")
         res = updater.discard_staged_update()
         self.assertEqual(res.get("state"), "discarded")
@@ -804,7 +804,7 @@ class AboutCardTests(_Base):
         staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "1.1.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {"app.py": "0" * 64}}),
             encoding="utf-8")
         h = self._build_about(root)
         self.assertFalse(h.btn_discard_update.isHidden())
@@ -815,7 +815,7 @@ class AboutCardTests(_Base):
         staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "1.1.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {"app.py": "0" * 64}}),
             encoding="utf-8")
         h = self._build_about(root)
         h.btn_discard_update.click()

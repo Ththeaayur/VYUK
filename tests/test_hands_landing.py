@@ -392,9 +392,12 @@ class _VisionPatches:
 def _paste_patches():
     from core.desktop import control as hub
 
+    clipboard = {}
     return [
         mock.patch.dict(sys.modules, {
-            "pyperclip": types.SimpleNamespace(copy=lambda t: None)}),
+            "pyperclip": types.SimpleNamespace(
+                copy=lambda t: clipboard.__setitem__("text", t),
+                paste=lambda: clipboard.get("text", ""))}),
         mock.patch.object(hub, "press_hotkey",
                           return_value="Pressed hotkey: ctrl+v"),
         mock.patch("core.input_guard.typing_blocked_reason",

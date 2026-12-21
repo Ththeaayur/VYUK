@@ -132,19 +132,36 @@ begin
   end;
 end;
 
-function FormatGBSize(Bytes: Int64): String;
+function FormatDataSize(Bytes: Int64): String;
 begin
-  Result := Format('%.1f GB', [Bytes / (1024 * 1024 * 1024)]);
+  if Bytes >= 1024 * 1024 * 1024 then
+    Result := Format('%.1f GB', [Bytes / (1024 * 1024 * 1024)])
+  else if Bytes >= 1024 * 1024 then
+    Result := Format('%.1f MB', [Bytes / (1024 * 1024)])
+  else if Bytes >= 1024 then
+    Result := Format('%.1f KB', [Bytes / 1024])
+  else
+    Result := IntToStr(Bytes) + ' bytes';
 end;
 
 function InitializeSetup(): Boolean;
 var
-  Drive: String;
+  Drive, DirParam: String;
   FreeSpace, TotalSpace: Int64;
   NeedGB, HaveGB: String;
 begin
   Result := True;
-  Drive := ExtractFileDrive(ExpandConstant('{userpf}'));
+  DirParam := ExpandConstant('{param:DIR|}');
+  Drive := '';
+  if (Length(DirParam) >= 2) and (DirParam[1] = '\') and
+     (DirParam[2] = '\') then
+    Exit;
+  if DirParam <> '' then
+    Drive := ExtractFileDrive(DirParam);
+  if (DirParam <> '') and (Drive = '') then
+    Drive := ExtractFileDrive(ExpandConstant('{src}'));
+  if Drive = '' then
+    Drive := ExtractFileDrive(ExpandConstant('{userpf}'));
   if Drive = '' then
     Exit;
   if not GetSpaceOnDisk64(Drive, FreeSpace, TotalSpace) then
@@ -164,6 +181,34 @@ begin
     mbError, MB_OK);
 end;
 
+function RecordedDeleteChoice(): Boolean;
+var
+  Content: AnsiString;
+  Paths: array[0..2] of String;
+  I: Integer;
+  SawDelete, SawKeep: Boolean;
+begin
+  Result := False;
+  SawDelete := False;
+  SawKeep := False;
+  Paths[0] := ExpandConstant('{app}\data\lifecycle_v565.json');
+  Paths[1] := ExpandConstant('{app}\_internal\data\lifecycle_v565.json');
+  Paths[2] := ExpandConstant('{localappdata}\VYUK\lifecycle_v565.json');
+  for I := 0 to 2 do
+  begin
+    if LoadStringFromFile(Paths[I], Content) then
+    begin
+      if (Pos(#10'  "uninstall_data_choice": "delete"', Content) > 0) or
+         (Pos('{"uninstall_data_choice":"delete"', Content) > 0) then
+        SawDelete := True;
+      if (Pos(#10'  "uninstall_data_choice": "keep"', Content) > 0) or
+         (Pos('{"uninstall_data_choice":"keep"', Content) > 0) then
+        SawKeep := True;
+    end;
+  end;
+  Result := SawDelete and not SawKeep;
+end;
+
 function InitializeUninstall(): Boolean;
 var
   DataDir1, DataDir2, DataDir3: String;
@@ -181,7 +226,7 @@ begin
   Size2 := GetDirSize(DataDir2);
   Size3 := GetDirSize(DataDir3);
   TotalSize := Size1 + Size2 + Size3;
-  SizeText := FormatGBSize(TotalSize);
+  SizeText := FormatDataSize(TotalSize);
   if (Size1 >= Size2) and (Size1 >= Size3) then
     LargestDir := DataDir1
   else if Size2 >= Size3 then
@@ -223,8 +268,15 @@ begin
     UninstallDataPage.Add(
       'Delete my data - history, settings, voices, logs, downloaded models');
     UninstallDataPage.SelectedValueIndex := 0;
+    if RecordedDeleteChoice() then
+    begin
+      UninstallDataPage.SelectedValueIndex := 1;
+      UninstallDeleteData := True;
+    end;
   except
     UninstallDataPage := nil;
+    if RecordedDeleteChoice() then
+      UninstallDeleteData := True;
   end;
   Result := True;
 end;
@@ -245,10 +297,7 @@ begin
     'Software\Microsoft\Windows\CurrentVersion\Run', 'Nova');
 
   if UninstallDataPage <> nil then
-  begin
-    if UninstallDataPage.SelectedValueIndex = 1 then
-      UninstallDeleteData := True;
-  end;
+    UninstallDeleteData := UninstallDataPage.SelectedValueIndex = 1;
   if not UninstallDeleteData then
     Exit;
 
@@ -258,15 +307,25 @@ begin
     Log('VYUK uninstall could not fully delete ' + ExpandConstant('{app}\_internal\data'));
   if not DelTree(ExpandConstant('{localappdata}\VYUK'), True, True, True) then
     Log('VYUK uninstall could not fully delete ' + ExpandConstant('{localappdata}\VYUK'));
-  DeleteFile(ExpandConstant('{app}\.env'));
-  DeleteFile(ExpandConstant('{app}\_internal\.env'));
+  if FileExists(ExpandConstant('{app}\.env')) and
+     not DeleteFile(ExpandConstant('{app}\.env')) then
+    Log('VYUK uninstall could not delete ' + ExpandConstant('{app}\.env'));
+  if FileExists(ExpandConstant('{app}\_internal\.env')) and
+     not DeleteFile(ExpandConstant('{app}\_internal\.env')) then
+    Log('VYUK uninstall could not delete ' + ExpandConstant('{app}\_internal\.env'));
   if DirExists(ExpandConstant('{app}\data')) or
      DirExists(ExpandConstant('{app}\_internal\data')) or
-     DirExists(ExpandConstant('{localappdata}\VYUK')) then
-    MsgBox('Some VYUK data could not be deleted and is still on ' +
-      'this PC. Close VYUK if it is running, then delete the ' +
-      'VYUK data folders named in the uninstall log by hand.',
-      mbError, MB_OK);
+     DirExists(ExpandConstant('{localappdata}\VYUK')) or
+     FileExists(ExpandConstant('{app}\.env')) or
+     FileExists(ExpandConstant('{app}\_internal\.env')) then
+  begin
+    Log('VYUK uninstall left some VYUK data on this PC.');
+    if not UninstallSilent() then
+      MsgBox('Some VYUK data could not be deleted and is still on ' +
+        'this PC. Close VYUK if it is running, then delete the ' +
+        'VYUK data folders named in the uninstall log by hand.',
+        mbError, MB_OK);
+  end;
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\NovaAI');
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\VYUK');
 end;

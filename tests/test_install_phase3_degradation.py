@@ -746,6 +746,14 @@ class EnsureGgufFetchTests(_GuardedCase):
     """
 
     def _run_ensure(self, download_file):
+        landed = {"done": False}
+
+        def fake_download(*args, **kwargs):
+            result = download_file(*args, **kwargs)
+            if result is None:
+                landed["done"] = True
+            return result
+
         with mock.patch.object(
                 ensure_mod, "brain_consent_status",
                 return_value="accepted"), \
@@ -758,12 +766,13 @@ class EnsureGgufFetchTests(_GuardedCase):
                                lambda emit, ce: None), \
              mock.patch.object(ensure_mod, "_fetch_piper_voice",
                                lambda emit, ce: None), \
-             mock.patch.object(ensure_mod, "model_ready",
-                               return_value=False), \
+             mock.patch.object(
+                 ensure_mod, "model_ready",
+                 side_effect=lambda: landed["done"]), \
              mock.patch.object(ensure_mod, "_fetch_vlm_model",
                                lambda emit, ce: None), \
              mock.patch.object(ensure_mod, "download_file",
-                               side_effect=download_file):
+                               side_effect=fake_download):
             return ensure_mod._ensure_local_assets_serialized(
                 lambda line: None, None)
 

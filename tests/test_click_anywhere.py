@@ -1454,7 +1454,7 @@ class TestRotation(_TempAppData):
 
     def test_rotation_rendezvous_absent(self):
         channel = self._start_channel()
-        host = _host.BridgeHost(host_id="h1")
+        host = _host.BridgeHost(host_id="h1", extension_id="e1")
         host.dpi_awareness = "per-monitor-v2"
         host.connect()
         channel.stop()
@@ -1465,7 +1465,7 @@ class TestRotation(_TempAppData):
 
     def test_rotation_rendezvous_present_but_dead(self):
         channel = self._start_channel()
-        host = _host.BridgeHost(host_id="h1")
+        host = _host.BridgeHost(host_id="h1", extension_id="e1")
         host.dpi_awareness = "per-monitor-v2"
         host.connect()
         channel.stop()
@@ -1484,7 +1484,7 @@ class TestRotation(_TempAppData):
         # Shorten the long-poll so the dead-server poll returns fast.
         with mock.patch.object(_chan, "_LONG_POLL_S", 1.0):
             channel = self._start_channel()
-            host = _host.BridgeHost(host_id="h1")
+            host = _host.BridgeHost(host_id="h1", extension_id="e1")
             host.dpi_awareness = "per-monitor-v2"
             read_fd, write_fd = os.pipe()
             stdin = os.fdopen(read_fd, "rb", buffering=0)
@@ -1587,6 +1587,7 @@ class TestConvertGating(_TempAppData):
         stub.convert = lambda cmd: {"x": 10, "y": 20}
         with mock.patch("core.browser.viewport_convert", stub, create=True):
             host = _host.BridgeHost()
+            host.latest_pass_id = "obs-1"
             result = host.handle_convert({
                 "v": 1, "kind": "convert",
                 "observation_pass_id": "obs-1", "latest_pass_id": "obs-1"})
@@ -1600,6 +1601,7 @@ class TestConvertGating(_TempAppData):
         import core.browser.viewport_convert as _vc  # noqa: F401
 
         host = _host.BridgeHost()
+        host.latest_pass_id = "obs-1"
         result = host.handle_convert({
             "v": 1, "kind": "convert",
             "observation_pass_id": "obs-1", "latest_pass_id": "obs-1"})
@@ -1612,9 +1614,10 @@ class TestConvertGating(_TempAppData):
 
     def test_dispatch_convert_posts_result_upstream(self):
         channel = self._start_channel()
-        host = _host.BridgeHost()
+        host = _host.BridgeHost(extension_id="e1")
         host.dpi_awareness = "per-monitor-v2"
         host.connect()
+        host.latest_pass_id = "obs-9"
         host._dispatch_command({"v": 1, "kind": "convert",
                                 "observation_pass_id": "obs-9",
                                 "latest_pass_id": "obs-9"})

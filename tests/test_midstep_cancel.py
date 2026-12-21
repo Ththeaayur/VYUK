@@ -602,7 +602,7 @@ class CoordinatorCancelTests(unittest.TestCase):
             "            self._on_mission_rail_pause)", page)
         handler = (ROOT / "gui" / "window_memory_activity.py"
                    ).read_text(encoding="utf-8")
-        self.assertIn("cancel_held_task(task_id, live_coordinator=coord)", handler)
+        self.assertIn("cancel_held_task(\n                task_id, live_coordinator=coord) is True", handler)
         presenter = (ROOT / "gui" / "pending_approval.py"
                      ).read_text(encoding="utf-8")
         self.assertIn("coordinator.cancel_task(task_id)", presenter)
@@ -761,11 +761,12 @@ class RoutineCancelTests(unittest.TestCase):
         self.assertEqual(out.get("status"), "cancelled")
         self.assertEqual(calls, ["first", "second"])
 
-    def test_routine_deadline_cancel_does_not_stop_routine(self):
+    def test_routine_deadline_timeout_halts_unknown_outcome(self):
         # A sub-step that TIMED OUT cancels the token with
-        # reason "deadline" — the routine must NOT read that
-        # as a user stop: the timed-out step follows its own
-        # on_fail (skip), and the next step still runs.
+        # reason "deadline" — not a user stop, but the step
+        # outcome is unknown and may already have landed, so
+        # the routine halts naming it instead of following
+        # on_fail skip into the next step (round 51 IK).
         calls = []
 
         def executor(tool, args, cancel_token=None):
@@ -787,7 +788,8 @@ class RoutineCancelTests(unittest.TestCase):
         finally:
             self._unpatch(patches)
         self.assertIsInstance(out, str)
-        self.assertEqual(calls, ["first", "second"])
+        self.assertIn("outcome unknown", out)
+        self.assertEqual(calls, ["first"])
 
     def test_routine_stop_between_steps_halts_before_next(self):
         token = CancellationToken()

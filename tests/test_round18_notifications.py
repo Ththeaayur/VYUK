@@ -323,6 +323,8 @@ class TestHiddenWindowNotice(ToastCase):
     def test_tray_notice_only_when_hidden(self):
         win = self._window()
         tray = mock.Mock()
+        tray.supportsMessages.return_value = True
+        tray.isVisible.return_value = True
         win.tray = tray
         win.show()
         self.app.processEvents()

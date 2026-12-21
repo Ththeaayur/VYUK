@@ -244,7 +244,10 @@ class EmailSafetyTests(_Isolated):
             "subject": "hi", "body": "hello",
             "attachments": ["/home/user/report.pdf"]})
         self.assertEqual(view["cc"], "team@example.com")
-        self.assertEqual(view["attachments"], ["report.pdf"])
+        self.assertEqual(
+            view["attachments"],
+            ["/home/user/report.pdf (no such file - the call "
+             "will refuse)"])
         self.assertIn("AI assistant", view["body"])
 
 
@@ -256,7 +259,13 @@ class CalendarInviteTests(_Isolated):
             def insert(self, calendarId, body, **kwargs):
                 captured["body"] = body
                 captured["kwargs"] = kwargs
-                return _Exec({"id": "e1"})
+                return _Exec({"id": "e1", "summary": "Lunch",
+                              "start": {"dateTime":
+                                        "2026-12-20T13:00:00"},
+                              "end": {"dateTime":
+                                      "2026-12-20T14:00:00"},
+                              "attendees": [{"email":
+                                             "priya@example.com"}]})
 
         class _Svc:
             def events(self):
