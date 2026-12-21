@@ -50,12 +50,42 @@ def _memory_store():
     return memory_store
 
 
+def _clean_fact_text(value, limit):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > limit:
+        return None
+    for ch in text:
+        code = ord(ch)
+        if code < 32 or 127 <= code <= 159 \
+                or 0x202a <= code <= 0x202e \
+                or 0x2066 <= code <= 0x2069 \
+                or 0xd800 <= code <= 0xdfff:
+            return None
+    return text
+
+
+def _flat_label(value, limit=120):
+    text = str(value or "")
+    cleaned = "".join(
+        ch if 32 <= ord(ch) < 127 or ord(ch) > 159 else " "
+        for ch in text)
+    cleaned = "".join(
+        ch for ch in cleaned
+        if not (0x202a <= ord(ch) <= 0x202e
+                or 0x2066 <= ord(ch) <= 0x2069
+                or 0xd800 <= ord(ch) <= 0xdfff))
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:limit]
+
+
 class ShellMemoryIOMixin:
     def _mem_private_on(self) -> bool:
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
-            return bool(_private_mode.private_mode_on())
+            return _private_mode.private_mode_on() is not False
         except Exception:
             return True
 
@@ -73,6 +103,8 @@ class ShellMemoryIOMixin:
 
     def _export_memory(self):
         import json as _json
+        import os as _os
+        import tempfile as _tempfile
         from datetime import datetime as _dt
 
         if self._mem_private_on():
@@ -80,40 +112,97 @@ class ShellMemoryIOMixin:
                 "Private mode is on — memory export is paused "
                 "until it is off.")
             return
-
-        try:
-            facts = _memory_store().get_all_facts()
-        except Exception as e:  # noqa: BLE001
-            self._note_mem_export(f"Couldn't read memory. {plain_error_text(e)}")
-            return
-        # P9: the export picker is an in-theme preamble now.
         path = HudDialog.pick_file(
             self, "Export memory",
             "Choose where to save your remembered facts as a "
             "JSON file.",
             "JSON files (*.json)", save=True,
-            initial="visor-memory.json")
-        if not path:
+            initial="vyuk-memory.json")
+        if not path or not isinstance(path, str):
             return
+        if self._mem_private_on():
+            self._note_mem_export(
+                "Private mode is on — memory export is paused "
+                "until it is off. Nothing was written.")
+            return
+        try:
+            facts = _memory_store().get_all_facts()
+        except Exception as e:
+            self._note_mem_export(f"Couldn't read memory. {plain_error_text(e)}")
+            return
+        if self._mem_private_on():
+            self._note_mem_export(
+                "Private mode is on — memory export is paused "
+                "until it is off. Nothing was written.")
+            return
+        rows = []
+        skipped = 0
+        duplicates = 0
+        seen = set()
+        if isinstance(facts, (list, tuple)):
+            for f in facts:
+                if not isinstance(f, dict):
+                    skipped += 1
+                    continue
+                category = _clean_fact_text(
+                    f.get("category") or "general", 100)
+                key = _clean_fact_text(f.get("key"), 500)
+                value = _clean_fact_text(f.get("value"), 10000)
+                if category is None or key is None or value is None:
+                    skipped += 1
+                    continue
+                identity = (category.lower(), key.lower())
+                if identity in seen:
+                    duplicates += 1
+                    continue
+                seen.add(identity)
+                rows.append({"category": category, "key": key,
+                             "value": value})
+        elif facts:
+            skipped = 1
         payload = {
             "app": "VYUK",
             "exported_at": _dt.now().isoformat(timespec="seconds"),
-            "facts": [
-                {"category": f.get("category", ""),
-                 "key": f.get("key", ""), "value": f.get("value", "")}
-                for f in facts
-            ],
+            "facts": rows,
         }
+        target = Path(path)
+        replaced = target.exists() and not target.is_dir()
+        tmp_name = None
         try:
-            Path(path).write_text(
-                _json.dumps(payload, indent=1, ensure_ascii=False),
-                encoding="utf-8")
-        except Exception as e:  # noqa: BLE001
+            fd, tmp_name = _tempfile.mkstemp(
+                dir=str(target.parent), prefix=".vyuk-memory-",
+                suffix=".tmp")
+            with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(_json.dumps(
+                    payload, indent=1, ensure_ascii=False))
+            if self._mem_private_on():
+                Path(tmp_name).unlink(missing_ok=True)
+                tmp_name = None
+                self._note_mem_export(
+                    "Private mode is on — memory export is paused "
+                    "until it is off. Nothing was written.")
+                return
+            Path(tmp_name).replace(target)
+            tmp_name = None
+        except Exception as e:
+            if tmp_name:
+                try:
+                    Path(tmp_name).unlink(missing_ok=True)
+                except Exception:
+                    pass
             self._note_mem_export(f"Couldn't write the file. {plain_error_text(e)}")
             return
-        self._note_mem_export(
-            f"Saved {len(facts)} remembered facts to "
-            f"{Path(path).name}.")
+        note = (f"Saved {len(rows)} remembered facts to "
+                f"{_flat_label(target.name)}.")
+        if replaced:
+            note += " The file that was there was replaced."
+        if skipped:
+            note += f" {skipped} unreadable entries were skipped."
+        if duplicates:
+            note += (f" {duplicates} duplicate "
+                     f"entr{'y was' if duplicates == 1 else 'ies were'} "
+                     "skipped — the first copy was kept.")
+        self._note_mem_export(note)
 
     # ------------------------------------------------ S12 methods
     def _remove_selected_reminder(self):
@@ -151,11 +240,36 @@ class ShellMemoryIOMixin:
             "JSON files (*.json);;All files (*)")
         if not path:
             return
+        if self._mem_private_on():
+            self._note_mem_export(
+                "Private mode is on — memory import is paused "
+                "until it is off. Nothing was imported.")
+            return
         try:
+            if Path(path).stat().st_size > 10_000_000:
+                self._note_mem_export(
+                    "That file is too large for a memory export — "
+                    "nothing was imported.")
+                return
+            def _no_dupes(pairs):
+                obj = {}
+                for _k, _v in pairs:
+                    if _k in obj:
+                        raise ValueError("duplicate key")
+                    obj[_k] = _v
+                return obj
+
             payload = _json.loads(
-                Path(path).read_text(encoding="utf-8"))
+                Path(path).read_text(encoding="utf-8"),
+                object_pairs_hook=_no_dupes)
         except Exception as e:  # noqa: BLE001
             self._note_mem_export(f"Couldn't read that file. {plain_error_text(e)}")
+            return
+        if isinstance(payload, dict) and "app" in payload \
+                and payload.get("app") != "VYUK":
+            self._note_mem_export(
+                "That file doesn't hold a memory export — "
+                "it is not a VYUK export.")
             return
         rows = payload.get("facts") if isinstance(payload, dict) \
             else payload
@@ -165,23 +279,38 @@ class ShellMemoryIOMixin:
                 "no facts list in it.")
             return
         saved = skipped = replaced = refused = 0
+        stopped_private = False
+        if len(rows) > 10000:
+            skipped += len(rows) - 10000
+            rows = rows[:10000]
+        seen = set()
         for row in rows:
+            if self._mem_private_on():
+                stopped_private = True
+                skipped += 1
+                continue
             if not isinstance(row, dict):
                 skipped += 1
                 continue
-            key = str(row.get("key") or "").strip()
-            value = str(row.get("value") or "").strip()
-            if not key or not value:
+            key = _clean_fact_text(row.get("key"), 500)
+            value = _clean_fact_text(row.get("value"), 10000)
+            category = _clean_fact_text(
+                row.get("category", "general") or "general", 100)
+            if key is None or value is None or category is None:
                 skipped += 1
                 continue
-            category = str(row.get("category") or "general").strip() \
-                or "general"
+            identity = (category.lower(), key.lower())
+            if identity in seen:
+                skipped += 1
+                continue
+            seen.add(identity)
             try:
                 _before = _memory_store().get_fact(category, key)
             except Exception:  # noqa: BLE001
                 _before = None
             try:
-                if _memory_store().save_fact(category, key, value):
+                if _memory_store().save_fact(
+                        category, key, value) is True:
                     saved += 1
                     if isinstance(_before, dict) and str(
                             _before.get("value") or "") != value:
@@ -196,9 +325,11 @@ class ShellMemoryIOMixin:
             note += (f" · replaced {replaced} existing "
                      f"memor{'y' if replaced == 1 else 'ies'}")
         if skipped:
-            note += f" · skipped {skipped} (no name or detail)"
+            note += f" · skipped {skipped} (unreadable or empty)"
         if refused:
             note += f" · refused {refused}"
+        if stopped_private:
+            note += " · stopped when private mode came on"
         self._note_mem_export(note + ".")
 
 
@@ -228,25 +359,37 @@ class ShellMemoryIOMixin:
         by_id = getattr(self, "_mem_facts_by_id", None) or {}
         gone = []
         failed = 0
-        for fid in fact_ids:
-            fact = by_id.get(fid)
-            if fact is None:
-                # The fact is not on the page (filtered out of
-                # the list, or rejected from the Review Inbox):
-                # read it from the store so the undo bar can
-                # still restore it.
-                try:
-                    for row in _memory_store().get_all_facts():
-                        if row.get("id") == fid:
-                            fact = row
-                            break
-                except Exception:  # noqa: BLE001
-                    fact = None
-            if fact is None:
+        already_gone = 0
+        seen_ids = set()
+        unique_ids = []
+        invalid = 0
+        for fid in fact_ids or []:
+            if isinstance(fid, bool) or not isinstance(fid, int):
+                invalid += 1
+                continue
+            if fid in seen_ids:
+                continue
+            seen_ids.add(fid)
+            unique_ids.append(fid)
+        live_rows = None
+        try:
+            _rows = _memory_store().get_all_facts()
+            if isinstance(_rows, (list, tuple)):
+                live_rows = [r for r in _rows if isinstance(r, dict)]
+        except Exception:  # noqa: BLE001
+            live_rows = None
+        for fid in unique_ids:
+            if live_rows is None:
                 failed += 1
                 continue
+            fact = next(
+                (row for row in live_rows if row.get("id") == fid),
+                None)
+            if fact is None:
+                already_gone += 1
+                continue
             try:
-                ok = bool(_memory_store().delete_fact(fid))
+                ok = _memory_store().delete_fact(fid) is True
             except Exception:  # noqa: BLE001
                 ok = False
             if ok:
@@ -256,13 +399,35 @@ class ShellMemoryIOMixin:
         self._refresh_memories()
         if gone:
             label = None
+            extras = []
             if failed:
+                extras.append(
+                    f"{failed} could not be forgotten and "
+                    f"{'is' if failed == 1 else 'are'} still stored")
+            if already_gone:
+                extras.append(f"{already_gone} "
+                              f"{'was' if already_gone == 1 else 'were'} "
+                              "already gone")
+            if invalid:
+                extras.append(
+                    f"{invalid} selection"
+                    f"{' was' if invalid == 1 else 's were'} "
+                    "not a valid memory")
+            if extras:
                 label = (
                     f"Forgot {len(gone)} "
                     f"memor{'y' if len(gone) == 1 else 'ies'} — "
-                    f"{failed} could not be forgotten and "
-                    f"{'is' if failed == 1 else 'are'} still stored.")
+                    + "; ".join(extras) + ".")
             self._show_mem_undo(gone, label=label)
+        elif invalid and not gone and not failed:
+            self._notify(
+                "That selection was not a valid memory, so "
+                "nothing was forgotten.")
+        elif failed:
+            self._notify(
+                f"{failed} memor{'y' if failed == 1 else 'ies'} "
+                "could not be forgotten and "
+                f"{'is' if failed == 1 else 'are'} still stored.")
         else:
             self._notify("Those memories were already gone.")
 
@@ -271,7 +436,11 @@ class ShellMemoryIOMixin:
         for a few seconds. An explicit label (the rename) names
         the act instead of the fact; in private mode the bar
         never names a fact at all (M-26)."""
+        facts = [f for f in (facts or []) if isinstance(f, dict)]
         self._mem_undone_facts = list(facts)
+        if not facts:
+            self._hide_mem_undo()
+            return
         undo_label = getattr(self, "_mem_undo_label", None)
         bar = getattr(self, "_mem_undo_bar", None)
         if undo_label is None or bar is None:
@@ -282,9 +451,10 @@ class ShellMemoryIOMixin:
             else:
                 undo_label.setText(f"{len(facts)} facts forgotten")
         elif label is not None:
-            undo_label.setText(label)
+            undo_label.setText(_flat_label(label, 240))
         elif len(facts) == 1:
-            undo_label.setText(f"Forgot “{facts[0].get('key', '')}”.")
+            undo_label.setText(
+                f"Forgot “{_flat_label(facts[0].get('key', ''))}”.")
         else:
             undo_label.setText(f"Forgot {len(facts)} memories.")
         bar.setVisible(True)
@@ -302,6 +472,9 @@ class ShellMemoryIOMixin:
         bar = getattr(self, "_mem_undo_bar", None)
         if bar is not None:
             bar.setVisible(False)
+        label = getattr(self, "_mem_undo_label", None)
+        if label is not None:
+            label.setText("")
         self._mem_undone_facts = []
 
     def _undo_mem_forget(self):
@@ -318,53 +491,100 @@ class ShellMemoryIOMixin:
         leftovers = 0
         kept = 0
         failed = 0
+        pin_failed = 0
+        renamed_kept = 0
         for fact in facts:
-            category = str(fact.get("category") or "general")
-            key = str(fact.get("key") or "")
+            if not isinstance(fact, dict):
+                failed += 1
+                continue
+            category = _clean_fact_text(
+                fact.get("category") or "general", 100)
+            key = _clean_fact_text(fact.get("key"), 500)
+            value = _clean_fact_text(fact.get("value"), 10000)
+            if category is None or key is None or value is None:
+                failed += 1
+                continue
             try:
                 _current = _memory_store().get_fact(category, key)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _current = None
             if isinstance(_current, dict) and str(
                     _current.get("value") or "") != str(
-                    fact.get("value") or ""):
+                    fact.get("value") or "") and not (
+                    fact.get("_rename_new_id") is not None
+                    and _current.get("id") in (
+                        fact.get("id"), fact.get("_rename_new_id"))):
                 kept += 1
                 continue
             _saved = False
+            source = _clean_fact_text(fact.get("source"), 100) \
+                or "user"
             try:
                 if _memory_store().save_fact(
-                        category, key,
-                        str(fact.get("value") or "")):
+                        category, key, value,
+                        source=source) is True:
                     _saved = True
                     restored += 1
-                    if fact.get("user_pinned"):
+                    if fact.get("user_pinned") is True:
                         try:
                             fresh = _memory_store().get_fact(
                                 category, key)
-                            if fresh is not None:
-                                _memory_store().set_user_pinned(
-                                    fresh["id"], True)
-                        except Exception:  # noqa: BLE001
-                            pass
-            except Exception:  # noqa: BLE001
+                            fresh_id = fresh.get("id") \
+                                if isinstance(fresh, dict) else None
+                            pinned = (
+                                isinstance(fresh_id, int)
+                                and not isinstance(fresh_id, bool)
+                                and _memory_store().set_user_pinned(
+                                    fresh_id, True) is True)
+                        except Exception:
+                            pinned = False
+                        if not pinned:
+                            pin_failed += 1
+            except Exception:
                 pass
             if not _saved:
                 failed += 1
+                continue
             new_id = fact.get("_rename_new_id")
-            if new_id is not None:
+            if isinstance(new_id, bool) \
+                    or not isinstance(new_id, int):
+                new_id = None
+            if new_id is not None and new_id != fact.get("id"):
+                renamed_row = None
                 try:
-                    removed = bool(
-                        _memory_store().delete_fact(new_id))
-                except Exception:  # noqa: BLE001
+                    for row in _memory_store().get_all_facts():
+                        if isinstance(row, dict) and row.get("id") == new_id:
+                            renamed_row = row
+                            break
+                except Exception:
+                    renamed_row = None
+                expected = fact.get("_rename_new_value")
+                expected_key = fact.get("_rename_new_key")
+                expected_cat = fact.get("_rename_new_category")
+                if renamed_row is not None and (
+                        expected is None
+                        or not isinstance(expected_key, str)
+                        or str(renamed_row.get("value") or "")
+                        != str(expected)
+                        or str(renamed_row.get("key") or "").lower()
+                        != expected_key.lower()
+                        or (isinstance(expected_cat, str)
+                            and str(renamed_row.get("category")
+                                    or "").lower()
+                            != expected_cat.lower())):
+                    renamed_kept += 1
+                    continue
+                if renamed_row is None:
+                    continue
+                try:
+                    removed = _memory_store().delete_fact(
+                        new_id) is True
+                except Exception:
                     removed = False
                 if not removed:
-                    # 10b F1: the old fact was restored, but the
-                    # renamed copy could not be removed — both
-                    # rows are now stored; say so below instead
-                    # of presenting a clean undo.
                     leftovers += 1
         self._refresh_memories()
-        if restored or kept or failed:
+        if restored or kept or failed or pin_failed or renamed_kept:
             parts = []
             if restored:
                 parts.append(
@@ -380,6 +600,18 @@ class ShellMemoryIOMixin:
                 parts.append(
                     f"{failed} memor{'y' if failed == 1 else 'ies'} "
                     "could not be restored.")
+            if pin_failed:
+                parts.append(
+                    f"The pin on {pin_failed} restored "
+                    f"memor{'y' if pin_failed == 1 else 'ies'} "
+                    "could not be put back.")
+            if renamed_kept:
+                parts.append(
+                    f"{renamed_kept} renamed "
+                    f"cop{'y' if renamed_kept == 1 else 'ies'} "
+                    "changed since the rename and "
+                    f"{'was' if renamed_kept == 1 else 'were'} "
+                    "kept, so both versions are stored.")
             if leftovers:
                 parts.append(
                     f"{leftovers} renamed "

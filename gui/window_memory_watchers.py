@@ -29,6 +29,37 @@ from voice_assistant.core.gui_facade import qsettings_get, qsettings_set
 # window mixins; it stops the watcher + routine engines. It lives
 # in the watchers mixin per the plan and is defined exactly once.
 
+_NOTICE_FORMAT_CHARS = frozenset(
+    "\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067"
+    "\u2068\u2069\u206a\u206b\u206c\u206d\u206e\u206f\ufeff")
+
+
+def _clean_notice_text(value):
+    if not isinstance(value, str):
+        return ""
+    clean = "".join(
+        ch for ch in value
+        if ch not in _NOTICE_FORMAT_CHARS
+        and not 0x7f <= ord(ch) <= 0x9f
+        and not 0xd800 <= ord(ch) <= 0xdfff
+        and not 0xe0000 <= ord(ch) <= 0xe007f)
+    return " ".join(clean.split())
+
+
+def _tray_probes_ok(tray):
+    for probe in ("supportsMessages", "isVisible"):
+        fn = getattr(tray, probe, None)
+        if not callable(fn):
+            return False
+        try:
+            if fn() is not True:
+                return False
+        except Exception:
+            return False
+    return True
+
+
 class MemoryWatchersMixin:
     """Part-mixin (GUI split #12): method bodies moved verbatim
     from gui/window_memory.py; behaviour is unchanged.
@@ -111,8 +142,10 @@ class MemoryWatchersMixin:
         only the telling (chat + speech), never the record, so a
         switched-off kind still lands in history."""
         try:
-            kind = str(kind or "")
-            message = str(message or "").strip()
+            kind = kind.strip().lower() \
+                if isinstance(kind, str) else ""
+            message = message.strip() \
+                if isinstance(message, str) else ""
             if not message:
                 return
             try:
@@ -159,20 +192,13 @@ class MemoryWatchersMixin:
             tray = getattr(self, "tray", None)
             if tray is None:
                 return False
-            if not isinstance(message, str):
-                return False
-            text = " ".join(message.split())
+            text = _clean_notice_text(message)
             if not text:
                 return False
-            for probe in ("supportsMessages", "isVisible"):
-                fn = getattr(tray, probe, None)
-                if callable(fn):
-                    try:
-                        if fn() is False:
-                            return False
-                    except Exception:
-                        return False
-            critical = kind == "battery_critical"
+            if not _tray_probes_ok(tray):
+                return False
+            critical = isinstance(kind, str) and \
+                kind.strip().lower() == "battery_critical"
             if not critical:
                 gate = getattr(self, "_tray_quiet_gate", None)
                 if gate is None:
@@ -184,25 +210,38 @@ class MemoryWatchersMixin:
                     return False
             now = time.monotonic()
             history = getattr(self, "_tray_notice_history", None)
-            if history is None:
+            if not isinstance(history, list):
                 history = self._tray_notice_history = []
-            history[:] = [(at, body) for at, body in history
-                          if now - at < 60.0]
-            if not critical and any(body == text
-                                    for _at, body in history):
-                return False
-            if not critical and len(history) >= 3:
-                return False
+            clean_history = []
+            for entry in history:
+                if not isinstance(entry, (tuple, list)) \
+                        or len(entry) < 2:
+                    continue
+                at, body = entry[0], entry[1]
+                was_critical = len(entry) > 2 and entry[2] is True
+                if isinstance(at, bool) or not isinstance(
+                        at, (int, float)) or at != at \
+                        or at in (float("inf"), float("-inf")) \
+                        or not isinstance(body, str):
+                    continue
+                if 0 <= now - at < 60.0:
+                    clean_history.append((at, body, was_critical))
+            history[:] = clean_history[-100:]
             if len(text) > 300:
                 text = text[:299].rstrip() + "…"
+            if any(body == text for _at, body, _c in history):
+                return False
+            if sum(1 for _at, _body, was_critical in history
+                   if was_critical is critical) >= 3:
+                return False
             from PySide6.QtWidgets import QSystemTrayIcon
             icon = (QSystemTrayIcon.MessageIcon.Warning
                     if critical
                     else QSystemTrayIcon.MessageIcon.Information)
-            title = str(getattr(config, "assistant_name", "")
-                        or "VYUK").strip()[:60] or "VYUK"
+            title = _clean_notice_text(
+                getattr(config, "assistant_name", ""))[:60] or "VYUK"
             tray.showMessage(title, text, icon, 8000)
-            history.append((now, " ".join(message.split())))
+            history.append((now, text, critical))
             return True
         except Exception:
             return False
@@ -240,11 +279,17 @@ class MemoryWatchersMixin:
         try:
             override = getattr(self, "_mic_holders_override", None)
             if override is not None:
-                holders = [str(h) for h in override]
+                if not isinstance(override, (list, tuple, set)):
+                    return []
+                holders = [h for h in override
+                           if isinstance(h, str)]
             else:
                 from voice_assistant.core.gui_facade import watchers
 
-                holders = list(watchers.current_mic_users())
+                found = watchers.current_mic_users()
+                if not isinstance(found, (list, tuple, set)):
+                    return []
+                holders = [h for h in found if isinstance(h, str)]
             return [h for h in holders
                     if _normalise_process_name(h) not in _OWN_PROCESS_NAMES]
         except Exception:  # noqa: BLE001
@@ -271,8 +316,15 @@ class MemoryWatchersMixin:
         """The held-notice queue, created lazily so a partially
         built window (or a stub) still gates safely."""
         queue = getattr(self, "_call_held_notices", None)
-        if queue is None:
+        if not isinstance(queue, list):
             queue = self._call_held_notices = []
+        queue[:] = [
+            (entry[0], entry[1]) for entry in queue
+            if isinstance(entry, (tuple, list))
+            and len(entry) >= 2
+            and isinstance(entry[0], str)
+            and isinstance(entry[1], str) and entry[1].strip()
+        ][-10:]
         return queue
 
     def _queue_call_notice(self, kind: str, message: str) -> None:
@@ -281,7 +333,11 @@ class MemoryWatchersMixin:
         (oldest non-critical drops first) so a long call cannot
         build an endless digest."""
         queue = self._held_call_notices()
-        entry = (str(kind or ""), str(message or ""))
+        if not isinstance(message, str) or not message.strip():
+            return
+        entry = (kind.strip().lower()
+                 if isinstance(kind, str) else "",
+                 _clean_notice_text(message)[:500])
         if entry in queue:
             return
         queue.append(entry)
@@ -297,8 +353,13 @@ class MemoryWatchersMixin:
         sentences, in arrival order, joined into a single
         "While you were in your call: …" line."""
         parts = []
-        for _kind, message in queue or []:
-            text = str(message or "").strip()
+        if not isinstance(queue, (list, tuple)):
+            return ""
+        for entry in queue:
+            if not isinstance(entry, (tuple, list)) \
+                    or len(entry) < 2:
+                continue
+            text = _clean_notice_text(entry[1])[:500]
             if text:
                 parts.append(text.rstrip("."))
         if not parts:
@@ -310,6 +371,21 @@ class MemoryWatchersMixin:
         else:
             body = ", ".join(parts[:-1]) + f", and {parts[-1]}"
         return f"While you were in your call: {body}."
+
+    def _watcher_speech_ready_at(self, now):
+        last = getattr(self, "_last_watcher_spoken", 0.0)
+        if isinstance(last, bool) or not isinstance(
+                last, (int, float)) or last != last \
+                or last in (float("inf"), float("-inf")) \
+                or last > now:
+            return 0.0
+        return float(last)
+
+    def _watcher_connected(self):
+        if getattr(self, "_connected", False) is True:
+            return True
+        return getattr(live_session, "is_connected",
+                       False) is True
 
     def _deliver_call_digest(self, now=None) -> bool:
         """Inject the held notices as ONE digest through the live
@@ -325,8 +401,7 @@ class MemoryWatchersMixin:
             if not digest:
                 queue.clear()
                 return False
-            self._last_watcher_spoken = (
-                time.monotonic() if now is None else now)
+            stamp = time.monotonic() if now is None else now
             self.earcons.alert()
             notice = (
                 f"[Notice, not from the user: {digest} Briefly tell the "
@@ -335,6 +410,7 @@ class MemoryWatchersMixin:
             asyncio.run_coroutine_threadsafe(
                 live_session.send_text(notice),
                 self.worker.loop)
+            self._last_watcher_spoken = stamp
             queue.clear()
             return True
         except Exception:  # noqa: BLE001
@@ -350,8 +426,7 @@ class MemoryWatchersMixin:
         try:
             if not self._held_call_notices():
                 return
-            connected = bool(getattr(self, "_connected", False)) or bool(
-                getattr(live_session, "is_connected", False))
+            connected = self._watcher_connected()
             if not connected:
                 return
             if not (self.worker and self.worker.loop):
@@ -361,7 +436,8 @@ class MemoryWatchersMixin:
             now = time.monotonic()
             has_critical = any(
                 k == "battery_critical" for k, _m in self._held_call_notices())
-            if not has_critical and now - self._last_watcher_spoken < 90.0:
+            if not has_critical and now - \
+                    self._watcher_speech_ready_at(now) < 90.0:
                 return
             self._deliver_call_digest(now)
         except Exception:  # noqa: BLE001
@@ -402,8 +478,11 @@ class MemoryWatchersMixin:
         one alert earcon, and its words join the digest — no
         speech crosses the call."""
         try:
-            connected = bool(getattr(self, "_connected", False)) or bool(
-                getattr(live_session, "is_connected", False))
+            kind = kind.strip().lower() \
+                if isinstance(kind, str) else ""
+            if not _clean_notice_text(message):
+                return False
+            connected = self._watcher_connected()
             if not connected:
                 return False
             if not (self.worker and self.worker.loop):
@@ -432,20 +511,24 @@ class MemoryWatchersMixin:
                 has_critical = any(
                     k == "battery_critical"
                     for k, _m in self._held_call_notices())
-                if has_critical or now - self._last_watcher_spoken >= 90.0:
+                if has_critical or now - \
+                        self._watcher_speech_ready_at(now) >= 90.0:
                     self._deliver_call_digest(now)
                 return True
-            if kind != "battery_critical" and now - self._last_watcher_spoken < 90.0:
+            if kind != "battery_critical" and now - \
+                    self._watcher_speech_ready_at(now) < 90.0:
                 return False
-            self._last_watcher_spoken = now
             self.earcons.alert()
+            clean_message = _clean_notice_text(message)[:500]
             notice = (
-                f"[Notice, not from the user: {message} Briefly tell the "
-                "user this in your own words, warmly and shortly.]")
+                f"[Notice, not from the user: {clean_message} Briefly "
+                "tell the user this in your own words, warmly and "
+                "shortly.]")
             self._note_self_sent(notice)
             asyncio.run_coroutine_threadsafe(
                 live_session.send_text(notice),
                 self.worker.loop)
+            self._last_watcher_spoken = now
             return True
         except Exception:  # noqa: BLE001
             return False

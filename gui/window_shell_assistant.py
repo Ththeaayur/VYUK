@@ -2089,13 +2089,23 @@ class ShellAssistantMixin:
         it exactly as if it were typed. Never raises."""
         try:
             composer = getattr(self, "input_cmd", None)
-            if composer is not None:
-                composer.setText(text)
             send = getattr(self, "_send_typed_message", None)
-            if send is not None:
-                send()
+            if composer is None or not callable(send):
+                return False
+            if composer.text().strip():
+                add = getattr(self, "_add_system", None)
+                if callable(add):
+                    add("Your typed message is still in the box, "
+                        "so I did not replace it. Send or clear "
+                        "it first.")
+                return False
+            composer.setText(text)
+            if send() is False:
+                composer.setText("")
+                return False
+            return True
         except Exception:  # noqa: BLE001 — a tap never breaks Home
-            pass
+            return False
 
     def _on_first_task_try(self):
         """Phase 18 §6a (C2): the guided task — send the command
@@ -2114,7 +2124,10 @@ class ShellAssistantMixin:
                     timespec="seconds"))
         except Exception:  # noqa: BLE001 — no stamp: the answer
             self._first_task_sent_at = None  # carries no excerpt
-        self._send_home_command("Open Notepad and type my name")
+        if self._send_home_command(
+                "Open Notepad and type my name") is False:
+            self._first_task_sent_at = None
+            return
         try:
             self.btn_first_task_try.setEnabled(False)
         except Exception:  # noqa: BLE001 — the question is the state

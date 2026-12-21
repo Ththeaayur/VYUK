@@ -41,9 +41,11 @@ class ShellOnboardingMixin:
         try:
             s = self.settings
             return (
-                bool(qsettings_get("onboarded", settings=s))
+                qsettings_get("onboarded", settings=s) is True
                 and not qsettings_contains("setup/brain_choice", settings=s)
-                and not bool(qsettings_get("setup/choice_prompt_seen_v525", settings=s))
+                and qsettings_get(
+                    "setup/choice_prompt_seen_v525",
+                    settings=s) is not True
             )
         except Exception:  # noqa: BLE001
             return False
@@ -100,9 +102,9 @@ class ShellOnboardingMixin:
             # and waits for consent) — the driver then speaks
             # the unvoiceable step and waits for "done".
             try:
-                dlg._signin_google()
-            except Exception:  # noqa: BLE001 — the spoken wait stands
-                pass
+                return dlg._signin_google() is True
+            except Exception:
+                return False
 
         def _on_finish(states):
             try:
@@ -146,15 +148,24 @@ class ShellOnboardingMixin:
                     dlg.brain_choice = _brain
                     if _brain in ("local", "both"):
                         dlg._download_consent = True
-                if getattr(_driver, "mic_allowed", False):
+                _mic_pick = getattr(_driver, "mic_choice", None)
+                if _mic_pick not in ("always", "allow_once") \
+                        and getattr(_driver, "mic_allowed",
+                                    False) is True:
+                    _mic_pick = "always"
+                if _mic_pick in ("always", "allow_once"):
                     try:
                         from .pf_permissions import (
                             apply_mic_first_use_choice as _mic_choice)
 
-                        _mic_choice("always",
+                        _mic_choice(_mic_pick,
                                     how="voice setup")
                     except Exception:  # noqa: BLE001
                         pass
+                _task = getattr(_driver, "first_task", None)
+                if isinstance(_task, str) and _task.strip():
+                    dlg._voice_first_task = " ".join(
+                        _task.split())[:200]
                 from voice_assistant.core.setup_voice import (
                     STAGES as _stages)
                 if all(states.get(name) == "done" for name in _stages):
@@ -342,7 +353,7 @@ class ShellOnboardingMixin:
                 pass
         dlg.finished.connect(dlg.deleteLater)
         result = dlg.exec()
-        _skip_recorded = bool(getattr(dlg, "_skip_recorded", False))
+        _skip_recorded = getattr(dlg, "_skip_recorded", False) is True
         self._voice_setup_driver = None
         finished = False
         if result == QDialog.DialogCode.Accepted:
@@ -527,8 +538,8 @@ class ShellOnboardingMixin:
 
         try:
             stored = {
-                _fos.PROMPT_SEEN_KEY: bool(qsettings_get(
-                    _fos.PROMPT_SEEN_KEY, settings=self.settings)),
+                _fos.PROMPT_SEEN_KEY: qsettings_get(
+                    _fos.PROMPT_SEEN_KEY, settings=self.settings),
                 _fos.CHOICE_KEY: str(qsettings_get(
                     _fos.CHOICE_KEY, settings=self.settings) or ""),
             }
@@ -543,7 +554,7 @@ class ShellOnboardingMixin:
             dlg = FirstOpenPromptDialog(self)
             dlg.finished.connect(dlg.deleteLater)
             dlg.exec()
-            allowed = bool(getattr(dlg, "choice_yes", False))
+            allowed = getattr(dlg, "choice_yes", False) is True
         except Exception:  # noqa: BLE001 — a failed prompt is default-No
             allowed = False
         try:
@@ -572,7 +583,7 @@ class ShellOnboardingMixin:
             # The only key ever read is COACH_SHOWN_KEY and the only
             # default ever passed is False = the spec table's
             # default, so the `d` parameter is carried, not used.
-            lambda k, d=False: bool(qsettings_get(k, settings=self.settings)),
+            lambda k, d=False: qsettings_get(k, settings=self.settings) is True,
             # Round-3 item 14: the coach-shown flag is the
             # "don't repeat" marker — a write that never persists
             # replays the coach marks at the next launch. The
@@ -594,7 +605,9 @@ class ShellOnboardingMixin:
         # at Finish) — "Good morning, Aayur". No name, no comma:
         # the plain form stands.
         try:
-            name = str(getattr(config, "user_name", "") or "").strip()
+            name = " ".join(
+                str(getattr(config, "user_name", "") or "").split()
+            )[:60].strip()
         except Exception:  # noqa: BLE001 — the plain greeting stands
             name = ""
         return f"{base}, {name}" if name else base

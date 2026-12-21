@@ -91,41 +91,54 @@ def _normalise_entry(entry):
         data = entry.get("data")
         if not isinstance(data, dict):
             data = {}
+        def _scalar(value):
+            if value is None or isinstance(
+                    value, (dict, list, tuple, set, bool)):
+                return ""
+            return str(value)
+
         title = ""
-        if data.get("text"):
-            title = str(data.get("text"))
-        elif data.get("where") or data.get("why"):
-            where = str(data.get("where") or "")
-            why = str(data.get("why") or "")
+        if _scalar(data.get("text")):
+            title = _scalar(data.get("text"))
+        elif _scalar(data.get("where")) or _scalar(data.get("why")):
+            where = _scalar(data.get("where"))
+            why = _scalar(data.get("why"))
             title = f"{where} — {why}".strip(" —") if (where or why) \
                 else ""
         if not title:
             for key in ("title", "text", "action", "description",
                         "what"):
-                value = entry.get(key)
+                value = _scalar(entry.get(key))
                 if value:
-                    title = str(value)
+                    title = value
                     break
         if not title:
-            title = str(entry)
+            title = "(untitled record)"
         when = ""
         for value in (data.get("when"), entry.get("ts"),
                       entry.get("when"), entry.get("timestamp")):
-            if value:
-                when = str(value)
+            if _scalar(value):
+                when = _scalar(value)
                 break
         undoable = False
+        _undo_seen = False
         for source in (data, entry):
             for key in ("undoable", "can_undo", "has_undo"):
                 if key in source:
-                    undoable = bool(source.get(key))
+                    undoable = source.get(key) is True
+                    _undo_seen = True
                     break
+            if _undo_seen:
+                break
         reversible = None
-        if isinstance(data.get("reversible"), bool):
-            reversible = data["reversible"]
-        return {"action_id": str(entry.get("id")) if entry.get("id")
+        for source in (data, entry):
+            if isinstance(source.get("reversible"), bool):
+                reversible = source["reversible"]
+                break
+        return {"action_id": _clean_title(entry.get("id"))[:128]
+                if _scalar(entry.get("id"))
                 else None, "title": _clean_title(title),
-                "when": " ".join(str(when).split())[:64],
+                "when": _clean_title(when)[:64],
                 "undoable": undoable, "reversible": reversible}
     except Exception:  # noqa: BLE001
         return {"action_id": None, "title": _clean_title(entry),
@@ -144,8 +157,16 @@ def _clean_limit(limit):
     return max(1, min(500, value))
 
 
+_HIDDEN_CHARS = dict.fromkeys(
+    [0x00AD, 0x061C, 0x180E, 0x200B, 0x200E, 0x200F, 0x202A, 0x202B,
+     0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069,
+     0xFEFF] + list(range(0x7F, 0xA0)))
+
+
 def _clean_title(text):
-    flat = " ".join(str(text or "").split())
+    if text is None or isinstance(text, (dict, list, tuple, set)):
+        text = ""
+    flat = " ".join(str(text).translate(_HIDDEN_CHARS).split())
     return flat[:300] + ("..." if len(flat) > 300 else "")
 
 
@@ -175,9 +196,10 @@ def _read(fn_name, limit):
     if not isinstance(raw, (list, tuple)):
         return {"available": False, "entries": [],
                 "error": f"{fn_name}() did not return a list"}
+    cap = _clean_limit(limit)
     return {"available": True,
-            "entries": [_normalise_entry(e) for e in raw],
-            "error": None}
+            "entries": [_normalise_entry(e) for e in raw[:cap]],
+            "error": None, "truncated": len(raw) > cap}
 
 
 def activity_feed(limit=50):
@@ -214,6 +236,11 @@ def unified_feed(limit=50, include=None):
     entries normalised to {action_id, title, when, undoable,
     reversible} plus "source" and "store". Never raises; the
     DEFAULT feed (activity_feed) is untouched by this."""
+    if include is not None and (
+            not isinstance(include, (list, tuple))
+            or any(not isinstance(item, str) for item in include)):
+        return {"available": False, "entries": [],
+                "error": "include must be a list of source names"}
     mod = _activity_feed_mod()
     if mod is None:
         return {"available": False, "entries": [],
@@ -234,8 +261,9 @@ def unified_feed(limit=50, include=None):
     if not isinstance(raw, (list, tuple)):
         return {"available": False, "entries": [],
                 "error": "read_unified() did not return a list"}
+    cap = _clean_limit(limit)
     entries = []
-    for entry in raw:
+    for entry in raw[:cap]:
         if not isinstance(entry, dict):
             entries.append({"action_id": None,
                             "title": _clean_title(entry),
@@ -246,12 +274,13 @@ def unified_feed(limit=50, include=None):
         entries.append({
             "action_id": None,
             "title": _clean_title(entry.get("title", "")),
-            "when": " ".join(str(entry.get("ts", "")).split())[:64],
+            "when": _clean_title(entry.get("ts", ""))[:64],
             "undoable": False, "reversible": None,
             "source": _clean_title(entry.get("source", ""))[:64],
             "store": _clean_title(entry.get("store", ""))[:64],
         })
-    return {"available": True, "entries": entries, "error": None}
+    return {"available": True, "entries": entries, "error": None,
+            "truncated": len(raw) > cap}
 
 
 def chain_status():
@@ -267,7 +296,11 @@ def chain_status():
         return {"available": False, "verified": None,
                 "error": "record family has no verify_chain()"}
     try:
-        return {"available": True, "verified": bool(fn()),
+        verdict = fn()
+        if not isinstance(verdict, bool):
+            return {"available": False, "verified": None,
+                    "error": "verify_chain() returned no verdict"}
+        return {"available": True, "verified": verdict,
                 "error": None}
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "verified": None,
@@ -303,6 +336,8 @@ def pending_undo_ids():
         if isinstance(ids, (list, tuple)):
             out = []
             for i in ids:
+                if isinstance(i, (dict, list, tuple, set, bool)):
+                    continue
                 text = " ".join(str(i).split())[:128]
                 if text and text not in out:
                     out.append(text)
@@ -321,7 +356,10 @@ def perform_undo(action_id):
     (see module docstring). Never raises; never writes the
     chain directly — the executor owns that."""
     try:
-        if not action_id:
+        if isinstance(action_id, bool) or not isinstance(
+                action_id, (str, int)) or not str(action_id).strip() \
+                or len(str(action_id)) > 128 \
+                or str(action_id) != " ".join(str(action_id).split()):
             return {"ok": False, "action_id": action_id,
                     "reason": "no_action_id"}
         mod = _record_family()
@@ -333,12 +371,6 @@ def perform_undo(action_id):
             if callable(fn):
                 try:
                     result = fn(str(action_id))
-                except TypeError:
-                    try:
-                        result = fn(action_id)
-                    except Exception as exc:  # noqa: BLE001
-                        return {"ok": False, "action_id": action_id,
-                                "error": plain_error_text(exc)}
                 except Exception as exc:  # noqa: BLE001
                     return {"ok": False, "action_id": action_id,
                             "error": plain_error_text(exc)}
@@ -351,7 +383,7 @@ def perform_undo(action_id):
                 # else is no verdict at all, and no verdict is
                 # never claimed as a success.
                 if isinstance(result, dict) and "ok" in result:
-                    return {"ok": bool(result.get("ok")),
+                    return {"ok": result.get("ok") is True,
                             "action_id": action_id,
                             "executor": name, "result": result}
                 return {"ok": False, "action_id": action_id,
@@ -368,20 +400,30 @@ def render_feed_text(feed):
     """A feed/ledger dict as plain display text (newest
     first, as returned). Never raises."""
     try:
-        if not feed.get("available"):
+        if not isinstance(feed, dict) or feed.get(
+                "available") is not True:
+            error = feed.get("error") if isinstance(feed, dict) else ""
             return ("Not yet available: "
-                    + str(feed.get("error") or "record family "
-                                               "not available yet"))
-        entries = feed.get("entries") or []
+                    + _clean_title(error or "record family "
+                                            "not available yet"))
+        entries = feed.get("entries")
+        if not isinstance(entries, (list, tuple)):
+            return "Not yet available: activity entries unreadable"
+        entries = [e for e in entries if isinstance(e, dict)]
         if not entries:
             return "Nothing recorded yet."
         lines = []
-        for entry in entries:
-            when = f" ({entry['when']})" if entry.get("when") else ""
-            undo = " [undoable]" if entry.get("undoable") else ""
+        for entry in entries[:500]:
+            title = _clean_title(entry.get("title", "")) \
+                or "(untitled record)"
+            when_text = _clean_title(entry.get("when", ""))[:64]
+            when = f" ({when_text})" if when_text else ""
+            undo = " [undoable]" if entry.get("undoable") is True else ""
             irrevers = " [irreversible]" \
                 if entry.get("reversible") is False else ""
-            lines.append(f"{entry.get('title', '')}{when}{undo}{irrevers}")
+            lines.append(f"{title}{when}{undo}{irrevers}")
+        if len(entries) > 500 or feed.get("truncated") is True:
+            lines.append("More records exist than are shown here.")
         return "\n".join(lines)
     except Exception:  # noqa: BLE001
         return "Not yet available."
@@ -413,6 +455,8 @@ def _build_list_dialog(parent, title, read_fn):
     lay.setContentsMargins(20, 20, 20, 16)
     lay.setSpacing(10)
     status = QLabel("")
+    from PySide6.QtCore import Qt as _Qt
+    status.setTextFormat(_Qt.TextFormat.PlainText)
     status.setObjectName("muted")
     status.setWordWrap(True)
     lay.addWidget(status)
@@ -432,23 +476,34 @@ def _build_list_dialog(parent, title, read_fn):
     lay.addLayout(btn_row)
 
     def _fill():
-        feed = read_fn()
+        try:
+            feed = read_fn()
+        except Exception as exc:  # noqa: BLE001
+            feed = {"available": False, "entries": [],
+                    "error": plain_error_text(exc)}
+        if not isinstance(feed, dict):
+            feed = {"available": False, "entries": [],
+                    "error": "activity read returned no result"}
         chain = chain_status()
-        _entries_now = feed.get("entries") or []
+        _raw_entries = feed.get("entries")
+        _entries_now = _raw_entries if isinstance(
+            _raw_entries, (list, tuple)) else []
         _count_note = (
             f" Showing {len(_entries_now)} newest record(s)."
-            if feed.get("available") and _entries_now else "")
+            + (" More records exist than are shown here."
+               if feed.get("truncated") is True else "")
+            if feed.get("available") is True and _entries_now else "")
         if chain.get("available"):
-            verdict = "verified" if chain.get("verified") \
+            verdict = "verified" if chain.get("verified") is True \
                 else "CHAIN MISMATCH — records may be tampered with"
             status.setText(f"Record chain: {verdict}.{_count_note}")
         else:
             status.setText(f"Record chain: unavailable.{_count_note}")
         view.clear()
-        if not feed.get("available"):
+        if feed.get("available") is not True:
             view.addItem(render_feed_text(feed))
             return
-        entries = feed.get("entries") or []
+        entries = [e for e in _entries_now if isinstance(e, dict)]
         if not entries:
             # v5.57 (redo): the empty state says what happened
             # and what happens next. Worded for both callers of
@@ -460,7 +515,7 @@ def _build_list_dialog(parent, title, read_fn):
         can_undo = undo_available()
         for entry in entries:
             when = f" ({entry['when']})" if entry.get("when") else ""
-            undo = " [undoable]" if entry.get("undoable") else ""
+            undo = " [undoable]" if entry.get("undoable") is True else ""
             irrevers = " [irreversible]" \
                 if entry.get("reversible") is False else ""
             # GAPS-27 (M-V4): unified-feed entries carry their
@@ -528,8 +583,15 @@ def build_activity_dialog(parent=None):
 
     def _do_undo(action_id):
         result = perform_undo(action_id)
-        if result.get("ok"):
+        if result.get("ok") is True:
             widgets["fill"]()
+            widgets["status"].setText(
+                widgets["status"].text()
+                + f" Undid {action_id}.")
+        else:
+            widgets["status"].setText(
+                f"Undo did not complete for {action_id}. "
+                "Refresh to see the current records.")
         _sync_undo()
         return result
 

@@ -80,6 +80,19 @@ from voice_assistant.core.gui_facade import qsettings_get
 
 class ShellTrayMixin:
 
+    def _tray_name(self):
+        raw = getattr(config, "assistant_name", "")
+        if not isinstance(raw, str):
+            return "VYUK"
+        format_chars = frozenset(
+            "\u00ad\u061c\u200b\u200c\u200d\u200e\u200f"
+            "\u202a\u202b\u202c\u202d\u202e\u2060\u2066"
+            "\u2067\u2068\u2069\ufeff")
+        clean = "".join(
+            ch for ch in raw
+            if ch not in format_chars
+            and not 0x7f <= ord(ch) <= 0x9f)
+        return " ".join(clean.split())[:60] or "VYUK"
 
     def _setup_tray(self):
         icon_path = _ASSETS / "vyuk_icon.png"
@@ -92,9 +105,10 @@ class ShellTrayMixin:
         try:
             if QSystemTrayIcon.isSystemTrayAvailable():
                 tray = QSystemTrayIcon(self._app_icon, self)
-                tray.setToolTip(config.assistant_name)
+                tray.setToolTip(self._tray_name())
                 menu = QMenu()
-                act_open = menu.addAction(f"Open {config.assistant_name}")
+                act_open = menu.addAction("Open " + self._tray_name().replace("&", "&&"))
+                self.tray_open_action = act_open
                 act_open.triggered.connect(self._tray_open)
                 # v5.31: quick actions — connect and mute without
                 # opening the window. Labels/states sync from
@@ -109,7 +123,7 @@ class ShellTrayMixin:
                 self.tray_mini_action = menu.addAction("Show mini orb")
                 self.tray_mini_action.setCheckable(True)
                 self.tray_mini_action.setChecked(
-                    bool(qsettings_get("presence/mini_orb", settings=self.settings)))
+                    qsettings_get("presence/mini_orb", settings=self.settings) is True)
                 self.tray_mini_action.triggered.connect(
                     lambda checked=False: self._set_mini_orb_visible(bool(checked)))
                 # R8-6 (yasb port): the status strip toggle, beside the
@@ -117,7 +131,7 @@ class ShellTrayMixin:
                 self.tray_strip_action = menu.addAction("Show status strip")
                 self.tray_strip_action.setCheckable(True)
                 self.tray_strip_action.setChecked(
-                    bool(qsettings_get("presence/status_strip", settings=self.settings)))
+                    qsettings_get("presence/status_strip", settings=self.settings) is True)
                 self.tray_strip_action.triggered.connect(
                     lambda checked=False: self._set_status_strip_visible(bool(checked)))
                 # Hardening (v4.3): the failsafe watchdog's human
@@ -145,7 +159,9 @@ class ShellTrayMixin:
                 act_doctor.triggered.connect(lambda: self._show_page(7))
                 act_settings = menu.addAction("Settings")
                 act_settings.triggered.connect(lambda: self._show_page(4))
-                act_quit = menu.addAction("Quit VYUK")
+                act_quit = menu.addAction(
+                    "Quit " + self._tray_name().replace("&", "&&"))
+                self.tray_quit_action = act_quit
                 act_quit.triggered.connect(self.close)
                 tray.setContextMenu(menu)
                 tray.messageClicked.connect(self._tray_open)
@@ -184,6 +200,37 @@ class ShellTrayMixin:
 
 
     def _sync_tray_menu_state(self):
+        name = self._tray_name().replace("&", "&&")
+        for attr, prefix in (("tray_open_action", "Open "),
+                             ("tray_quit_action", "Quit ")):
+            action = getattr(self, attr, None)
+            if action is not None:
+                try:
+                    action.setText(prefix + name)
+                except Exception:
+                    pass
+        connect_action = getattr(
+            self, "tray_connect_action", None)
+        connected = getattr(self, "_connected", None)
+        if connect_action is not None and isinstance(
+                connected, bool):
+            try:
+                connect_action.setText(
+                    "Disconnect" if connected else "Connect")
+            except Exception:
+                pass
+        for attr, key in (
+                ("tray_mini_action", "presence/mini_orb"),
+                ("tray_strip_action", "presence/status_strip")):
+            action = getattr(self, attr, None)
+            if action is not None:
+                try:
+                    checked = qsettings_get(
+                        key, settings=self.settings) is True
+                    if action.isChecked() != checked:
+                        action.setChecked(checked)
+                except Exception:
+                    continue
         mute_action = getattr(self, "tray_mute_action", None)
         if mute_action is not None:
             muted = None
@@ -200,8 +247,11 @@ class ShellTrayMixin:
                     muted = audio_manager.is_muted is True
                 except Exception:
                     muted = False
-            if mute_action.isChecked() != muted:
-                mute_action.setChecked(muted)
+            try:
+                if mute_action.isChecked() != muted:
+                    mute_action.setChecked(muted)
+            except Exception:
+                pass
         engine = None
         brain_engine = getattr(self, "_brain_engine", None)
         if callable(brain_engine):
@@ -215,29 +265,58 @@ class ShellTrayMixin:
             action = getattr(self, attr, None)
             if action is not None:
                 checked = engine == wanted
-                if action.isChecked() != checked:
-                    action.setChecked(checked)
+                try:
+                    if action.isChecked() != checked:
+                        action.setChecked(checked)
+                except Exception:
+                    pass
 
     def _update_tray_state(self, upper: str):
         tray = getattr(self, "tray", None)
         if tray is None:
             return
-        tokens = []
+        clauses = []
         if isinstance(upper, str):
+            tokens = []
             word = ""
             for ch in upper.upper():
                 if ch.isalpha():
                     word += ch
+                elif ch in ",;:":
+                    if word:
+                        tokens.append(word)
+                        word = ""
+                    clauses.append(tokens)
+                    tokens = []
                 elif word:
                     tokens.append(word)
                     word = ""
             if word:
                 tokens.append(word)
+            clauses.append(tokens)
         present = set()
-        for index, token in enumerate(tokens):
-            if index and tokens[index - 1] in ("NOT", "NO", "NEVER"):
-                continue
-            present.add(token)
+        negators = ("NOT", "NO", "NEVER", "ISNT", "ISN", "ARENT",
+                    "AREN", "DON", "WON", "DIDN", "DOESN", "WASN",
+                    "WEREN", "HAVEN", "HASN", "COULDN", "SHOULDN",
+                    "WOULDN", "AINT")
+        for clause in clauses:
+            if "BUT" in clause:
+                parts = [[]]
+                for token in clause:
+                    if token == "BUT":
+                        parts.append([])
+                    else:
+                        parts[-1].append(token)
+            else:
+                parts = [clause]
+            for tokens in parts:
+                for index, token in enumerate(tokens):
+                    window = tokens[max(0, index - 3):index]
+                    if any(word in negators for word in window):
+                        if token == "CONNECTED":
+                            present.add("DISCONNECTED")
+                        continue
+                    present.add(token)
         if "RECONNECTING" in present:
             present.add("CONNECTING")
         if "DISCONNECTING" in present:
@@ -252,7 +331,7 @@ class ShellTrayMixin:
                 label = key.capitalize()
                 break
         tray.setIcon(self._tray_state_icon(color))
-        tray.setToolTip(f"{config.assistant_name} — {label}")
+        tray.setToolTip(f"{self._tray_name()} — {label}")
         connect_action = getattr(self, "tray_connect_action", None)
         if connect_action is not None:
             live = label in ("Listening", "Speaking", "Thinking",

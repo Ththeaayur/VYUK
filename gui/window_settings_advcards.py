@@ -37,7 +37,7 @@ from PySide6.QtCore import (
     QTimer,
 )
 from voice_assistant.core.gui_facade import VERSION
-from .plain_error import plain_error_text
+from .plain_error import clean_count, clean_display_text, plain_error_text
 from .design_system.flowlayout import FlowLayout
 from .design_system.switches import HudSwitch, toggle_row
 
@@ -122,10 +122,13 @@ def _help_details_lines(version: str, doctor_text: str,
     testable without a window: Doctor lines are check statuses,
     ledger lines are counts + sentences, never prompt/reply/
     memory or screen content."""
-    lines = ["VYUK %s" % str(version)]
-    doctor_lines = [line.strip() for line in
-                    str(doctor_text or "").splitlines()
-                    if line.strip()][:10]
+    lines = ["VYUK %s" % (
+        clean_display_text(version, limit=60) or "unknown")]
+    doctor_lines = [
+        clean_display_text(line, limit=200) for line in
+        (doctor_text.splitlines()
+         if isinstance(doctor_text, str) else [])
+        if clean_display_text(line, limit=200)][:10]
     if doctor_lines:
         lines.append("")
         lines.append("Doctor summary:")
@@ -136,11 +139,14 @@ def _help_details_lines(version: str, doctor_text: str,
     if isinstance(summary, dict):
         try:
             lines.append("")
-            lines.append("Ledger: %d entries recorded" % int(
-                summary.get("total") or 0))
-            for sentence in (summary.get("newest") or [])[:3]:
-                if sentence:
-                    lines.append("- %s" % sentence)
+            lines.append("Ledger: %d entries recorded" % clean_count(
+                summary.get("total")))
+            newest = summary.get("newest")
+            for sentence in (newest[:3] if isinstance(
+                    newest, (list, tuple)) else []):
+                cleaned = clean_display_text(sentence, limit=200)
+                if cleaned:
+                    lines.append("- %s" % cleaned)
         except Exception:  # noqa: BLE001 — no ledger lines
             pass
     return lines
@@ -316,19 +322,27 @@ class SettingsAdvCardsMixin:
                         _text, _self.settings)
                 except Exception as _exc:  # noqa: BLE001 — pack refused
                     _self._w9_pack_status.setText(
-                        f"Pack rejected — nothing changed: {_exc}")
+                        "Pack rejected \u2014 nothing changed: "
+                        + plain_error_text(_exc))
                     return
-                _requested = _applied.get("requested_accent")
+                if not isinstance(_applied, dict):
+                    _self._w9_pack_status.setText(
+                        "Pack rejected \u2014 nothing changed.")
+                    return
+                _requested = clean_display_text(
+                    _applied.get("requested_accent"), limit=40)
                 _note = (
                     f" Pack accent {_requested} did not pass the "
                     f"contrast gate, so the live accent is "
                     f"{_applied['accent']}."
                     if _requested
-                    and str(_requested).upper()
-                    != str(_applied["accent"]).upper() else "")
+                    and _requested.upper()
+                    != clean_display_text(
+                        _applied.get("accent"), limit=40).upper()
+                    else "")
                 _self._w9_pack_status.setText(
-                    f"Applied pack “{_applied['name']}” — accent "
-                    f"{_applied['accent']} is live as Custom.{_note}")
+                    f"Applied pack \u201c{clean_display_text(_applied.get('name'), limit=80)}\u201d \u2014 accent "
+                    f"{clean_display_text(_applied.get('accent'), limit=40)} is live as Custom.{_note}")
                 _self._w9_pack_combo.clear()
                 _self._w9_pack_combo.addItems(
                     _w9.saved_theme_pack_names(_self.settings))
@@ -346,9 +360,18 @@ class SettingsAdvCardsMixin:
                     return
                 try:
                     import json as _json
-                    _tokens = _json.loads(str(
+                    _raw_tokens = str(
                         _self.settings.value(
-                            "theme_pack/tokens", "") or ""))
+                            "theme_pack/tokens", "") or "")
+                    if len(_raw_tokens) > 65536:
+                        raise ValueError("saved pack tokens are invalid")
+                    _tokens = _json.loads(
+                        _raw_tokens,
+                        object_pairs_hook=lambda pairs: (
+                            (_ for _ in ()).throw(ValueError(
+                                "duplicate keys"))
+                            if len({k for k, _v in pairs}) != len(pairs)
+                            else dict(pairs)))
                     if not isinstance(_tokens, dict):
                         raise ValueError("saved pack tokens are invalid")
                     from voice_assistant.core.gui_facade import (
@@ -365,16 +388,16 @@ class SettingsAdvCardsMixin:
                     _self.settings.sync()
                 except Exception as _exc:
                     _self._w9_pack_status.setText(
-                        f"Saved pack could not apply — nothing "
-                        f"changed: {_exc}")
+                        "Saved pack could not apply \u2014 nothing "
+                        "changed: " + plain_error_text(_exc))
                     return
                 _note = (
                     f" Pack accent {_requested} did not pass the "
                     f"contrast gate, so the live accent is {_accent}."
                     if _requested.upper() != _accent.upper() else "")
                 _self._w9_pack_status.setText(
-                    f"Applied saved pack “{_name}” — accent "
-                    f"{_accent} is live as Custom.{_note}")
+                    f"Applied saved pack \u201c{clean_display_text(_name, limit=80)}\u201d \u2014 accent "
+                    f"{clean_display_text(_accent, limit=40)} is live as Custom.{_note}")
                 try:
                     _self._apply_theme_to_orb()
                     _self._apply_appearance()
@@ -414,10 +437,14 @@ class SettingsAdvCardsMixin:
                 "setting, its current value, and a reset where "
                 "the store owns the key. Reset removes the key "
                 "so the default returns.")
-            if _migrated:
-                _mig = QLabel(
+            if isinstance(_migrated, (list, tuple)) and _migrated:
+                _mig = QLabel(clean_display_text(
                     "Migrated from the existing shape: "
-                    + ", ".join(_migrated) + ".")
+                    + ", ".join(
+                        clean_display_text(name, limit=60)
+                        for name in _migrated
+                        if clean_display_text(name, limit=60))
+                    + ".", limit=400))
                 _mig.setObjectName("cardHint")
                 _mig.setWordWrap(True)
                 _model_card.addWidget(_mig)
@@ -426,13 +453,17 @@ class SettingsAdvCardsMixin:
             for _row in _w9s.settings_schema_rows(_store):
                 if getattr(_row, "value_known", True):
                     _text = (
-                        f"{_row.label}: {_row.value!r}"
-                        + (" (changed)" if _row.modified else ""))
+                        f"{clean_display_text(_row.label, limit=80)}: "
+                        f"{clean_display_text(repr(_row.value), limit=160)}"
+                        + (" (changed)" if _row.modified is True
+                           else ""))
                 else:
                     _text = (
-                        f"{_row.label}: managed elsewhere "
-                        f"({_row.owner}); default "
-                        f"{_row.default!r}")
+                        f"{clean_display_text(_row.label, limit=80)}: "
+                        "managed elsewhere "
+                        f"({clean_display_text(_row.owner, limit=80)}); "
+                        "default "
+                        f"{clean_display_text(repr(_row.default), limit=160)}")
                 _line = QLabel(_text)
                 _line.setObjectName("cardHint")
                 _line.setWordWrap(True)
@@ -462,6 +493,27 @@ class SettingsAdvCardsMixin:
                                 _btn_ref.setVisible(False)
                             _self._apply_saved_settings()
                             _self._apply_appearance()
+                            _apply_sug = getattr(
+                                _self,
+                                "_apply_suggestion_settings",
+                                None)
+                            if callable(_apply_sug):
+                                _apply_sug()
+                            if _name in ("theme", "orb_style"):
+                                from voice_assistant.core.gui_facade import qsettings_remove_noted as _remove
+
+                                for _key in (
+                                        "theme", "orb_style",
+                                        "orb_style_chosen"):
+                                    if (_name == "theme"
+                                            and _key != "theme"):
+                                        continue
+                                    if (_name == "orb_style"
+                                            and _key == "theme"):
+                                        continue
+                                    _remove(
+                                        _key,
+                                        settings=_self.settings)
                             _sync = getattr(
                                 _self, "_sync_appearance_controls", None)
                             if callable(_sync):
@@ -485,7 +537,7 @@ class SettingsAdvCardsMixin:
                     _btn.clicked.connect(
                         lambda _checked=False, _b=_btn,
                         _fn=_w9_reset: _fn(_btn_ref=_b))
-                    _btn.setVisible(bool(_row.modified))
+                    _btn.setVisible(_row.modified is True)
                     self._w9_model_reset_btns[_row.name] = _btn
                     _model_card.addWidget(
                         _btn, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -505,18 +557,23 @@ class SettingsAdvCardsMixin:
                     continue
                 if getattr(row, "value_known", True):
                     label.setText(
-                        f"{row.label}: {row.value!r}"
-                        + (" (changed)" if row.modified else ""))
+                        f"{clean_display_text(row.label, limit=80)}: "
+                        f"{clean_display_text(repr(row.value), limit=160)}"
+                        + (" (changed)" if row.modified is True
+                           else ""))
                 else:
                     label.setText(
-                        f"{row.label}: managed elsewhere "
-                        f"({row.owner}); default {row.default!r}")
+                        f"{clean_display_text(row.label, limit=80)}: "
+                        "managed elsewhere "
+                        f"({clean_display_text(row.owner, limit=80)}); "
+                        "default "
+                        f"{clean_display_text(repr(row.default), limit=160)}")
                 btn = getattr(
                     self, "_w9_model_reset_btns", {}).get(row.name)
                 if btn is not None:
-                    btn.setVisible(bool(
-                        row.modified
-                        and row.qsettings_key is not None))
+                    btn.setVisible(
+                        row.modified is True
+                        and row.qsettings_key is not None)
         except Exception:
             pass
 
@@ -528,14 +585,20 @@ class SettingsAdvCardsMixin:
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from voice_assistant.core.gui_facade import effective_data_dir
 
-            has = _backup.has_backup_passphrase(str(effective_data_dir()))
+            has = _backup.has_backup_passphrase(
+                str(effective_data_dir())) is True
             self.backup_passphrase_label.setText(
                 "A backup passphrase is set — backups are encrypted "
                 "with it." if has else
                 "No backup passphrase is set — backups are refused "
                 "until you set one.")
         except Exception:  # noqa: BLE001 — a status line never
-            pass  # breaks Settings
+            try:
+                self.backup_passphrase_label.setText(
+                    "Backup passphrase state could not be read — "
+                    "backups are treated as refused.")
+            except Exception:
+                pass
 
     def _set_backup_passphrase(self):
         """Loophole batch 3 (#10): ask for a passphrase (typed
@@ -563,10 +626,17 @@ class SettingsAdvCardsMixin:
                 return
             from voice_assistant.core.gui_facade import effective_data_dir
 
-            _backup.set_backup_passphrase(str(effective_data_dir()), value)
+            if _backup.set_backup_passphrase(
+                    str(effective_data_dir()), value) is False:
+                raise ValueError("passphrase not stored")
             self._refresh_backup_passphrase_status()
         except Exception:  # noqa: BLE001 — Settings must still work
-            pass
+            try:
+                self.backup_passphrase_label.setText(
+                    "The backup passphrase could not be set — "
+                    "the previous state is unchanged.")
+            except Exception:
+                pass
 
     def _clear_backup_passphrase(self):
         """Loophole batch 3 (#10): clear the stored passphrase.
@@ -578,10 +648,17 @@ class SettingsAdvCardsMixin:
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from voice_assistant.core.gui_facade import effective_data_dir
 
-            _backup.set_backup_passphrase(str(effective_data_dir()), "")
+            if _backup.set_backup_passphrase(
+                    str(effective_data_dir()), "") is False:
+                raise ValueError("passphrase not cleared")
             self._refresh_backup_passphrase_status()
         except Exception:  # noqa: BLE001 — Settings must still work
-            pass
+            try:
+                self.backup_passphrase_label.setText(
+                    "The backup passphrase could not be cleared — "
+                    "it may still be set.")
+            except Exception:
+                pass
 
     def _build_adv_cards2(self, _g_privacy, _g_cost, _g_advanced):
         # UI P6 (§4.7): Advanced holds ONLY the local brain,
@@ -609,8 +686,12 @@ class SettingsAdvCardsMixin:
             from voice_assistant.gui.window_trust import (
                 degraded_mode_summary as _trust_summary)
             _summary = _trust_summary()
-            self.trust_status_label.setText(
-                f"{_summary['headline']} {_summary['power']}")
+            if not isinstance(_summary, dict):
+                raise ValueError("status unavailable")
+            self.trust_status_label.setText(clean_display_text(
+                f"{clean_display_text(_summary.get('headline'), limit=200)} "
+                f"{clean_display_text(_summary.get('power'), limit=200)}",
+                limit=400) or "System status is unavailable right now.")
         except Exception:  # noqa: BLE001 — the card must build
             self.trust_status_label.setText(
                 "System status is unavailable right now.")
@@ -918,8 +999,9 @@ class SettingsAdvCardsMixin:
         power.addWidget(self.power_status_label)
         try:
             from voice_assistant.core.gui_facade import power_policy as _pp
-            self.power_status_label.setText(
-                _pp.policy_summary(_pp.current_policy()))
+            self.power_status_label.setText(clean_display_text(
+                _pp.policy_summary(_pp.current_policy()), limit=400)
+                or "Power state is unavailable right now.")
         except Exception:  # noqa: BLE001 — the card must build
             self.power_status_label.setText(
                 "Power state is unavailable right now.")
@@ -1069,13 +1151,15 @@ class SettingsAdvCardsMixin:
             _pending = _updater.pending_update()
         except Exception:  # noqa: BLE001 — the About card must build
             _pending = None
-        if _pending and _pending.get("manual_install"):
+        if isinstance(_pending, dict) and _pending.get(
+                "manual_install") is True:
+            self.update_label.setText(clean_display_text(
+                _pending.get("message"), limit=300)
+                or "Download the new installer to update.")
+        elif isinstance(_pending, dict) and _pending:
             self.update_label.setText(
-                str(_pending.get("message") or
-                    "Download the new installer to update."))
-        elif _pending:
-            self.update_label.setText(
-                f"VYUK {_pending.get('version', '')} is downloaded — "
+                f"VYUK {clean_display_text(_pending.get('version'), limit=40)}"
+                " is downloaded \u2014 "
                 "restart VYUK to install it.")
             self.btn_updates.setEnabled(False)
             self.btn_updates.setText("Ready to install on restart")
@@ -1180,9 +1264,16 @@ class SettingsAdvCardsMixin:
                 render_cost_text as _render_cost)
             label = getattr(self, "_cost_card_label", None)
             if label is not None:
-                label.setText(_render_cost(_cost_summary()))
+                label.setText(clean_display_text(
+                    _render_cost(_cost_summary()), limit=600)
+                    or "Usage could not be read.")
         except Exception:  # noqa: BLE001 — a status line never
-            pass  # breaks Settings
+            try:
+                label = getattr(self, "_cost_card_label", None)
+                if label is not None:
+                    label.setText("Usage could not be read.")
+            except Exception:
+                pass
 
     def _build_devices_cards(self, _g_devices):
         """UI P9 (P6 follow-up): Devices — the live Devices page
@@ -1323,16 +1414,31 @@ class SettingsAdvCardsMixin:
 
     def _ha_staged_allowlist(self):
         """{entity_id: room} from the staged ticks (allowed only)."""
-        return {eid: str(s.get("room") or "").strip()
-                for eid, s in self._ha_staged.items()
-                if s.get("allow") and str(s.get("room") or "").strip()}
+        staged = getattr(self, "_ha_staged", {})
+        if not isinstance(staged, dict):
+            return {}
+        out = {}
+        for eid, entry in staged.items():
+            if not isinstance(eid, str) or not isinstance(
+                    entry, dict):
+                continue
+            room = clean_display_text(entry.get("room"), limit=80)
+            if entry.get("allow") is True and room:
+                out[clean_display_text(eid, limit=160)] = room
+        return out
 
     def _ha_staged_exposed(self):
         """Assist-exposed set from the staged ticks — allowed
         entities only (an exposed-but-unallowed entity can never
         be controlled, so it is not stored as exposed)."""
-        return {eid for eid, s in self._ha_staged.items()
-                if s.get("allow") and s.get("assist")}
+        staged = getattr(self, "_ha_staged", {})
+        if not isinstance(staged, dict):
+            return set()
+        return {clean_display_text(eid, limit=160)
+                for eid, entry in staged.items()
+                if isinstance(eid, str) and isinstance(entry, dict)
+                and entry.get("allow") is True
+                and entry.get("assist") is True}
 
     def _ha_entered_token(self):
         """The token to test with: the field when filled, else the
@@ -1341,16 +1447,22 @@ class SettingsAdvCardsMixin:
         entered = self._ha_token_edit.text().strip()
         if entered:
             return entered
-        token, _status = self._ha_config_mod.load_ha_token()
-        return token or ""
+        try:
+            token, _status = self._ha_config_mod.load_ha_token()
+        except Exception:
+            return ""
+        return token.strip() if isinstance(token, str) else ""
 
     def _ha_update_http_warning(self):
         warning = ""
         try:
-            warning = self._ha_config_mod.ha_plain_http_warning(
-                self._ha_host_edit.text())
+            warning = clean_display_text(
+                self._ha_config_mod.ha_plain_http_warning(
+                    self._ha_host_edit.text()), limit=300)
         except Exception:
-            warning = ""
+            warning = ("The hub address could not be checked — "
+                       "plain HTTP would send the token "
+                       "unencrypted on this network.")
         self._ha_http_warning.setText(warning)
         self._ha_http_warning.setVisible(bool(warning))
 
@@ -1358,38 +1470,80 @@ class SettingsAdvCardsMixin:
         """Fill the card from the stored config (on build, and
         after every save/remove)."""
         try:
-            cfg = self._ha_config_mod.load_ha_config() or {}
-        except Exception:  # noqa: BLE001 — a failed read fills nothing
-            cfg = {}
-        self._ha_host_edit.setText(cfg.get("host") or "")
-        if cfg.get("has_token"):
+            cfg = self._ha_config_mod.load_ha_config()
+            if not isinstance(cfg, dict):
+                raise ValueError("hub config unavailable")
+        except Exception:
+            try:
+                self._ha_status.setText(
+                    "Hub settings could not be read — anything "
+                    "typed here is kept, and nothing was changed.")
+            except Exception:
+                pass
+            return
+        host = clean_display_text(cfg.get("host"), limit=200)
+        typed_host = self._ha_host_edit.text().strip()
+        if not typed_host:
+            self._ha_host_edit.setText(host)
+        if cfg.get("has_token") is True:
             self._ha_token_edit.setPlaceholderText(
-                "Token saved — enter a new one to replace it")
+                "Token saved \u2014 enter a new one to replace it")
         else:
             self._ha_token_edit.setPlaceholderText(
-                "Paste a token from Home Assistant → Profile → "
+                "Paste a token from Home Assistant \u2192 Profile \u2192 "
                 "Long-lived access tokens")
-        self._ha_token_edit.clear()
-        allowlist = dict(cfg.get("allowlist") or {})
-        exposed = set(cfg.get("assist_exposed") or set())
+        allowlist_raw = cfg.get("allowlist")
+        allowlist = {}
+        if isinstance(allowlist_raw, dict):
+            for eid, room in allowlist_raw.items():
+                clean_eid = clean_display_text(eid, limit=160)
+                if clean_eid:
+                    allowlist[clean_eid] = clean_display_text(
+                        room, limit=80)
+        exposed_raw = cfg.get("assist_exposed")
+        exposed = {clean_display_text(eid, limit=160)
+                   for eid in exposed_raw
+                   if isinstance(eid, str)} if isinstance(
+                       exposed_raw, (list, tuple, set)) else set()
+        discovered = getattr(self, "_ha_discovered", {})
+        if not isinstance(discovered, dict):
+            discovered = {}
+            self._ha_discovered = discovered
+        previous = getattr(self, "_ha_staged", {})
+        if not isinstance(previous, dict):
+            previous = {}
         self._ha_staged = {}
-        for eid in sorted(set(self._ha_discovered)
-                          | set(allowlist)):
-            self._ha_staged[eid] = {
-                "allow": eid in allowlist,
-                "room": allowlist.get(eid, ""),
-                "assist": eid in exposed,
-            }
+        for eid in sorted(set(discovered) | set(allowlist)
+                          | set(previous)):
+            if not isinstance(eid, str):
+                continue
+            old = previous.get(eid)
+            if isinstance(old, dict) and (
+                    old.get("allow") is True
+                    or old.get("assist") is True
+                    or clean_display_text(old.get("room"))):
+                self._ha_staged[eid] = {
+                    "allow": old.get("allow") is True,
+                    "room": clean_display_text(
+                        old.get("room"), limit=80),
+                    "assist": old.get("assist") is True,
+                }
+            else:
+                self._ha_staged[eid] = {
+                    "allow": eid in allowlist,
+                    "room": allowlist.get(eid, ""),
+                    "assist": eid in exposed,
+                }
         self._ha_rebuild_entities()
         self._ha_update_unsaved_hint()
-        if cfg.get("configured"):
+        if cfg.get("configured") is True:
             self._ha_status.setText(
-                f"Configured — hub at {cfg.get('host')}, "
+                f"Configured \u2014 hub at {host}, "
                 f"{len(allowlist)} entit"
                 f"{'y' if len(allowlist) == 1 else 'ies'} allowed.")
-        elif cfg.get("host"):
+        elif host:
             self._ha_status.setText(
-                "Hub address saved, but no token is stored — "
+                "Hub address saved, but no token is stored \u2014 "
                 "paste a token and test the connection.")
         else:
             self._ha_status.setText("No hub configured yet.")
@@ -1423,17 +1577,20 @@ class SettingsAdvCardsMixin:
             self._ha_staged[eid] = staged
             row = QHBoxLayout()
             allow = HudSwitch(text="Allow")
-            allow.setChecked(bool(staged.get("allow")))
+            allow.setChecked(staged.get("allow") is True)
             allow.toggled.connect(
                 lambda _c=False, _e=eid, _cb=allow:
                     self._ha_stage_toggle(_e, "allow", _cb.isChecked()))
             row.addWidget(toggle_row(allow))
-            name = self._ha_discovered.get(eid) or eid
-            label = QLabel(f"{name}\n{eid}")
+            name = clean_display_text(
+                self._ha_discovered.get(eid), limit=120) or eid
+            label = QLabel(
+                f"{name}\n{clean_display_text(eid, limit=160)}")
             label.setObjectName("cardHint")
             label.setWordWrap(True)
             row.addWidget(label, stretch=1)
-            room = QLineEdit(str(staged.get("room") or ""))
+            room = QLineEdit(clean_display_text(
+                staged.get("room"), limit=80))
             room.setPlaceholderText("Room")
             room.setAccessibleName(f"Room for {eid}")
             room.textChanged.connect(
@@ -1441,7 +1598,7 @@ class SettingsAdvCardsMixin:
                     self._ha_stage_toggle(_e, "room", _f.text()))
             row.addWidget(room)
             assist = HudSwitch(text="Exposed to Assist")
-            assist.setChecked(bool(staged.get("assist")))
+            assist.setChecked(staged.get("assist") is True)
             assist.toggled.connect(
                 lambda _c=False, _e=eid, _cb=assist:
                     self._ha_stage_toggle(_e, "assist", _cb.isChecked()))
@@ -1449,21 +1606,38 @@ class SettingsAdvCardsMixin:
             self._ha_entities_box.addLayout(row)
 
     def _ha_stage_toggle(self, entity_id, key, value):
+        if not isinstance(entity_id, str) or key not in (
+                "allow", "room", "assist"):
+            return
+        if not isinstance(getattr(self, "_ha_staged", None), dict):
+            self._ha_staged = {}
         staged = self._ha_staged.setdefault(
-            entity_id, {"allow": False, "room": "", "assist": False})
-        staged[key] = value
+            clean_display_text(entity_id, limit=160),
+            {"allow": False, "room": "", "assist": False})
+        if not isinstance(staged, dict):
+            staged = {"allow": False, "room": "", "assist": False}
+            self._ha_staged[clean_display_text(
+                entity_id, limit=160)] = staged
+        staged[key] = (
+            clean_display_text(value, limit=80) if key == "room"
+            else value is True)
         self._ha_update_unsaved_hint()
 
     def _ha_update_unsaved_hint(self):
         try:
             stored_allow, stored_exposed = \
                 self._ha_config_mod.load_ha_allowlist()
-        except Exception:  # noqa: BLE001 — a failed read reads as empty
-            stored_allow, stored_exposed = {}, set()
+            if not isinstance(stored_allow, dict) or not isinstance(
+                    stored_exposed, (list, tuple, set)):
+                raise ValueError("allowlist unavailable")
+            stored_exposed = set(stored_exposed)
+        except Exception:
+            stored_allow, stored_exposed = None, None
         staged_allow = self._ha_staged_allowlist()
         staged_exposed = self._ha_staged_exposed()
         self._ha_unsaved_hint.setVisible(
-            staged_allow != stored_allow
+            stored_allow is None
+            or staged_allow != stored_allow
             or staged_exposed != stored_exposed)
 
     def _ha_test_and_save(self):
@@ -1475,7 +1649,7 @@ class SettingsAdvCardsMixin:
         thread — on the GUI thread they freeze the UI on a slow
         or unreachable hub. The result lands on
         _on_ha_test_result, which does the staging + saves."""
-        if getattr(self, "_ha_busy", False):
+        if getattr(self, "_ha_busy", False) is True:
             return
         hac = self._ha_config_mod
         host = self._ha_host_edit.text().strip()
@@ -1488,12 +1662,16 @@ class SettingsAdvCardsMixin:
                 "A token is needed — create a long-lived access "
                 "token in Home Assistant first.")
             return
-        client, reason = hac.build_ha_client_for(
-            host, token, self._ha_staged_allowlist(),
-            self._ha_staged_exposed())
+        try:
+            client, reason = hac.build_ha_client_for(
+                host, token, self._ha_staged_allowlist(),
+                self._ha_staged_exposed())
+        except Exception:
+            client, reason = None, ""
         if client is None:
-            self._ha_status.setText(reason or
-                                    "The hub couldn't be reached.")
+            self._ha_status.setText(clean_display_text(
+                reason, limit=300)
+                or "The hub couldn't be reached.")
             return
         self._ha_busy = True
         self._ha_pending = {"host": host, "token": token}
@@ -1504,7 +1682,16 @@ class SettingsAdvCardsMixin:
         worker = _HaWorker(self, "test", client)
         worker.done.connect(self._on_ha_test_result)
         self._ha_worker = worker
-        worker.start()
+        try:
+            worker.start()
+        except Exception:
+            self._ha_busy = False
+            _btn = getattr(self, "_ha_test_btn", None)
+            if _btn is not None:
+                _btn.setEnabled(True)
+            self._ha_status.setText(
+                "The hub check could not start \u2014 nothing "
+                "was saved.")
 
     def _on_ha_test_result(self, result):
         """GUI-thread landing for the test worker: stage the
@@ -1515,37 +1702,75 @@ class SettingsAdvCardsMixin:
         if _btn is not None:
             _btn.setEnabled(True)
         hac = self._ha_config_mod
+        if not isinstance(result, dict):
+            self._ha_status.setText(
+                "The hub check could not be read \u2014 nothing "
+                "was saved.")
+            return
         err = result.get("health_error")
         if err is not None:
-            self._ha_status.setText(hac.ha_error_line(err))
+            try:
+                line = clean_display_text(
+                    hac.ha_error_line(err), limit=300)
+            except Exception:
+                line = ""
+            self._ha_status.setText(
+                line or "The hub couldn't be reached.")
             return
-        # Discovery failing does not fail the save (states land
-        # as an empty list).
-        for state in result.get("states") or []:
-            eid = str((state or {}).get("entity_id") or "")
+        states = result.get("states")
+        for state in states if isinstance(
+                states, (list, tuple)) else []:
+            if not isinstance(state, dict):
+                continue
+            eid = clean_display_text(
+                state.get("entity_id"), limit=160)
             if not eid:
                 continue
-            attrs = (state or {}).get("attributes") or {}
-            friendly = str(attrs.get("friendly_name") or eid)
+            attrs = state.get("attributes")
+            if not isinstance(attrs, dict):
+                attrs = {}
+            friendly = clean_display_text(
+                attrs.get("friendly_name"), limit=120) or eid
+            if not isinstance(
+                    getattr(self, "_ha_discovered", None), dict):
+                self._ha_discovered = {}
+            if not isinstance(
+                    getattr(self, "_ha_staged", None), dict):
+                self._ha_staged = {}
             self._ha_discovered[eid] = friendly
             self._ha_staged.setdefault(
                 eid, {"allow": False, "room": "", "assist": False})
-        pending = getattr(self, "_ha_pending", None) or {}
-        host = pending.get("host", "")
+        pending = getattr(self, "_ha_pending", None)
+        if not isinstance(pending, dict):
+            pending = {}
+        host = clean_display_text(pending.get("host"), limit=200)
         token = pending.get("token", "")
-        ok_token, token_msg = hac.save_ha_token(token)
-        if not ok_token:
-            self._ha_status.setText(token_msg)
+        try:
+            ok_token, token_msg = hac.save_ha_token(token)
+        except Exception:
+            ok_token, token_msg = False, ""
+        if ok_token is not True:
+            self._ha_status.setText(clean_display_text(
+                token_msg, limit=300)
+                or "The token could not be saved.")
             return
-        if not hac.save_ha_host(host):
+        try:
+            host_saved = hac.save_ha_host(host) is True
+        except Exception:
+            host_saved = False
+        if not host_saved:
             self._ha_status.setText(
                 "The token is saved, but the hub address couldn't "
                 "be saved — check the settings can be written, "
                 "then try again.")
             return
-        if not hac.save_ha_allowlist(
+        try:
+            allow_saved = hac.save_ha_allowlist(
                 self._ha_staged_allowlist(),
-                self._ha_staged_exposed()):
+                self._ha_staged_exposed()) is True
+        except Exception:
+            allow_saved = False
+        if not allow_saved:
             self._ha_status.setText(
                 "The hub is saved, but the allowlist couldn't be "
                 "saved — check the settings can be written, then "
@@ -1558,7 +1783,11 @@ class SettingsAdvCardsMixin:
             f"{len(self._ha_discovered)} entit"
             f"{'y' if len(self._ha_discovered) == 1 else 'ies'} "
             "found on the hub.")
-        warning = hac.ha_plain_http_warning(host)
+        try:
+            warning = clean_display_text(
+                hac.ha_plain_http_warning(host), limit=300)
+        except Exception:
+            warning = ""
         if warning:
             saved_line += " " + warning
         self._ha_status.setText(saved_line)
@@ -1573,7 +1802,7 @@ class SettingsAdvCardsMixin:
 
         The network call runs on a worker thread; the result
         lands on _on_ha_discover_result."""
-        if getattr(self, "_ha_busy", False):
+        if getattr(self, "_ha_busy", False) is True:
             return
         hac = self._ha_config_mod
         host = self._ha_host_edit.text().strip()
@@ -1601,7 +1830,16 @@ class SettingsAdvCardsMixin:
         worker = _HaWorker(self, "discover", client)
         worker.done.connect(self._on_ha_discover_result)
         self._ha_worker = worker
-        worker.start()
+        try:
+            worker.start()
+        except Exception:
+            self._ha_busy = False
+            _btn = getattr(self, "_ha_discover_btn", None)
+            if _btn is not None:
+                _btn.setEnabled(True)
+            self._ha_status.setText(
+                "The hub check could not start \u2014 nothing "
+                "was saved.")
 
     def _on_ha_discover_result(self, result):
         """GUI-thread landing for the discover worker."""
@@ -1610,21 +1848,46 @@ class SettingsAdvCardsMixin:
         if _btn is not None:
             _btn.setEnabled(True)
         hac = self._ha_config_mod
+        if not isinstance(result, dict):
+            self._ha_status.setText(
+                "Discovery could not be read \u2014 nothing "
+                "was saved.")
+            return
         err = result.get("health_error") or result.get("states_error")
         if err is not None:
-            self._ha_status.setText(hac.ha_error_line(err))
+            try:
+                line = clean_display_text(
+                    hac.ha_error_line(err), limit=300)
+            except Exception:
+                line = ""
+            self._ha_status.setText(
+                line or "The hub couldn't be reached.")
             return
-        found = 0
-        for state in result.get("states") or []:
-            eid = str((state or {}).get("entity_id") or "")
+        found_ids = set()
+        states = result.get("states")
+        for state in states if isinstance(
+                states, (list, tuple)) else []:
+            if not isinstance(state, dict):
+                continue
+            eid = clean_display_text(
+                state.get("entity_id"), limit=160)
             if not eid:
                 continue
-            attrs = (state or {}).get("attributes") or {}
-            self._ha_discovered[eid] = str(
-                attrs.get("friendly_name") or eid)
+            attrs = state.get("attributes")
+            if not isinstance(attrs, dict):
+                attrs = {}
+            if not isinstance(
+                    getattr(self, "_ha_discovered", None), dict):
+                self._ha_discovered = {}
+            if not isinstance(
+                    getattr(self, "_ha_staged", None), dict):
+                self._ha_staged = {}
+            self._ha_discovered[eid] = clean_display_text(
+                attrs.get("friendly_name"), limit=120) or eid
             self._ha_staged.setdefault(
                 eid, {"allow": False, "room": "", "assist": False})
-            found += 1
+            found_ids.add(eid)
+        found = len(found_ids)
         self._ha_rebuild_entities()
         self._ha_update_unsaved_hint()
         self._ha_status.setText(
@@ -1637,11 +1900,38 @@ class SettingsAdvCardsMixin:
         allowlist. The Devices page reads not-configured after
         this, immediately."""
         hac = self._ha_config_mod
-        hac.save_ha_host("")
-        hac.clear_ha_token_file()
-        hac.save_ha_allowlist({}, set())
+        failed = []
+        for label, call in (
+                ("address", lambda: hac.save_ha_host("")),
+                ("token", hac.clear_ha_token_file),
+                ("allowlist",
+                 lambda: hac.save_ha_allowlist({}, set()))):
+            try:
+                result = call()
+                if result is False or result == "false":
+                    failed.append(label)
+                elif label != "token" and result is not True:
+                    failed.append(label)
+            except Exception:
+                failed.append(label)
+        if "token" not in failed:
+            try:
+                cfg = hac.load_ha_config()
+                if not isinstance(cfg, dict) or cfg.get(
+                        "has_token") is True:
+                    failed.append("token")
+            except Exception:
+                failed.append("token")
+        if failed:
+            self._ha_status.setText(
+                "The hub could not be fully removed \u2014 the "
+                + ", ".join(failed)
+                + " may still be stored.")
+            return
         self._ha_discovered = {}
+        self._ha_staged = {}
         self._ha_host_edit.clear()
+        self._ha_token_edit.clear()
         self._ha_refresh_card()
         self._ha_status.setText("Hub removed.")
         try:
@@ -1819,7 +2109,8 @@ class SettingsAdvCardsMixin:
         try:
             from voice_assistant.core.gui_facade import config
 
-            config.feedback_reporting_enabled = bool(on)
+            on = on is True
+            config.feedback_reporting_enabled = on
         except Exception:  # noqa: BLE001 — the toggle still shows
             pass
         saved = True
@@ -1845,17 +2136,18 @@ class SettingsAdvCardsMixin:
         try:
             from voice_assistant.core.gui_facade import config
 
-            on = bool(getattr(config, "feedback_reporting_enabled",
-                              False))
+            on = getattr(config, "feedback_reporting_enabled",
+                         False) is True
         except Exception:  # noqa: BLE001 — a broken read reads off
             on = False
         try:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
-            crash_count = _fr.count_crash_signatures()
-        except Exception:  # noqa: BLE001 — an unreadable store
-            crash_count = 0  # reads as empty
+            crash_count = clean_count(
+                _fr.count_crash_signatures())
+        except Exception:
+            crash_count = None
         if on:
             text = ("On - feedback and crash signatures may be "
                     "recorded on this PC. Recording sends nothing; "
@@ -1866,40 +2158,51 @@ class SettingsAdvCardsMixin:
                     "record feedback on this PC or record a crash "
                     "signature. Reports already filed below can "
                     "still be previewed, approved and sent.")
-        if crash_count:
+        if crash_count is None:
+            text += " Crash signatures could not be counted."
+        elif crash_count:
             text += (f" {crash_count} crash signature"
                      f"{'s' if crash_count != 1 else ''} recorded "
                      "locally.")
         try:
-            label.setText(text)
+            label.setText(clean_display_text(text, limit=400))
         except Exception:  # noqa: BLE001 — a status line never
             pass  # breaks Settings
 
     def _feedback_report_key(self, report):
+        if not isinstance(report, dict):
+            return ("", "", "")
         return (
-            str(report.get("kind") or ""),
-            str(report.get("generated_at") or ""),
-            str(report.get("turn_hash")
-                or report.get("words_redacted") or ""))
+            clean_display_text(report.get("kind"), limit=60),
+            clean_display_text(report.get("generated_at"), limit=60),
+            clean_display_text(
+                report.get("turn_hash")
+                or report.get("words_redacted"), limit=200))
 
     def _feedback_report_ready(self, report):
         try:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
-            if _fr.report_is_approved(report):
+            if _fr.report_is_approved(report) is True:
                 return True
         except Exception:
             pass
         approved = getattr(self, "_feedback_session_approved", set())
-        return self._feedback_report_key(report) in approved
+        if not isinstance(approved, (set, list, tuple)):
+            return False
+        key = self._feedback_report_key(report)
+        return any(key) and key in approved
 
     def _selected_feedback_report(self):
         listing = getattr(self, "lst_feedback_pending", None)
         reports = getattr(self, "_feedback_pending_reports", [])
-        if listing is None:
+        if listing is None or not isinstance(
+                reports, (list, tuple)):
             return None, None
         index = listing.currentRow()
+        if isinstance(index, bool) or not isinstance(index, int):
+            return None, None
         if not 0 <= index < len(reports):
             return None, None
         return index, reports[index]
@@ -1914,8 +2217,9 @@ class SettingsAdvCardsMixin:
 
     def _sync_feedback_pending_buttons(self):
         _index, report = self._selected_feedback_report()
-        ready = report is not None and self._feedback_report_ready(
-            report)
+        ready = report is not None and getattr(
+            self, "_feedback_preview_ok", False) is True \
+            and self._feedback_report_ready(report)
         states = (
             ("btn_feedback_approve",
              report is not None and not ready),
@@ -1932,16 +2236,23 @@ class SettingsAdvCardsMixin:
         listing = getattr(self, "lst_feedback_pending", None)
         if listing is None:
             return
+        read_failed = False
         try:
             from voice_assistant.core.gui_facade import (
                 feedback_report as _fr)
 
             reports = _fr.pending_reports()
-            titles = [_fr.pending_report_title(report)
-                      for report in reports]
+            if not isinstance(reports, (list, tuple)):
+                raise ValueError("pending reports unavailable")
+            reports = [report for report in reports
+                       if isinstance(report, dict)][:200]
+            titles = [clean_display_text(
+                _fr.pending_report_title(report), limit=160)
+                or "Pending report" for report in reports]
         except Exception:
             reports = []
             titles = []
+            read_failed = True
         self._feedback_pending_reports = reports
         listing.blockSignals(True)
         try:
@@ -1949,7 +2260,8 @@ class SettingsAdvCardsMixin:
             for title in titles:
                 listing.addItem(title)
             if reports:
-                if select_index is None:
+                if isinstance(select_index, bool) or not isinstance(
+                        select_index, int):
                     select_index = len(reports) - 1
                 select_index = max(
                     0, min(select_index, len(reports) - 1))
@@ -1958,7 +2270,11 @@ class SettingsAdvCardsMixin:
             listing.blockSignals(False)
         label = getattr(self, "_feedback_pending_label", None)
         if label is not None:
-            if reports:
+            if read_failed:
+                label.setText(
+                    "Pending reports could not be read — this "
+                    "list may be incomplete and nothing was sent.")
+            elif reports:
                 label.setText(
                     f"Pending reports: {len(reports)} filed on "
                     "this PC and not sent. Select one, preview "
@@ -1977,15 +2293,21 @@ class SettingsAdvCardsMixin:
         _index, report = self._selected_feedback_report()
         if preview is not None:
             if report is None:
+                self._feedback_preview_ok = False
                 preview.setPlainText("")
             else:
                 try:
                     from voice_assistant.core.gui_facade import (
                         feedback_report as _fr)
 
+                    text = _fr.report_preview_text(report)
+                    if not isinstance(text, str) or not text.strip():
+                        raise ValueError("preview unavailable")
                     preview.setPlainText(
-                        _fr.report_preview_text(report))
+                        clean_display_text(text, limit=8000, multiline=True))
+                    self._feedback_preview_ok = True
                 except Exception:
+                    self._feedback_preview_ok = False
                     preview.setPlainText(
                         "This report cannot be previewed safely, "
                         "so it cannot be sent. Delete it here.")
@@ -2003,7 +2325,8 @@ class SettingsAdvCardsMixin:
                 index, expected_key=_fr.report_key(report))
         except Exception:
             approved = None
-        if approved is None:
+        if not isinstance(approved, dict) or not any(
+                self._feedback_report_key(approved)):
             self._set_feedback_action_status(
                 "Approval failed - the report is unchanged and "
                 "nothing was sent.")
@@ -2041,7 +2364,12 @@ class SettingsAdvCardsMixin:
             from PySide6.QtCore import QUrl
             from PySide6.QtGui import QDesktopServices
 
-            opened = QDesktopServices.openUrl(QUrl(draft["mailto"]))
+            mailto = draft.get("mailto") if isinstance(
+                draft, dict) else None
+            if not isinstance(mailto, str) or not mailto.lower(
+                    ).startswith("mailto:"):
+                raise ValueError("draft unavailable")
+            opened = QDesktopServices.openUrl(QUrl(mailto)) is True
         except Exception:
             opened = False
         if opened:
@@ -2095,12 +2423,14 @@ class SettingsAdvCardsMixin:
             written = _fr.export_report(report, path, approved=True)
         except Exception:
             written = None
-        if written is None:
+        if written is None or written is False or not str(
+                written).strip():
             self._set_feedback_action_status(
                 "Export failed - no file was written.")
         else:
             self._set_feedback_action_status(
-                f"Exported to {written}. The file holds exactly "
+                f"Exported to {clean_display_text(str(written), limit=200)}"
+                ". The file holds exactly "
                 "the previewed text; attach it to an email to "
                 "vyuk.support@gmail.com when you are ready.")
 
@@ -2116,12 +2446,13 @@ class SettingsAdvCardsMixin:
                 index, expected_key=_fr.report_key(report))
         except Exception:
             deleted = False
-        if not deleted:
+        if deleted is not True:
             self._set_feedback_action_status(
                 "Delete failed - the report is still filed here.")
             return
         approved = getattr(self, "_feedback_session_approved", set())
-        approved.discard(self._feedback_report_key(report))
+        if isinstance(approved, set):
+            approved.discard(self._feedback_report_key(report))
         self._refresh_feedback_pending(
             select_index=max(0, index - 1))
         self._set_feedback_action_status(
@@ -2136,7 +2467,11 @@ def _about_hint_text(skill_count, engine: str) -> str:
     brain_phrase = {
         "gemini": "Google's cloud brain",
         "local": "the brain on this PC",
-    }.get(engine, "Google's cloud brain")
+    }.get(engine if isinstance(engine, str) else "",
+          "Google's cloud brain")
+    if isinstance(skill_count, bool) or not isinstance(
+            skill_count, int) or not 0 <= skill_count <= 100000:
+        skill_count = None
     if skill_count is None:
         return f"Thinks with {brain_phrase}, remembers, and sees."
     return (f"Thinks with {brain_phrase}, remembers, sees, "

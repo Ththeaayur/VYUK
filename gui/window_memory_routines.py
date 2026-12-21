@@ -502,7 +502,10 @@ class MemoryRoutinesMixin:
 
             getter = getattr(planner, "get_routines", None)
             if getter is not None:
-                routines = list(getter() or [])
+                _raw = getter()
+                if not isinstance(_raw, (list, tuple)):
+                    raise ValueError("routines did not return a list")
+                routines = [r for r in _raw if isinstance(r, dict)]
         except Exception:  # noqa: BLE001
             routines = []
             _routines_failed = True
@@ -526,7 +529,8 @@ class MemoryRoutinesMixin:
                 pass
             return
         live_names = set()
-        for routine in routines:
+        _routines_total = len(routines)
+        for routine in routines[:100]:
             if isinstance(routine, dict):
                 name = str(routine.get("name", "") or "Untitled")
                 live_names.add(name)
@@ -536,6 +540,12 @@ class MemoryRoutinesMixin:
                     row = self._routine_row(routine)
                     layout.addWidget(row)
                     _polish_row_labels(row)
+        if _routines_total > 100:
+            _more = QLabel(
+                f"{_routines_total - 100} more routine(s) not shown.")
+            _more.setObjectName("muted")
+            _more.setWordWrap(True)
+            layout.addWidget(_more)
         # A kept row whose routine is gone (deleted elsewhere
         # while its editor was open) goes now that nothing
         # references it.

@@ -273,7 +273,9 @@ class SettingsGroupsMixin:
             from voice_assistant.core.gui_facade import (
                 config_module as _cfg_mod)
             status = _status()
-            if status.get("proven"):
+            if not isinstance(status, dict):
+                raise ValueError("voice proof status unavailable")
+            if status.get("proven") is True:
                 reason = status.get("reason") or "screen"
                 how = {"user-started": "you started it from the app",
                        "screen": "you unlocked it on screen",
@@ -297,9 +299,19 @@ class SettingsGroupsMixin:
                 "unlock is off — set a new voice PIN to replace "
                 "it." if _pin_state == "corrupt" else
                 "No voice PIN is set — there is no voice unlock "
-                "until you set one.")
+                "until you set one." if _pin_state in (
+                    "unset", "none", "") else
+                "The voice PIN state could not be read — voice "
+                "unlock is treated as off.")
         except Exception:  # noqa: BLE001 — a status line never
-            pass  # breaks Settings
+            try:
+                self.voice_proof_label.setText(
+                    "Voice session proof could not be read — a "
+                    "spoken yes is treated as unproven.")
+                self.voice_pin_label.setText(
+                    "The voice PIN state could not be read.")
+            except Exception:
+                pass
 
     def _on_private_mode_toggled(self, on: bool):
         # Loophole batch 5 (#5): persists like the neighbouring
@@ -312,7 +324,8 @@ class SettingsGroupsMixin:
         # mixin: a bare SettingsGroupsMixin builds this card, and
         # a handler on another mixin leaves the build raising
         # AttributeError (neighbour run, loophole batch 5).
-        config.private_mode = bool(on)
+        on = on is True
+        config.private_mode = on
         saved = self._persist_config_setting(
             "PRIVATE_MODE", "true" if on else "false")
         self._refresh_private_mode_status()
@@ -327,7 +340,7 @@ class SettingsGroupsMixin:
         status line — plain words for what private mode does
         right now. Never raises (a broken read reads as off)."""
         try:
-            on = bool(getattr(config, "private_mode", False))
+            on = getattr(config, "private_mode", False) is True
         except Exception:  # noqa: BLE001 — a broken read reads off
             on = False
         label = getattr(self, "private_mode_label", None)
@@ -344,10 +357,16 @@ class SettingsGroupsMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 mark_session_owner_proven as _mark)
-            _mark("screen")
+            if _mark("screen") is False:
+                raise ValueError("unlock refused")
             self._refresh_voice_proof_status()
         except Exception:  # noqa: BLE001 — Settings must still work
-            pass
+            try:
+                self.voice_proof_label.setText(
+                    "This voice session could not be unlocked — "
+                    "it stays locked.")
+            except Exception:
+                pass
 
     def _set_voice_pin(self):
         """Loophole batch 4: ask for a 4–8 digit PIN (typed
@@ -396,7 +415,12 @@ class SettingsGroupsMixin:
                 return
             self._refresh_voice_proof_status()
         except Exception:  # noqa: BLE001 — Settings must still work
-            pass
+            try:
+                self.voice_pin_label.setText(
+                    "The voice PIN could not be set — nothing "
+                    "was changed.")
+            except Exception:
+                pass
 
     def _clear_voice_pin(self):
         """Loophole batch 4: clear the stored voice PIN. With no
@@ -409,7 +433,12 @@ class SettingsGroupsMixin:
             _vp.set_owner_voice_pin(str(_cfg_mod.DATA_DIR), "")
             self._refresh_voice_proof_status()
         except Exception:  # noqa: BLE001 — Settings must still work
-            pass
+            try:
+                self.voice_pin_label.setText(
+                    "The voice PIN could not be cleared — it may "
+                    "still be set.")
+            except Exception:
+                pass
 
     def _build_eyes_cards(self, _g_privacy):
         # Refactor Phase 1 step 5: section moved verbatim from SettingsMixin._build_settings_page.

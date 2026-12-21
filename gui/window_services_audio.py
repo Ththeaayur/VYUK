@@ -440,7 +440,11 @@ class ServicesAudioMixin:
             btn.setChecked(m == mode)
 
     def _on_media_pause_toggled(self, on: bool):
-        qsettings_set("ears/pause_while_media", bool(on), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "ears/pause_while_media", on,
+                getattr(self, "chk_media_pause", None),
+                "the pause-while-media switch"):
+            return
         # UI settings slice: read by the media path at the next
         # media event (window_session.py), so the change applies
         # then, not mid-playback — and it had no feedback.

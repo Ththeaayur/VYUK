@@ -1161,26 +1161,34 @@ class PagesActivityMixin:
         except Exception:  # noqa: BLE001 — paths stay raw then
             strip_absolute_paths = lambda s: s
         trace.clear()
-        steps = rendered.get("steps") or []
-        outcomes = rendered.get("outcomes") or []
-        verification = rendered.get("verification") or []
-        live = (rendered.get("state") in
-                ("Running", "Needs approval", "Verifying"))
-        for i, step in enumerate(steps):
+        rendered = rendered if isinstance(rendered, dict) else {}
+        steps = rendered.get("steps")
+        steps = steps if isinstance(steps, list) else []
+        outcomes = rendered.get("outcomes")
+        outcomes = outcomes if isinstance(outcomes, list) else []
+        verification = rendered.get("verification")
+        verification = verification if isinstance(
+            verification, list) else []
+        live = rendered.get("state") in ("Running", "Verifying")
+        for i, step in enumerate(steps[:60]):
             if not isinstance(step, dict):
                 continue
-            label = (str(step.get("label") or "")
-                     or str(step.get("tool") or "")
+            def _flat(value):
+                return " ".join(value.split())[:300] \
+                    if isinstance(value, str) else ""
+
+            label = (_flat(step.get("label"))
+                     or _flat(step.get("tool"))
                      or f"step {i + 1}")
-            tool = str(step.get("tool") or "")
+            tool = _flat(step.get("tool"))
             trace.append_step("plan", strip_absolute_paths(label))
             outcome = (outcomes[i] if i < len(outcomes)
                        and isinstance(outcomes[i], dict) else None)
             if outcome is not None:
                 trace.append_step(
                     "action", strip_absolute_paths(tool or label))
-                status = str(outcome.get("status") or "")
-                message = str(outcome.get("message") or "")
+                status = _flat(outcome.get("status")).lower()
+                message = _flat(outcome.get("message"))
                 text = f"{label} — {status}"
                 if message:
                     text += f": {message}"
@@ -1192,17 +1200,36 @@ class PagesActivityMixin:
                     strip_absolute_paths(
                         f"{label} — "
                         f"{'running' if live else 'not run'}"))
-        for verdict in verification:
-            if not isinstance(verdict, dict):
-                continue
-            vlabel = (str(verdict.get("label") or "")
-                      or str(verdict.get("tool") or ""))
-            vtext = f"{vlabel} — {verdict.get('verdict', '')}"
-            vreason = str(verdict.get("reason") or "")
+        if len(steps) > 60:
+            trace.append_step(
+                "plan",
+                f"... and {len(steps) - 60} more step(s) "
+                "not shown")
+        if steps and len(outcomes) > len(steps):
+            trace.append_step(
+                "outcome",
+                f"{len(outcomes) - len(steps)} extra outcome "
+                "record(s) beyond the steps, not shown")
+        _verdicts = [v for v in verification
+                     if isinstance(v, dict)]
+        for verdict in _verdicts[:50]:
+            def _vflat(value):
+                return " ".join(value.split())[:300] \
+                    if isinstance(value, str) else ""
+
+            vlabel = (_vflat(verdict.get("label"))
+                      or _vflat(verdict.get("tool")))
+            vtext = f"{vlabel} — {_vflat(verdict.get('verdict'))}"
+            vreason = _vflat(verdict.get("reason"))
             if vreason:
                 vtext += f": {vreason}"
             trace.append_step("verification",
                               strip_absolute_paths(vtext))
+        if len(_verdicts) > 50:
+            trace.append_step(
+                "verification",
+                f"... and {len(_verdicts) - 50} more "
+                "verification record(s) not shown")
 
     def _on_mission_log_selected(self, current, previous) -> None:
         # Selection shows the mission's evidence trace (the
@@ -1222,7 +1249,9 @@ class PagesActivityMixin:
             if trace is not None:
                 self._fill_mission_log_trace(trace, rendered)
             if detail is not None:
-                detail.setPlainText(rendered.get("details_text", ""))
+                _details = rendered.get("details_text", "")
+                detail.setPlainText(
+                    _details if isinstance(_details, str) else "")
         else:
             if trace is not None:
                 trace.clear()

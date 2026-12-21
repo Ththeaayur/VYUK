@@ -24,7 +24,7 @@ from voice_assistant.core.gui_facade import live_session  # Phase 3 B2h: brain h
 from .plain_error import plain_error_text
 from .mini_orb import MiniOrb
 from .status_strip import StatusStrip
-from voice_assistant.core.gui_facade import qsettings_get, qsettings_set
+from voice_assistant.core.gui_facade import qsettings_get, qsettings_set, qsettings_set_noted
 
 #: Wave 1 (D-ORB-02): a tap while SPEAKING interrupts the speech;
 #: a second tap within this many seconds stops the chain instead.
@@ -150,9 +150,15 @@ class MemoryPresenceMixin:
                 chk.setEnabled(master)
 
     def _on_watchers_master_toggled(self, enabled: bool):
-        qsettings_set("watchers/enabled", bool(enabled), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "watchers/enabled", enabled,
+                getattr(self, "chk_watch_master", None),
+                "the notices switch"):
+            self._sync_watcher_sub_enabled()
+            return
         self._sync_watcher_sub_enabled()
         engine = getattr(self, "_watcher_engine", None)
+        engine_failed = False
         if engine is not None:
             try:
                 if enabled:
@@ -160,13 +166,36 @@ class MemoryPresenceMixin:
                 else:
                     engine.stop()
             except Exception as exc:  # noqa: BLE001
+                engine_failed = True
                 print(f"[Watchers] toggle failed. {plain_error_text(exc)}")
+        if engine_failed:
+            self._set_presence_status(
+                "Notices switch saved, but the watcher itself "
+                "couldn't change just now — restart VYUK to "
+                "apply it.")
+            return
         self._set_presence_status(
             "VYUK will quietly keep an eye on things for you." if enabled
             else "Notices off — VYUK won't watch in the background.")
 
     def _on_watcher_kind_toggled(self, key: str, enabled: bool):
-        qsettings_set(f"watchers/{key}", bool(enabled), settings=self.settings)
+        widget = None
+        for attr in ("chk_watch_battery", "chk_watch_downloads",
+                     "chk_watch_network", "chk_watch_welcome",
+                     "chk_watch_clipboard", "chk_watch_privacy",
+                     "chk_watch_fullscreen", "chk_watch_load",
+                     "chk_watch_disk", "chk_watch_calendar",
+                     "chk_watch_ambient", "chk_watch_foreground"):
+            chk = getattr(self, attr, None)
+            if chk is not None and attr[10:] == key.replace(
+                    "_back", "").replace("_light", "").replace(
+                    "_app", ""):
+                widget = chk
+                break
+        if not self._settings_toggle_saved(
+                f"watchers/{key}", enabled, widget,
+                f"the {key} notices switch"):
+            return
         # UI settings slice: the kind is read live at each
         # watcher event (window_memory.py _on_watcher_event), so
         # the change applies to the next notice — and it had
@@ -187,13 +216,21 @@ class MemoryPresenceMixin:
     # and this one was dead code. One definition only.
 
     def _on_connect_launch_toggled(self, enabled: bool):
-        qsettings_set("presence/connect_on_launch", bool(enabled), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "presence/connect_on_launch", enabled,
+                getattr(self, "chk_connect_launch", None),
+                "the connect-on-launch switch"):
+            return
         self._set_presence_status(
             "VYUK will connect by itself at launch." if enabled
             else "VYUK will wait for you to press Connect.")
 
     def _on_auto_reconnect_toggled(self, enabled: bool):
-        qsettings_set("presence/auto_reconnect", bool(enabled), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "presence/auto_reconnect", enabled,
+                getattr(self, "chk_auto_reconnect", None),
+                "the auto-reconnect switch"):
+            return
         if not enabled:
             # Switching it off mid-episode stops the retrying at once.
             self._cancel_reconnect()
@@ -206,7 +243,11 @@ class MemoryPresenceMixin:
         self._set_mini_orb_visible(bool(enabled))
 
     def _on_summon_hotkey_pref_toggled(self, enabled: bool):
-        qsettings_set("presence/summon_hotkey", bool(enabled), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "presence/summon_hotkey", enabled,
+                getattr(self, "chk_summon_hotkey", None),
+                "the summon hotkey switch"):
+            return
         hotkey_daemon.on_summon = (
             (lambda: self.signals.summon_requested.emit()) if enabled else None)
         # UI settings slice: the daemon hook swaps live, but
@@ -216,14 +257,33 @@ class MemoryPresenceMixin:
             "Summon hotkey off — applied.")
 
     def _on_briefing_pref_toggled(self, enabled: bool):
-        qsettings_set("presence/briefing_enabled", bool(enabled), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "presence/briefing_enabled", enabled,
+                getattr(self, "chk_briefing", None),
+                "the morning briefing switch"):
+            return
         when = self.time_briefing.time().toString("HH:mm")
         self._set_presence_status(
             f"Morning briefing on — {when}, whenever VYUK is connected." if enabled
             else "Morning briefing off.")
 
     def _on_briefing_time_changed(self, qtime: QTime):
-        qsettings_set("presence/briefing_time", qtime.toString("HH:mm"), settings=self.settings)
+        if not qsettings_set_noted(
+                "presence/briefing_time",
+                qtime.toString("HH:mm"), settings=self.settings):
+            saved = QTime.fromString(
+                str(qsettings_get("presence/briefing_time",
+                                  settings=self.settings)
+                    or "07:30"), "HH:mm")
+            edit = getattr(self, "time_briefing", None)
+            if edit is not None and saved.isValid():
+                edit.blockSignals(True)
+                edit.setTime(saved)
+                edit.blockSignals(False)
+            self._note_settings_feedback(
+                "Couldn't save the morning briefing time — "
+                "it stays as it was.")
+            return
         # UI settings slice: the toggle already reports through
         # the presence status label, but a time change reported
         # nothing — yet _check_briefing reads this time live on
@@ -636,7 +696,11 @@ class MemoryPresenceMixin:
         pref, shows/hides the docked row, and keeps the tray item +
         Settings checkbox in sync (the mini-orb funnel's shape)."""
         visible = bool(visible)
-        qsettings_set("presence/status_strip", visible, settings=self.settings)
+        if not self._settings_toggle_saved(
+                "presence/status_strip", visible,
+                getattr(self, "chk_status_strip", None),
+                "the status strip switch"):
+            return
         strip = self._ensure_status_strip() if visible else getattr(
             self, "vitals_strip", None
         )
@@ -743,7 +807,11 @@ class MemoryPresenceMixin:
         if visible and mini is None:
             self._report_mini_orb_unavailable()
             return
-        qsettings_set("presence/mini_orb", visible, settings=self.settings)
+        if not self._settings_toggle_saved(
+                "presence/mini_orb", visible,
+                getattr(self, "chk_mini_orb", None),
+                "the floating mini orb switch"):
+            return
         if mini is not None:
             mini.show() if visible else mini.hide()
         action = getattr(self, "tray_mini_action", None)

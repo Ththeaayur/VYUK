@@ -81,7 +81,7 @@ class MemoryLearnedMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
-            return bool(_private_mode.private_mode_on())
+            return _private_mode.private_mode_on() is not False
         except Exception:
             return True
 
@@ -219,6 +219,7 @@ class MemoryLearnedMixin:
         top.setSpacing(8)
         status = "Proven" if proven else "Unproven — not reused yet"
         lbl = QLabel(f"{name} — {status} ({steps} step(s))")
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
         lbl.setWordWrap(True)
         top.addWidget(lbl, 1)
         btn_forget = QPushButton("Forget")
@@ -234,6 +235,7 @@ class MemoryLearnedMixin:
             detail += f"Note: {failure}"
         if detail:
             sub = QLabel(detail.strip())
+            sub.setTextFormat(Qt.TextFormat.PlainText)
             sub.setObjectName("muted")
             sub.setWordWrap(True)
             v.addWidget(sub)
@@ -253,8 +255,15 @@ class MemoryLearnedMixin:
         self._refresh_learned_workflows()
         self._refresh_memories()
         if ok:
-            self._add_system(
-                f"Forgot — I'll no longer remember how to do {name}.")
+            if self._mem_private_on():
+                self._add_system(
+                    "Forgot — I no longer remember how to do that.")
+            else:
+                self._add_system(
+                    f"Forgot — I'll no longer remember how to do {name}.")
+        else:
+            self._notify(
+                "That learned workflow could not be forgotten.")
 
     def _learned_seen_ids(self) -> set:
         """Ids the user has already seen on the Memory page — stored
@@ -394,6 +403,7 @@ class MemoryLearnedMixin:
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
         lbl = QLabel(display)
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
         lbl.setWordWrap(True)
         top.addWidget(lbl, 1)
         if is_new:
@@ -443,13 +453,16 @@ class MemoryLearnedMixin:
             except Exception:  # noqa: BLE001
                 ok = False
         self._refresh_learned_facts(mark_seen=True)
-        # E-F204: the header counts the card rows (and the list
-        # still shows the forgotten fact until it is re-read), so
-        # forgetting from the card re-reads the list + header too.
         self._refresh_memories()
         if ok:
-            self._add_system(
-                f"Forgot — I'll no longer remember {display}.")
+            if self._mem_private_on():
+                self._add_system(
+                    "Forgot — I no longer remember that.")
+            else:
+                self._add_system(
+                    f"Forgot — I'll no longer remember {display}.")
+        else:
+            self._notify("That memory could not be forgotten.")
 
     def _forget_all_learned(self):
         """Two-tap bulk forget (the clear-history pattern): the first
@@ -459,30 +472,58 @@ class MemoryLearnedMixin:
         if not getattr(self, "_learned_clear_armed", False):
             self._learned_clear_armed = True
             if hasattr(self, "btn_forget_all_learned"):
+                count = None
+                module = self._learning_module()
+                if module is not None:
+                    try:
+                        rows = module.get_learned_facts()
+                        if isinstance(rows, list):
+                            count = len(rows)
+                    except Exception:
+                        count = None
+                scope = (f"{count} learned "
+                         f"memor{'y' if count == 1 else 'ies'}"
+                         if count is not None
+                         else "everything learned")
                 self.btn_forget_all_learned.setText(
-                    "Tap again to forget everything")
-            QTimer.singleShot(4000, self._disarm_forget_all_learned)
+                    f"Tap again to forget {scope} "
+                    "(hand-saved facts stay)")
+            generation = getattr(
+                self, "_learned_clear_generation", 0) + 1
+            self._learned_clear_generation = generation
+            QTimer.singleShot(
+                4000,
+                lambda generation=generation:
+                self._disarm_forget_all_learned(generation))
             return
         self._learned_clear_armed = False
         if hasattr(self, "btn_forget_all_learned"):
             self.btn_forget_all_learned.setText("Forget everything learned")
         module = self._learning_module()
-        count = 0
+        count = None
         if module is not None:
             try:
-                count = int(module.forget_all_learned() or 0)
-            except Exception:  # noqa: BLE001
-                count = 0
+                raw = module.forget_all_learned()
+                if isinstance(raw, int) and not isinstance(raw, bool) \
+                        and raw >= 0:
+                    count = raw
+            except Exception:
+                count = None
         self._refresh_learned_facts(mark_seen=True)
-        # E-F204: as above — the header (and list) follow the card.
         self._refresh_memories()
         if count:
             self._add_system(
                 "Forgot everything VYUK learned from our conversations.")
-        else:
+        elif count == 0:
             self._add_system("There was nothing learned to forget.")
+        else:
+            self._notify(
+                "Learned memories could not be forgotten just now.")
 
-    def _disarm_forget_all_learned(self):
+    def _disarm_forget_all_learned(self, generation=None):
+        if generation is not None and generation != getattr(
+                self, "_learned_clear_generation", None):
+            return
         if not getattr(self, "_learned_clear_armed", False):
             return
         self._learned_clear_armed = False
@@ -598,10 +639,24 @@ class MemoryLearnedMixin:
             self._refresh_briefing_from_reminders()
             return
         self.reminders_list.clear()
-        # GAPS-28 (G-V1): the reminder read and the summary string
-        # live in gui/memory_view.py — this method only renders.
-        view = reminders_view()
-        reminders = view["reminders"]
+        try:
+            view = reminders_view()
+            reminders = view["reminders"] if isinstance(
+                view, dict) else None
+            if not isinstance(reminders, (list, tuple)):
+                raise ValueError("reminders did not return a list")
+            reminders = [r for r in reminders
+                         if isinstance(r, dict)
+                         and isinstance(r.get("label"), str)
+                         and r.get("label")]
+        except Exception:  # noqa: BLE001 — headline names it
+            self._update_activity_headline(
+                "scheduled", "Reminders could not be read")
+            self._refresh_briefing_from_reminders()
+            self._refresh_routines()
+            self._refresh_plans()
+            self._update_reminder_remove_btn()
+            return
         # Phase 1 (§3): the visible surface is the timeline
         # (_rebuild_scheduled_timeline, via _refresh_routines
         # below). This list stays as its hidden selection backing
@@ -643,7 +698,7 @@ class MemoryLearnedMixin:
         """One reminder row widget (Screen 3 Activity)."""
         wrap = instrument_row()
         wrap.setObjectName("activityRow")
-        if reminder.get("fired"):
+        if reminder.get("fired") is True:
             wrap.setProperty("fired", "true")
         row = QHBoxLayout(wrap)
         # No vertical margins of its own: the QListWidget::item
@@ -652,16 +707,24 @@ class MemoryLearnedMixin:
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         label = QLabel(
-            "REMINDER · DAILY" if reminder.get("repeat") else "REMINDER")
+            "REMINDER · DAILY" if reminder.get("repeat") is True
+            else "REMINDER")
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setObjectName("activityRowLabel")
         row.addWidget(label)
-        message = str(reminder.get("message", ""))
-        value = QLabel(message)
+        _message = reminder.get("message", "")
+        message = " ".join(_message.split())[:300] \
+            if isinstance(_message, str) else ""
+        value = QLabel(message or "(untitled reminder)")
+        value.setTextFormat(Qt.TextFormat.PlainText)
         value.setObjectName("activityRowValue")
         value.setWordWrap(False)
         row.addWidget(value, stretch=1)
         instrument_row_title(wrap, value, message)
-        number = QLabel(str(reminder.get("fire_at", "")))
+        _fire = reminder.get("fire_at", "")
+        number = QLabel(" ".join(_fire.split())[:64]
+                        if isinstance(_fire, str) else "")
+        number.setTextFormat(Qt.TextFormat.PlainText)
         number.setObjectName("activityRowNumber")
         number.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -697,10 +760,12 @@ class MemoryLearnedMixin:
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         label = QLabel(event["kind_label"])
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setObjectName("activityRowLabel")
         row.addWidget(label)
         title = str(event.get("title") or "")
         value = QLabel(title)
+        value.setTextFormat(Qt.TextFormat.PlainText)
         value.setObjectName("activityRowValue")
         value.setWordWrap(False)
         row.addWidget(value, stretch=1)
@@ -708,9 +773,11 @@ class MemoryLearnedMixin:
         tag = event.get("tag")
         if tag:
             tag_lbl = QLabel(str(tag))
+            tag_lbl.setTextFormat(Qt.TextFormat.PlainText)
             tag_lbl.setObjectName("muted")
             row.addWidget(tag_lbl)
         number = QLabel(str(event.get("time_text") or ""))
+        number.setTextFormat(Qt.TextFormat.PlainText)
         number.setObjectName("activityRowNumber")
         number.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -781,7 +848,10 @@ class MemoryLearnedMixin:
         try:
             from voice_assistant.core.gui_facade import scheduler as _sched
             getter = getattr(_sched, "get_all_reminders_with_epoch", None)
-            _rows = list(getter() or []) if callable(getter) else []
+            _raw_rows = getter() if callable(getter) else []
+            if not isinstance(_raw_rows, (list, tuple)):
+                raise ValueError("reminders did not return a list")
+            _rows = list(_raw_rows)
         except Exception:  # noqa: BLE001 — named below, not empty
             _rows = []
             _read_failures.append("Reminders could not be read.")
@@ -802,13 +872,19 @@ class MemoryLearnedMixin:
                         datetime.datetime.fromtimestamp(epoch)
                     except (OverflowError, OSError, ValueError):
                         epoch = None
-            label = str(r.get("label") or "")
-            message = str(r.get("message") or "")
+            def _flat(value, cap=300):
+                return " ".join(value.split())[:cap] \
+                    if isinstance(value, str) else ""
+
+            label = _flat(r.get("label"))
+            message = _flat(r.get("message")) or label \
+                or "(untitled reminder)"
             fired = r.get("fired") is True
             events.append({
                 "epoch": epoch,
                 "group": _group(epoch),
-                "kind_label": ("REMINDER · DAILY" if r.get("repeat")
+                "kind_label": ("REMINDER · DAILY"
+                               if r.get("repeat") is True
                                else "REMINDER"),
                 "title": message,
                 # The label is the reminder's identity (Remove
@@ -816,8 +892,10 @@ class MemoryLearnedMixin:
                 # the message it rides as a muted tag so the row
                 # still names it.
                 "tag": label if label and label != message else None,
-                "time_text": (str(r.get("fire_at") or "")
-                              if epoch is not None else "No time set"),
+                "time_text": (
+                    datetime.datetime.fromtimestamp(epoch).strftime(
+                        "%d %b %H:%M")
+                    if epoch is not None else "No time set"),
                 "is_past": fired or (
                     epoch is not None and epoch < now_epoch),
                 "on_select": (
@@ -827,7 +905,10 @@ class MemoryLearnedMixin:
             })
         try:
             from voice_assistant.core.gui_facade import planner as _planner
-            routines = list(_planner.get_routines() or [])
+            _raw_routines = _planner.get_routines()
+            if not isinstance(_raw_routines, (list, tuple)):
+                raise ValueError("routines did not return a list")
+            routines = list(_raw_routines)
         except Exception:  # noqa: BLE001 — named below, not empty
             routines = []
             _planner = None
@@ -835,7 +916,10 @@ class MemoryLearnedMixin:
         for routine in routines or []:
             if not isinstance(routine, dict):
                 continue
-            name = str(routine.get("name", "") or "Untitled")
+            _name = routine.get("name", "")
+            name = " ".join(_name.split())[:300] \
+                if isinstance(_name, str) and _name.strip() \
+                else "Untitled"
             nxt = None
             if _planner is not None:
                 try:
@@ -844,14 +928,29 @@ class MemoryLearnedMixin:
                     nxt = None
             epoch = (nxt.timestamp()
                      if isinstance(nxt, datetime.datetime) else None)
+            _off = routine.get("enabled") is False
+            if _off:
+                epoch = None
+                _time_text = "Off"
+            elif epoch is not None:
+                try:
+                    _next_text = self._routine_next_text(routine)
+                except Exception:  # noqa: BLE001
+                    _next_text = ""
+                _time_text = " ".join(_next_text.split())[:64] \
+                    if isinstance(_next_text, str) and \
+                    _next_text.strip() else \
+                    datetime.datetime.fromtimestamp(epoch).strftime(
+                        "%d %b %H:%M")
+            else:
+                _time_text = "No time set"
             events.append({
                 "epoch": epoch,
                 "group": _group(epoch),
-                "kind_label": "ROUTINE",
+                "kind_label": "ROUTINE · OFF" if _off else "ROUTINE",
                 "title": name,
                 "tag": None,
-                "time_text": (self._routine_next_text(routine)
-                              if epoch is not None else "No time set"),
+                "time_text": _time_text,
                 "is_past": epoch is not None and epoch < now_epoch,
                 "on_select": None,
             })
@@ -867,12 +966,21 @@ class MemoryLearnedMixin:
                 e["epoch"] is None,
                 e["epoch"] if e["epoch"] is not None else 0))
             header = QLabel(group.upper())
+            header.setTextFormat(Qt.TextFormat.PlainText)
             header.setObjectName("muted")
             layout.addWidget(header)
-            for event in rows:
+            for event in rows[:50]:
                 layout.addWidget(self._scheduled_timeline_row(event))
+            if len(rows) > 50:
+                _more = QLabel(
+                    f"{len(rows) - 50} more in {group} not shown.")
+                _more.setTextFormat(Qt.TextFormat.PlainText)
+                _more.setObjectName("muted")
+                _more.setWordWrap(True)
+                layout.addWidget(_more)
         for _failure in _read_failures:
             _fail_lbl = QLabel(_failure)
+            _fail_lbl.setTextFormat(Qt.TextFormat.PlainText)
             _fail_lbl.setObjectName("muted")
             _fail_lbl.setWordWrap(True)
             layout.addWidget(_fail_lbl)

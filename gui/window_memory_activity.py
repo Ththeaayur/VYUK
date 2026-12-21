@@ -53,6 +53,10 @@ def _cap_activity_list(lst, rows):
     """
     if lst is None:
         return
+    if isinstance(rows, bool) or not isinstance(rows, int) \
+            or rows < 1:
+        rows = 6
+    rows = min(rows, 50)
     try:
         count = lst.count()
         if not count:
@@ -73,7 +77,8 @@ def _cap_activity_list(lst, rows):
         # (parent by-eye fix, 2026-11-24: the journal collided
         # with the approval card). The cap still binds at N
         # rows: past it the list shows N rows and scrolls.
-        _heights = [lst.sizeHintForRow(i) for i in range(count)]
+        _heights = [max(0, lst.sizeHintForRow(i))
+                    for i in range(count)]
         _shown = min(count, rows)
         lst.setMinimumHeight(sum(_heights[:_shown]) + 2)
         lst.setMaximumHeight(sum(_heights[:_shown]) + 2)
@@ -111,6 +116,62 @@ def _stamp_in_window(record, cutoff):
     return stamp >= cutoff
 
 
+def _record_state(record):
+    value = record.get("state", "") if isinstance(record, dict) else ""
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _clean_days(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if 0 < value <= 3650 else 0
+
+
+def _clean_count(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, min(value, 9999))
+
+
+def _pending_text(record, key, field):
+    pending = record.get(key) if isinstance(record, dict) else None
+    if not isinstance(pending, dict):
+        return ""
+    value = pending.get(field, "")
+    if not isinstance(value, str):
+        return ""
+    from .task_state import _HIDDEN_CHARS
+    return " ".join(value.translate(_HIDDEN_CHARS).split())
+
+
+def _add_remainder_row(lst, text):
+    item = QListWidgetItem()
+    lst.addItem(item)
+    widget = EmptyState(sentence=text)
+    item.setSizeHint(list_item_size_hint(widget))
+    lst.setItemWidget(item, widget)
+
+
+def _queue_count(records, key, field):
+    count = 0
+    for record in records if isinstance(records, (list, tuple)) else []:
+        if not isinstance(record, dict):
+            continue
+        kind = record.get("kind", "")
+        if isinstance(kind, str) and kind.strip().lower() == "goal":
+            continue
+        if _record_state(record) not in ("running", "paused",
+                                         "verifying"):
+            continue
+        task_id = record.get("task_id")
+        if task_id is None or isinstance(task_id, bool) or (
+                isinstance(task_id, str) and not task_id.strip()):
+            continue
+        if _pending_text(record, key, field):
+            count += 1
+    return count
+
+
 # Phase 1: the inline approval card's 60 s silence window.
 _COUNTDOWN_TOTAL_S = 60
 
@@ -131,7 +192,9 @@ class _CountdownHairline(QWidget):
         self._remaining = _COUNTDOWN_TOTAL_S
 
     def set_remaining(self, seconds):
-        """Set the seconds left (clamped to the 60 s window)."""
+        if isinstance(seconds, bool) or not isinstance(
+                seconds, (int, float)) or seconds != seconds:
+            return
         self._remaining = max(
             0, min(_COUNTDOWN_TOTAL_S, int(seconds)))
         self.update()
@@ -194,17 +257,27 @@ class _ApprovalCard(HudPanel):
         from voice_assistant.gui.pending_approval import (
             pending_approval_summary)
         tool, summary = pending_approval_summary(pending)
+        from .task_state import _HIDDEN_CHARS as _HC
+        tool = " ".join(str(tool or "").translate(_HC).split())[:200]
         layout = self.content_layout()
         title = QLabel(
             f"Approval needed — {tool}" if tool else "Approval needed")
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setObjectName("sectionTitle")
         layout.addWidget(title)
-        for line in str(summary).split("\n"):
-            if not line.strip():
-                continue
-            lbl = QLabel(line)
+        _summary_lines = [line for line in str(summary).split("\n")
+                          if line.strip()]
+        for line in _summary_lines[:20]:
+            lbl = QLabel(" ".join(str(line).split())[:1000])
+            lbl.setTextFormat(Qt.TextFormat.PlainText)
             lbl.setWordWrap(True)
             layout.addWidget(lbl)
+        if len(_summary_lines) > 20:
+            _more = QLabel(
+                f"... and {len(_summary_lines) - 20} more line(s) "
+                "not shown")
+            _more.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(_more)
         self._countdown = QLabel(self._countdown_text())
         self._countdown.setWordWrap(True)
         layout.addWidget(self._countdown)
@@ -274,6 +347,9 @@ class _ApprovalCard(HudPanel):
     def set_remaining(self, seconds):
         """Set the seconds left; label + hairline read the same
         value (B-A02 — they can never disagree)."""
+        if isinstance(seconds, bool) or not isinstance(
+                seconds, (int, float)) or seconds != seconds:
+            return
         self._remaining = max(
             0, min(_COUNTDOWN_TOTAL_S, int(seconds)))
         self._countdown.setText(self._countdown_text())
@@ -320,14 +396,13 @@ class _ApprovalCard(HudPanel):
             # Click-time lookup on the window: _resolve_pending
             # is owned by the Home builder (window_home_hud.py)
             # and may be spied on in tests — never cached.
-            self._window._resolve_pending(self._task_id, bool(approved))
-        except AttributeError:
-            # The resolver is not built yet: leave the card live
-            # (its timer keeps running) rather than pretending
-            # the answer landed.
+            self._window._resolve_pending(
+                self._task_id, approved is True)
+        except Exception:
+            self._countdown.setText(
+                "That answer did not land — try again. "
+                + self._countdown_text())
             return
-        except Exception:  # noqa: BLE001 — a failed resolve
-            pass  # still refreshes: the ledger is the truth.
         self._resolved = True
         try:
             self._timer.stop()
@@ -349,17 +424,25 @@ class _ApprovalCard(HudPanel):
             self._timer.stop()
         except Exception:  # noqa: BLE001 — teardown never raises
             pass
-        self._countdown.setText("Denied — no answer in 60 s")
         self._hairline.set_remaining(0)
+        try:
+            self._window._resolve_pending(self._task_id, False)
+        except Exception:
+            self._resolved = False
+            try:
+                self._allow_btn.setEnabled(False)
+            except Exception:
+                pass
+            self._countdown.setText(
+                "No answer in 60 s — the denial did not land; "
+                "choose Don't allow to deny it.")
+            return
+        self._countdown.setText("Denied — no answer in 60 s")
         for btn in (self._allow_btn, self._deny_btn):
             try:
                 btn.setEnabled(False)
-            except Exception:  # noqa: BLE001 — teardown never raises
+            except Exception:
                 pass
-        try:
-            self._window._resolve_pending(self._task_id, False)
-        except Exception:  # noqa: BLE001 — silence still denied
-            pass  # on the card; the refresh shows the truth.
         try:
             # The denial stays readable briefly, then the
             # refresh clears the card (the approval is gone).
@@ -398,6 +481,7 @@ class MemoryActivityMixin:
         # selected Mission Log mission across the rebuild, by
         # task_id; if it is gone, the pane says so (below).
         _prev_log_task = None
+        _prev_log_occurrence = 0
         _ml_prev = getattr(self, "_mission_log_list", None)
         if _ml_prev is not None:
             try:
@@ -406,6 +490,17 @@ class MemoryActivityMixin:
                     _d = _cur.data(Qt.ItemDataRole.UserRole)
                     if isinstance(_d, dict):
                         _prev_log_task = _d.get("task_id")
+                        _seen = 0
+                        for _i in range(_ml_prev.count()):
+                            _row = _ml_prev.item(_i).data(
+                                Qt.ItemDataRole.UserRole)
+                            if (isinstance(_row, dict)
+                                    and _row.get("task_id")
+                                    == _prev_log_task):
+                                if _ml_prev.item(_i) is _cur:
+                                    _prev_log_occurrence = _seen
+                                    break
+                                _seen += 1
             except Exception:  # noqa: BLE001 — no selection kept
                 _prev_log_task = None
         records = None
@@ -414,6 +509,8 @@ class MemoryActivityMixin:
             from voice_assistant.core.gui_facade import TaskLedger  # Phase 3 B1a-2: moved to core/brain/
 
             records = TaskLedger().all_records()
+            if not isinstance(records, (list, tuple)):
+                raise ValueError("task ledger did not return a list")
         except Exception as exc:  # noqa: BLE001 — the page still builds
             records = None
             load_error = plain_error_text(exc)
@@ -473,14 +570,44 @@ class MemoryActivityMixin:
                         why, "Reopen Activity to try again"))
                 _item.setSizeHint(list_item_size_hint(_widget))
                 _ml_unavail.setItemWidget(_item, _widget)
+            for _section in ("in_progress", "history", "mission_log"):
+                self._update_activity_headline(
+                    _section, "Task history unavailable")
+            for _attr in ("_activity_pending_btn",
+                          "_activity_question_btn",
+                          "_activity_reconcile_btn",
+                          "_activity_recovery_btn",
+                          "_activity_away_report_btn",
+                          "_activity_missed_btn"):
+                _btn = getattr(self, _attr, None)
+                if _btn is not None:
+                    _btn.setVisible(False)
+            _journal_list = getattr(
+                self, "_activity_journal_list", None)
+            if _journal_list is not None:
+                for _i in range(_journal_list.count()):
+                    _w = _journal_list.itemWidget(
+                        _journal_list.item(_i))
+                    if _w is not None:
+                        _w.setParent(None)
+                        _w.deleteLater()
+                _journal_list.clear()
+            _jheader = getattr(self, "_activity_journal_label", None)
+            if _jheader is not None:
+                _jheader.setText("Journal — unavailable")
+            _jfooter = getattr(self, "_activity_journal_footer", None)
+            if _jfooter is not None:
+                _jfooter.setText("")
+                _jfooter.setVisible(False)
+            self._publish_mission_rail([])
             return
         records = [r for r in records if isinstance(r, dict)]
         live = [r for r in records
-                if str(r.get("state", "")) not in
+                if _record_state(r) not in
                 ("completed", "failed", "cancelled")]
         done = [r for r in records
-                if str(r.get("state", "")) in ("completed", "failed",
-                                                "cancelled")]
+                if _record_state(r) in ("completed", "failed",
+                                         "cancelled")]
         live.sort(key=_activity_stamp_key, reverse=True)
         done.sort(key=_activity_stamp_key, reverse=True)
         # Screen 3 Activity: the headline lines, from the same
@@ -512,6 +639,17 @@ class MemoryActivityMixin:
         except Exception:  # noqa: BLE001 — gate unreadable: no hint
             pending_tool = pending_summary = None
         pending_used = False
+        _live_total = len(live)
+        if _live_total > 200:
+            _priority = [r for r in live if _pending_text(
+                r, "pending_approval", "tool") or _pending_text(
+                r, "pending_question", "question") or _pending_text(
+                r, "pending_reconcile", "question")]
+            _priority_ids = {id(r) for r in _priority}
+            _chosen = {id(r) for r in (
+                _priority + [r for r in live
+                             if id(r) not in _priority_ids])[:200]}
+            live = [r for r in live if id(r) in _chosen]
         # B-A03: when idle, the designed empty state lives in the
         # rail (resting hollow ring + "Nothing in progress right
         # now." + "Ask VYUK to start something."). The list below
@@ -531,9 +669,9 @@ class MemoryActivityMixin:
             # card renders for it as well. A running row is
             # excluded on purpose: the live gate hint owns it.
             coord_pending = (
-                str(r.get("state", "")) in ("paused", "verifying")
-                and isinstance(r.get("pending_approval"), dict)
-                and bool(r.get("pending_approval", {}).get("tool")))
+                _record_state(r) in ("paused", "verifying")
+                and bool(_pending_text(
+                    r, "pending_approval", "tool")))
             hint_tool = hint_summary = None
             if (pending_tool is not None and not pending_used
                     and not coord_pending):
@@ -624,6 +762,11 @@ class MemoryActivityMixin:
                     _QTimer.singleShot(0, _fix_card_height)
                 except Exception:  # noqa: BLE001 — cosmetic
                     pass
+        if _live_total > len(live):
+            _add_remainder_row(
+                in_progress,
+                f"{_live_total - len(live)} more in-progress "
+                "task(s) not shown.")
         # §7 consumers batch 7: the recovery offer's visibility
         # + count, refreshed with the rows above. The button
         # itself is built with the Activity page; until then
@@ -640,7 +783,7 @@ class MemoryActivityMixin:
         try:
             from voice_assistant.gui.pending_approval import (
                 pending_approvals_count)
-            _n_pending = pending_approvals_count()
+            _n_pending = _clean_count(pending_approvals_count())
         except Exception:  # noqa: BLE001 — a count never
             _n_pending = 0  # breaks the page.
         _pending_btn = getattr(self, "_activity_pending_btn", None)
@@ -653,11 +796,8 @@ class MemoryActivityMixin:
         # refreshed with the rows above, same shape as the
         # approvals offer. Hidden while no question is
         # pending.
-        _n_questions = sum(
-            1 for r in live
-            if str(r.get("state", "")) == "paused"
-            and isinstance(r.get("pending_question"), dict)
-            and bool(r.get("pending_question", {}).get("question")))
+        _n_questions = _queue_count(records, "pending_question",
+                                    "question")
         _question_btn = getattr(self, "_activity_question_btn", None)
         if _question_btn is not None:
             _question_btn.setVisible(_n_questions > 0)
@@ -668,11 +808,8 @@ class MemoryActivityMixin:
         # refreshed with the rows above, same shape as the
         # approvals and questions offers. Hidden while no
         # reconcile decision is pending.
-        _n_reconciles = sum(
-            1 for r in live
-            if str(r.get("state", "")) == "paused"
-            and isinstance(r.get("pending_reconcile"), dict)
-            and bool(r.get("pending_reconcile", {}).get("question")))
+        _n_reconciles = _queue_count(records, "pending_reconcile",
+                                     "question")
         _reconcile_btn = getattr(self, "_activity_reconcile_btn", None)
         if _reconcile_btn is not None:
             _reconcile_btn.setVisible(_n_reconciles > 0)
@@ -702,7 +839,7 @@ class MemoryActivityMixin:
         try:
             from voice_assistant.gui.pending_approval import (
                 missed_approvals_count)
-            _n_missed = missed_approvals_count()
+            _n_missed = _clean_count(missed_approvals_count())
         except Exception:  # noqa: BLE001 — a count never
             _n_missed = 0  # breaks the page.
         _missed_btn = getattr(self, "_activity_missed_btn", None)
@@ -783,8 +920,10 @@ class MemoryActivityMixin:
             _header = getattr(self, "_activity_journal_label", None)
             _footer = getattr(self, "_activity_journal_footer", None)
             if (isinstance(_journal_result, dict)
-                    and _journal_result.get("ok")):
-                _attention_n = len(_journal_result.get("rows") or [])
+                    and _journal_result.get("ok") is True):
+                _jrows = _journal_result.get("rows")
+                _attention_n = len(_jrows) if isinstance(
+                    _jrows, (list, tuple)) else 0
                 if _header is not None:
                     _n_attention = _attention_n + _n_pending
                     # Activity empty-state fix (2026-11-26): no
@@ -799,8 +938,8 @@ class MemoryActivityMixin:
                 if _footer is not None:
                     _jcounts = _journal_result.get("counts") or {}
                     _footer.setText(
-                        f"{int(_jcounts.get('done', 0))} reconciled "
-                        "— see History")
+                        f"{_clean_count(_jcounts.get('done', 0))} "
+                        "reconciled — see History")
                     _footer.setVisible(True)
             elif _footer is not None:
                 _footer.setText("")
@@ -813,7 +952,10 @@ class MemoryActivityMixin:
         # read above (attention rows carry the declared
         # compensations).
         _hist_state = getattr(self, "_history_state", "All")
-        _hist_days = getattr(self, "_history_days", 0)
+        if _hist_state not in ("All", "Done", "Failed", "Partial",
+                               "Cancelled"):
+            _hist_state = "All"
+        _hist_days = _clean_days(getattr(self, "_history_days", 0))
         _hist_cutoff = None
         if _hist_days:
             _hist_cutoff = (datetime.datetime.now(datetime.timezone.utc)
@@ -840,9 +982,14 @@ class MemoryActivityMixin:
                 _btn.setText(_state if _n == 0 else f"{_state} ({_n})")
         _journal_rows = []
         if (isinstance(_journal_result, dict)
-                and _journal_result.get("ok")):
-            _journal_rows = _journal_result.get("rows") or []
-        _shown_history = 0
+                and _journal_result.get("ok") is True
+                and isinstance(_journal_result.get("rows"),
+                               (list, tuple))):
+            _journal_rows = _journal_result.get("rows")
+        _history_matches = []
+        _history_undated = 0
+        _history_future = 0
+        _now_utc = datetime.datetime.now(datetime.timezone.utc)
         for r in done:
             rendered = render_task(r)
             if (_hist_state != "All"
@@ -851,8 +998,31 @@ class MemoryActivityMixin:
             if _hist_cutoff is not None and not _stamp_in_window(
                     r, _hist_cutoff):
                 continue
+            _history_matches.append((r, rendered))
+            if _hist_cutoff is not None:
+                _stamp = _activity_stamp(r)
+                if _stamp is None:
+                    _history_undated += 1
+                elif _stamp > _now_utc:
+                    _history_future += 1
+        for r, rendered in _history_matches[:200]:
             self._add_history_row(history, r, rendered, _journal_rows)
-            _shown_history += 1
+        _shown_history = min(len(_history_matches), 200)
+        if len(_history_matches) > 200:
+            _add_remainder_row(
+                history,
+                f"{len(_history_matches) - 200} more finished "
+                "task(s) match but are not shown.")
+        if _history_undated or _history_future:
+            _bits = []
+            if _history_undated:
+                _bits.append(f"{_history_undated} undated")
+            if _history_future:
+                _bits.append(f"{_history_future} future-dated")
+            _add_remainder_row(
+                history,
+                "Included in this time filter: "
+                + " and ".join(_bits) + " record(s).")
         if not _shown_history and done:
             # Phase 0: shared EmptyState, same words, no text row.
             # B-A03: History carries ring + line only, no
@@ -887,7 +1057,11 @@ class MemoryActivityMixin:
                     _w.deleteLater()
             mission_log.clear()
             state_filter = getattr(self, "_mission_log_state", "All")
-            days = getattr(self, "_mission_log_days", 0)
+            if state_filter not in ("All", "Running", "Done",
+                                    "Failed", "Partial"):
+                state_filter = "All"
+            days = _clean_days(
+                getattr(self, "_mission_log_days", 0))
             cutoff = None
             if days:
                 cutoff = (datetime.datetime.now(datetime.timezone.utc)
@@ -895,6 +1069,10 @@ class MemoryActivityMixin:
             shown = 0
             ordered = sorted(records, key=_activity_stamp_key,
                              reverse=True)
+            _mission_matches = []
+            _mission_undated = 0
+            _mission_future = 0
+            _now_utc = datetime.datetime.now(datetime.timezone.utc)
             for r in ordered:
                 rendered = render_task(r)
                 state = rendered.get("state") or "Unknown"
@@ -909,6 +1087,14 @@ class MemoryActivityMixin:
                 if cutoff is not None and not _stamp_in_window(
                         r, cutoff):
                     continue
+                _mission_matches.append((r, rendered))
+                if cutoff is not None:
+                    _stamp = _activity_stamp(r)
+                    if _stamp is None:
+                        _mission_undated += 1
+                    elif _stamp > _now_utc:
+                        _mission_future += 1
+            for r, rendered in _mission_matches[:200]:
                 add_task_row(mission_log, rendered, parent=mission_log)
                 item = mission_log.item(mission_log.count() - 1)
                 if item is not None:
@@ -924,6 +1110,21 @@ class MemoryActivityMixin:
                         r.get("verification") or [])
                     item.setData(Qt.ItemDataRole.UserRole, stored)
                 shown += 1
+            if len(_mission_matches) > 200:
+                _add_remainder_row(
+                    mission_log,
+                    f"{len(_mission_matches) - 200} more "
+                    "mission(s) match but are not shown.")
+            if _mission_undated or _mission_future:
+                _bits = []
+                if _mission_undated:
+                    _bits.append(f"{_mission_undated} undated")
+                if _mission_future:
+                    _bits.append(f"{_mission_future} future-dated")
+                _add_remainder_row(
+                    mission_log,
+                    "Included in this time filter: "
+                    + " and ".join(_bits) + " record(s).")
             if not shown and records:
                 # Phase 0: shared EmptyState, same words, no text
                 # row. B-A03: Mission Log carries ring + line
@@ -948,13 +1149,16 @@ class MemoryActivityMixin:
             # pane says so instead of showing a stale trace.
             if _prev_log_task:
                 _found = None
+                _seen = 0
                 for _i in range(mission_log.count()):
                     _d = mission_log.item(_i).data(
                         Qt.ItemDataRole.UserRole)
                     if (isinstance(_d, dict)
                             and _d.get("task_id") == _prev_log_task):
-                        _found = _i
-                        break
+                        if _seen == _prev_log_occurrence:
+                            _found = _i
+                            break
+                        _seen += 1
                 if _found is not None:
                     mission_log.setCurrentRow(_found)
                     self._on_mission_log_selected(
@@ -1067,14 +1271,20 @@ class MemoryActivityMixin:
             return
         mapped = None
         task_id = None
-        if live:
-            newest = live[0]
-            task_id = str(newest.get("task_id") or "")
+        _mappable = []
+        for _record in live if isinstance(live, (list, tuple)) else []:
+            if not isinstance(_record, dict):
+                continue
             try:
-                mapped = mission_state_for_record(
-                    newest, live_count=len(live))
-            except Exception:  # noqa: BLE001 — idle, not broken
-                mapped = None
+                _candidate = mission_state_for_record(_record)
+            except Exception:
+                _candidate = None
+            if _candidate is not None:
+                _mappable.append((_record, _candidate))
+        if _mappable:
+            _record, mapped = _mappable[0]
+            mapped["live_count"] = min(len(_mappable), 999)
+            task_id = str(_record.get("task_id") or "")
         self._mission_rail_task_id = task_id
         try:
             from voice_assistant.gui.state_bus import (
@@ -1137,12 +1347,13 @@ class MemoryActivityMixin:
             # fallback below still runs when it returns False.
             from voice_assistant.gui.pending_approval import (
                 cancel_held_task)
-            stopped = cancel_held_task(task_id, live_coordinator=coord)
+            stopped = cancel_held_task(
+                task_id, live_coordinator=coord) is True
         if not stopped:
             try:
                 from voice_assistant.core.gui_facade import TaskLedger
-                stopped = bool(TaskLedger().abandon_record(
-                    task_id, reason="cancelled by the user"))
+                stopped = TaskLedger().abandon_record(
+                    task_id, reason="cancelled by the user") is True
             except Exception:  # noqa: BLE001 — nothing written
                 stopped = False
         if stopped:
@@ -1188,7 +1399,7 @@ class MemoryActivityMixin:
         is Partial, one without is Cancelled. The buckets are
         mutually exclusive and sum to All (the leg pins this).
         """
-        raw = str((record or {}).get("state", ""))
+        raw = _record_state(record or {})
         if raw == "cancelled":
             return ("Partial"
                     if (rendered or {}).get("state") == "Partial"
@@ -1216,16 +1427,21 @@ class MemoryActivityMixin:
             for step in (record.get("steps") or [])
             if isinstance(step, dict) and step.get("handle_id")}
         matched = None
-        for jrow in journal_rows or []:
+        for jrow in journal_rows if isinstance(
+                journal_rows, (list, tuple)) else []:
             if (isinstance(jrow, dict) and jrow.get("handle_id")
                     and str(jrow.get("handle_id")) in handles):
                 if matched is None:
                     matched = jrow
-                if jrow.get("compensations"):
+                _comps = jrow.get("compensations")
+                if isinstance(_comps, (list, tuple)) and _comps:
                     matched = jrow
                     break
+        _matched_comps = matched.get("compensations") \
+            if matched is not None else None
         if (matched is not None
-                and (matched.get("compensations") or [])):
+                and isinstance(_matched_comps, (list, tuple))
+                and _matched_comps):
             undo_btn = QPushButton("Undo")
             undo_btn.setObjectName("activityTextAction")
             undo_btn.clicked.connect(

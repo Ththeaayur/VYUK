@@ -56,6 +56,7 @@ from .style import (
     RADIUS_BTN,
 )
 from voice_assistant.core.gui_facade import qsettings_contains, qsettings_get, qsettings_remove, qsettings_set, qsettings_set_noted
+from .plain_error import clean_display_text
 
 
 
@@ -812,8 +813,9 @@ class SettingsVoiceMixin:
             label.setText(text)
 
     def _on_briefing_preset_toggled(self, on: bool):
+        on = on is True
         if qsettings_set_noted(
-                "voice/briefing_preset", bool(on),
+                "voice/briefing_preset", on,
                 settings=self.settings):
             return
         chk = getattr(self, "chk_briefing_preset", None)
@@ -835,8 +837,9 @@ class SettingsVoiceMixin:
         Lives HERE, beside the card that connects it (a handler
         on another mixin leaves a bare SettingsVoiceMixin build
         raising AttributeError — the loophole batch 5 lesson)."""
+        on = on is True
         try:
-            config.calendar_quiet_enabled = bool(on)
+            config.calendar_quiet_enabled = on
         except Exception:  # noqa: BLE001 — the toggle still shows
             pass
         saved = True
@@ -848,7 +851,7 @@ class SettingsVoiceMixin:
         except Exception:
             saved = False
         try:
-            qsettings_set("quiet/calendar_quiet_enabled", bool(on),
+            qsettings_set("quiet/calendar_quiet_enabled", on,
                           settings=self.settings)
         except Exception:
             saved = False
@@ -906,6 +909,7 @@ class SettingsVoiceMixin:
         — the label says so, and voice goals refuse honestly.
         """
         from voice_assistant.core.gui_facade import voice_text_bridge as _bridge_mod
+        checked = checked is True
         if checked:
             _bridge_mod.enable_voice_bridge()
             try:
@@ -935,6 +939,7 @@ class SettingsVoiceMixin:
         # just the stored value. When no undo store is configured
         # yet, or recording fails, the toggle applies exactly as
         # today, unrecorded — recording must never break it.
+        enabled = enabled is True
         try:
             from voice_assistant.core.gui_facade import undo_producers_p1 as _prod
         except Exception:  # noqa: BLE001
@@ -947,13 +952,17 @@ class SettingsVoiceMixin:
                 _prod.ensure_producers_registered()
                 result = _prod.apply_setting_change(
                     _SoundsEnabledStore(self), "sounds_enabled",
-                    bool(enabled))
-                if result.get("ok"):
+                    enabled)
+                if isinstance(result, dict) and result.get("ok") is True:
                     return
             except Exception:  # noqa: BLE001 — fall through, apply directly
                 pass
+        if not self._settings_toggle_saved(
+                "sounds_enabled", enabled,
+                getattr(self, "chk_sounds", None),
+                "the interface sounds switch"):
+            return
         self.earcons.set_enabled(enabled)
-        qsettings_set("sounds_enabled", enabled, settings=self.settings)
         self._note_settings_feedback(
             "Interface sounds on — applied."
             if enabled else "Interface sounds off — applied.")
@@ -981,23 +990,31 @@ class SettingsVoiceMixin:
             except Exception:  # noqa: BLE001
                 return
         try:
+            enabled = enabled is True
             stored = {
-                _fos.PROMPT_SEEN_KEY: bool(qsettings_get(
-                    _fos.PROMPT_SEEN_KEY, settings=self.settings)),
+                _fos.PROMPT_SEEN_KEY: qsettings_get(
+                    _fos.PROMPT_SEEN_KEY,
+                    settings=self.settings) is True,
                 _fos.CHOICE_KEY: str(qsettings_get(
                     _fos.CHOICE_KEY, settings=self.settings) or ""),
             }
             now_iso = datetime.now().isoformat(timespec="seconds")
-            updated = _fos.apply_choice(stored, bool(enabled), now_iso)
+            updated = _fos.apply_choice(stored, enabled, now_iso)
             saved = True
             for key, value in updated.items():
-                # Round-3 item 14: the user's first-open choice
-                # must persist — a write that never lands asks
-                # them again at the next launch. Noted on failure;
-                # the surrounding try still guards the rest.
                 if not qsettings_set_noted(
                         key, value, settings=self.settings):
                     saved = False
+            if not saved:
+                for key, value in stored.items():
+                    qsettings_set_noted(
+                        key, value, settings=self.settings)
+                chk = getattr(
+                    self, "chk_continuous_display", None)
+                if chk is not None:
+                    chk.blockSignals(True)
+                    chk.setChecked(not enabled)
+                    chk.blockSignals(False)
             # UI settings slice: the choice had no visible
             # feedback. The wording must not claim capture
             # starts — this only changes the gate (see the
@@ -1009,15 +1026,48 @@ class SettingsVoiceMixin:
                  "Continuous display off — saved.")
                 if saved else
                 "Continuous display could not be saved — the "
-                "stored choice is unchanged.")
+                "switch is back as it was; check it again "
+                "after a restart.")
         except Exception:  # noqa: BLE001 — never break the page
             pass
 
     def _on_volume_changed(self, value: int):
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)):
+            return
+        number = float(value)
+        if number != number or number in (
+                float("inf"), float("-inf")):
+            return
+        value = max(0, min(100, int(round(number))))
+        if not qsettings_set_noted(
+                "sounds_volume", value / 100.0,
+                settings=self.settings):
+            try:
+                saved = float(qsettings_get(
+                    "sounds_volume", settings=self.settings))
+                if saved != saved or saved in (
+                        float("inf"), float("-inf")):
+                    saved = 0.5
+            except Exception:
+                saved = 0.5
+            saved = max(0.0, min(1.0, saved))
+            self.earcons.set_volume(saved)
+            slider = getattr(self, "slider_volume", None)
+            if slider is not None:
+                slider.blockSignals(True)
+                try:
+                    slider.setValue(int(round(saved * 100)))
+                finally:
+                    slider.blockSignals(False)
+            label = getattr(self, "lbl_volume", None)
+            if label is not None:
+                label.setText(f"{int(round(saved * 100))}%")
+            self._note_settings_feedback(
+                "Couldn't save the sounds volume \u2014 it stays "
+                "as it was.")
+            return
         self.earcons.set_volume(value / 100.0)
-        qsettings_set("sounds_volume", value / 100.0, settings=self.settings)
-        # UI settings slice: the readout IS this slider's
-        # feedback (no status-line spam per tick).
         label = getattr(self, "lbl_volume", None)
         if label is not None:
             label.setText(f"{value}%")
@@ -1054,13 +1104,30 @@ class SettingsVoiceMixin:
             audition.set_enabled(self.earcons.enabled)
         except Exception:  # noqa: BLE001
             pass
-        record = audition.play(name)
+        try:
+            record = audition.play(name)
+        except Exception:
+            record = None
         if label is not None:
-            if record.get("played"):
+            shown = clean_display_text(name, limit=80) or "that sound"
+            if isinstance(record, dict) and record.get(
+                    "played") is True:
+                gain = record.get("gain_db")
+                gain_text = (
+                    f"{gain:g}" if isinstance(gain, (int, float))
+                    and not isinstance(gain, bool)
+                    and gain == gain and abs(gain) != float("inf")
+                    else "unknown")
                 label.setText(
-                    f"Played {name} (audition only, gain {record.get('gain_db')} dB to match the shipped -20 dBFS standard).")
+                    f"Played {shown} (audition only, gain "
+                    f"{gain_text} dB to match the shipped -20 dBFS "
+                    "standard).")
             else:
-                label.setText(f"Not played: {record.get('reason')}")
+                reason = clean_display_text(
+                    record.get("reason") if isinstance(
+                        record, dict) else "", limit=200)
+                label.setText(
+                    f"Not played: {reason or 'no reason was given'}")
 
 class _SoundsEnabledStore:
     """Mapping adapter for the sounds toggle, for the shared
@@ -1086,19 +1153,17 @@ class _SoundsEnabledStore:
     def __getitem__(self, key):
         if key != "sounds_enabled":
             raise KeyError(key)
-        return bool(qsettings_get(key, settings=self._page.settings))
+        return qsettings_get(key, settings=self._page.settings) is True
 
     def __setitem__(self, key, value):
         if key != "sounds_enabled":
             raise KeyError(key)
-        self._page.earcons.set_enabled(bool(value))
-        qsettings_set(key, bool(value), settings=self._page.settings)
+        value = value is True
+        qsettings_set(key, value, settings=self._page.settings)
+        self._page.earcons.set_enabled(value)
 
     def __delitem__(self, key):
         if key != "sounds_enabled":
             raise KeyError(key)
-        try:
-            qsettings_remove(key, settings=self._page.settings)
-        except Exception:  # noqa: BLE001
-            pass
+        qsettings_remove(key, settings=self._page.settings)
         self._page.earcons.set_enabled(True)

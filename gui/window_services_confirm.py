@@ -311,6 +311,80 @@ class ServicesConfirmMixin:
     Confirm-gate dialog builders/handlers, capture indicator,
     and the voice-confirm sets.
     """
+
+    def _confirm_tray_notice(self, title, body):
+        try:
+            tray = getattr(self, "tray", None)
+            if tray is None or self.isActiveWindow():
+                return False
+            for probe in ("supportsMessages", "isVisible"):
+                fn = getattr(tray, probe, None)
+                if not callable(fn):
+                    return False
+                if fn() is not True:
+                    return False
+            if isinstance(title, bool) or not isinstance(
+                    title, (str, int, float)) \
+                    or isinstance(body, bool) or not isinstance(
+                        body, (str, int, float)):
+                return False
+            if isinstance(title, float) and (
+                    title != title or title in (
+                        float("inf"), float("-inf"))):
+                return False
+            if isinstance(body, float) and (
+                    body != body or body in (
+                        float("inf"), float("-inf"))):
+                return False
+            format_chars = frozenset(
+                "\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+                "\u202a\u202b\u202c\u202d\u202e\u2060\u2066"
+                "\u2067\u2068\u2069\u206a\u206b\u206c\u206d"
+                "\u206e\u206f\ufeff")
+
+            def _clean(value):
+                text = "".join(
+                    ch for ch in str(value)
+                    if ch not in format_chars
+                    and not 0x7f <= ord(ch) <= 0x9f
+                    and not 0xd800 <= ord(ch) <= 0xdfff
+                    and not 0xe0000 <= ord(ch) <= 0xe007f)
+                return " ".join(text.split())
+
+            clean_title = _clean(title)[:120]
+            clean_body = _clean(body)[:300]
+            if not clean_title or not clean_body:
+                return False
+            now = time.monotonic()
+            history = getattr(self, "_confirm_tray_history", None)
+            if not isinstance(history, list):
+                history = self._confirm_tray_history = []
+            clean_history = []
+            for entry in history:
+                if isinstance(entry, (tuple, list)) \
+                        and len(entry) >= 3 \
+                        and isinstance(entry[0], (int, float)) \
+                        and not isinstance(entry[0], bool) \
+                        and entry[0] == entry[0] \
+                        and 0 <= now - entry[0] < 60.0 \
+                        and isinstance(entry[1], str) \
+                        and isinstance(entry[2], str):
+                    clean_history.append(
+                        (entry[0], entry[1], entry[2]))
+            history[:] = clean_history[-100:]
+            if any(t == clean_title and b == clean_body
+                   for _at, t, b in history):
+                return False
+            if len(history) >= 3:
+                return False
+            tray.showMessage(
+                clean_title, clean_body,
+                QSystemTrayIcon.MessageIcon.Information, 5000)
+            history.append((now, clean_title, clean_body))
+            return True
+        except Exception:
+            return False
+
     # ------------------------------------------------- hardening (v4.3)
     def _trunk_password_handler(self, host: str, user: str):
         """voice_agent trunk-password prompt: runs on a tool
@@ -878,19 +952,15 @@ class ServicesConfirmMixin:
         # so a request that arrives while the window is not the
         # active window also surfaces there, naming the
         # permission — same courtesy as _on_confirm_requested.
-        tray = getattr(self, "tray", None)
-        if tray is not None:
-            try:
-                if not self.isActiveWindow():
-                    _label = {"camera": "your camera"}.get(
-                        str(permission_id), str(permission_id))
-                    tray.showMessage(
-                        f"{config.assistant_name} — permission needed",
-                        "VYUK is waiting for your answer before "
-                        f"using {_label}.",
-                        QSystemTrayIcon.MessageIcon.Information, 5000)
-            except Exception:  # noqa: BLE001 — fallback is a courtesy
-                pass
+        _label = {"camera": "your camera"}.get(
+            str(permission_id), str(permission_id))
+        _raw_name = getattr(config, "assistant_name", "")
+        _name = " ".join(_raw_name.split())[:60] \
+            if isinstance(_raw_name, str) else ""
+        self._confirm_tray_notice(
+            f"{_name or 'VYUK'} — permission needed",
+            "VYUK is waiting for your answer before "
+            f"using {_label}.")
         try:
             dlg, choice = self._build_permission_jit_dialog(
                 permission_id)
@@ -924,18 +994,13 @@ class ServicesConfirmMixin:
         # app HAS a tray icon (see _setup_tray / self.tray), so a
         # request that arrives while the window is not the active
         # window also surfaces there, naming the tool.
-        tray = getattr(self, "tray", None)
-        if tray is not None:
-            try:
-                if not self.isActiveWindow():
-                    tray.showMessage(
-                        f"{config.assistant_name} — confirmation needed",
-                        f"VYUK is waiting for your answer before "
-                        f"running "
-                        f"{_tool_friendly_name(tool_name)}.",
-                        QSystemTrayIcon.MessageIcon.Information, 5000)
-            except Exception:  # noqa: BLE001 — fallback is a courtesy
-                pass
+        _raw_name = getattr(config, "assistant_name", "")
+        _name = " ".join(_raw_name.split())[:60] \
+            if isinstance(_raw_name, str) else ""
+        self._confirm_tray_notice(
+            f"{_name or 'VYUK'} — confirmation needed",
+            "VYUK is waiting for your answer before running "
+            f"{_tool_friendly_name(tool_name)}.")
         try:
             try:
                 dlg = self._build_confirm_dialog(

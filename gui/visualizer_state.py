@@ -289,7 +289,7 @@ class OrbStateMixin:
         itself is NOT rewritten, so unmuting returns the orb to
         exactly its prior state behaviour.
         """
-        muted = bool(muted)
+        muted = muted is True
         if muted == self._muted:
             return
         self._muted = muted
@@ -310,7 +310,7 @@ class OrbStateMixin:
         returns the orb to its prior palette (the crossfade
         carries it back).
         """
-        on = bool(on)
+        on = on is True
         if on == self._private:
             return
         self._private = on
@@ -331,7 +331,7 @@ class OrbStateMixin:
         ``motion/reduced`` gate. While set, the ambient rotation /
         swirl / current phases freeze; the energy-driven core and
         the palette state changes keep working."""
-        reduced = bool(reduced)
+        reduced = reduced is True
         if reduced == self._reduced_motion:
             return
         self._reduced_motion = reduced

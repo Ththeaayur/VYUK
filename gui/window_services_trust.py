@@ -5,6 +5,7 @@ Timers/services start + plugin-trust loop + failsafe. Bodies moved
 verbatim; behaviour is unchanged.
 """
 
+import hashlib
 import threading
 from pathlib import Path
 from PySide6.QtCore import QTimer
@@ -341,8 +342,25 @@ class ServicesTrustMixin:
         """Queue one untrusted plugin for the deferred ask.
         Deduped by (filename, sha256): a changed file is a new
         question, the same file asked twice is not."""
-        entry = (str(filename), str(sha256),
-                 tuple(capabilities) if capabilities else None)
+        if (not isinstance(filename, str)
+                or Path(filename).name != filename
+                or "\\" in filename or ":" in filename
+                or not filename.casefold().endswith(".py")
+                or not isinstance(sha256, str)
+                or len(sha256) != 64
+                or any(ch not in "0123456789abcdef"
+                       for ch in sha256)):
+            return False
+        caps = None
+        if isinstance(capabilities, (list, tuple)):
+            cleaned = tuple(
+                cap.strip().lower() for cap in capabilities
+                if isinstance(cap, str)
+                and cap.strip().lower().replace("_", "").replace(
+                    "-", "").isalnum()
+                and len(cap.strip()) <= 32)
+            caps = cleaned or None
+        entry = (filename, sha256, caps)
         lock = getattr(self, "_plugin_trust_lock", None)
         if lock is None:
             lock = self._plugin_trust_lock = threading.Lock()
@@ -350,9 +368,13 @@ class ServicesTrustMixin:
         if queue is None:
             queue = self._plugin_trust_queue = []
         with lock:
-            if (entry[0], entry[1]) not in [
+            if (entry[0], entry[1]) in [
                     (name, sha) for (name, sha, _caps) in queue]:
-                queue.append(entry)
+                return False
+            if len(queue) >= 200:
+                return False
+            queue.append(entry)
+            return True
 
     def _plugin_trust_prompt_adapter(self, filename, sha256,
                                      capabilities=None) -> bool:
@@ -386,22 +408,41 @@ class ServicesTrustMixin:
             if manifest is None:
                 return  # no list to govern by: everything refuses
             trusted = plugin_loader.load_user_trusted_plugins()
-            for path in sorted(plugin_loader.PLUGINS_DIR.glob("*.py")):
-                if path.name.startswith("_"):
+            manifest_folded = {str(name).casefold()
+                               for name in manifest}
+            seen_stems = set()
+            candidates = plugin_loader._plugin_files(
+                plugin_loader.PLUGINS_DIR)[:200]
+            for path in candidates:
+                if path.stem.casefold() in seen_stems:
                     continue
-                if path.name in manifest:
-                    continue  # shipped store governs; never queued
+                seen_stems.add(path.stem.casefold())
+                if path.name.casefold() in manifest_folded:
+                    continue
+                if path.is_symlink() or not path.is_file():
+                    continue
                 try:
-                    sha = plugin_loader._sha256_file(path)
-                except Exception:  # noqa: BLE001
+                    with open(path, "rb") as handle:
+                        source_bytes = handle.read(1_000_001)
+                except Exception:
                     continue
+                if len(source_bytes) > 1_000_000:
+                    continue
+                sha = hashlib.sha256(source_bytes).hexdigest()
                 if trusted.get(path.name) == sha:
-                    continue  # already pinned for these bytes
+                    continue
+                text = plugin_loader.decode_plugin_source(
+                    source_bytes)
+                if text is None:
+                    continue
+                static_meta, _static_err = (
+                    plugin_loader.static_plugin_meta(text))
+                if static_meta is None:
+                    continue
                 try:
                     caps = plugin_loader.effective_capabilities(
-                        path.read_text(encoding="utf-8",
-                                       errors="replace"))
-                except Exception:  # noqa: BLE001
+                        text)
+                except Exception:
                     caps = None
                 self._enqueue_plugin_trust(path.name, sha, caps)
         except Exception:  # noqa: BLE001 — the scan is an extra
@@ -423,7 +464,8 @@ class ServicesTrustMixin:
         if lock is None:
             return
         with lock:
-            if self._plugin_trust_asking or not self._plugin_trust_queue:
+            if (getattr(self, "_plugin_trust_asking", False)
+                    or not self._plugin_trust_queue):
                 return
             self._plugin_trust_asking = True
         thread = threading.Thread(
@@ -458,13 +500,13 @@ class ServicesTrustMixin:
                     plugin_loader = None
                 approved = False
                 try:
-                    approved = bool(confirm_gate.request_confirmation(
+                    approved = confirm_gate.request_confirmation(
                         f"Trust plugin {filename}",
                         {"file": filename,
                          "capabilities": (
                              ", ".join(caps) if caps
                              else "not declared"),
-                         "sha256": sha256}))
+                         "sha256": sha256}) is True
                 except Exception:  # noqa: BLE001 — a broken gate denies
                     approved = False
                 if not approved:
@@ -475,9 +517,8 @@ class ServicesTrustMixin:
                 pinned = False
                 if plugin_loader is not None:
                     try:
-                        pinned = bool(
-                            plugin_loader._pin_user_trusted_plugin(
-                                filename, sha256))
+                        pinned = plugin_loader._pin_user_trusted_plugin(
+                            filename, sha256) is True
                     except Exception:  # noqa: BLE001
                         pinned = False
                 if pinned:

@@ -27,13 +27,13 @@ class BrainLocalMixin:
             from voice_assistant.core.gui_facade import downloads
         except Exception as exc:  # noqa: BLE001
             self._set_brain_status(f"ERROR: on-PC brain unavailable. {plain_error_text(exc)}")
-            return
+            return False
         # Session-design Fix C: pressing this button IS the consent
         # — record it before starting, so the brain gate in
         # ensure_local_assets lets the explicit download through.
         # The doctor's "Download her on-PC brain" repair funnels
         # here too, so it is covered by the same line.
-        if record_consent:
+        if record_consent is True:
             try:
                 from voice_assistant.core.voice.local_assets_progress import (
                     record_brain_consent)
@@ -47,23 +47,44 @@ class BrainLocalMixin:
             self.signals.brain_setup_progress.emit(str(line))
 
         def done(*_args):
-            last = getattr(self, "_pack_last_line", "")
-            if last.startswith("ERROR:") or "paused" in last.lower():
-                final = last
+            lines = _args[0] if _args and isinstance(_args[0], list) \
+                else []
+            texts = [str(line) for line in lines]
+            if not texts:
+                texts = [str(getattr(self, "_pack_last_line", ""))]
+            blockers = [
+                line for line in texts
+                if line.startswith("ERROR:")
+                or line.startswith("NEEDS-BRAIN-CONSENT:")
+                or "download skipped" in line.lower()
+                or "download not offered" in line.lower()
+                or "download paused" in line.lower()]
+            if blockers:
+                final = blockers[0]
+                if final.startswith("NEEDS-BRAIN-CONSENT:"):
+                    final = ("Her on-PC brain still needs your "
+                             "download choice.")
+            elif texts and all(
+                    "ready" in line.lower() or "skipped" in line.lower()
+                    or not line.strip() for line in texts):
+                final = ("Offline pack ready — model and voice are "
+                         "on this PC.")
             else:
-                final = "Offline pack ready — model and voice are on this PC."
+                final = texts[-1] if texts else (
+                    "Offline pack setup finished.")
             self.signals.brain_setup_completed.emit(final)
 
         try:
             started = downloads.start(progress, done)
         except Exception as exc:  # noqa: BLE001
             self._set_brain_status(f"ERROR: download failed to start. {plain_error_text(exc)}")
-            return
-        if not started:
+            return False
+        if started is not True:
             self._set_brain_status("A download is already running.")
-            return
+            return False
         self._set_pack_downloading(True)
         self._set_brain_status("Downloading her on-PC brain…")
+        return True
 
     def _set_pack_downloading(self, running: bool):
         if hasattr(self, "btn_setup_local"):
@@ -75,10 +96,13 @@ class BrainLocalMixin:
         try:
             from voice_assistant.core.gui_facade import downloads
 
-            downloads.cancel()
+            cancelled = downloads.cancel()
         except Exception:  # noqa: BLE001
-            pass
-        self._set_brain_status("Pausing — the download will resume where it left off.")
+            cancelled = False
+        if cancelled is True:
+            self._set_brain_status("Pausing — the download will resume where it left off.")
+        else:
+            self._set_brain_status("No download is running.")
 
     def _on_local_setup_completed(self, text: str):
         self._set_pack_downloading(False)
@@ -402,7 +426,7 @@ class BrainLocalMixin:
     def _remove_offline_pack(self):
         # Two-click guard: the first click arms the button, the second one
         # (within this settings visit) actually frees the space.
-        if not getattr(self, "_pack_remove_armed", False):
+        if getattr(self, "_pack_remove_armed", False) is not True:
             self._pack_remove_armed = True
             if hasattr(self, "btn_remove_pack"):
                 self.btn_remove_pack.setText("Click again to remove them and free the space")
@@ -428,7 +452,7 @@ class BrainLocalMixin:
         qsettings_set_noted("setup/local_pack_wanted", False, settings=self.settings)
 
     def _disarm_remove_pack(self):
-        if not getattr(self, "_pack_remove_armed", False):
+        if getattr(self, "_pack_remove_armed", False) is not True:
             return
         self._pack_remove_armed = False
         if hasattr(self, "btn_remove_pack"):

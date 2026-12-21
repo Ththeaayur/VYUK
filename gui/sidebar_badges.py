@@ -30,6 +30,8 @@ centred in the 64 px rail).
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 
@@ -43,17 +45,23 @@ _BADGE_H = 16
 def badge_text(count):
     """The pill text for a count: "" (hide) at None / 0,
     the exact count to 99, "99+" above."""
-    if count is None:
+    if isinstance(count, bool) or not isinstance(count, int):
         return ""
-    try:
-        n = int(count)
-    except (TypeError, ValueError):
-        return ""
+    n = count
     if n <= 0:
         return ""
     if n > 99:
         return "99+"
     return str(n)
+
+
+_HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\Z")
+
+
+def _safe_colour(value, fallback):
+    if isinstance(value, str) and _HEX_COLOUR.match(value.strip()):
+        return value.strip()
+    return fallback
 
 
 def make_badge(button, accent=ACCENT, on_accent=BG):
@@ -63,7 +71,11 @@ def make_badge(button, accent=ACCENT, on_accent=BG):
     badge.setObjectName("navBadge")
     badge.setAttribute(
         Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    accent = _safe_colour(accent, ACCENT)
+    on_accent = _safe_colour(on_accent, BG)
     accent, on_accent = _readable_pair(accent, on_accent)
+    accent = _safe_colour(accent, ACCENT)
+    on_accent = _safe_colour(on_accent, BG)
     badge.setStyleSheet(
         "QLabel#navBadge { background: %s; color: %s;"
         " border-radius: 8px; padding: 0px 5px;"
@@ -104,7 +116,7 @@ def position_badge(badge, button, compact):
         return
     badge.adjustSize()
     width = badge.width()
-    if compact:
+    if compact is True:
         icon_left = max(0, (button.width() - _ICON) // 2)
     else:
         icon_left = 12
@@ -124,7 +136,11 @@ def set_badge(badge, button, count, compact, accent=ACCENT,
             badge.setAccessibleName("")
             badge.hide()
             return
+        accent = _safe_colour(accent, ACCENT)
+        on_accent = _safe_colour(on_accent, BG)
         accent, on_accent = _readable_pair(accent, on_accent)
+        accent = _safe_colour(accent, ACCENT)
+        on_accent = _safe_colour(on_accent, BG)
         badge.setAccessibleName(f"{text} {label}")
         badge.setStyleSheet(
             "QLabel#navBadge { background: %s; color: %s;"
@@ -146,7 +162,7 @@ def reposition_sidebar_badges(window):
     try:
         buttons = getattr(window, "nav_buttons", []) or []
         indices = getattr(window, "_nav_page_indices", []) or []
-        compact = bool(getattr(window, "_sidebar_compact", False))
+        compact = getattr(window, "_sidebar_compact", False) is True
         for attr, page in (("_badge_activity", 1),
                            ("_badge_inbox", 9)):
             badge = getattr(window, attr, None)
@@ -170,7 +186,7 @@ def refresh_sidebar_badges(window):
         inbox = getattr(window, "_badge_inbox", None)
         buttons = getattr(window, "nav_buttons", []) or []
         indices = getattr(window, "_nav_page_indices", []) or []
-        compact = bool(getattr(window, "_sidebar_compact", False))
+        compact = getattr(window, "_sidebar_compact", False) is True
         theme = getattr(window, "_resolved_theme", None) or {}
         accent = (theme.get("accent") if isinstance(theme, dict)
                   else None) or ACCENT

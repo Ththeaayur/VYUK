@@ -53,16 +53,37 @@ class ChatStreamMixin:
         """The plain-words note for one version ("Edited — new
         answer", "Regenerated") — recorded by the window when
         the version was created, never invented here."""
-        notes = getattr(self, "_chat_version_notes", None) or {}
-        return notes.get((msg_id, version), "")
+        notes = getattr(self, "_chat_version_notes", None)
+        if not isinstance(notes, dict):
+            return ""
+        if isinstance(msg_id, bool) or not isinstance(msg_id, int) \
+                or isinstance(version, bool) \
+                or not isinstance(version, int):
+            return ""
+        note = notes.get((msg_id, version), "")
+        if not isinstance(note, str):
+            return ""
+        cleaned = "".join(
+            ch if ch.isprintable() else " " for ch in note)
+        return " ".join(cleaned.split())[:200]
 
     def _note_chat_version(self, msg_id: int, version: int,
                            note: str):
+        if isinstance(msg_id, bool) or not isinstance(msg_id, int) \
+                or isinstance(version, bool) \
+                or not isinstance(version, int) \
+                or not isinstance(note, str):
+            return
         notes = getattr(self, "_chat_version_notes", None)
-        if notes is None:
+        if not isinstance(notes, dict):
             notes = {}
             self._chat_version_notes = notes
-        notes[(msg_id, version)] = note
+        if len(notes) >= 500 and (msg_id, version) not in notes:
+            notes.pop(next(iter(notes)), None)
+        cleaned = "".join(
+            ch if ch.isprintable() else " " for ch in note)
+        notes[(msg_id, version)] = \
+            " ".join(cleaned.split())[:200]
 
     def _chat_note_send(self, text: str):
         """A send just left: tag it with the next turn
@@ -71,7 +92,11 @@ class ChatStreamMixin:
         which kind it was (U4 #30 — the kind rides the done
         callback, not this tag)."""
         try:
-            gen = getattr(self, "_chat_turn_generation", 0) + 1
+            gen = getattr(self, "_chat_turn_generation", 0)
+            if isinstance(gen, bool) or not isinstance(gen, int) \
+                    or gen < 0:
+                gen = 0
+            gen += 1
             self._chat_turn_generation = gen
             self._chat_send_generation = gen
             self._chat_send_text = text
@@ -87,9 +112,13 @@ class ChatStreamMixin:
         generation; a fresh spoken turn clears the marker."""
         try:
             stopped = getattr(self, "_chat_stopped_generation", None)
-            if stopped is None:
+            current = getattr(self, "_chat_send_generation", 0)
+            if isinstance(stopped, bool) \
+                    or not isinstance(stopped, int) \
+                    or isinstance(current, bool) \
+                    or not isinstance(current, int):
                 return False
-            return stopped == getattr(self, "_chat_send_generation", 0)
+            return stopped == current
         except Exception:  # noqa: BLE001
             return False
 
@@ -100,17 +129,32 @@ class ChatStreamMixin:
         lines never arrive here (they are local, through
         on_transcript) and are checked first there."""
         try:
-            if role != "assistant" or not isinstance(text, str) \
-                    or not text:
+            if not isinstance(role, str) \
+                    or role.strip().lower() != "assistant" \
+                    or not isinstance(text, str) or not text:
                 return
             live = getattr(self, "_live_reply", None)
-            if (live is None or live.get("finalized")) \
+            if not isinstance(live, dict):
+                live = None
+                self._live_reply = None
+            elif live.get("finalized") is not True:
+                _reveal = live.get("reveal")
+                _bubble = live.get("bubble")
+                if not callable(getattr(_reveal, "feed", None)) \
+                        or not isinstance(
+                            getattr(_reveal, "full", None), str) \
+                        or not callable(getattr(
+                            _bubble, "update_stream", None)):
+                    live = None
+                    self._live_reply = None
+            if (live is None
+                    or live.get("finalized") is True) \
                     and self._chat_drop_stopped_arrival():
                 # Field-check fix #7 (U4 #29): a chunk of the
                 # answer to the send Stop just cancelled — the
                 # turn is over, so no bubble starts for it.
                 return
-            if live is None or live.get("finalized"):
+            if live is None or live.get("finalized") is True:
                 # First chunk of a reply: streaming starts BEFORE
                 # the live bubble is created, so the chip row does
                 # not rebuild mid-stream (move 15 — the quiet
@@ -137,14 +181,20 @@ class ChatStreamMixin:
                 # from the first word (the earlier sync, before
                 # the bubble existed, still read Send).
                 self._sync_send_button()
-            if live.get("stopped"):
+            if live.get("stopped") is True:
                 return
             live["reveal"].feed(text)
             now = time.monotonic()
             last_push = live.get("last_push_at")
+            if isinstance(last_push, bool) \
+                    or not isinstance(last_push, (int, float)) \
+                    or last_push != last_push \
+                    or last_push in (float("inf"), float("-inf")):
+                last_push = None
+                live["last_push_at"] = None
             if (last_push is not None
                     and now - last_push < _STREAM_PUSH_MIN_INTERVAL_S):
-                if not live.get("flush_scheduled"):
+                if live.get("flush_scheduled") is not True:
                     live["flush_scheduled"] = True
                     remaining_ms = max(1, int(
                         (_STREAM_PUSH_MIN_INTERVAL_S
@@ -159,12 +209,20 @@ class ChatStreamMixin:
 
     def _flush_live_reveal(self, live):
         try:
+            if not isinstance(live, dict):
+                return
             live["flush_scheduled"] = False
             if getattr(self, "_live_reply", None) is not live:
                 return
-            if live.get("finalized") or live.get("stopped"):
+            if live.get("finalized") is True \
+                    or live.get("stopped") is True:
                 return
             last_push = live.get("last_push_at")
+            if isinstance(last_push, bool) \
+                    or not isinstance(last_push, (int, float)) \
+                    or last_push != last_push \
+                    or last_push in (float("inf"), float("-inf")):
+                last_push = None
             if last_push is not None:
                 remaining = _STREAM_PUSH_MIN_INTERVAL_S - (
                     time.monotonic() - last_push)
@@ -179,8 +237,16 @@ class ChatStreamMixin:
             pass
 
     def _push_live_reveal(self, live):
+        if not isinstance(live, dict):
+            return
+        _reveal = live.get("reveal")
+        _bubble = live.get("bubble")
+        if not callable(getattr(_bubble, "update_stream", None)):
+            return
+        revealed = getattr(_reveal, "revealed", None)
+        if not isinstance(revealed, str):
+            return
         live["last_push_at"] = time.monotonic()
-        revealed = live["reveal"].revealed
         html = _ct.lit_word_html(revealed, ACCENT)
         live["bubble"].update_stream(html, revealed)
         self._fit_chat_item(live["bubble"])
@@ -232,8 +298,12 @@ class ChatStreamMixin:
     def _chat_bubble_for(self, msg_id: int):
         """The visible bubble rendering one tree node, or None
         when that node is not on the visible thread."""
+        if isinstance(msg_id, bool) or not isinstance(msg_id, int):
+            return None
         for bubble in self._chat_bubbles():
-            if getattr(bubble, "_chat_msg_id", None) == msg_id:
+            bid = getattr(bubble, "_chat_msg_id", None)
+            if isinstance(bid, int) and not isinstance(bid, bool) \
+                    and bid == msg_id:
                 return bubble
         return None
 
@@ -249,7 +319,8 @@ class ChatStreamMixin:
             # flight, whatever path finalised it.
             self._chat_turn_in_flight = False
             live = getattr(self, "_live_reply", None)
-            if live is None or live.get("finalized"):
+            if not isinstance(live, dict) \
+                    or live.get("finalized") is True:
                 if getattr(self, "_pending_version_target",
                            None) is not None:
                     self._pending_version_target = None
@@ -268,12 +339,20 @@ class ChatStreamMixin:
                 final_text = streamed
                 if status == "done":
                     status = "stopped"
+            if isinstance(status, str):
+                status = status.strip().lower()
             if status not in ("done", "stopped", "failed"):
                 status = "done"
             self._chat_set_streaming(False)
             thread = self._chat_thread()
             bubble = live.get("bubble")
+            if not callable(getattr(bubble, "finish_stream", None)):
+                bubble = None
             target = getattr(self, "_pending_version_target", None)
+            if isinstance(target, bool) \
+                    or not isinstance(target, int):
+                target = None
+                self._pending_version_target = None
             if target is not None:
                 self._pending_version_target = None
                 thread.add_version(target, final_text)
@@ -290,6 +369,9 @@ class ChatStreamMixin:
                     self._chain_bubble_tab(bubble)
             else:
                 msg_id = live.get("msg_id")
+                if isinstance(msg_id, bool) \
+                        or not isinstance(msg_id, int):
+                    msg_id = None
                 if msg_id is not None:
                     thread.set_text(msg_id, final_text)
                     thread.set_status(msg_id, status)
@@ -299,7 +381,8 @@ class ChatStreamMixin:
                         if msg_id is not None else None
                     self._chat_apply_status_row(bubble, node)
                     self._chain_bubble_tab(bubble)
-            if getattr(live.get("reveal"), "truncated", False) \
+            if getattr(live.get("reveal"), "truncated",
+                       False) is True \
                     and bubble is not None \
                     and len(final_text or "") <= len(
                         live["reveal"].full):
@@ -349,12 +432,20 @@ class ChatStreamMixin:
         completed send or a landed reply flips it back without
         any thread hopping from the worker callback."""
         live = getattr(self, "_live_reply", None)
-        if live is not None and not live.get("finalized"):
+        if isinstance(live, dict) \
+                and live.get("finalized") is not True:
             return "stop"
         fut = getattr(self, "_typed_send_future", None)
-        if fut is not None and not fut.done():
-            return "stop"
-        if getattr(self, "_thinking_row", None) is not None:
+        if fut is not None:
+            try:
+                done = fut.done()
+            except Exception:
+                done = False
+            if done is not True:
+                return "stop"
+        _thinking = getattr(self, "_thinking_row", None)
+        if _thinking is not None and callable(
+                getattr(_thinking, "itemAt", None)):
             return "stop"
         if getattr(self, "_chat_voice_state", "") == "Speaking":
             return "stop"
@@ -402,18 +493,28 @@ class ChatStreamMixin:
                 pass
             self._chat_turn_in_flight = False
             live = getattr(self, "_live_reply", None)
-            if live is not None and not live.get("finalized"):
+            if isinstance(live, dict) \
+                    and live.get("finalized") is not True:
                 try:
                     audio_manager.interrupt_playback()
                 except Exception:  # noqa: BLE001
                     pass
                 self._stop_active_session_turn()
                 live["stopped"] = True
+                _streamed = getattr(
+                    live.get("reveal"), "full", "")
                 self._finalize_live_reply(
-                    live["reveal"].full, status="stopped")
+                    _streamed if isinstance(_streamed, str) else "",
+                    status="stopped")
                 return True
             fut = getattr(self, "_typed_send_future", None)
-            if fut is not None and not fut.done():
+            _fut_done = True
+            if fut is not None:
+                try:
+                    _fut_done = fut.done() is True
+                except Exception:
+                    _fut_done = False
+            if fut is not None and not _fut_done:
                 try:
                     fut.cancel()
                 except Exception:  # noqa: BLE001
@@ -440,7 +541,9 @@ class ChatStreamMixin:
                 self._add_system("Stopped.")
                 self._sync_send_button()
                 return True
-            if getattr(self, "_thinking_row", None) is not None:
+            _thinking = getattr(self, "_thinking_row", None)
+            if _thinking is not None and callable(
+                    getattr(_thinking, "itemAt", None)):
                 try:
                     audio_manager.interrupt_playback()
                 except Exception:
@@ -476,6 +579,9 @@ class ChatStreamMixin:
         caller sets _pending_version_target first. Returns False
         when there is no parent user text to resend."""
         try:
+            if isinstance(assistant_msg_id, bool) \
+                    or not isinstance(assistant_msg_id, int):
+                return False
             thread = self._chat_thread()
             node = thread.get(assistant_msg_id)
             if node is None:
@@ -490,7 +596,7 @@ class ChatStreamMixin:
             self._suppress_user_echo(text)
             self._note_self_sent(text)
             if self.worker is not None and self.worker.loop is not None \
-                    and live_session.is_connected:
+                    and live_session.is_connected is True:
                 _fut = live_session.send_text(text)
                 import asyncio as _asyncio
                 self._typed_send_future = \
@@ -516,6 +622,9 @@ class ChatStreamMixin:
         answer a new version of the same message ("1 of 2").
         The old version stays, flippable."""
         try:
+            if isinstance(assistant_msg_id, bool) \
+                    or not isinstance(assistant_msg_id, int):
+                return
             thread = self._chat_thread()
             node = thread.get(assistant_msg_id)
             if node is None or node.role != "assistant":
@@ -524,7 +633,8 @@ class ChatStreamMixin:
                     is not None:
                 return
             live = getattr(self, "_live_reply", None)
-            if live is not None and not live.get("finalized"):
+            if isinstance(live, dict) \
+                    and live.get("finalized") is not True:
                 self._notify(
                     "Wait for this reply to finish first.")
                 return
@@ -549,6 +659,9 @@ class ChatStreamMixin:
         same message — the stopped / failed attempt stays,
         flippable, never silently deleted."""
         try:
+            if isinstance(assistant_msg_id, bool) \
+                    or not isinstance(assistant_msg_id, int):
+                return
             thread = self._chat_thread()
             node = thread.get(assistant_msg_id)
             if node is None or node.role != "assistant":
@@ -557,7 +670,8 @@ class ChatStreamMixin:
                     is not None:
                 return
             live = getattr(self, "_live_reply", None)
-            if live is not None and not live.get("finalized"):
+            if isinstance(live, dict) \
+                    and live.get("finalized") is not True:
                 self._notify(
                     "Wait for this reply to finish first.")
                 return
@@ -707,8 +821,10 @@ class ChatStreamMixin:
         row rebuilds once — so the first reply still switches
         the starters to follow-ups, just after the reply
         instead of during it."""
-        was = bool(getattr(self, "_chat_quiet_streaming", False))
-        self._chat_quiet_streaming = bool(streaming)
+        was = getattr(self, "_chat_quiet_streaming",
+                      False) is True
+        streaming = streaming is True
+        self._chat_quiet_streaming = streaming
         try:
             self._sync_send_button()
         except Exception:  # noqa: BLE001
@@ -728,16 +844,20 @@ class ChatStreamMixin:
         the live draft of what was heard; this line is the
         state, not a second preview."""
         try:
-            if getattr(self, "_dictation_mode", False):
+            status = status_upper.strip().upper() \
+                if isinstance(status_upper, str) else ""
+            if getattr(self, "_dictation_mode", False) is True:
                 text = "Dictating"
-            elif "THINKING" in (status_upper or ""):
-                text = "Thinking"
-            elif "SPEAKING" in (status_upper or ""):
-                text = "Speaking"
-            elif "LISTENING" in (status_upper or ""):
-                text = "Listening"
             else:
                 text = ""
+                import re as _re
+                for _match in _re.finditer(
+                        r"\b(THINKING|SPEAKING|LISTENING)\b", status):
+                    _before = status[:_match.start()].rstrip()
+                    if _before.endswith(("NOT", "NO", "NEVER")):
+                        continue
+                    text = _match.group(1).capitalize()
+                    break
             if getattr(self, "_chat_voice_state", None) != text:
                 self._chat_voice_state = text
                 self._sync_send_button()

@@ -76,6 +76,7 @@ from .style import THEMES as STYLE_THEMES
 from .visualizer import (
     THEMES,
 )
+from .plain_error import clean_display_text
 from .window_widgets import (
     SHORTCUT_ROWS,
     _KOKORO_VOICE_ROSTER,
@@ -216,16 +217,19 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         # effect lines per title, so a card never has to word
         # its own class or timing.
         value_label = QLabel("")
+        value_label.setTextFormat(Qt.TextFormat.PlainText)
         value_label.setObjectName("cardHint")
         value_label.setWordWrap(True)
         value_label.setVisible(False)
         layout.addWidget(value_label)
         voice_label = QLabel("")
+        voice_label.setTextFormat(Qt.TextFormat.PlainText)
         voice_label.setObjectName("cardHint")
         voice_label.setWordWrap(True)
         voice_label.setVisible(False)
         layout.addWidget(voice_label)
         effect_label = QLabel("")
+        effect_label.setTextFormat(Qt.TextFormat.PlainText)
         effect_label.setObjectName("cardHint")
         effect_label.setWordWrap(True)
         effect_label.setVisible(False)
@@ -250,7 +254,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         Never raises."""
         try:
             sections = getattr(self, "_settings_sections", None) or {}
-            if not name or name not in sections:
+            if not isinstance(name, str) or name not in sections:
                 return
             info = sections[name]
             self._settings_current_section = name
@@ -330,6 +334,30 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         except Exception:  # noqa: BLE001 — a result row never breaks
             pass
 
+    def _settings_toggle_saved(self, key, on, widget, what):
+        from voice_assistant.core.gui_facade import (
+            qsettings_set_noted)
+
+        on = on is True
+        if qsettings_set_noted(key, on,
+                               settings=self.settings):
+            return True
+        if widget is not None:
+            try:
+                widget.blockSignals(True)
+                widget.setChecked(not on)
+            except Exception:
+                pass
+            finally:
+                try:
+                    widget.blockSignals(False)
+                except Exception:
+                    pass
+        self._note_settings_feedback(
+            f"Couldn't save {what} — it stays "
+            f"{'off' if on else 'on'}.")
+        return False
+
     def _note_settings_feedback(self, text: str):
         """UI settings slice: report one honest feedback line for
         a settings change that has no other visible feedback.
@@ -341,7 +369,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         try:
             label = getattr(self, "settings_feedback_label", None)
             if label is not None:
-                label.setText(text)
+                label.setText(clean_display_text(text, limit=300))
                 label.setVisible(True)
         except Exception:  # noqa: BLE001 — feedback never breaks a change
             pass
@@ -356,7 +384,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         the section that was showing. The visible SET is the
         match set — ranking only orders the rows. No card is
         re-parented, hidden, or rebuilt on any keystroke."""
-        query = (text or "").strip().lower()
+        query = clean_display_text(text, limit=120).lower()
         try:
             if not query:
                 self._settings_searching = False
@@ -414,6 +442,13 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         carries the explanations instead. The section header
         above the scroll area names the search while results
         show."""
+        query = clean_display_text(query, limit=120)
+        if isinstance(ranked_titles, (list, tuple)):
+            ranked_titles = list(dict.fromkeys(
+                title for title in ranked_titles
+                if isinstance(title, str) and title))
+        else:
+            ranked_titles = []
         try:
             rows_layout = getattr(
                 self, "_settings_search_rows_layout", None)
@@ -502,6 +537,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         most-used record anywhere, so there is no honest source
         for them (see the Build 3 report).
         """
+        query = clean_display_text(query, limit=120)
         empty = getattr(self, "settings_search_empty", None)
         if empty is None:
             return
@@ -575,9 +611,13 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         page means the window is not built yet, so _depth stops
         recursion after one retry.
         """
-        title = str(title or "").strip()
+        title = clean_display_text(title, limit=120)
         if not title:
             return
+        if not isinstance(section, str) or not section:
+            section = None
+        if isinstance(_depth, bool) or not isinstance(_depth, int):
+            _depth = 1
         ensure = getattr(self, "_ensure_page", None)
         if callable(ensure):
             try:
@@ -718,6 +758,16 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                     parts.append(widget.text())
                 for widget in card.findChildren(HudSwitch):
                     parts.append(widget.text())
+                for widget in card.findChildren(QLineEdit):
+                    parts.append(widget.placeholderText())
+                    parts.append(widget.accessibleName())
+                for widget in card.findChildren(QPlainTextEdit):
+                    parts.append(widget.placeholderText())
+                    parts.append(widget.accessibleName())
+                for widget in card.findChildren(QTimeEdit):
+                    parts.append(widget.accessibleName())
+                for widget in card.findChildren(QAbstractSpinBox):
+                    parts.append(widget.accessibleName())
                 hay = " ".join(parts).lower()
                 texts[card] = hay
                 prev = titles.get(lbl.text(), "")
@@ -765,6 +815,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         # already report through their own label, button state,
         # or live effect never double-report through this line.
         self.settings_feedback_label = QLabel("")
+        self.settings_feedback_label.setTextFormat(Qt.TextFormat.PlainText)
         self.settings_feedback_label.setObjectName("muted")
         self.settings_feedback_label.setWordWrap(True)
         self.settings_feedback_label.setVisible(False)
@@ -870,6 +921,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self._settings_section_title.setObjectName("pageTitle")
         content_col.addWidget(self._settings_section_title)
         self._settings_section_desc = QLabel("")
+        self._settings_section_desc.setTextFormat(Qt.TextFormat.PlainText)
         self._settings_section_desc.setObjectName("muted")
         self._settings_section_desc.setWordWrap(True)
         content_col.addWidget(self._settings_section_desc)
@@ -948,6 +1000,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         _results_layout.setContentsMargins(2, 2, 2, 2)
         _results_layout.setSpacing(12)
         self._settings_search_count = QLabel("")
+        self._settings_search_count.setTextFormat(Qt.TextFormat.PlainText)
         self._settings_search_count.setObjectName("muted")
         self._settings_search_count.setWordWrap(True)
         _results_layout.addWidget(self._settings_search_count)
@@ -972,6 +1025,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         empty_layout.setContentsMargins(6, 2, 6, 0)
         empty_layout.setSpacing(6)
         self.settings_search_empty_line = QLabel("")
+        self.settings_search_empty_line.setTextFormat(Qt.TextFormat.PlainText)
         self.settings_search_empty_line.setObjectName("muted")
         self.settings_search_empty_line.setWordWrap(True)
         empty_layout.addWidget(self.settings_search_empty_line)
@@ -980,6 +1034,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self.settings_search_empty_rows.setSpacing(10)
         empty_layout.addLayout(self.settings_search_empty_rows)
         self.settings_search_empty_next = QLabel("")
+        self.settings_search_empty_next.setTextFormat(Qt.TextFormat.PlainText)
         self.settings_search_empty_next.setObjectName("muted")
         self.settings_search_empty_next.setWordWrap(True)
         empty_layout.addWidget(self.settings_search_empty_next)

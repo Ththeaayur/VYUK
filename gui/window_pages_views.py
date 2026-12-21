@@ -150,6 +150,11 @@ _ATTACH_MAX_BYTES = 25 * 1024 * 1024
 _ATTACH_LISTING_PROBE = "__VYUK_ATTACHMENT_LISTING_PROBE__"
 
 
+def _views_flat(value, cap=300) -> str:
+    return " ".join(value.split())[:cap] \
+        if isinstance(value, str) else ""
+
+
 def _outcome_severity(outcome: str) -> str:
     """The honest StatusPill severity for a recorded call outcome.
 
@@ -186,19 +191,30 @@ def _views_call_when(started, ended) -> str:
     reads as "" so the meta falls back to the direction alone.
     """
     def _fmt(value):
-        try:
-            return datetime.datetime.fromtimestamp(float(value))
-        except (TypeError, ValueError, OverflowError, OSError):
-            pass
-        # The store also holds ISO strings (tests seed them that
-        # way); parse those too rather than dropping the time.
-        try:
-            return datetime.datetime.fromisoformat(str(value))
-        except (TypeError, ValueError):
+        if isinstance(value, bool):
             return None
+        if isinstance(value, (int, float)):
+            try:
+                return datetime.datetime.fromtimestamp(float(value))
+            except (OverflowError, OSError, ValueError):
+                return None
+        if not isinstance(value, str) or not value.strip():
+            return None
+        text = value.strip()
+        try:
+            parsed = datetime.datetime.fromisoformat(
+                text[:-1] + "+00:00"
+                if text.endswith(("Z", "z")) else text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
 
     start = _fmt(started)
     end = _fmt(ended)
+    if start is not None and end is not None and end < start:
+        end = None
     if start is None and end is None:
         return ""
     if start is not None and end is not None:
@@ -213,6 +229,8 @@ def _views_call_when(started, ended) -> str:
 
 def _duration_text(started, ended) -> str:
     """Seconds between two epoch stamps as "3m 12s" — "—" when unknown."""
+    if isinstance(started, bool) or isinstance(ended, bool):
+        return "—"
     try:
         seconds = int(float(ended) - float(started))
     except Exception:  # noqa: BLE001
@@ -1456,9 +1474,16 @@ class PagesViewsMixin:
                 "Couldn't read your calendar just now — try Refresh."
                 + (" Showing the last loaded events." if held else ""))
             return
-        self._views_calendar_events = events or []
+        if not isinstance(events, (list, tuple)):
+            held = getattr(self, "_views_calendar_events", None)
+            self._views_calendar_sync.setText(
+                "Couldn't read your calendar just now — try Refresh."
+                + (" Showing the last loaded events." if held else ""))
+            return
+        self._views_calendar_events = [
+            event for event in events if isinstance(event, dict)]
         try:
-            connected = bool(google_services.is_connected())
+            connected = google_services.is_connected() is True
             self._views_calendar_connected_last = connected
         except Exception:
             connected = self._views_calendar_connected_last
@@ -1534,31 +1559,40 @@ class PagesViewsMixin:
         the read carries no end times, so a different start is
         never called a conflict. All-day events never conflict
         with each other — they coexist by nature."""
+        events = [event for event in events
+                  if isinstance(event, dict)] \
+            if isinstance(events, (list, tuple)) else []
         by_start: dict = {}
-        for event in events or []:
+        for event in events:
             start = event.get("start")
-            if event.get("all_day") or not isinstance(
+            if event.get("all_day") is True or not isinstance(
                     start, datetime.datetime):
                 continue
-            by_start.setdefault(start, []).append(event)
+            key = start.astimezone().replace(tzinfo=None) \
+                if start.tzinfo is not None else start
+            by_start.setdefault(key, []).append(event)
         out: dict = {}
         id_counts: dict = {}
-        for event in events or []:
+        for event in events:
             eid = event.get("id")
-            if eid:
+            if isinstance(eid, (str, int)) and not isinstance(
+                    eid, bool) and eid:
                 id_counts[eid] = id_counts.get(eid, 0) + 1
         for start, group in by_start.items():
             if len(group) < 2:
                 continue
             for event in group:
-                others = [g.get("title") or "(untitled event)"
-                          for g in group if g is not event]
+                others = [_views_flat(g.get("title"))
+                          or "(untitled event)"
+                          for g in group if g is not event][:10]
                 line = (
                     f"Conflict — also starts at {_event_time(start)}: "
                     + ", ".join(others))
                 out[id(event)] = line
                 eid = event.get("id")
-                if eid and id_counts.get(eid) == 1:
+                if isinstance(eid, (str, int)) and not isinstance(
+                        eid, bool) and eid \
+                        and id_counts.get(eid) == 1:
                     out[eid] = line
         return out
 
@@ -1573,7 +1607,9 @@ class PagesViewsMixin:
         if self._views_private_on():
             start = event.get("start")
             if isinstance(start, datetime.datetime):
-                stamp = ("All day" if event.get("all_day")
+                if start.tzinfo is not None:
+                    start = start.astimezone().replace(tzinfo=None)
+                stamp = ("All day" if event.get("all_day") is True
                          else _event_time(start))
                 stamp += f" — {start.strftime('%a %d %b')}"
             else:
@@ -1585,10 +1621,13 @@ class PagesViewsMixin:
         else:
             start = event.get("start")
             title = html.escape(
-                event.get("title") or "(untitled event)")
-            location = html.escape(event.get("location") or "")
+                _views_flat(event.get("title"))
+                or "(untitled event)")
+            location = html.escape(_views_flat(event.get("location")))
             if isinstance(start, datetime.datetime):
-                stamp = ("All day" if event.get("all_day")
+                if start.tzinfo is not None:
+                    start = start.astimezone().replace(tzinfo=None)
+                stamp = ("All day" if event.get("all_day") is True
                          else _event_time(start))
                 stamp += f" — {start.strftime('%a %d %b')}"
             else:
@@ -4975,15 +5014,28 @@ class PagesViewsMixin:
         finally:
             if store is not None:
                 store.close()
-        self._views_calls = rows if isinstance(rows, list) else []
+        if not isinstance(rows, (list, tuple)):
+            self._views_calls = []
+            self._views_calls_loaded = True
+            self._views_calls_status.setText(
+                "Calls could not be read.")
+            self._views_calls_empty.hide()
+            self._views_calls_scroll.hide()
+            self._views_calls_more.hide()
+            return
+        self._views_calls = [r for r in rows if isinstance(r, dict)]
         self._views_calls_loaded = True
-        outcomes = sorted({str(r.get("outcome") or "") for r in rows
-                           if r.get("outcome")})
+        outcomes = sorted({
+            " ".join(r["outcome"].split())[:80]
+            for r in self._views_calls
+            if isinstance(r.get("outcome"), str)
+            and r["outcome"].strip()})
         current = self._views_calls_outcome.currentText()
+        _outcome_reset = current not in ["All outcomes"] + outcomes
         self._views_calls_outcome.blockSignals(True)
         self._views_calls_outcome.clear()
         self._views_calls_outcome.addItems(["All outcomes"] + outcomes)
-        if current in ["All outcomes"] + outcomes:
+        if not _outcome_reset:
             self._views_calls_outcome.setCurrentText(current)
         self._views_calls_outcome.blockSignals(False)
         query = self._views_calls_search.text().strip().lower()
@@ -4992,15 +5044,21 @@ class PagesViewsMixin:
         date_filter = self._views_calls_date_filter
         shown = []
         for row in self._views_calls:
-            if query and query not in str(row.get("number") or "").lower() \
-                    and query not in str(row.get("agent_id") or "").lower():
+            if query and not any(
+                    query in value.lower()
+                    for value in (row.get("number"),
+                                  row.get("agent"),
+                                  row.get("agent_id"))
+                    if isinstance(value, str)):
                 continue
             if direction == "Outbound" and row.get("direction") != "out":
                 continue
             if direction == "Inbound" and row.get("direction") != "in":
                 continue
-            if outcome != "All outcomes" and \
-                    str(row.get("outcome")) != outcome:
+            if outcome != "All outcomes" and (
+                    not isinstance(row.get("outcome"), str)
+                    or " ".join(row["outcome"].split())[:80]
+                    != outcome):
                 continue
             if date_filter is not None:
                 # A-06: `started` is an epoch float (see
@@ -5042,6 +5100,9 @@ class PagesViewsMixin:
             f"Showing the latest {total} call{'s' if total != 1 else ''}"
             + (f" — {len(shown)} match the filters"
                if len(shown) != total else "")
+            + (f" Outcome filter {current!r} is no longer "
+               "present, so all outcomes are shown."
+               if _outcome_reset else "")
             + _scope)
         # Hunt fix (c) item 15: hide the status at zero — the
         # EmptyState ("No calls yet.") is the one empty line, not
@@ -5088,22 +5149,22 @@ class PagesViewsMixin:
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(4)
         top = QHBoxLayout()
-        number = str(row.get("number") or "")
-        agent = str(row.get("agent") or row.get("agent_id") or "")
+        row = row if isinstance(row, dict) else {}
+        number = _views_flat(row.get("number"))
+        agent = _views_flat(row.get("agent")) or _views_flat(
+            row.get("agent_id"))
         title = number
         if agent:
             title = f"{number} — {agent}" if number else agent
         title_lbl = QLabel(title or "(no number)")
+        title_lbl.setTextFormat(Qt.TextFormat.PlainText)
         title_lbl.setObjectName("bodyStrong")
         title_lbl.setWordWrap(True)
         top.addWidget(title_lbl, 1)
         pill = StatusPill(
-            text=str(row.get("outcome") or ""),
-            severity=_outcome_severity(str(row.get("outcome") or "")))
-        # Phase 0: a pill is born per refresh, after the
-        # appearance pass — theme it from the window's stored
-        # resolved theme, or its words paint the house
-        # (near-white) text and vanish on Light.
+            text=_views_flat(row.get("outcome"), 80),
+            severity=_outcome_severity(
+                _views_flat(row.get("outcome"), 80)))
         _resolved = getattr(self, "_resolved_theme", None)
         if _resolved:
             pill.set_theme(_resolved)
@@ -5114,6 +5175,7 @@ class PagesViewsMixin:
                      else "Inbound" if row.get("direction") == "in"
                      else "Unknown direction")
         meta = QLabel(f"{direction} · {when}" if when else direction)
+        meta.setTextFormat(Qt.TextFormat.PlainText)
         meta.setObjectName("bodySmall")
         meta.setWordWrap(True)
         layout.addWidget(meta)
@@ -5169,7 +5231,7 @@ class PagesViewsMixin:
         finally:
             if store is not None:
                 store.close()
-        if not row:
+        if not isinstance(row, dict) or not row:
             note = QLabel("That call could not be found.")
             note.setWordWrap(True)
             layout.addWidget(note)
@@ -5177,7 +5239,8 @@ class PagesViewsMixin:
                 drawer, self._views_calls_main))
             layout.addStretch(1)
             return
-        heading = QLabel(str(row.get("number") or "Call"))
+        heading = QLabel(_views_flat(row.get("number")) or "Call")
+        heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setObjectName("bodyStrong")
         layout.addWidget(heading)
         direction = ("Outbound" if row.get("direction") == "out"
@@ -5186,12 +5249,14 @@ class PagesViewsMixin:
         when = _views_call_when(row.get("started"), row.get("ended"))
         meta = QLabel(
             f"{direction} · {when}" if when else direction)
+        meta.setTextFormat(Qt.TextFormat.PlainText)
         meta.setObjectName("bodySmall")
         meta.setWordWrap(True)
         layout.addWidget(meta)
         pill = StatusPill(
-            text=str(row.get("outcome") or ""),
-            severity=_outcome_severity(str(row.get("outcome") or "")))
+            text=_views_flat(row.get("outcome"), 80),
+            severity=_outcome_severity(
+                _views_flat(row.get("outcome"), 80)))
         # Phase 0: a pill is born per refresh, after the
         # appearance pass — theme it from the window's stored
         # resolved theme, or its words paint the house
@@ -5200,25 +5265,37 @@ class PagesViewsMixin:
         if _resolved:
             pill.set_theme(_resolved)
         layout.addWidget(pill)
-        if row.get("agent") or row.get("agent_id"):
-            agent = QLabel(
-                f"Agent: {row.get('agent') or row.get('agent_id')}")
+        _agent = _views_flat(row.get("agent")) or _views_flat(
+            row.get("agent_id"))
+        if _agent:
+            agent = QLabel(f"Agent: {_agent}")
+            agent.setTextFormat(Qt.TextFormat.PlainText)
             agent.setObjectName("bodySmall")
             layout.addWidget(agent)
         heading = QLabel("Agent flow transcript")
         heading.setObjectName("bodyStrong")
         layout.addWidget(heading)
-        steps = row.get("transcript") or []
+        steps = row.get("transcript")
+        steps = [step for step in steps if isinstance(step, dict)] \
+            if isinstance(steps, (list, tuple)) else []
         if not steps:
             note = QLabel("No transcript recorded for this call.")
             note.setWordWrap(True)
             layout.addWidget(note)
-        for idx, step in enumerate(steps, 1):
-            kind = step.get("kind") if isinstance(step, dict) else ""
-            detail = step.get("detail") if isinstance(step, dict) else ""
+        for idx, step in enumerate(steps[:200], 1):
+            kind = _views_flat(step.get("kind"), 80)
+            detail = _views_flat(step.get("detail"), 1000)
             line = QLabel(f"{idx}. {kind}: {detail}")
+            line.setTextFormat(Qt.TextFormat.PlainText)
             line.setWordWrap(True)
             layout.addWidget(line)
+        if len(steps) > 200:
+            more = QLabel(
+                f"{len(steps) - 200} more transcript step(s) "
+                "not shown.")
+            more.setTextFormat(Qt.TextFormat.PlainText)
+            more.setWordWrap(True)
+            layout.addWidget(more)
         self._views_call_follow_up(row, layout)
         layout.addLayout(self._views_drawer_close_row(
             drawer, self._views_calls_main))
@@ -5229,7 +5306,7 @@ class PagesViewsMixin:
         heading.setObjectName("bodyStrong")
         layout.addWidget(heading)
         label_edit = QLineEdit(
-            f"Follow up — {row.get('number') or 'call'}")
+            f"Follow up — {_views_flat(row.get('number')) or 'call'}")
         label_edit.setObjectName("viewsCallFollowUpLabel")
         layout.addWidget(label_edit)
         when = QHBoxLayout()
@@ -5260,9 +5337,11 @@ class PagesViewsMixin:
     def _views_call_set_reminder(self, row: dict, label: str, date,
                                  time, message: str) -> None:
         from voice_assistant.core.gui_facade import scheduler
-        label = (label or "").strip() or \
-            f"Follow up — {row.get('number') or 'call'}"
-        message = (message or "").strip()
+        label = " ".join(label.split())[:300] \
+            if isinstance(label, str) and label.strip() else \
+            f"Follow up — {_views_flat(row.get('number')) or 'call'}"
+        message = " ".join(message.split())[:1000] \
+            if isinstance(message, str) else ""
         fire_at = datetime.datetime.combine(
             date.toPython(), time.toPython())
         if fire_at <= datetime.datetime.now():

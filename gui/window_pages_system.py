@@ -95,8 +95,9 @@ class _TypedConfirmDialog(HudDialog):
             "window layout and device picks stored with the "
             "settings. Your memories, milestones and licence "
             "file are kept. Your .env is NOT touched, so keys, "
-            "voice, language, brain, calendar-quiet, home-city "
-            "and HUD-profile choices stay as they are. VYUK "
+            "voice, language, brain and calendar-quiet choices "
+            "stay as they are. Home city and HUD profile live "
+            "with the app settings, so they reset too. VYUK "
             "will re-onboard on next launch; until "
             "you restart, this session keeps running as it "
             "was.\n\n"
@@ -772,9 +773,10 @@ class PagesSystemMixin:
                 "device picks. Restart VYUK to re-onboard; "
                 "until then this session keeps running as it "
                 "was. Memories, milestones and .env kept, so "
-                "keys, voice, language, brain, calendar-quiet, "
-                "home-city and HUD-profile choices stay as "
-                "they are.")
+                "keys, voice, language, brain and "
+                "calendar-quiet choices stay as they are. "
+                "Home city and HUD profile reset with the "
+                "app settings.")
         except Exception as exc:  # noqa: BLE001
             try:
                 self._w10_doctor_status.setText(

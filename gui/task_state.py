@@ -88,6 +88,7 @@ non-success non-skipped outcomes, skipped = skipped outcomes.
 from __future__ import annotations
 
 import json
+import re
 
 DISPLAY_STATES = (
     "Queued",
@@ -103,12 +104,31 @@ DISPLAY_STATES = (
 
 _MARKS = {"success": "✓", "failure": "✗", "refused": "⊘", "skipped": "⊘"}
 _DONE_OK = ("success", "skipped")
+_FAILED_STATUSES = ("failure", "failed", "error", "refused", "raised",
+                    "cancelled", "canceled", "timeout", "timed_out")
+_HIDDEN_CHARS = dict.fromkeys(
+    [0x00AD, 0x061C, 0x180E, 0x200B, 0x200E, 0x200F, 0x202A, 0x202B,
+     0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069,
+     0xFEFF] + list(range(0x7F, 0xA0)))
 
 
 def _as_str(value, default="") -> str:
     if value is None:
         return default
+    if isinstance(value, (dict, list, tuple, set)):
+        return default
     return str(value)
+
+
+def _flat(value, cap=300) -> str:
+    text = " ".join(_as_str(value).translate(_HIDDEN_CHARS).split())
+    return text[:cap] + ("..." if len(text) > cap else "")
+
+
+def _status(outcome) -> str:
+    if not isinstance(outcome, dict):
+        return ""
+    return _as_str(outcome.get("status", "")).strip().lower()
 
 
 def _advance(outcomes, n_steps: int) -> int:
@@ -117,7 +137,7 @@ def _advance(outcomes, n_steps: int) -> int:
     for outcome in outcomes or []:
         if index >= n_steps:
             break
-        if _as_str(outcome.get("status", "")) in _DONE_OK:
+        if _status(outcome) in _DONE_OK:
             index += 1
         else:
             break
@@ -125,14 +145,12 @@ def _advance(outcomes, n_steps: int) -> int:
 
 
 def _counts(outcomes):
-    """(success, failed, skipped) counts, mirroring Task.receipt."""
-    success = sum(1 for o in outcomes
-                  if _as_str(o.get("status", "")) == "success")
-    skipped = sum(1 for o in outcomes
-                  if _as_str(o.get("status", "")) == "skipped")
+    success = sum(1 for o in outcomes if _status(o) == "success")
+    skipped = sum(1 for o in outcomes if _status(o) == "skipped")
     failed = sum(1 for o in outcomes
-                 if _as_str(o.get("status", "")) not in _DONE_OK)
-    return success, failed, skipped
+                 if _status(o) in _FAILED_STATUSES)
+    other = len(outcomes) - success - skipped - failed
+    return success, failed, skipped, other
 
 
 def mission_state_for_record(record, live_count=1):
@@ -157,31 +175,79 @@ def mission_state_for_record(record, live_count=1):
     state = _as_str(record.get("state", "")).strip().lower()
     if state not in ("running", "paused", "verifying"):
         return None
-    steps = record.get("steps") or []
-    outcomes = record.get("outcomes") or []
+    steps = record.get("steps")
+    steps = steps if isinstance(steps, list) else []
+    outcomes = record.get("outcomes")
+    outcomes = [o for o in outcomes if isinstance(o, dict)] \
+        if isinstance(outcomes, list) else []
+    if steps:
+        outcomes = outcomes[:len(steps)]
+    if any(_status(o) in _FAILED_STATUSES for o in outcomes):
+        return None
     total = len(steps)
     step = _advance(outcomes, total)
-    pending = record.get("pending_approval")
+    pending = False
+    for key, field in (("pending_approval", "tool"),
+                       ("pending_question", "question"),
+                       ("pending_reconcile", "question")):
+        held = record.get(key)
+        if isinstance(held, dict) and _flat(held.get(field, "")):
+            pending = True
+    if isinstance(live_count, bool) or not isinstance(
+            live_count, int) or live_count < 0:
+        live_count = 1
+    live_count = max(1, min(live_count, 999))
     return {
-        "goal": _as_str(record.get("title")
-                        or record.get("task_id") or "Mission"),
+        "goal": _flat(record.get("title")
+                      or record.get("task_id") or "Mission"),
         "step": step,
         "steps_total": total,
         "phase": state,
         "permission": "required" if pending else "none",
-        "live_count": int(live_count or 0),
+        "live_count": live_count,
     }
 
 
 def _args_summary(args) -> str:
-    """One short line for a step's (already sanitized) args."""
     if not isinstance(args, dict) or not args:
         return ""
-    if args.get("_truncated"):
+    if args.get("_truncated") is True:
         return "(arguments truncated in the stored record)"
+    bounded = {}
+    for key in list(args)[:20]:
+        value = args[key]
+        name = _flat(key, 80) or "(unnamed)"
+        if name in bounded:
+            suffix = 2
+            while f"{name} ({suffix})" in bounded:
+                suffix += 1
+            name = f"{name} ({suffix})"
+        segments = [seg for seg in re.split(
+            r"[^a-z0-9]+", name.lower()) if seg]
+        joined = "_".join(segments)
+        if any(seg in (
+                "password", "passwd", "passcode", "secret", "token",
+                "credential", "credentials", "pin", "otp", "totp",
+                "cvv", "cvc", "mnemonic", "seed", "auth") for seg in segments) \
+                or joined in ("api_key", "apikey", "private_key",
+                              "access_token", "refresh_token",
+                              "client_secret", "seed_phrase"):
+            bounded[name] = "(hidden)"
+        elif isinstance(value, (dict, list, tuple, set)):
+            bounded[name] = "(nested)"
+        elif isinstance(value, bool) or value is None:
+            bounded[name] = value
+        elif isinstance(value, int):
+            bounded[name] = value if abs(value) <= 10 ** 15 \
+                else _flat(value, 40)
+        elif isinstance(value, float):
+            bounded[name] = value if value == value and \
+                abs(value) != float("inf") else _flat(value, 40)
+        else:
+            bounded[name] = _flat(value, 120)
     try:
-        text = json.dumps(args, default=str)
-    except Exception:  # noqa: BLE001 — display only, never breaks
+        text = json.dumps(bounded, default=str, allow_nan=False)
+    except Exception:
         return ""
     if len(text) > 300:
         text = text[:297] + "…"
@@ -190,17 +256,18 @@ def _args_summary(args) -> str:
 
 def _step_text(step, outcome=None) -> str:
     """One detail line for a step + its outcome (or lack of one)."""
-    label = _as_str(step.get("label", "")) or _as_str(step.get("tool", ""))
-    tool = _as_str(step.get("tool", ""))
+    step = step if isinstance(step, dict) else {}
+    label = _flat(step.get("label", "")) or _flat(step.get("tool", ""))
+    tool = _flat(step.get("tool", ""))
     if outcome is None:
         return f"  ○ {label} — not run"
-    status = _as_str(outcome.get("status", ""))
+    status = _status(outcome)
     mark = _MARKS.get(status, "○")
     line = f"  {mark} {label} — {status}"
-    kind = _as_str(outcome.get("kind", ""))
+    kind = _flat(outcome.get("kind", ""))
     if kind:
         line += f" ({kind})"
-    message = _as_str(outcome.get("message", ""))
+    message = _flat(outcome.get("message", ""), 500)
     if message:
         line += f": {message}"
     if tool and tool != label:
@@ -225,14 +292,24 @@ def latest_second_opinion_off_line(records) -> str:
     """
     if not isinstance(records, list):
         return ""
+    import datetime
+
     latest = None
     latest_key = None
     for record in records:
         if not isinstance(record, dict):
             continue
-        if str(record.get("kind", "") or "") == "goal":
+        if _as_str(record.get("kind", "")).strip().lower() == "goal":
             continue
-        key = str(record.get("updated_at", "") or "")
+        raw = _as_str(record.get("updated_at", "")).strip()
+        text = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+        try:
+            stamp = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            stamp = None
+        if stamp is not None and stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+        key = (1, stamp.timestamp()) if stamp is not None else (0, 0.0)
         if latest is None or key >= latest_key:
             latest = record
             latest_key = key
@@ -242,7 +319,7 @@ def latest_second_opinion_off_line(records) -> str:
     if not isinstance(off, dict):
         return ""
     line = off.get("line", "")
-    return line if isinstance(line, str) and line.strip() else ""
+    return _flat(line, 500) if isinstance(line, str) else ""
 
 
 def render_task(record, *, pending_tool=None, pending_summary=None):
@@ -256,32 +333,35 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     none); see the module docstring for the Needs approval rule.
     """
     record = record if isinstance(record, dict) else {}
-    title = (_as_str(record.get("title", ""))
-             or _as_str(record.get("classification", ""))
-             or _as_str(record.get("task_id", ""))
+    title = (_flat(record.get("title", ""))
+             or _flat(record.get("classification", ""))
+             or _flat(record.get("task_id", ""))
              or "Untitled task")
-    state_raw = _as_str(record.get("state", ""))
-    steps = record.get("steps") or []
-    if not isinstance(steps, list):
-        steps = []
-    outcomes = record.get("outcomes") or []
-    if not isinstance(outcomes, list):
-        outcomes = []
-    outcomes = [o for o in outcomes if isinstance(o, dict)]
+    state_raw = _as_str(record.get("state", "")).strip().lower()
+    steps = record.get("steps")
+    steps = [step if isinstance(step, dict) else {}
+             for step in steps] if isinstance(steps, list) else []
+    outcomes = record.get("outcomes")
+    outcomes = [o for o in outcomes if isinstance(o, dict)] \
+        if isinstance(outcomes, list) else []
+    extra_outcomes = 0
+    if len(outcomes) > len(steps):
+        extra_outcomes = len(outcomes) - len(steps)
+        outcomes = outcomes[:len(steps)]
     total = len(steps)
     index = _advance(outcomes, total)
-    success, failed, skipped = _counts(outcomes)
+    success, failed, skipped, other = _counts(outcomes)
     failed_outcome = next(
-        (o for o in outcomes
-         if _as_str(o.get("status", "")) not in _DONE_OK), None)
-    reason = _as_str(record.get("reason", ""))
-    error_kind = _as_str(record.get("error_kind", ""))
-    turn_text = _as_str(record.get("turn_text", ""))
-    updated_at = _as_str(record.get("updated_at", ""))
-    task_id = _as_str(record.get("task_id", ""))
+        (o for o in outcomes if _status(o) in _FAILED_STATUSES), None)
+    reason = _flat(record.get("reason", ""), 500)
+    error_kind = _flat(record.get("error_kind", ""))
+    turn_text = _flat(record.get("turn_text", ""), 500)
+    updated_at = _flat(record.get("updated_at", ""))
+    task_id = _flat(record.get("task_id", ""))
     next_step = steps[index] if index < total else None
-    next_tool = _as_str(next_step.get("tool", "")) if next_step else None
-    next_label = (_as_str(next_step.get("label", "")) if next_step else "")
+    next_tool = _flat(next_step.get("tool", "")) if next_step else None
+    next_label = (_flat(next_step.get("label", ""))
+                  if next_step else "")
     if not next_label:
         next_label = next_tool or ""
     progress = f"{index}/{total} steps done" if total else "no steps defined"
@@ -304,7 +384,7 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     coord_pending = None
     if state_raw in ("paused", "verifying"):
         _pend = record.get("pending_approval")
-        if isinstance(_pend, dict) and _as_str(_pend.get("tool", "")):
+        if isinstance(_pend, dict) and _flat(_pend.get("tool", "")):
             coord_pending = _pend
     # B15: a paused task carrying a coordinator pending
     # question renders Needs an answer from its stored
@@ -314,9 +394,9 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     # not an approval: the state names the answer it waits
     # for, never "Needs approval".
     coord_question = None
-    if state_raw == "paused":
+    if state_raw in ("paused", "verifying", "running"):
         _pq = record.get("pending_question")
-        if isinstance(_pq, dict) and _as_str(_pq.get("question", "")):
+        if isinstance(_pq, dict) and _flat(_pq.get("question", "")):
             coord_question = _pq
     # B21 (crash-safe re-run): a paused task carrying a
     # coordinator pending reconcile renders Needs a decision
@@ -326,9 +406,9 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     # step. A decision is not an answer and not an approval:
     # the state names the decision it waits for.
     coord_reconcile = None
-    if state_raw == "paused":
+    if state_raw in ("paused", "verifying", "running"):
         _pr = record.get("pending_reconcile")
-        if isinstance(_pr, dict) and _as_str(_pr.get("question", "")):
+        if isinstance(_pr, dict) and _flat(_pr.get("question", "")):
             coord_reconcile = _pr
     if state_raw == "completed":
         # The ONLY path to Done: the coordinator's terminal verdict.
@@ -365,6 +445,10 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
         # queue, and the badge all name the same thing.
         if coord_pending is not None:
             state = "Needs approval"
+        elif coord_question is not None:
+            state = "Needs an answer"
+        elif coord_reconcile is not None:
+            state = "Needs a decision"
         else:
             state = "Verifying"
     elif state_raw == "running":
@@ -372,7 +456,11 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
         # record cannot claim Verifying from the marker alone,
         # only from the stored "verifying" state above. A marked
         # record falls through to the approval/running logic.
-        if (pending_tool is not None and next_tool
+        if coord_question is not None:
+            state = "Needs an answer"
+        elif coord_reconcile is not None:
+            state = "Needs a decision"
+        elif (pending_tool is not None and next_tool
                 and next_tool == pending_tool):
             state = "Needs approval"
         else:
@@ -383,18 +471,35 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     # -- action / rationale per state ------------------------------
     if state == "Done":
         action = "Done"
-        rationale = f"All {total} step(s) complete"
-        if skipped:
-            rationale += f" ({skipped} skipped — see details)"
+        _verification = record.get("verification")
+        _not_met = sum(
+            1 for v in _verification
+            if isinstance(v, dict)
+            and _flat(v.get("verdict", "")).lower().replace(
+                "_", "-").replace(" ", "-") in (
+                "not-met", "failed", "fail", "unmet")) \
+            if isinstance(_verification, list) else 0
+        if failed or _not_met or other or index < total:
+            rationale = "Stored as complete, but the record does " \
+                "not show every step complete"
+            if failed:
+                rationale += f" ({failed} failed)"
+            if _not_met:
+                rationale += f" ({_not_met} verification not-met)"
+            rationale += " — see details"
+        else:
+            rationale = f"All {total} step(s) complete"
+            if skipped:
+                rationale += f" ({skipped} skipped — see details)"
         if reason:
             rationale += f" · {reason}"
     elif state == "Failed":
         action = "Failed"
         if failed_outcome is not None:
-            flabel = _as_str(failed_outcome.get("label", ""))
-            fstatus = _as_str(failed_outcome.get("status", ""))
-            fkind = _as_str(failed_outcome.get("kind", ""))
-            fmsg = _as_str(failed_outcome.get("message", ""))
+            flabel = _flat(failed_outcome.get("label", ""))
+            fstatus = _status(failed_outcome)
+            fkind = _flat(failed_outcome.get("kind", ""))
+            fmsg = _flat(failed_outcome.get("message", ""), 500)
             rationale = f"Step {flabel!r} {fstatus}"
             if fkind:
                 rationale += f" ({fkind})"
@@ -414,15 +519,24 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     elif state == "Needs approval":
         action = f"Waiting on approval: {next_label or next_tool}"
         if coord_pending is not None:
-            _sentence = _as_str(coord_pending.get("sentence", ""))
+            _sentence = _flat(coord_pending.get("sentence", ""), 500)
             rationale = (_sentence if _sentence else
                          f"Approve or deny '{next_tool}' in the "
                          "confirmation dialog.")
         elif pending_summary:
-            rationale = str(pending_summary)
+            rationale = _flat(pending_summary, 500)
         else:
             rationale = (f"Approve or deny '{next_tool}' in the "
                          "confirmation dialog.")
+        rationale += f" · {progress}"
+    elif state == "Needs an answer":
+        action = "Waiting on your answer"
+        if coord_question is not None:
+            _question = _flat(coord_question.get("question", ""), 500)
+            rationale = _question if _question else \
+                "Answer the pending question to continue."
+        else:
+            rationale = "Answer the pending question to continue."
         rationale += f" · {progress}"
     elif state == "Needs a decision":
         # B21: the action names the decision the human must
@@ -430,7 +544,7 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
         # question, verbatim.
         action = "Decide what happened"
         if coord_reconcile is not None:
-            _question = _as_str(coord_reconcile.get("question", ""))
+            _question = _flat(coord_reconcile.get("question", ""), 500)
             rationale = (_question if _question else
                          "Decide whether the interrupted step "
                          "applied before the crash.")
@@ -473,28 +587,40 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     lines = [f"{title}",
              f"State: {state if state is not None else 'unknown'}"
              f" (stored: {state_raw or 'missing'})"]
-    if _as_str(record.get("classification", "")):
-        lines.append(f"Kind: {record.get('classification')}")
+    if _flat(record.get("classification", "")):
+        lines.append(f"Kind: {_flat(record.get('classification', ''))}")
     if turn_text:
         lines.append(f"Goal: {turn_text[:500]}")
-    lines.append(f"Progress: {success} done, {skipped} skipped, "
-                 f"{failed} failed, of {total} steps")
-    for i, step in enumerate(steps):
+    _progress_line = (f"Progress: {success} done, {skipped} skipped, "
+                      f"{failed} failed, of {total} steps")
+    if other:
+        _progress_line += f" ({other} unfinished)"
+    lines.append(_progress_line)
+    for i, step in enumerate(steps[:100]):
         outcome = outcomes[i] if i < len(outcomes) else None
         lines.append(_step_text(step, outcome))
+    if total > 100:
+        lines.append(f"... and {total - 100} more step(s) not shown")
+    if extra_outcomes:
+        lines.append(
+            f"Extra outcome records beyond the steps: "
+            f"{extra_outcomes} (not counted)")
     verification = record.get("verification")
     if isinstance(verification, list):
-        for verdict in verification:
-            if not isinstance(verdict, dict):
-                continue
-            vlabel = _as_str(verdict.get("label", "")) or _as_str(
+        _verdicts = [v for v in verification if isinstance(v, dict)]
+        for verdict in _verdicts[:50]:
+            vlabel = _flat(verdict.get("label", "")) or _flat(
                 verdict.get("tool", ""))
             vtext = f"Verification: {vlabel} — " \
-                    f"{_as_str(verdict.get('verdict', ''))}"
-            vreason = _as_str(verdict.get("reason", ""))
+                    f"{_flat(verdict.get('verdict', ''))}"
+            vreason = _flat(verdict.get("reason", ""), 500)
             if vreason:
                 vtext += f": {vreason}"
             lines.append(vtext)
+        if len(_verdicts) > 50:
+            lines.append(
+                f"... and {len(_verdicts) - 50} more "
+                "verification record(s) not shown")
     # Retry-on-not-met history (retry batch): the ledger record
     # carries it under "retries" and the receipt prints it — the
     # Activity detail shows it here, in the receipt's wording
@@ -505,20 +631,22 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     # as before.
     retries = record.get("retries")
     if isinstance(retries, list):
-        for event in retries:
-            if not isinstance(event, dict):
-                continue
-            rlabel = _as_str(event.get("label", ""))
-            rverdict = _as_str(event.get("verdict", ""))
-            try:
-                rstrike = int(event.get("strike", 0) or 0)
-            except (TypeError, ValueError):
-                rstrike = 0
+        _retries = [e for e in retries if isinstance(e, dict)]
+        for event in _retries[:50]:
+            rlabel = _flat(event.get("label", ""))
+            rverdict = _flat(event.get("verdict", ""))
+            _strike = event.get("strike", 0)
+            rstrike = _strike if isinstance(_strike, int) and \
+                not isinstance(_strike, bool) and _strike >= 0 else 0
             rtext = (f"Retry: {rlabel} — {rverdict} "
                      f"(strike {rstrike})")
-            rtext += (" — retried" if event.get("retried")
+            rtext += (" — retried" if event.get("retried") is True
                       else " — halted")
             lines.append(rtext)
+        if len(_retries) > 50:
+            lines.append(
+                f"... and {len(_retries) - 50} more retry "
+                "record(s) not shown")
     # Second-opinion auto-invoke history (second-opinion batch):
     # the ledger record carries it under "second_opinions" and
     # the receipt prints it — the Activity detail shows it here,
@@ -531,14 +659,18 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     # history reads exactly as before.
     second_opinions = record.get("second_opinions")
     if isinstance(second_opinions, list):
-        for event in second_opinions:
-            if not isinstance(event, dict):
-                continue
-            slabel = _as_str(event.get("label", ""))
-            sverdict = _as_str(event.get("verdict", ""))
-            saction = _as_str(event.get("action", ""))
+        _opinions = [e for e in second_opinions
+                     if isinstance(e, dict)]
+        for event in _opinions[:50]:
+            slabel = _flat(event.get("label", ""))
+            sverdict = _flat(event.get("verdict", ""))
+            saction = _flat(event.get("action", ""))
             lines.append(f"Second opinion: {slabel} — {sverdict} "
                          f"({saction})")
+        if len(_opinions) > 50:
+            lines.append(
+                f"... and {len(_opinions) - 50} more second "
+                "opinion record(s) not shown")
     # B24: the second-opinion OFF line (second-opinion batch):
     # the ledger record carries it under "second_opinion_off"
     # and the receipt prints it — the Activity detail shows it
@@ -550,18 +682,26 @@ def render_task(record, *, pending_tool=None, pending_summary=None):
     # exactly as before.
     _off = record.get("second_opinion_off")
     if isinstance(_off, dict):
-        _off_line = _as_str(_off.get("line", ""))
+        _off_line = _flat(_off.get("line", ""), 500)
         if _off_line:
             lines.append(_off_line)
-    remaining = [ _as_str(s.get("label", "")) or _as_str(s.get("tool", ""))
-                  for s in steps[index:] ] if total else []
+    remaining = [_flat(s.get("label", "")) or _flat(s.get("tool", ""))
+                 for s in steps[index:index + 50]] if total else []
     if remaining:
-        lines.append("Remaining: " + ", ".join(remaining))
+        _more = total - index - len(remaining)
+        lines.append("Remaining: " + ", ".join(remaining)
+                     + (f", and {_more} more" if _more > 0 else ""))
     if coord_pending is not None:
-        _ptool = _as_str(coord_pending.get("tool", ""))
-        _psent = _as_str(coord_pending.get("sentence", ""))
+        _ptool = _flat(coord_pending.get("tool", ""))
+        _psent = _flat(coord_pending.get("sentence", ""), 500)
         lines.append("Pending approval: " + _ptool +
                      (f" — {_psent}" if _psent else ""))
+    if coord_question is not None:
+        lines.append("Pending question: " + _flat(
+            coord_question.get("question", ""), 500))
+    if coord_reconcile is not None:
+        lines.append("Pending decision: " + _flat(
+            coord_reconcile.get("question", ""), 500))
     if reason:
         lines.append(f"Reason: {reason}")
     if error_kind:
@@ -700,16 +840,19 @@ def build_task_row_widget(rendered, parent=None):
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(12)
     state_lbl = QLabel(state)
+    state_lbl.setTextFormat(Qt.TextFormat.PlainText)
     state_lbl.setObjectName("activityRowLabel")
     state_lbl.setProperty("rowstate", state_property(state))
     layout.addWidget(state_lbl)
     title_lbl = QLabel(title)
+    title_lbl.setTextFormat(Qt.TextFormat.PlainText)
     title_lbl.setObjectName("activityRowValue")
     title_lbl.setWordWrap(False)
     layout.addWidget(title_lbl, stretch=1)
     instrument_row_title(wrap, title_lbl, title)
     if frac:
         num_lbl = QLabel(frac)
+        num_lbl.setTextFormat(Qt.TextFormat.PlainText)
         num_lbl.setObjectName("activityRowNumber")
         num_lbl.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

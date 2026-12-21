@@ -147,8 +147,20 @@ FIRST_TASK_BODY_READY = (
 
 
 def _home_clean(value, cap=300):
-    text = " ".join(str(value or "").split())
-    return text[:cap]
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        value = str(value) if math.isfinite(value) else ""
+    if not isinstance(value, str):
+        return ""
+    text = "".join(
+        ch for ch in value
+        if ch not in (
+            "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
+            "\u200b\u200c\u200d\u2060\u00ad")
+        and (ch >= " " and not "\x7f" <= ch <= "\x9f"
+             or ch in "\t\n\r"))
+    return " ".join(text.split())[:cap]
 
 
 def _home_plain(label, text):
@@ -194,6 +206,21 @@ def _home_rows(value):
     return None
 
 
+def _home_state(value):
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.strip().lower().replace("_", "-").split())
+
+
+def _home_stamp(value):
+    stamp = _home_finite(value)
+    if stamp is None or stamp == 0:
+        return 0.0
+    if stamp > time.monotonic() + 60:
+        return 0.0
+    return min(stamp, time.monotonic())
+
+
 def latest_first_run_answer(entries, task=FIRST_TASK_COMMAND):
     """The latest I4 first-run answer ("yes" / "not_quite") for
     the guided task, or None when no answer for it exists.
@@ -208,7 +235,9 @@ def latest_first_run_answer(entries, task=FIRST_TASK_COMMAND):
         wanted = str(task or "").strip().casefold()
     except Exception:  # noqa: BLE001 — an unmatchable task matches nothing
         return None
-    for entry in entries or []:
+    if not isinstance(entries, (list, tuple)):
+        return None
+    for entry in entries:
         try:
             if not isinstance(entry, dict):
                 continue
@@ -246,6 +275,11 @@ def first_task_home_state(*, onboarded, guided_done, done,
     Returns {"show_task_card", "show_done_moment", "task_body",
     "can_serve"}. The Done moment's lifetime (once-only) is
     instance state on the window, not part of this decision."""
+    done = done is True
+    onboarded = onboarded is True
+    guided_done = guided_done is True
+    if can_serve is not True and can_serve is not False:
+        can_serve = None
     if done:
         return {"show_task_card": False, "show_done_moment": True,
                 "task_body": FIRST_TASK_BODY_READY,
@@ -254,10 +288,10 @@ def first_task_home_state(*, onboarded, guided_done, done,
         return {"show_task_card": False, "show_done_moment": False,
                 "task_body": FIRST_TASK_BODY_READY,
                 "can_serve": can_serve}
-    if can_serve is False and str(serve_reason or "").strip():
+    reason = _home_clean(serve_reason, 200)
+    if can_serve is False and reason:
         body = ("Not ready yet \u2014 %s. Fix it in Settings \u2192 "
-                "Brain, then try again."
-                % str(serve_reason).strip())
+                "Brain, then try again." % reason)
     else:
         body = FIRST_TASK_BODY_READY
     return {"show_task_card": True, "show_done_moment": False,
@@ -328,6 +362,8 @@ class _HomeFetchWorker(QObject):
         self._thread = None
 
     def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
         self._thread = threading.Thread(
             target=self._run, daemon=True,
             name="vyuk-home-fetch")
@@ -346,8 +382,10 @@ class _HomeFetchWorker(QObject):
     def wait(self, timeout_ms=None):
         if self._thread is None:
             return True
+        timeout = _home_finite(timeout_ms)
         self._thread.join(
-            None if timeout_ms is None else timeout_ms / 1000)
+            None if timeout_ms is None
+            else max(0.0, timeout or 0.0) / 1000)
         return not self._thread.is_alive()
 
 
@@ -367,7 +405,9 @@ class MicLevelArc(QWidget):
         self.setVisible(False)
 
     def set_level(self, level: float) -> None:
-        self.level = max(0.0, min(1.0, float(level or 0.0)))
+        value = _home_finite(level)
+        self.level = 0.0 if value is None else max(
+            0.0, min(1.0, value))
         self.update()
 
     def paintEvent(self, event):  # noqa: N802 - Qt naming
@@ -787,9 +827,13 @@ class HomeHudMixin:
     @staticmethod
     def _home_dl_format_eta(seconds: float) -> str:
         """'about 2 min 30 s left' / 'about 45 s left'."""
+        if isinstance(seconds, bool):
+            return ""
         try:
             total = int(seconds)
         except Exception:  # noqa: BLE001 — no ETA, plainly
+            return ""
+        if total > 30 * 86400:
             return ""
         if total < 0:
             return ""
@@ -897,16 +941,40 @@ class HomeHudMixin:
                 "brain": "her brain",
             }
             _stages = _home_rows(progress.get("stages")) or []
-            by_stage = {s.get("stage"): s
-                        for s in _stages
-                        if isinstance(s, dict)}
-            current = progress.get("current_stage") or "brain"
+            if not any(
+                    isinstance(_row, dict)
+                    and isinstance(_row.get("stage"), str)
+                    and _row["stage"].strip().lower() in (
+                        "ears", "voice", "brain")
+                    for _row in _stages):
+                self._hide_home_download_card()
+                return
+            by_stage = {}
+            for _stage_row in _stages:
+                if isinstance(_stage_row, dict) and isinstance(
+                        _stage_row.get("stage"), str):
+                    by_stage.setdefault(
+                        _stage_row["stage"].strip().lower(),
+                        _stage_row)
+            current = progress.get("current_stage")
+            if isinstance(current, str):
+                current = current.strip().lower()
+            else:
+                current = ""
+            if current not in stage_names:
+                current = next(
+                    (name for name in stage_names
+                     if name in by_stage), "brain")
             info = by_stage.get(current) or {}
             what = stage_names.get(current, "her brain")
-            failed = (progress.get("state") in ("failed", "error")
-                      or bool(info.get("error")))
-            paused = (progress.get("state") == "paused"
-                      or info.get("state") == "paused")
+            _error_text = _home_clean(info.get("error"), 240)
+            if _error_text.lower() in ("false", "none", "0"):
+                _error_text = ""
+            _progress_state = _home_state(progress.get("state"))
+            failed = (_progress_state in ("failed", "error")
+                      or bool(_error_text))
+            paused = (_progress_state == "paused"
+                      or _home_state(info.get("state")) == "paused")
             total = _home_finite(info.get("total_bytes"))
             if total is not None and total <= 0:
                 total = None
@@ -917,14 +985,17 @@ class HomeHudMixin:
             pct = _home_finite(info.get("pct"))
             if pct is not None:
                 pct = max(0.0, min(100.0, pct))
+            if total:
+                pct = max(0.0, min(100.0, done * 100.0 / total))
             # The real failure, not a generic line (Phase 3): the
             # stage error is already trimmed to 200 chars by the
             # tracker, and it carries the preflight need-vs-free
             # numbers and the metered refusal when those are what
             # stopped the download.
-            refusal = _home_clean(
-                info.get("error")
-                or progress.get("last_error"), 240)
+            refusal = _error_text or \
+                _home_clean(progress.get("last_error"), 240)
+            if refusal.lower() in ("false", "none", "0"):
+                refusal = ""
             if failed:
                 stage_text = f"Couldn't download {what}"
                 if refusal:
@@ -937,7 +1008,7 @@ class HomeHudMixin:
                     f"Setup paused — {what} still to download")
                 if refusal:
                     stage_text += f" — {refusal}"
-            elif progress.get("state") != "downloading":
+            elif _progress_state != "downloading":
                 stage_text = (
                     f"Setup not finished — {what} has not "
                     "downloaded yet. Tap Retry to start it.")
@@ -980,6 +1051,9 @@ class HomeHudMixin:
                 progress.get("overall_pct"))
             if overall_pct is not None:
                 overall_pct = max(0.0, min(100.0, overall_pct))
+            if overall_total:
+                overall_pct = max(0.0, min(
+                    100.0, overall_done * 100.0 / overall_total))
             detail_parts = []
             if overall_total:
                 overall_text = (
@@ -995,11 +1069,14 @@ class HomeHudMixin:
             now = time.monotonic()
             speed = None
             prev = getattr(self, "_home_dl_prev", None)
-            if prev is not None:
-                prev_t, prev_done = prev
-                dt = now - prev_t
-                if dt >= 0.5 and overall_done >= prev_done:
-                    speed = (overall_done - prev_done) / dt
+            if isinstance(prev, (list, tuple)) and len(prev) == 2:
+                prev_t = _home_finite(prev[0])
+                prev_done = _home_finite(prev[1])
+                if prev_t is not None and prev_done is not None:
+                    dt = now - prev_t
+                    if 0.5 <= dt <= 30 and \
+                            overall_done >= prev_done:
+                        speed = (overall_done - prev_done) / dt
             self._home_dl_prev = (now, overall_done)
             if speed is not None and speed > 0:
                 detail_parts.append(f"{_fmt(speed)}/s")
@@ -1014,7 +1091,7 @@ class HomeHudMixin:
                         detail_parts.append("almost done")
                 else:
                     detail_parts.append("calculating…")
-            elif progress.get("state") == "downloading":
+            elif _progress_state == "downloading":
                 detail_parts.append("calculating…")
             # Metered honesty (Phase 3, D-INST-13 (a)): when the
             # stop was the metered gate, say what the detector
@@ -1097,8 +1174,7 @@ class HomeHudMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 downloads as _dl)
-            _dl.cancel()
-            cancelled = True
+            cancelled = _dl.cancel() is True
         except Exception:  # noqa: BLE001
             cancelled = False
         try:
@@ -1126,8 +1202,7 @@ class HomeHudMixin:
         try:
             fn = getattr(self, "_setup_local_brain", None)
             if callable(fn):
-                fn()
-                restarted = True
+                restarted = fn() is True
         except Exception:  # noqa: BLE001
             restarted = False
         if restarted:
@@ -1350,20 +1425,25 @@ class HomeHudMixin:
         if _hidden("home_permissions_pill"):
             act = menu.addAction("Permissions")
             act.setToolTip("Permissions — open Settings")
-            act.triggered.connect(
-                lambda: self._show_page(4)
-                if hasattr(self, "_show_page") else None)
+            if callable(getattr(self, "_show_page", None)):
+                act.triggered.connect(lambda: self._show_page(4))
+            else:
+                act.setEnabled(False)
         if _hidden("btn_connect"):
-            act = menu.addAction("Connect")
+            _connected = self._first_task_is_connected()
+            act = menu.addAction(
+                "Disconnect" if _connected else "Connect")
             act.setToolTip("Connect or disconnect the session")
             _toggle = getattr(self, "_toggle_connection", None)
             if callable(_toggle):
                 act.triggered.connect(_toggle)
+            else:
+                act.setEnabled(False)
         if _hidden("home_mute_pill"):
             try:
                 from voice_assistant.core.gui_facade import (
                     audio_manager as _am)
-                _muted = bool(getattr(_am, "is_muted", False))
+                _muted = getattr(_am, "is_muted", False) is True
             except Exception:  # noqa: BLE001
                 _muted = False
             act = menu.addAction(
@@ -1372,6 +1452,8 @@ class HomeHudMixin:
             _mute = getattr(self, "_on_mute_pill_clicked", None)
             if callable(_mute):
                 act.triggered.connect(_mute)
+            else:
+                act.setEnabled(False)
         if _hidden("home_conn_dots"):
             _word = None
             try:
@@ -1387,7 +1469,8 @@ class HomeHudMixin:
                     _word = _line.text() if _line is not None else ""
                 except Exception:  # noqa: BLE001
                     _word = ""
-            act = menu.addAction("Status: %s" % (_word or "—"))
+            act = menu.addAction(
+                "Status: %s" % (_home_clean(_word, 60) or "—"))
             act.setToolTip("Connection status")
             act.setEnabled(False)
         if menu.actions():
@@ -1397,21 +1480,29 @@ class HomeHudMixin:
         _export = getattr(self, "_export_chat", None)
         if callable(_export):
             act_export.triggered.connect(_export)
+        else:
+            act_export.setEnabled(False)
         act_conversations = menu.addAction("Conversations…")
         act_conversations.setToolTip("Past conversations, by day")
         _conv = getattr(self, "_chat_open_conversations", None)
         if callable(_conv):
             act_conversations.triggered.connect(_conv)
+        else:
+            act_conversations.setEnabled(False)
         act_screen = menu.addAction("Share screen")
         act_screen.setToolTip("Share your screen with VYUK")
         _screen = getattr(self, "_send_screen_capture", None)
         if callable(_screen):
             act_screen.triggered.connect(_screen)
+        else:
+            act_screen.setEnabled(False)
         act_voice = menu.addAction("Voice & language…")
         act_voice.setToolTip("Switch VYUK's voice or reply language")
         _voice = getattr(self, "_show_voice_chip_menu", None)
         if callable(_voice):
             act_voice.triggered.connect(_voice)
+        else:
+            act_voice.setEnabled(False)
         menu.addSeparator()
         _health_words = {
             "no_stream": "No stream yet",
@@ -1419,6 +1510,8 @@ class HomeHudMixin:
             "dropping": "Dropping sound — speech may have gaps",
         }
         _key = getattr(self, "_mic_health_key", "no_stream")
+        if not isinstance(_key, str) or _key not in _health_words:
+            _key = "no_stream"
         _dot = getattr(self, "mic_health_dot", None)
         _tip = ""
         try:
@@ -1427,7 +1520,7 @@ class HomeHudMixin:
             _tip = ""
         act_health = menu.addAction(
             "Microphone health: %s" % _health_words.get(_key, _key))
-        act_health.setToolTip(_tip)
+        act_health.setToolTip(_home_clean(_tip, 300))
         act_health.setEnabled(False)
         _btn = getattr(self, "btn_header_overflow", None)
         if _btn is not None:
@@ -1706,11 +1799,13 @@ class HomeHudMixin:
         return panel
 
     def _toggle_rail_section(self, key):
-        entry = getattr(self, "_home_rail_sections", {}).get(key)
-        if entry is None:
+        sections = getattr(self, "_home_rail_sections", {})
+        entry = sections.get(key) if isinstance(
+            sections, dict) else None
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
             return
         body, preview = entry
-        expanded = not body.isVisible()
+        expanded = body.isHidden()
         body.setVisible(expanded)
         if preview is not None:
             preview.setVisible(not expanded)
@@ -2130,17 +2225,30 @@ class HomeHudMixin:
             pins = _home_rows(pinned_tools(settings=self.settings))
             if pins is None:
                 raise ValueError("pins shape")
-            pins = [pin for pin in pins
-                    if isinstance(pin, str) and pin]
+            pins = list(dict.fromkeys(
+                pin for pin in pins
+                if isinstance(pin, str) and pin.strip()))
         except Exception:  # noqa: BLE001 — a broken pin store
-            pins = []  # reads as no pins, never a broken Home.
+            pins = None
+        if pins is None:
+            self._home_tiles_pins = None
+            label = QLabel("Pinned skills couldn't be checked.")
+            label.setWordWrap(True)
+            label.setStyleSheet(
+                "color: %s; font-size: 12px;" % text)
+            grid.addWidget(label, 1)
+            blay.addLayout(grid)
+            self._home_tiles_grid = grid
+            return
         self._home_tiles_pins = list(pins)
         shown = list(pins)[:6]
         if shown:
             from voice_assistant.core.gui_facade import tool_labels
 
             for name in shown:
-                friendly = tool_labels.tool_friendly_name(name)
+                friendly = _home_clean(
+                    tool_labels.tool_friendly_name(name), 60) \
+                    or _home_clean(name, 60)
                 btn = QPushButton(friendly)
                 btn.setObjectName("homeTile-%s" % name)
                 btn.setToolTip(friendly)
@@ -2155,9 +2263,14 @@ class HomeHudMixin:
                     " padding: 8px 4px; font-size: 11px; }"
                     % (text, _rgba(surface_1, 0.6),
                        _rgba(text, 0.12)))
-                btn.clicked.connect(
-                    lambda _c, n=name, f=friendly:
-                    self._on_galaxy_ask(n, f))
+                if callable(getattr(self, "_on_galaxy_ask", None)):
+                    btn.clicked.connect(
+                        lambda _c, n=name, f=friendly:
+                        self._on_galaxy_ask(n, f))
+                else:
+                    btn.setEnabled(False)
+                    btn.setToolTip(
+                        "%s is unavailable right now." % friendly)
                 grid.addWidget(btn, 1)
         else:
             # P2 (§5.1): every tile does something or is not
@@ -2186,14 +2299,22 @@ class HomeHudMixin:
                     " padding: 8px 4px; font-size: 11px; }"
                     % (text, _rgba(surface_1, 0.6),
                        _rgba(text, 0.12)))
-                if kind == "page":
-                    btn.clicked.connect(
-                        lambda _c, p=value: self._show_page(p)
-                        if hasattr(self, "_show_page") else None)
-                elif kind == "cost":
-                    btn.clicked.connect(
-                        lambda _c: self._open_cost_ledger()
-                        if hasattr(self, "_open_cost_ledger") else None)
+                handler = getattr(
+                    self,
+                    "_show_page" if kind == "page"
+                    else "_open_cost_ledger",
+                    None)
+                if callable(handler):
+                    if kind == "page":
+                        btn.clicked.connect(
+                            lambda _c, p=value: self._show_page(p))
+                    else:
+                        btn.clicked.connect(
+                            lambda _c: self._open_cost_ledger())
+                else:
+                    btn.setEnabled(False)
+                    btn.setToolTip(
+                        "%s is unavailable right now." % label)
                 grid.addWidget(btn, 1)
         blay.addLayout(grid)
         self._home_tiles_grid = grid
@@ -2213,13 +2334,17 @@ class HomeHudMixin:
 
             pins = _home_rows(pinned_tools(settings=self.settings))
             if pins is None:
-                return
-            pins = [pin for pin in pins
-                    if isinstance(pin, str) and pin]
+                raise ValueError("pins shape")
+            pins = list(dict.fromkeys(
+                pin for pin in pins
+                if isinstance(pin, str) and pin.strip()))
         except Exception:  # noqa: BLE001 — a broken pin store
-            return  # reads as no change, never a broken Home.
-        if list(pins) == list(getattr(self, "_home_tiles_pins", None)
-                              or []):
+            if getattr(self, "_home_tiles_pins", None) is None:
+                return
+            pins = None
+        previous = getattr(self, "_home_tiles_pins", None)
+        if pins is not None and previous is not None and \
+                list(pins) == list(previous):
             return
         layout = body.layout()
         if layout is None:
@@ -2274,11 +2399,14 @@ class HomeHudMixin:
             self._home_sugg_empty = empty
 
     def _toggle_accordion(self, key):
-        body = self._home_accordion_bodies.get(key)
-        preview = self._home_accordion_previews.get(key)
+        bodies = getattr(self, "_home_accordion_bodies", {})
+        previews = getattr(self, "_home_accordion_previews", {})
+        body = bodies.get(key) if isinstance(bodies, dict) else None
+        preview = previews.get(key) if isinstance(
+            previews, dict) else None
         if body is None:
             return
-        expanded = not body.isVisible()
+        expanded = body.isHidden()
         body.setVisible(expanded)
         if preview is not None:
             preview.setVisible(not expanded)
@@ -2289,7 +2417,7 @@ class HomeHudMixin:
             return
         # The cursor dot is a child of the scope, so it follows
         # the scope's visibility — no separate toggle.
-        scope.setVisible(not scope.isVisible())
+        scope.setVisible(scope.isHidden())
 
     # -- composer pill + mic ring ---------------------------------------
     def _build_home_composer(self, th):
@@ -2478,8 +2606,11 @@ class HomeHudMixin:
                 else ACCENT
         except Exception:  # noqa: BLE001
             accent = ACCENT
+        if not isinstance(accent, str) or not re.fullmatch(
+                r"#[0-9a-fA-F]{3,8}", accent.strip()):
+            accent = ACCENT
         line.setStyleSheet("color: %s; font-size: 13px;" % accent)
-        if getattr(self, "_muted_label_active", False):
+        if getattr(self, "_muted_label_active", False) is True:
             return
         try:
             from .design_system.session_states import (
@@ -2532,18 +2663,20 @@ class HomeHudMixin:
                         raise ValueError("calendar unchecked")
                     report = data.get("report")
                     if isinstance(report, dict) and \
-                            report.get("complete") is False:
+                            report.get("complete") is not True:
                         raise ValueError("calendar partial")
                     events = _home_rows(data.get("events"))
-                    if events is None:
+                    if events is None or any(
+                            not isinstance(ev, dict)
+                            for ev in events):
                         raise ValueError("calendar shape")
-                    meetings = len([
-                        ev for ev in events
-                        if isinstance(ev, dict)])
+                    meetings = len(events)
                 else:
                     events = _home_rows(_cal.next_events(
                         within_hours=24, limit=21))
-                    if events is None:
+                    if events is None or any(
+                            not isinstance(ev, dict)
+                            for ev in events):
                         raise ValueError("calendar shape")
                     today = datetime.date.today()
                     count = 0
@@ -2609,11 +2742,11 @@ class HomeHudMixin:
         greeting = getattr(self, "home_greeting", None)
         if greeting is None:
             return
-        try:
+        result = getattr(worker, "result", None)
+        if isinstance(result, (list, tuple)) and len(result) == 3:
             meetings, unread, approvals = (
-                _home_count(value) for value in getattr(
-                    worker, "result", (None, None, None)))
-        except Exception:  # noqa: BLE001
+                _home_count(value) for value in result)
+        else:
             meetings = unread = approvals = None
         unchecked = [name for name, value in (
             ("calendar", meetings), ("mail", unread),
@@ -2627,8 +2760,9 @@ class HomeHudMixin:
             clauses.append("%s unread" % (
                 "50+" if unread >= 50 else unread))
         if approvals:
-            clauses.append("%d approval%s waiting" % (
-                approvals, "s" if approvals != 1 else ""))
+            clauses.append("%s approval%s waiting" % (
+                "99+" if approvals > 99 else approvals,
+                "s" if approvals != 1 else ""))
         if not clauses and unchecked:
             text = "Couldn't check your day."
             tip = ("Your %s couldn't be checked just now, so "
@@ -2762,11 +2896,11 @@ class HomeHudMixin:
         try:
             from voice_assistant.core.gui_facade import config as _cfg
 
-            city = str(getattr(_cfg, "home_city", "") or "")
+            city = _home_clean(getattr(_cfg, "home_city", ""), 120)
         except Exception:  # noqa: BLE001
             city = ""
         if not city:
-            city = str(qsettings_get("home/city") or "")
+            city = _home_clean(qsettings_get("home/city"), 120)
         details = getattr(self, "_briefing_details", None)
         if details is None:
             return
@@ -2819,8 +2953,8 @@ class HomeHudMixin:
         # the first fetch lands (a real reading, or the honest
         # "unavailable" line); the "Set your city" row below stays
         # as the affordance. No city collection starts here.
-        block.setVisible(bool(getattr(self, "_home_weather_fetched",
-                                      False)))
+        block.setVisible(getattr(
+            self, "_home_weather_fetched", False) is True)
         # City row (leg 21). The row is a QPushButton (it opens the
         # city prompt), but the leg reads text via descendant
         # QLabels only — so a hidden QLabel mirrors the row text
@@ -2877,15 +3011,17 @@ class HomeHudMixin:
             block.setVisible(False)
             return
         now = time.monotonic()
-        last_try = getattr(self, "_home_weather_last_try", 0.0)
-        fetched_at = getattr(self, "_home_weather_fetched_at", 0.0)
+        last_try = _home_stamp(getattr(
+            self, "_home_weather_last_try", 0.0))
+        fetched_at = _home_stamp(getattr(
+            self, "_home_weather_fetched_at", 0.0))
         stale = bool(fetched_at) and now - fetched_at > 1800
         retry_due = now - last_try > 300
         if getattr(self, "_home_weather_city", None) != city:
             self._home_weather_city = city
             self._fetch_home_weather(city)
-        elif retry_due and (stale or not getattr(
-                self, "_home_weather_fetched", False)):
+        elif retry_due and (stale or getattr(
+                self, "_home_weather_fetched", False) is not True):
             self._fetch_home_weather(city)
 
     def _on_weather_row_clicked(self):
@@ -2908,30 +3044,63 @@ class HomeHudMixin:
         prompt = getattr(self, "_home_city_prompt", None)
         if prompt is None:
             return
-        city = prompt.text().strip()
-        if city:
-            self._set_home_city(city)
+        city = _home_clean(prompt.text(), 120)
+        if not city:
+            prompt.setToolTip("Type a city name first.")
+            prompt.setFocus()
+            return
+        prompt.setText(city)
+        if not self._set_home_city(city):
+            prompt.setToolTip(
+                "That city could not be saved just now.")
+            prompt.setVisible(True)
+            prompt.setFocus()
+            return
+        prompt.setToolTip("")
         prompt.setVisible(False)
         self._refresh_home_weather()
 
     def _set_home_city(self, city: str):
         """One canonical store (H-11): ConfigSpec + QSettings."""
+        city = _home_clean(city, 120)
+        if not city:
+            return False
+        try:
+            _prev_q = qsettings_get("home/city")
+        except Exception:  # noqa: BLE001
+            _prev_q = None
         try:
             from voice_assistant.core.gui_facade import config as _cfg
 
+            _prev_cfg = getattr(_cfg, "home_city", None)
             _cfg.home_city = city
         except Exception:  # noqa: BLE001
-            pass
+            return False
         try:
             qsettings_set("home/city", city)
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                _cfg.home_city = _prev_cfg
+            except Exception:  # noqa: BLE001
+                pass
+            return False
         try:
             from voice_assistant.core.gui_facade import save_env_setting
 
             save_env_setting("VYUK_HOME_CITY", city)
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                qsettings_set(
+                    "home/city",
+                    _prev_q if isinstance(_prev_q, str) else "")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                _cfg.home_city = _prev_cfg
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+        return True
 
     def _fetch_home_weather(self, city: str):
         """One-shot weather fetch on a worker thread; the block
@@ -2951,6 +3120,7 @@ class HomeHudMixin:
             lambda: self._on_home_weather_done(worker),
             Qt.QueuedConnection)
         worker.finished.connect(worker.deleteLater)
+        worker._home_fetch_city = city
         worker.start()
         self._home_weather_worker = worker
 
@@ -2959,6 +3129,17 @@ class HomeHudMixin:
                 self, "_home_weather_worker", None):
             return
         self._home_weather_worker = None
+        _fetch_city = getattr(worker, "_home_fetch_city", None)
+        if _fetch_city is not None and _fetch_city != getattr(
+                self, "_home_weather_city", None):
+            return
+        if hasattr(self, "_home_weather_city") and not getattr(
+                self, "_home_weather_city", None):
+            block = getattr(self, "_home_weather_block", None)
+            if block is not None:
+                block.setVisible(False)
+            self._home_weather_fetched = False
+            return
         result = getattr(worker, "result", None)
         if not isinstance(result, dict):
             result = {}
@@ -3002,7 +3183,7 @@ class HomeHudMixin:
                 result.get("condition", ""))
         except Exception:  # noqa: BLE001
             word = str(result.get("condition", "Unknown"))
-        _home_plain(cond, _home_clean(word, 80))
+        _home_plain(cond, _home_clean(word, 80) or "Unknown")
         glyph.setText(self._weather_glyph_for(word))
         place = _home_clean(result.get("place"), 120)
         city = _home_clean(result.get("city"), 120)
@@ -3034,7 +3215,7 @@ class HomeHudMixin:
 
     def _weather_glyph_for(self, word: str) -> str:
         """Phosphor weather glyph name for a condition word."""
-        w = (word or "").lower()
+        w = _home_clean(word, 80).lower()
         if "thunder" in w:
             name = "cloud-lightning"
         elif "snow" in w or "sleet" in w:
@@ -3112,12 +3293,14 @@ class HomeHudMixin:
             _blay.setSpacing(0)
             body.layout().addWidget(block)
             self._home_news_block = block
-        _fetched_at = getattr(self, "_home_news_fetched_at", 0.0)
-        if getattr(self, "_home_news_done", False) and \
+        _fetched_at = _home_stamp(
+            getattr(self, "_home_news_fetched_at", 0.0))
+        if getattr(self, "_home_news_done", False) is True and \
                 _fetched_at and \
                 time.monotonic() - _fetched_at < 1800:
             return
-        _last_try = getattr(self, "_home_news_last_try", 0.0)
+        _last_try = _home_stamp(
+            getattr(self, "_home_news_last_try", 0.0))
         if _last_try and time.monotonic() - _last_try < 300:
             return
         self._home_news_last_try = time.monotonic()
@@ -3191,9 +3374,21 @@ class HomeHudMixin:
         if _lay is None:
             return
         items = _home_rows(getattr(worker, "result", None))
+        _raw_items = list(items) if items is not None else None
         if items is not None:
-            items = [i for i in items if isinstance(i, dict)
-                     and _home_clean(i.get("title"))]
+            seen = set()
+            unique = []
+            for i in items:
+                if not isinstance(i, dict):
+                    continue
+                title = _home_clean(i.get("title"), 300)
+                if not title or title.casefold() in seen:
+                    continue
+                seen.add(title.casefold())
+                unique.append(i)
+            items = unique
+            if not items and _raw_items:
+                items = None
         if not items and getattr(self, "_home_news_heads", None):
             self._home_news_done = True
             tip = block.toolTip()
@@ -3410,8 +3605,8 @@ class HomeHudMixin:
             declined = _home_rows(_sp.declined_pieces())
             if declined is None:
                 return set()
-            return {str(item) for item in declined
-                    if isinstance(item, str)}
+            return {item.strip().lower() for item in declined
+                    if isinstance(item, str) and item.strip()}
         except Exception:
             return set()
 
@@ -3493,11 +3688,22 @@ class HomeHudMixin:
                                 "s" if _broken != 1 else "")))
             for entry in entries or []:
                 if not isinstance(entry, dict):
+                    rows.append(("broken-envelopes", "amber",
+                                 "MONEY",
+                                 "A money envelope couldn't "
+                                 "be read"))
                     continue
                 key = _home_clean(entry.get("key", ""), 80) \
                     or "A money envelope"
-                budget = _home_finite(entry.get("budget")) or 0
-                spent = _home_finite(entry.get("spent")) or 0
+                budget = _home_finite(entry.get("budget"))
+                spent = _home_finite(entry.get("spent"))
+                if budget is None or spent is None or \
+                        budget < 0 or spent < 0:
+                    rows.append(("broken-envelopes", "amber",
+                                 "MONEY",
+                                 "A money envelope couldn't "
+                                 "be read"))
+                    continue
                 if budget > 0 and spent > budget:
                     rows.append((key, "danger", "MONEY",
                                  "%s is over budget (spent %g of %g)"
@@ -3519,8 +3725,10 @@ class HomeHudMixin:
             import datetime as _dt
             import re as _re
             _today = _dt.date.today()
-            _text = _money_budget.subscription_audit(action="list") or ""
-            for _line in str(_text).splitlines():
+            _text = _money_budget.subscription_audit(action="list")
+            if not isinstance(_text, str):
+                raise ValueError("subscriptions shape")
+            for _line in _text.splitlines():
                 _m = _re.search(r"renews (\d{4}-\d{2}-\d{2})", _line)
                 if not _m:
                     continue
@@ -3530,7 +3738,9 @@ class HomeHudMixin:
                     continue
                 if -30 <= (_due - _today).days <= 7:
                     _name = _home_clean(
-                        _line.split(", renews")[0], 80)
+                        _line[:_m.start()].rstrip(" ,-"), 80)
+                    if not _name:
+                        _name = "A subscription"
                     if _name:
                         _when = ("renewed %s" % _due.isoformat()
                                  if _due < _today
@@ -3539,6 +3749,7 @@ class HomeHudMixin:
                                      "%s %s" % (_name, _when)))
         except Exception:  # noqa: BLE001
             unchecked.append("subscriptions")
+        rows = list(dict.fromkeys(rows))
         if unchecked:
             rows.append(("unchecked", "amber", "HOME",
                          "Couldn't check %s just now."
@@ -3599,10 +3810,11 @@ class HomeHudMixin:
                 raise ValueError("ledger shape")
             for rec in records:
                 if not isinstance(rec, dict):
+                    unchecked.append("waiting approvals")
                     continue
                 title = _home_clean(
                     rec.get("title") or rec.get("task_id", ""), 120)
-                if str(rec.get("state") or "").lower() in (
+                if _home_state(rec.get("state")) in (
                         "done", "complete", "completed",
                         "failed", "error", "cancelled",
                         "canceled"):
@@ -3615,16 +3827,19 @@ class HomeHudMixin:
                             pa.get("label") or pa.get("tool", ""),
                             120)
                     rows.append(("approval",
-                                 "%s — approval waiting: %s"
-                                 % (title, label)))
+                                 "%s — approval waiting%s"
+                                 % (title or "A task",
+                                    ": " + label if label else "")))
                 _question = rec.get("pending_question")
                 if _question is True or \
                         isinstance(_question, dict) and _question or \
                         isinstance(_question, str) and \
                         _question.strip().lower() not in (
-                            "", "false", "no"):
+                            "", "false", "no", "none", "null",
+                            "0", "off"):
                     rows.append(("question",
-                                 "%s — question waiting" % title))
+                                 "%s — question waiting"
+                                 % (title or "A task")))
         except Exception:  # noqa: BLE001
             unchecked.append("waiting approvals")
         try:
@@ -3637,21 +3852,28 @@ class HomeHudMixin:
                 raise ValueError("reminders shape")
             for r in reminders:
                 if not isinstance(r, dict) or \
-                        r.get("fired") is True:
+                        r.get("fired") is True or \
+                        (isinstance(r.get("fired"), str) and
+                         r.get("fired").strip().lower() in
+                         ("true", "yes", "1")):
                     continue
                 epoch = _home_finite(r.get("fire_at_epoch"))
                 if epoch is not None and \
-                        epoch <= now.timestamp() + 3600:
+                        now.timestamp() - 7 * 86400 <= epoch \
+                        <= now.timestamp() + 3600:
                     rows.append(("reminder",
                                  "Reminder due: %s"
-                                 % _home_clean(r.get("label", ""),
-                                               160)))
+                                 % (_home_clean(r.get("label", ""),
+                                                160)
+                                    or "a reminder")))
         except Exception:  # noqa: BLE001
             unchecked.append("reminders")
+        self._home_attention_real_total = len(rows)
+        self._home_attention_unchecked = bool(unchecked)
         if unchecked:
             rows.append(("unchecked",
                          "Couldn't check %s just now."
-                         % " and ".join(unchecked)))
+                         % " and ".join(dict.fromkeys(unchecked))))
         self._home_attention_total = len(rows)
         if not rows:
             empty = QLabel("Nothing needs your attention.")
@@ -3694,13 +3916,19 @@ class HomeHudMixin:
                 d.get("title") or d.get("name") or d.get("id", ""),
                 120) for d in files]
             names = [n for n in names if n]
+            total = _home_count(data.get("total"))
+            if total is None:
+                total = _home_count(data.get("count"))
             if names:
                 lines = names[:5]
-                if len(files) > len(lines):
+                if len(files) > len(lines) or \
+                        (total is not None and total > len(lines)):
                     lines.append("More in Memory.")
                 _home_plain(body, "\n".join(lines))
-            elif files:
+            elif files or (total is not None and total > 0):
                 _home_plain(body, "Documents in memory.")
+            elif raw_files:
+                _home_plain(body, "Documents unavailable.")
             else:
                 _home_plain(body, "No documents in memory yet.")
         except Exception:  # noqa: BLE001
@@ -3781,8 +4009,19 @@ class HomeHudMixin:
                 _suggestions.default_registry().pending())
             if items is None:
                 raise ValueError("suggestions shape")
-            items = [r for r in items if isinstance(r, dict)
-                     and _home_clean(r.get("text"))]
+            seen = set()
+            unique = []
+            for r in items:
+                if not isinstance(r, dict):
+                    raise ValueError("suggestions shape")
+                text = _home_clean(r.get("text"))
+                if not text:
+                    raise ValueError("suggestions shape")
+                if text.casefold() in seen:
+                    continue
+                seen.add(text.casefold())
+                unique.append(r)
+            items = unique
         except Exception:  # noqa: BLE001
             items = []
             failed = True
@@ -3822,11 +4061,11 @@ class HomeHudMixin:
             if records is None:
                 raise ValueError("ledger shape")
             live = [rec for rec in records
-                    if isinstance(rec, dict) and str(
-                        rec.get("state") or "").lower() in (
+                    if isinstance(rec, dict) and _home_state(
+                        rec.get("state")) in (
                         "running", "paused", "verifying",
                         "queued", "pending", "waiting",
-                        "needs_answer", "needs-answer")]
+                        "needs-answer")]
             if live:
                 def _created_key(rec):
                     try:
@@ -3866,9 +4105,14 @@ class HomeHudMixin:
         title = _home_clean(
             record.get("title") or record.get("task_id", ""), 160) \
             or "a task"
-        _state = str(record.get("state") or "").lower()
+        _state = _home_state(record.get("state"))
         _verb = ("Queued" if _state in (
-            "queued", "pending", "waiting") else "Now doing")
+            "queued", "pending", "waiting")
+            else "Paused" if _state == "paused"
+            else "Waiting for your answer"
+            if _state == "needs-answer"
+            else "Verifying" if _state == "verifying"
+            else "Now doing")
         _home_plain(doing, "%s: %s" % (_verb, title))
         doing.setVisible(True)
         if elapsed is not None:
@@ -3884,7 +4128,14 @@ class HomeHudMixin:
                     - created).total_seconds())
                 if secs < 0:
                     raise ValueError("created in the future")
-                elapsed.setText("%d:%02d" % (secs // 60, secs % 60))
+                if secs >= 3600:
+                    elapsed.setText(
+                        "%d:%02d:%02d" % (
+                            secs // 3600, secs // 60 % 60,
+                            secs % 60))
+                else:
+                    elapsed.setText(
+                        "%d:%02d" % (secs // 60, secs % 60))
                 elapsed.setVisible(True)
             except Exception:  # noqa: BLE001
                 elapsed.setText("")
@@ -4032,9 +4283,9 @@ class HomeHudMixin:
             from voice_assistant.core.gui_facade import (
                 local_assets as _la)
             _progress = _la.pack_progress()
-            _pack_incomplete = not (
+            _pack_incomplete = (
                 isinstance(_progress, dict)
-                and _progress.get("complete") is True)
+                and _progress.get("complete") is False)
         except Exception:  # noqa: BLE001 — fall back to the banner
             _setup = getattr(self, "setup_banner", None)
             _pack_incomplete = bool(
@@ -4119,13 +4370,14 @@ class HomeHudMixin:
             from core.w10_wiring import changelog_action
 
             settings = getattr(self, "settings", None)
-            onboarded = bool(qsettings_get("onboarded",
-                                           settings=settings))
+            onboarded = qsettings_get(
+                "onboarded", settings=settings) is True
             last_seen = qsettings_get("changelog/last_seen_version",
                                       settings=settings)
             decision = changelog_action(onboarded, last_seen, VERSION)
-            if decision.get("action") == "show":
-                return list(decision.get("entries") or [])
+            if isinstance(decision, dict) and \
+                    decision.get("action") == "show":
+                return _home_rows(decision.get("entries")) or []
         except Exception:  # noqa: BLE001 — no line, not a crash
             pass
         return []
@@ -4201,8 +4453,10 @@ class HomeHudMixin:
         shown = _rh.update_line_for(
             offer, pending, whats_new=self._whats_new_entries(),
             allowance=allowance)
-        text = shown.get("text") or ""
-        if not shown.get("visible") or not text:
+        if not isinstance(shown, dict):
+            shown = {}
+        text = _home_clean(shown.get("text"), 400)
+        if shown.get("visible") is not True or not text:
             line.setVisible(False)
             line.setText("")
             line.setToolTip("")
@@ -4214,6 +4468,9 @@ class HomeHudMixin:
                 accent = vis.accent_color().name()
         except Exception:  # noqa: BLE001 — fallback accent
             pass
+        if not isinstance(accent, str) or not re.fullmatch(
+                r"#[0-9a-fA-F]{3,8}", accent.strip()):
+            accent = ACCENT
         line.setToolTip(text)
         text = _html.escape(text)
         if shown.get("action") == "whats_new":
@@ -4262,9 +4519,25 @@ class HomeHudMixin:
                 from voice_assistant.core.gui_facade import (
                     updater_quiet_check as _uqc)
 
-                offer = _uqc.read_offer() or {}
-                url = str(offer.get("download_url") or "").strip()
-                if url:
+                offer = _uqc.read_offer()
+                if not isinstance(offer, dict):
+                    offer = {}
+                _raw_url = offer.get("download_url")
+                url = _home_clean(_raw_url, 500)
+                _url_ok = (
+                    isinstance(_raw_url, str)
+                    and _raw_url.strip() == url
+                    and len(url) <= 500
+                    and url.startswith("https://"))
+                if _url_ok:
+                    from urllib.parse import urlsplit as _urlsplit
+
+                    _parts = _urlsplit(url)
+                    _url_ok = bool(
+                        _parts.hostname
+                        and not _parts.username
+                        and not _parts.password)
+                if _url_ok:
                     from PySide6.QtCore import QUrl
                     from PySide6.QtGui import QDesktopServices
 
@@ -4301,15 +4574,18 @@ class HomeHudMixin:
         full text stays in the tooltip. The parent ruling for
         item 3 (wrap preferred; shorten only if wrapping cannot
         fit) is what licenses the narrow-tier shortening."""
-        full = getattr(self, "_banner_full", "") or ""
+        full = _home_clean(getattr(self, "_banner_full", ""), 460)
         try:
             if self.width() > 770:
                 return full
         except Exception:  # noqa: BLE001 — width unknown, show full
             return full
-        notice = getattr(self, "_banner_notice", None) or {}
-        text = notice.get("text", "") or full
-        fix = notice.get("fix_route", "")
+        notice = getattr(self, "_banner_notice", None)
+        if not isinstance(notice, dict):
+            notice = {}
+        text = _home_clean(notice.get("text"), 300) or _home_clean(
+            full, 300)
+        fix = _home_clean(notice.get("fix_route"), 160)
         # Narrow-tier shortening, Phase 6: the first SENTENCE is
         # still ~100 chars ("Voice is degraded — her ears ... are
         # not ready."), which needs ~110 px at the 168 px banner
@@ -4371,13 +4647,16 @@ class HomeHudMixin:
         """Closed accordion preview lines, from real data (the
         refinement). The briefing preview is the summary line."""
         previews = getattr(self, "_home_accordion_previews", {})
+        if not isinstance(previews, dict):
+            previews = {}
         summary = getattr(self, "briefing_summary", None)
         if "briefing" in previews and summary is not None:
-            _home_plain(previews["briefing"],
-                        summary.text() or "")
+            _home_plain(previews["briefing"], _home_clean(
+                summary.text(), 300) or "Briefing unavailable.")
         if "attention" in previews:
             count = _home_count(getattr(
-                self, "_home_attention_total", None))
+                self, "_home_attention_real_total",
+                getattr(self, "_home_attention_total", None)))
             if count is None:
                 body = getattr(self, "_home_attention_body", None)
                 count = 0
@@ -4389,9 +4668,15 @@ class HomeHudMixin:
                             self, "_home_attention_empty", None))
             _home_plain(
                 previews["attention"],
-                "%d item%s need attention"
-                % (count, "s" if count != 1 else "")
-                if count else "Nothing needs your attention.")
+                "%s item%s need%s attention"
+                % ("99+" if count > 99 else count,
+                   "s" if count != 1 else "",
+                   "s" if count == 1 else "")
+                if count else
+                "Attention couldn't be checked."
+                if getattr(self, "_home_attention_unchecked",
+                           False) is True
+                else "Nothing needs your attention.")
         if "tiles" in previews:
             # UI Phase 2: the preview names what the dock shows —
             # the six defaults when nothing is pinned, the pinned
@@ -4405,8 +4690,9 @@ class HomeHudMixin:
                     pinned_tools(settings=self.settings))
                 if _pins is None:
                     raise ValueError("pins shape")
-                _pins = [pin for pin in _pins
-                         if isinstance(pin, str) and pin]
+                _pins = list(dict.fromkeys(
+                    pin for pin in _pins
+                    if isinstance(pin, str) and pin.strip()))
             except Exception:  # noqa: BLE001
                 _pins = []
                 _pins_failed = True
@@ -4418,7 +4704,7 @@ class HomeHudMixin:
                     tool_labels.tool_friendly_name(n), 60)
                     for n in _pins[:6]]
                 _names = [n for n in _names if n]
-                _text = " · ".join(_names)
+                _text = " · ".join(_names) or "Pinned skills"
                 if len(_pins) > 6:
                     _text += " · +%d more" % (len(_pins) - 6)
                 _home_plain(previews["tiles"], _text)
@@ -4430,18 +4716,23 @@ class HomeHudMixin:
             body = getattr(self, "_home_docs_body", None)
             _home_plain(
                 previews["docs"],
-                (body.text().split("\n")[0]
-                 if body is not None and body.text() else
-                 "No documents in memory yet."))
+                (_home_clean(body.text().split("\n")[0], 200)
+                 if body is not None and _home_clean(
+                     body.text(), 200) else
+                 "Documents unavailable."))
         # Left-rail sections (moved from the accordion, ruling
         # 2026-11-24): their collapsed preview lines show the
         # same one-line summary the accordion previews showed.
         rail = getattr(self, "_home_rail_previews", {})
+        if not isinstance(rail, dict):
+            rail = {}
         if "comms" in rail:
             body = getattr(self, "_home_comms_body", None)
             _home_plain(
                 rail["comms"],
-                body.text() if body is not None
+                _home_clean(body.text(), 200)
+                if body is not None and _home_clean(
+                    body.text(), 200)
                 else "Mail status unavailable.")
         if "suggestions" in rail:
             total = getattr(self, "_home_sugg_total", "unset")
@@ -4452,8 +4743,9 @@ class HomeHudMixin:
             elif total is None:
                 text = "Suggestions couldn't be checked."
             elif total:
-                text = "%d suggestion%s waiting" % (
-                    total, "s" if total != 1 else "")
+                text = "%s suggestion%s waiting" % (
+                    "99+" if total > 99 else total,
+                    "s" if total != 1 else "")
             else:
                 text = "No suggestions right now."
             _home_plain(rail["suggestions"], text)
@@ -4480,13 +4772,18 @@ class HomeHudMixin:
                 if callable(_calendar):
                     _in_meeting = _calendar() is True
                 if _in_window:
-                    end = str(window.get("end", ""))
-                    h, m = end.split(":")
-                    if not (0 <= int(h) <= 23
-                            and 0 <= int(m) <= 59):
-                        raise ValueError("quiet end shape")
-                    quiet.setText("Quiet until %d:%02d"
-                                  % (int(h), int(m)))
+                    end = window.get("end", "")
+                    _end_ok = isinstance(end, str) and re.fullmatch(
+                        r"[0-9]{1,2}:[0-9]{2}", end.strip())
+                    if _end_ok:
+                        h, m = end.strip().split(":")
+                        _end_ok = (0 <= int(h) <= 23
+                                   and 0 <= int(m) <= 59)
+                    if _end_ok:
+                        quiet.setText("Quiet until %d:%02d"
+                                      % (int(h), int(m)))
+                    else:
+                        quiet.setText("Quiet")
                     quiet.setVisible(True)
                 elif _in_meeting:
                     quiet.setText("Quiet (meeting)")
@@ -4549,11 +4846,16 @@ class HomeHudMixin:
                     if vis is not None else ACCENT
             except Exception:  # noqa: BLE001
                 accent = ACCENT
-            muted = getattr(self, "_home_conn_dots_muted", None) \
-                or accent
+            muted = getattr(self, "_home_conn_dots_muted", None)
+            if not isinstance(muted, str) or not re.fullmatch(
+                    r"#[0-9a-fA-F]{3,8}", muted.strip()):
+                muted = accent
+            if not isinstance(accent, str) or not re.fullmatch(
+                    r"#[0-9a-fA-F]{3,8}", accent.strip()):
+                accent = ACCENT
             try:
                 dots.setStyleSheet(
-                    "color: %s; font-size: 11px;"
+                    "background-color: %s; border-radius: 4px;"
                     % (accent if connected else muted))
                 dots.setToolTip(
                     "Connected" if connected else "Not connected")
@@ -5101,9 +5403,11 @@ class HomeHudMixin:
                 can_serve_configured)
 
             result = can_serve_configured(engine)
-            if not isinstance(result, dict):
+            if not isinstance(result, dict) or \
+                    result.get("ok") not in (True, False):
                 return None, ""
-            return bool(result.get("ok")), str(result.get("reason") or "")
+            return result["ok"], _home_clean(
+                result.get("reason"), 200)
         except Exception:  # noqa: BLE001 — unknown stays unknown
             return None, ""
 
@@ -5122,11 +5426,11 @@ class HomeHudMixin:
             flag = getattr(_live, "is_connected", False)
             if callable(flag):
                 flag = flag()
-            return bool(flag)
+            return flag is True
         except Exception:  # noqa: BLE001 — fall back to the window flag
             pass
         try:
-            return bool(getattr(self, "_connected", False))
+            return getattr(self, "_connected", False) is True
         except Exception:  # noqa: BLE001 — unknown reads as not connected
             return False
 
@@ -5138,18 +5442,24 @@ class HomeHudMixin:
         funnel. Never raises."""
         try:
             send = getattr(self, "_send_home_command", None)
-            if callable(send):
-                send(FIRST_TASK_COMMAND)
+            if callable(send) and send(FIRST_TASK_COMMAND) is not False:
                 return
         except Exception:  # noqa: BLE001 — fall through to the pattern
             pass
         try:
             composer = getattr(self, "input_cmd", None)
-            if composer is not None:
-                composer.setText(FIRST_TASK_COMMAND)
             typed = getattr(self, "_send_typed_message", None)
-            if callable(typed):
-                typed()
+            if composer is not None and composer.text().strip():
+                add = getattr(self, "_add_system", None)
+                if callable(add):
+                    add("Your typed message is still in the box, "
+                        "so I did not replace it. Send or clear "
+                        "it first, then tap the first task again.")
+                return
+            if composer is not None and callable(typed):
+                composer.setText(FIRST_TASK_COMMAND)
+                if typed() is False:
+                    composer.setText("")
         except Exception:  # noqa: BLE001 — a tap never breaks Home
             pass
 
@@ -5300,26 +5610,29 @@ class HomeHudMixin:
                 pass
         if _onboarded is None:
             try:
-                onboarded = bool(qsettings_get("onboarded"))
+                onboarded = qsettings_get("onboarded") is True
             except Exception:  # noqa: BLE001 — unreadable reads as fresh
                 onboarded = False
         else:
-            onboarded = bool(_onboarded)
+            onboarded = _onboarded is True
         if _guided_done is None:
             try:
-                guided_done = bool(qsettings_get(
-                    "first_run/guided_task_done"))
+                guided_done = qsettings_get(
+                    "first_run/guided_task_done") is True
             except Exception:  # noqa: BLE001 — unreadable reads as not done
                 guided_done = False
         else:
-            guided_done = bool(_guided_done)
+            guided_done = _guided_done is True
         if _can_serve is None:
             try:
                 can_serve, serve_reason = self._first_task_can_serve()
             except Exception:  # noqa: BLE001 — unknown stays unknown
                 can_serve, serve_reason = None, ""
-        else:
+        elif isinstance(_can_serve, (list, tuple)) and \
+                len(_can_serve) == 2:
             can_serve, serve_reason = _can_serve
+        else:
+            can_serve, serve_reason = None, ""
         if transition:
             try:
                 self._first_task_done_moment_live = True
@@ -5348,15 +5661,16 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001 — the body is copy, not state
             pass
         try:
-            moment_live = bool(getattr(
-                self, "_first_task_done_moment_live", False))
+            moment_live = getattr(
+                self, "_first_task_done_moment_live", False) is True
         except Exception:  # noqa: BLE001 — no moment, no card
             moment_live = False
         try:
             card = getattr(self, "first_task_done_card", None)
             if card is not None:
-                card.setVisible(bool(state.get("show_done_moment")
-                                     and moment_live))
+                card.setVisible(
+                    state.get("show_done_moment") is True
+                    and moment_live)
         except Exception:  # noqa: BLE001 — the card keeps its state
             pass
 
@@ -5403,7 +5717,7 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001
             pass
         try:
-            if getattr(self, "_briefing_expanded", False):
+            if getattr(self, "_briefing_expanded", False) is True:
                 for name in ("setup_card", "first_task_card",
                              "first_task_done_card"):
                     card = getattr(self, name, None)
@@ -5459,7 +5773,7 @@ class HomeHudMixin:
             from .pending_approval import resolve_pending_answer
 
             result = resolve_pending_answer(
-                task_id, bool(approved), live_coordinator=None,
+                task_id, approved is True, live_coordinator=None,
                 ledger=TaskLedger())
         except Exception as e:  # noqa: BLE001
             result = {"status": "error",
@@ -5479,13 +5793,16 @@ class HomeHudMixin:
         if edit is None:
             return
         try:
-            scale = float(qsettings_get("appearance/font_scale") or 1.0)
+            scale = _home_finite(
+                qsettings_get("appearance/font_scale")) or 1.0
+            scale = max(0.5, min(3.0, scale))
         except Exception:  # noqa: BLE001
             scale = 1.0
         if scale >= 1.5 and self.width() <= 700:
             text = "Ask anything"
         else:
-            raw = str(getattr(self, "_status_raw", "") or "").upper()
+            raw = _home_clean(
+                getattr(self, "_status_raw", ""), 40).upper()
             if raw in ("LISTENING",):
                 text = "Listening…"
             elif raw in ("PROCESSING", "RESPONDING"):
@@ -6366,13 +6683,46 @@ class HomeHudMixin:
 
     def _on_private_pill_clicked(self):
         """Private mode toggle (the pill is the switch)."""
+        saved = True
+        target = None
         try:
-            from voice_assistant.core.gui_facade import config as _cfg
+            from voice_assistant.core.gui_facade import (
+                config as _cfg,
+                private_mode as _private_mode,
+                save_env_setting as _save_env_setting,
+            )
 
-            current = getattr(_cfg, "private_mode", False) is True
-            _cfg.private_mode = not current
+            current = _private_mode.private_mode_on() is True
+            target = not current
+            _cfg.private_mode = target
+            try:
+                _save_env_setting(
+                    "PRIVATE_MODE", "true" if target else "false")
+            except Exception:  # noqa: BLE001
+                saved = False
+            switch = getattr(self, "chk_private_mode", None)
+            if switch is not None:
+                try:
+                    switch.blockSignals(True)
+                    switch.setChecked(target)
+                finally:
+                    switch.blockSignals(False)
+            status = getattr(
+                self, "_refresh_private_mode_status", None)
+            if callable(status):
+                status()
         except Exception:  # noqa: BLE001
-            pass
+            saved = False
+        if not saved and target is not None:
+            add = getattr(self, "_add_system", None)
+            if callable(add):
+                try:
+                    add("Private mode is "
+                        + ("on" if target else "off")
+                        + " for this session, but it could not be "
+                        "saved for the next launch.")
+                except Exception:  # noqa: BLE001
+                    pass
         self._refresh_home_pills()
         self._refresh_home()
 
@@ -6380,14 +6730,16 @@ class HomeHudMixin:
         """Mute toggle (synced with btn_mute / _toggle_mute): the
         pill flips the transport button's checked state first, so
         _toggle_mute (which reads btn_mute) actually toggles."""
+        btn = getattr(self, "btn_mute", None)
+        _was = btn.isChecked() if btn is not None else None
         try:
-            btn = getattr(self, "btn_mute", None)
             if btn is not None:
-                btn.setChecked(not btn.isChecked())
+                btn.setChecked(not _was)
             if hasattr(self, "_toggle_mute"):
                 self._toggle_mute()
         except Exception:  # noqa: BLE001
-            pass
+            if btn is not None and _was is not None:
+                btn.setChecked(_was)
         self._refresh_home_pills()
 
     # -- Build Phase 7 (Hands-free mode) ---------------------------
@@ -6404,11 +6756,11 @@ class HomeHudMixin:
             if state is None:
                 state = _hf.new_state()
                 self._hands_free_state = state
-            if checked:
+            if checked is True:
                 _hf.enter_mode(state, source="gui-switch")
             else:
                 _hf.exit_mode(state)
-            if not _hf.save_mode(state):
+            if _hf.save_mode(state) is not True:
                 add = getattr(self, "_add_system", None)
                 if add is not None:
                     add("Hands-free mode changed for this session, "
@@ -6428,7 +6780,7 @@ class HomeHudMixin:
             state = getattr(self, "_hands_free_state", None)
             if state is not None:
                 _hf.exit_mode(state)
-                if not _hf.save_mode(state):
+                if _hf.save_mode(state) is not True:
                     add = getattr(self, "_add_system", None)
                     if add is not None:
                         add("Hands-free mode is off for this "
@@ -6464,6 +6816,13 @@ class HomeHudMixin:
             cols = getattr(self, "_home_columns", None)
             if cols is not None:
                 cols.setVisible(not active)
+            switch = getattr(self, "home_hands_free_pill", None)
+            if switch is not None and switch.isChecked() != active:
+                try:
+                    switch.blockSignals(True)
+                    switch.setChecked(active)
+                finally:
+                    switch.blockSignals(False)
         except Exception:  # noqa: BLE001 — applying never breaks Home
             pass
 
@@ -6478,11 +6837,19 @@ class HomeHudMixin:
         def _send(text):
             try:
                 composer = getattr(self, "input_cmd", None)
-                if composer is not None:
-                    composer.setText(text)
+                if composer is not None and composer.text().strip():
+                    add = getattr(self, "_add_system", None)
+                    if add is not None:
+                        add("Your typed message is still in the "
+                            "box, so I did not replace it. Send "
+                            "or clear it first.")
+                    return
                 send = getattr(self, "_send_typed_message", None)
-                if send is not None:
-                    send()
+                if composer is None or not callable(send):
+                    return
+                composer.setText(text)
+                if send() is False:
+                    composer.setText("")
             except Exception:  # noqa: BLE001 — actions never raise
                 pass
 

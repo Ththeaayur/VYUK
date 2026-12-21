@@ -47,8 +47,12 @@ from .window_widgets import (
 
 class ChatBubblesMixin:
     def _show_thinking_bubble(self):
-        if getattr(self, "_thinking_row", None) is not None:
+        _thinking = getattr(self, "_thinking_row", None)
+        if _thinking is not None and callable(
+                getattr(_thinking, "itemAt", None)):
             return
+        if _thinking is not None:
+            self._thinking_row = None
         if not hasattr(self, "chat_layout"):
             return
         try:
@@ -1225,12 +1229,26 @@ class ChatBubblesMixin:
             return False
         attention = attention is True
         queue = getattr(self, "_toast_queue", None)
-        if queue is None:
+        if not isinstance(queue, list):
             queue = self._toast_queue = []
+        try:
+            visible = self.isVisible() is True
+        except Exception:
+            visible = False
+        active = getattr(self, "_active_toast", None)
+        if visible and queue and (
+                active is None or getattr(active, "_dismissed", True)):
+            self._toast_dismissed(active)
+            active = getattr(self, "_active_toast", None)
         active = getattr(self, "_active_toast", None)
         if active is not None and not getattr(active, "_dismissed", True):
             if active.text == text:
                 if attention and not active.attention:
+                    queue[:] = [
+                        entry for entry in queue
+                        if not (isinstance(entry, (tuple, list))
+                                and len(entry) >= 2
+                                and entry[0] == text)]
                     active.on_dismiss = None
                     self._active_toast = None
                     active.dismiss()
@@ -1238,14 +1256,24 @@ class ChatBubblesMixin:
                 active.restart()
                 return True
             for index, entry in enumerate(queue):
-                if entry[0] == text:
-                    if attention and not entry[1]:
+                if isinstance(entry, (tuple, list)) and len(entry) >= 2 \
+                        and entry[0] == text:
+                    if attention and entry[1] is not True:
+                        stamp = entry[2] if len(entry) > 2 else \
+                            _time.monotonic()
                         queue.pop(index)
-                        queue.insert(0, (text, True, entry[2]))
+                        queue.insert(0, (text, True, stamp))
                     return True
             if attention and not active.attention:
+                shown_at = getattr(active, "_shown_at", None)
+                if isinstance(shown_at, bool) or not isinstance(
+                        shown_at, (int, float)) \
+                        or shown_at != shown_at \
+                        or shown_at in (float("inf"),
+                                        float("-inf")):
+                    shown_at = _time.monotonic()
                 queue.insert(
-                    0, (active.text, False, _time.monotonic()))
+                    0, (active.text, False, shown_at))
                 active.on_dismiss = None
                 self._active_toast = None
                 active.dismiss()
@@ -1253,14 +1281,16 @@ class ChatBubblesMixin:
                 return self._show_toast_now(text, attention)
             if len(queue) >= 5:
                 drop = next((i for i, entry in enumerate(queue)
-                             if not entry[1]), None)
+                             if not (isinstance(entry, (tuple, list))
+                                     and len(entry) >= 2
+                                     and entry[1] is True)), None)
                 if drop is None and not attention:
-                    self._toast_dropped = getattr(
-                        self, "_toast_dropped", 0) + 1
+                    self._toast_dropped = \
+                        self._toast_count("_toast_dropped") + 1
                     return False
                 queue.pop(drop if drop is not None else 0)
-                self._toast_dropped = getattr(
-                    self, "_toast_dropped", 0) + 1
+                self._toast_dropped = \
+                    self._toast_count("_toast_dropped") + 1
             entry = (text, attention, _time.monotonic())
             if attention:
                 queue.insert(0, entry)
@@ -1269,19 +1299,31 @@ class ChatBubblesMixin:
             return True
         return self._show_toast_now(text, attention)
 
+    def _toast_count(self, name):
+        value = getattr(self, name, 0)
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)) or value != value \
+                or value in (float("inf"), float("-inf")) \
+                or value < 0:
+            return 0
+        return int(value)
+
     def _trim_toast_queue(self, queue):
         while len(queue) > 5:
             drop = next((i for i in range(len(queue) - 1, -1, -1)
-                         if not queue[i][1]), len(queue) - 1)
+                         if not (isinstance(queue[i], (tuple, list))
+                                 and len(queue[i]) >= 2
+                                 and queue[i][1] is True)),
+                        len(queue) - 1)
             queue.pop(drop)
-            self._toast_dropped = getattr(
-                self, "_toast_dropped", 0) + 1
+            self._toast_dropped = \
+                self._toast_count("_toast_dropped") + 1
 
     def _show_toast_now(self, text, attention):
         from .design_system import HudToast
 
         try:
-            animate = bool(self._animate_enabled())
+            animate = self._animate_enabled() is True
         except Exception:
             animate = True
         try:
@@ -1301,7 +1343,7 @@ class ChatBubblesMixin:
                 toast.dismiss()
             except Exception:
                 pass
-        if not shown:
+        if shown is not True:
             if getattr(self, "_active_toast", None) is toast:
                 self._active_toast = None
             if getattr(self, "_toast_queue", None) and not getattr(
@@ -1314,7 +1356,9 @@ class ChatBubblesMixin:
     def _toast_dismissed(self, toast):
         if getattr(self, "_active_toast", None) is toast:
             self._active_toast = None
-        queue = getattr(self, "_toast_queue", None) or []
+        queue = getattr(self, "_toast_queue", None)
+        if not isinstance(queue, list):
+            queue = self._toast_queue = []
         self._toast_draining = True
         try:
             while queue:
@@ -1322,30 +1366,39 @@ class ChatBubblesMixin:
                 if not isinstance(entry, (tuple, list)) or \
                         len(entry) < 2 or \
                         not isinstance(entry[0], str):
-                    self._toast_dropped = getattr(
-                        self, "_toast_dropped", 0) + 1
+                    self._toast_dropped = \
+                        self._toast_count("_toast_dropped") + 1
                     continue
                 text, attention = entry[0], entry[1] is True
                 queued_at = entry[2] if len(entry) > 2 else None
-                if isinstance(queued_at, bool) or not isinstance(
-                        queued_at, (int, float)):
-                    queued_at = None
-                if queued_at is not None and \
-                        _time.monotonic() - queued_at > 120:
-                    self._toast_dropped = getattr(
-                        self, "_toast_dropped", 0) + 1
+                stamp_bad = len(entry) > 2 \
+                    and queued_at is not None and (
+                    isinstance(queued_at, bool)
+                    or not isinstance(queued_at, (int, float))
+                    or queued_at != queued_at
+                    or queued_at in (float("inf"),
+                                     float("-inf")))
+                age = (_time.monotonic() - queued_at
+                       if not stamp_bad
+                       and queued_at is not None else None)
+                if stamp_bad or (age is not None
+                                 and (age < 0 or age > 120)):
+                    self._toast_dropped = \
+                        self._toast_count("_toast_dropped") + 1
                     continue
                 if self._show_toast_now(text, attention):
                     return
-                self._toast_dropped = getattr(
-                    self, "_toast_dropped", 0) + 1
+                self._toast_dropped = \
+                    self._toast_count("_toast_dropped") + 1
         finally:
             self._toast_draining = False
-        dropped = getattr(self, "_toast_dropped", 0)
-        reported = getattr(self, "_toast_dropped_reported", 0)
+        dropped = self._toast_count("_toast_dropped")
+        reported = self._toast_count("_toast_dropped_reported")
         if dropped > reported:
             add_system = getattr(self, "_add_system", None)
-            if add_system is not None:
+            if not callable(add_system):
+                self._toast_dropped_reported = dropped
+            else:
                 count = dropped - reported
                 try:
                     add_system(
@@ -1355,4 +1408,4 @@ class ChatBubblesMixin:
                         "long).")
                 except Exception:
                     return
-            self._toast_dropped_reported = dropped
+                self._toast_dropped_reported = dropped

@@ -1,4 +1,4 @@
-from .plain_error import plain_error_text
+from .plain_error import clean_count, clean_display_text, plain_error_text
 # Refactor Phase 1 step 5: SettingsMixin card-group mixin, moved verbatim from gui/window_settings.py.
 from voice_assistant.core.gui_facade import confirm_gate
 from voice_assistant.core.gui_facade import config
@@ -8,6 +8,17 @@ from voice_assistant.core.gui_facade import (
     qsettings_set,
 )
 
+
+
+def _percent_of(value, default=50):
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float)):
+        return default
+    number = float(value)
+    if number != number or number in (
+            float("inf"), float("-inf")):
+        return default
+    return max(0, min(100, int(round(number * 100))))
 
 
 class SettingsPrivacyMixin:
@@ -54,11 +65,16 @@ class SettingsPrivacyMixin:
                     qsettings_get(k, settings=self.settings)
                     if qsettings_contains(k, settings=self.settings)
                     else None))
+            if not isinstance(_rep, dict):
+                _rep = {}
             self._w10_port_status.setText(
-                f"Exported {_rep['settings_keys']} settings, "
-                f"{_rep['memory_files']} memory files, "
-                f"{_rep['milestone_lines']} milestone lines "
-                f"({_rep['size_bytes']} bytes).")
+                f"Exported {clean_count(_rep.get('settings_keys'))} "
+                f"settings, "
+                f"{clean_count(_rep.get('memory_files'))} memory "
+                f"files, "
+                f"{clean_count(_rep.get('milestone_lines'))} "
+                f"milestone lines "
+                f"({clean_count(_rep.get('size_bytes'))} bytes).")
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_port_status.setText(
@@ -92,14 +108,27 @@ class SettingsPrivacyMixin:
                 _path,
                 qsettings_set=lambda k, v: qsettings_set(
                     k, v, settings=self.settings))
+            if not isinstance(_rep, dict):
+                _rep = {}
+
+            def _count(key):
+                value = _rep.get(key)
+                return len(value) if isinstance(
+                    value, (list, tuple, set)) else 0
+            sentence = clean_display_text(
+                _rep.get("sentence"), limit=300)
             self._w10_port_status.setText(
-                _rep.get("sentence") or (
-                    f"Imported: applied "
-                    f"{len(_rep.get('applied', []))} files, "
-                    f"{len(_rep.get('settings_applied', []))} "
-                    f"settings; failed "
-                    f"{len(_rep.get('failed', []))}."))
-            self._apply_saved_settings()
+                sentence or (
+                    f"Imported: applied {_count('applied')} files, "
+                    f"{_count('settings_applied')} settings; "
+                    f"failed {_count('failed')}."))
+            try:
+                self._apply_saved_settings()
+            except Exception:
+                self._w10_port_status.setText(
+                    self._w10_port_status.text()
+                    + " Some choices could not be applied until "
+                    "VYUK restarts.")
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_port_status.setText(
@@ -113,23 +142,35 @@ class SettingsPrivacyMixin:
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from voice_assistant.core.gui_facade import model_manager as _mm
             _found = _mm.discover_models(str(_cfg_mod.DATA_DIR))
-            _models = _found.get("models", _found) \
-                if isinstance(_found, dict) else []
+            _models = _found.get("models") \
+                if isinstance(_found, dict) else _found
+            if not isinstance(_models, (list, tuple)):
+                raise ValueError("model list unavailable")
             self._w10_model_combo.clear()
-            if not _models:
+            _seen = set()
+            _clean_models = []
+            for _m in _models:
+                _mid = clean_display_text(
+                    _m.get("id", _m.get("name")) if isinstance(
+                        _m, dict) else _m, limit=120)
+                if not _mid or _mid in _seen:
+                    continue
+                _seen.add(_mid)
+                _size = clean_count(
+                    _m.get("size_bytes") if isinstance(_m, dict)
+                    else None, cap=10 ** 15)
+                _clean_models.append((_mid, _size))
+            if not _clean_models:
                 self._w10_models_label.setText(
                     "No models installed in the scanned locations.")
                 return
             _lines = []
             _total = 0
-            for _m in _models:
-                _mid = _m.get("id", _m.get("name", "?")) \
-                    if isinstance(_m, dict) else str(_m)
-                _size = _m.get("size_bytes", 0) \
-                    if isinstance(_m, dict) else 0
-                _total += int(_size or 0)
+            for _mid, _size in _clean_models:
+                _total += _size
                 _lines.append(f"{_mid}: {_size} bytes")
-                self._w10_model_combo.addItem(str(_mid))
+                self._w10_model_combo.addItem(_mid)
+            _models = _clean_models
             self._w10_models_label.setText(
                 f"{len(_models)} model(s), {_total} bytes total.\n"
                 + "\n".join(_lines))
@@ -159,9 +200,17 @@ class SettingsPrivacyMixin:
                 destructive=True):
                 return
             _rep = _mm.remove_model(str(_cfg_mod.DATA_DIR), _mid)
-            self._w10_models_label.setText(
-                f"Removed '{_mid}': {_rep}.")
+            if _rep is False or _rep == "false" or (
+                    isinstance(_rep, dict)
+                    and _rep.get("ok") is not True):
+                self._w10_models_label.setText(
+                    f"'{clean_display_text(_mid, limit=120)}' "
+                    "could not be removed — it is still installed.")
+                return
             self._w10_refresh_models()
+            self._w10_models_label.setText(
+                f"Removed '{clean_display_text(_mid, limit=120)}'. "
+                + self._w10_models_label.text())
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
                 self._w10_models_label.setText(
@@ -177,14 +226,15 @@ class SettingsPrivacyMixin:
         turns it off (removal needs no consent). A failed mechanism
         call reverts the box and reports — never a silent no-op.
         """
-        if getattr(self, "_syncing_autostart", False):
+        if getattr(self, "_syncing_autostart", False) is True:
             return
+        checked = checked is True
         try:
             from voice_assistant.core.gui_facade import lifecycle as _lc
             if checked:
                 _lc.record_autostart_consent(True)
-            _res = _lc.set_autostart(bool(checked))
-            if not _res.applied:
+            _res = _lc.set_autostart(checked)
+            if getattr(_res, "applied", None) is not True:
                 self._syncing_autostart = True
                 try:
                     self.chk_autostart.setChecked(not checked)
@@ -192,7 +242,9 @@ class SettingsPrivacyMixin:
                     self._syncing_autostart = False
             _label = getattr(self, "presence_status_label", None)
             if _label is not None:
-                _label.setText(_res.message)
+                _label.setText(clean_display_text(
+                    getattr(_res, "message", ""), limit=300)
+                    or "Auto-start choice recorded.")
         except Exception as exc:  # noqa: BLE001 — never break Settings
             try:
                 self._syncing_autostart = True
@@ -227,21 +279,40 @@ class SettingsPrivacyMixin:
         lst = getattr(self, "allowlist_list", None)
         if lst is None:
             return
+        read_failed = False
         try:
             kinds = confirm_gate.list_allowlisted()
+            if not isinstance(kinds, (list, tuple, set)):
+                raise ValueError("allowlist unavailable")
+            kinds = [kind for kind in kinds
+                     if isinstance(kind, str)
+                     and clean_display_text(kind, limit=120) == kind
+                     and kind]
+            kinds = list(dict.fromkeys(kinds))
         except Exception:  # noqa: BLE001 — the list says so
             kinds = []
+            read_failed = True
         try:
-            paused = set(confirm_gate.list_paused_allowlisted())
-        except Exception:  # noqa: BLE001 — unpaused, then
+            paused_raw = confirm_gate.list_paused_allowlisted()
+            if not isinstance(paused_raw, (list, tuple, set)):
+                raise ValueError("paused list unavailable")
+            paused = {kind for kind in paused_raw
+                      if isinstance(kind, str)}
+        except Exception:
             paused = set()
+            read_failed = True
         lst.clear()
         for kind in kinds:
             lst.addItem(kind + (self._PAUSED_SUFFIX
                                 if kind in paused else ""))
         label = getattr(self, "allowlist_status_label", None)
         if label is not None:
-            if kinds:
+            if read_failed:
+                label.setText(
+                    "Remembered approvals could not be read — "
+                    "this list may be incomplete.")
+                label.setVisible(True)
+            elif kinds:
                 label.setVisible(False)
             else:
                 label.setText(
@@ -257,11 +328,21 @@ class SettingsPrivacyMixin:
         item = lst.currentItem()
         if item is None:
             return
+        failed = False
         try:
-            confirm_gate.revoke_kind(self._allowlist_kind_of(item))
-        except Exception:  # noqa: BLE001 — refresh shows the truth
-            pass
+            if confirm_gate.revoke_kind(
+                    self._allowlist_kind_of(item)) is False:
+                failed = True
+        except Exception:
+            failed = True
         self._refresh_allowlist()
+        if failed:
+            label = getattr(self, "allowlist_status_label", None)
+            if label is not None:
+                label.setText(
+                    "That approval could not be removed — it "
+                    "may still be remembered.")
+                label.setVisible(True)
 
     def _on_allowlist_resume(self):
         """Resume the selected paused kind (F-F402 reversal):
@@ -273,12 +354,21 @@ class SettingsPrivacyMixin:
         item = lst.currentItem()
         if item is None:
             return
+        failed = False
         try:
-            confirm_gate.resume_allowlist(
-                self._allowlist_kind_of(item))
-        except Exception:  # noqa: BLE001 — refresh shows the truth
-            pass
+            if confirm_gate.resume_allowlist(
+                    self._allowlist_kind_of(item)) is False:
+                failed = True
+        except Exception:
+            failed = True
         self._refresh_allowlist()
+        if failed:
+            label = getattr(self, "allowlist_status_label", None)
+            if label is not None:
+                label.setText(
+                    "That approval could not be resumed — it "
+                    "stays paused.")
+                label.setVisible(True)
 
     def _open_always_allow_screen(self):
         """Open the Always-allow screen (UI rethink Build 4
@@ -294,12 +384,28 @@ class SettingsPrivacyMixin:
 
     def _on_allowlist_forget_all(self):
         """Forget every remembered kind (v5.54.1)."""
+        failed = 0
         try:
-            for kind in confirm_gate.list_allowlisted():
-                confirm_gate.revoke_kind(kind)
-        except Exception:  # noqa: BLE001 — refresh shows the truth
-            pass
+            kinds = confirm_gate.list_allowlisted()
+            if not isinstance(kinds, (list, tuple, set)):
+                raise ValueError("allowlist unavailable")
+        except Exception:
+            kinds = []
+            failed = 1
+        for kind in kinds:
+            try:
+                if confirm_gate.revoke_kind(kind) is False:
+                    failed += 1
+            except Exception:
+                failed += 1
         self._refresh_allowlist()
+        if failed:
+            label = getattr(self, "allowlist_status_label", None)
+            if label is not None:
+                label.setText(
+                    "Some approvals could not be forgotten — "
+                    "the list above is what remains.")
+                label.setVisible(True)
 
     def _refresh_settings_summary(self):
         """The Settings header's one live line: where VYUK thinks,
@@ -314,22 +420,33 @@ class SettingsPrivacyMixin:
                 try:
                     from voice_assistant.core.gui_facade import storage_report
 
-                    report = storage_report() or {}
-                    if int(report.get("total_bytes", 0) or 0) > 0:
+                    report = storage_report()
+                    if not isinstance(report, dict):
+                        report = {}
+                    models = clean_count(
+                        report.get("models_bytes"), cap=10 ** 15)
+                    partial = clean_count(
+                        report.get("partial_bytes"), cap=10 ** 15)
+                    if models > partial:
                         tail = "on-PC brain ready on this PC"
                 except Exception:  # noqa: BLE001
                     pass
                 label.setText(f"Thinking on this PC · {tail}")
             else:
                 if self._cloud_provider() == "groq":
-                    tail = ("Groq key saved" if str(getattr(config, "groq_api_key", "") or "")
+                    tail = ("Groq key saved" if clean_display_text(
+                        getattr(config, "groq_api_key", ""))
                             else "add a Groq key below to connect")
                 else:
-                    tail = ("cloud key saved" if str(getattr(config, "api_key", "") or "")
+                    tail = ("cloud key saved" if clean_display_text(
+                        getattr(config, "api_key", ""))
                             else "add a cloud key below to connect")
                 label.setText(f"Thinking in the cloud · {tail}")
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                label.setText("Brain state could not be read.")
+            except Exception:
+                pass
         # Settings redesign §4b: the card value + voice lines
         # refresh with the header — same cadence, same callers.
         self._refresh_settings_card_values()
@@ -364,12 +481,13 @@ class SettingsPrivacyMixin:
                         else "Meeting quiet off") if chk is not None else None
             if title == "Privacy & security":
                 return ("Private mode on"
-                        if bool(getattr(config, "private_mode", False))
+                        if getattr(config, "private_mode", False) is True
                         else "Private mode off")
             if title == "Feedback & crash reports":
                 return ("Recording on this PC"
-                        if bool(getattr(
-                            config, "feedback_reporting_enabled", False))
+                        if getattr(
+                            config, "feedback_reporting_enabled",
+                            False) is True
                         else "Off")
             if title == "Briefing voice":
                 chk = getattr(self, "chk_briefing_preset", None)
@@ -465,6 +583,34 @@ class SettingsPrivacyMixin:
                     pass
                 voice = str(getattr(config, "local_tts_voice", "") or "")
                 return f"{label}" + (f" · {voice}" if voice else "")
+            if title == "Backup passphrase":
+                lbl = getattr(self, "backup_passphrase_label", None)
+                if lbl is not None and lbl.text():
+                    return ("Passphrase set" if "is set" in
+                            lbl.text() and "No backup" not in
+                            lbl.text() else "No passphrase set")
+                return None
+            if title == "Keyboard shortcuts":
+                chk = getattr(self, "chk_summon_hotkey", None)
+                if chk is None:
+                    return None
+                return ("Summon hotkey on" if chk.isChecked()
+                        else "Summon hotkey off")
+            if title == "A choice about watching what you do":
+                chk = getattr(
+                    self, "chk_continuous_display", None)
+                return ("Allowed" if chk is not None
+                        and chk.isChecked() else "Off") \
+                    if chk is not None else None
+            if title == "Your world":
+                edit = getattr(self, "home_city_edit", None)
+                city = clean_display_text(
+                edit.text(), limit=120) if edit is not None else ""
+                return f"Home city: {city}" if city else None
+            if title == "What's new":
+                from voice_assistant.core.gui_facade import VERSION as _v
+
+                return f"Version {_v}"
             if title == "About":
                 from voice_assistant.core.gui_facade import VERSION as _v
 
@@ -479,15 +625,18 @@ class SettingsPrivacyMixin:
                 except Exception:  # noqa: BLE001 — no value, hidden
                     return None
                 cfg = _hac.load_ha_config()
-                if not cfg["host"]:
+                if not isinstance(cfg, dict):
+                    return None
+                host = clean_display_text(cfg.get("host"), limit=120)
+                if not host:
                     return "Not configured"
-                allowed = len(cfg["allowlist"])
+                allowed = len(cfg["allowlist"]) if isinstance(cfg.get("allowlist"), (dict, list, tuple, set)) else 0
                 tail = (f", {allowed} device{'s' if allowed != 1 else ''} "
                         "allowed to be controlled" if allowed else
                         ", nothing allowed to be controlled yet")
-                if not cfg["has_token"]:
-                    return (f"{cfg['host']} — no token stored" + tail)
-                return f"{cfg['host']}" + tail
+                if cfg.get("has_token") is not True:
+                    return (f"{host} — no token stored" + tail)
+                return f"{host}" + tail
             return None
         except Exception:  # noqa: BLE001 — no value, line hidden
             return None
@@ -509,6 +658,7 @@ class SettingsPrivacyMixin:
                 self, "_settings_card_value_labels", {}).items():
             try:
                 value = self._settings_card_value(title)
+                value = clean_display_text(value, limit=160)
                 if value:
                     label.setText(f"Currently: {value}")
                     label.setVisible(True)
@@ -540,7 +690,7 @@ class SettingsPrivacyMixin:
                 return
             try:
                 widget.blockSignals(True)
-                widget.setChecked(bool(value))
+                widget.setChecked(value is True)
             except Exception:
                 pass
             finally:
@@ -585,16 +735,170 @@ class SettingsPrivacyMixin:
         try:
             slider = getattr(self, "slider_volume", None)
             if slider is not None:
-                volume = float(qsettings_get(
+                percent = _percent_of(qsettings_get(
                     "sounds_volume", settings=self.settings))
                 slider.blockSignals(True)
-                slider.setValue(int(round(volume * 100)))
-                slider.blockSignals(False)
+                try:
+                    slider.setValue(percent)
+                finally:
+                    slider.blockSignals(False)
                 label = getattr(self, "lbl_volume", None)
                 if label is not None:
-                    label.setText(f"{int(round(volume * 100))}%")
+                    label.setText(f"{percent}%")
         except Exception:
             pass
+        for attr, key in (
+                ("chk_watch_master", "watchers/enabled"),
+                ("chk_watch_battery", "watchers/battery"),
+                ("chk_watch_downloads", "watchers/downloads"),
+                ("chk_watch_network", "watchers/network"),
+                ("chk_watch_welcome", "watchers/welcome_back"),
+                ("chk_watch_disk", "watchers/disk"),
+                ("chk_watch_calendar", "watchers/calendar"),
+                ("chk_watch_clipboard", "watchers/clipboard"),
+                ("chk_watch_privacy", "watchers/privacy"),
+                ("chk_watch_fullscreen", "watchers/fullscreen"),
+                ("chk_watch_load", "watchers/load"),
+                ("chk_watch_ambient", "watchers/ambient_light"),
+                ("chk_watch_foreground", "watchers/foreground_app"),
+                ("chk_media_pause", "ears/pause_while_media"),
+                ("chk_connect_launch", "presence/connect_on_launch"),
+                ("chk_auto_reconnect", "presence/auto_reconnect"),
+                ("chk_mini_orb", "presence/mini_orb"),
+                ("chk_status_strip", "presence/status_strip"),
+                ("chk_summon_hotkey", "presence/summon_hotkey"),
+                ("chk_briefing", "presence/briefing_enabled")):
+            try:
+                sync(getattr(self, attr, None),
+                     qsettings_get(key, settings=self.settings))
+            except Exception:
+                pass
+        try:
+            for name, widget in getattr(
+                    self, "cue_checks", {}).items():
+                sync(widget, qsettings_get(
+                    f"sounds/cue_{name}", settings=self.settings))
+        except Exception:
+            pass
+        try:
+            sync(getattr(self, "chk_whisper_hours", None),
+                 getattr(config, "whisper_hours_enabled", False))
+            for attr, field, fallback in (
+                    ("time_whisper_start", "whisper_start", "22:00"),
+                    ("time_whisper_end", "whisper_end", "07:00")):
+                edit = getattr(self, attr, None)
+                if edit is not None:
+                    parsed = type(edit.time()).fromString(
+                        str(getattr(config, field, fallback)
+                            or fallback), "HH:mm")
+                    if parsed.isValid():
+                        edit.blockSignals(True)
+                        edit.setTime(parsed)
+                        edit.blockSignals(False)
+            slider = getattr(self, "slider_whisper_factor", None)
+            if slider is not None:
+                slider.blockSignals(True)
+                try:
+                    slider.setValue(_percent_of(
+                        getattr(config, "whisper_factor", 0.5)))
+                finally:
+                    slider.blockSignals(False)
+            slider = getattr(self, "slider_briefing_speed", None)
+            if slider is not None:
+                slider.blockSignals(True)
+                try:
+                    slider.setValue(_percent_of(qsettings_get(
+                        "voice/briefing_speed",
+                        settings=self.settings), default=100))
+                finally:
+                    slider.blockSignals(False)
+            edit = getattr(self, "time_briefing", None)
+            if edit is not None:
+                parsed = type(edit.time()).fromString(
+                    str(qsettings_get(
+                        "presence/briefing_time",
+                        settings=self.settings) or "07:30"),
+                    "HH:mm")
+                if parsed.isValid():
+                    edit.blockSignals(True)
+                    edit.setTime(parsed)
+                    edit.blockSignals(False)
+        except Exception:
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                daily_count as _dc)
+
+            state = _dc.DailyCountStore().read()
+            sync(getattr(self, "chk_nudge", None),
+                 state.get("opted_in"))
+            edit = getattr(self, "time_nudge", None)
+            if edit is not None:
+                parsed = type(edit.time()).fromString(
+                    str(state.get("nudge_time") or "07:00"),
+                    "HH:mm")
+                if parsed.isValid():
+                    edit.blockSignals(True)
+                    edit.setTime(parsed)
+                    edit.blockSignals(False)
+        except Exception:
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                firstopen_surface as _fos)
+
+            stored = {
+                _fos.PROMPT_SEEN_KEY: qsettings_get(
+                    _fos.PROMPT_SEEN_KEY,
+                    settings=self.settings) is True,
+                _fos.CHOICE_KEY: str(qsettings_get(
+                    _fos.CHOICE_KEY, settings=self.settings)
+                    or ""),
+            }
+            sync(getattr(self, "chk_continuous_display", None),
+                 _fos.gate_from_stored(stored)["enabled"])
+        except Exception:
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                screen_watch as _sw)
+
+            sync(getattr(self, "chk_watch_screen", None),
+                 _sw.watch_enabled())
+        except Exception:
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                voice_text_bridge as _bridge)
+
+            sync(getattr(self, "chk_voice_bridge", None),
+                 _bridge.is_voice_bridge_enabled())
+            self._sync_voice_bridge_label()
+        except Exception:
+            pass
+        try:
+            state = self._autostart_enabled()
+            chk = getattr(self, "chk_autostart", None)
+            if chk is not None:
+                if state is None:
+                    chk.setEnabled(False)
+                else:
+                    chk.setEnabled(True)
+                    sync(chk, state)
+        except Exception:
+            pass
+        for name in ("_sync_watcher_sub_enabled",
+                     "_sync_earcon_family_buttons",
+                     "_sync_pace_buttons",
+                     "_sync_listen_timeout_buttons",
+                     "_sync_ptt_mode_buttons",
+                     "_apply_ambience"):
+            try:
+                fn = getattr(self, name, None)
+                if callable(fn):
+                    fn()
+            except Exception:
+                pass
         for name in ("_refresh_settings_summary",
                      "_refresh_private_mode_status",
                      "_refresh_feedback_reporting_status",

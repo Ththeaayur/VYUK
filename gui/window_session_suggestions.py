@@ -64,7 +64,11 @@ class SessionSuggestionsMixin:
             pass
 
     def _on_suggestions_enabled_toggled(self, on: bool):
-        qsettings_set("suggestions/enabled", bool(on), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "suggestions/enabled", on,
+                getattr(self, "chk_suggestions_enabled", None),
+                "the suggestions switch"):
+            return
         self._apply_suggestion_settings()
         # UI settings slice: configure_suggestions applies live,
         # but nothing visible said so.
@@ -73,14 +77,23 @@ class SessionSuggestionsMixin:
             "Suggestions off — applied.")
 
     def _on_suggestions_auto_act_toggled(self, on: bool):
-        qsettings_set("suggestions/auto_act", bool(on), settings=self.settings)
+        if not self._settings_toggle_saved(
+                "suggestions/auto_act", on,
+                getattr(self, "chk_suggestions_auto_act", None),
+                "the suggestion auto-act switch"):
+            return
         self._apply_suggestion_settings()
         self._note_settings_feedback(
             "Suggestion auto-act on — applied." if on else
             "Suggestion auto-act off — applied.")
 
     def _on_suggestion_class_toggled(self, name: str, on: bool):
-        qsettings_set(f"suggestions/auto_act_{name}", bool(on), settings=self.settings)
+        widget = getattr(
+            self, "suggestion_class_checks", {}).get(name)
+        if not self._settings_toggle_saved(
+                f"suggestions/auto_act_{name}", on, widget,
+                f"the {name} suggestion switch"):
+            return
         self._apply_suggestion_settings()
         self._note_settings_feedback(
             f"Suggestions for “{name}” auto-act on — applied."

@@ -3,6 +3,7 @@ from voice_assistant.core.gui_facade import (
     config, gate_custom_accent, migrate_theme_name, normalize_verbosity,
     os_motion)
 from .design_system.dialogs import HudDialog
+from .plain_error import clean_display_text
 from .style import THEMES as STYLE_THEMES
 from .visualizer import (
     THEMES,
@@ -83,11 +84,21 @@ class SettingsAppearanceMixin:
         if shell is None:
             return
         try:
-            shell.set_glass(bool(qsettings_get("appearance/glass", settings=self.settings)))
+            shell.set_glass(qsettings_get("appearance/glass", settings=self.settings) is True)
         except Exception:  # noqa: BLE001
             pass
 
+    def _appearance_saved(self, key, value, what):
+        if qsettings_set_noted(
+                key, value, settings=self.settings) is True:
+            return True
+        self._note_settings_feedback(
+            f"{what} could not be saved — it applies for this "
+            "session only.")
+        return False
+
     def _on_glass_toggled(self, checked: bool):
+        checked = checked is True
         # Round-3 item 14: a glass choice that never persists
         # reverts at the next launch (the apply below re-reads the
         # stored value). Noted on failure, never swallowed.
@@ -106,6 +117,7 @@ class SettingsAppearanceMixin:
                      "stored choice is unchanged.")
 
     def _on_boot_toggled(self, checked: bool):
+        checked = checked is True
         """UI P9: the boot-screen toggle writes the one boot key
         (boot/show_boot) — the same key the overlay's "Don't show
         again" box writes, so the two never disagree. Takes
@@ -140,7 +152,7 @@ class SettingsAppearanceMixin:
         v5.43 F5: the same reduced-motion push also reaches the orb
         visualizer, through this same channel."""
         field = getattr(self, "particle_field", None)
-        enabled = bool(qsettings_get("appearance/particles", settings=self.settings))
+        enabled = qsettings_get("appearance/particles", settings=self.settings) is True
         btn = getattr(self, "btn_particles", None)
         if btn is not None:
             btn.blockSignals(True)
@@ -167,6 +179,7 @@ class SettingsAppearanceMixin:
             pass
 
     def _on_particles_toggled(self, checked: bool):
+        checked = checked is True
         # Round-3 item 14: same as the glass toggle above — a
         # particles choice that never persists reverts at the next
         # launch. Noted on failure, never swallowed.
@@ -220,10 +233,16 @@ class SettingsAppearanceMixin:
         _earcons = getattr(self, "earcons", None)
         if _earcons is not None:
             try:
-                _earcons.set_enabled(bool(qsettings_get(
-                    "sounds_enabled", settings=self.settings)))
-                _earcons.set_volume(float(qsettings_get(
-                    "sounds_volume", settings=self.settings)))
+                _earcons.set_enabled(qsettings_get(
+                    "sounds_enabled", settings=self.settings) is True)
+                _volume = qsettings_get(
+                    "sounds_volume", settings=self.settings)
+                if isinstance(_volume, bool) or not isinstance(
+                        _volume, (int, float)) or _volume != _volume \
+                        or abs(_volume) == float("inf"):
+                    _volume = 0.5
+                _earcons.set_volume(
+                    max(0.0, min(1.0, float(_volume))))
             except Exception:
                 pass
         _chk_sounds = getattr(self, "chk_sounds", None)
@@ -241,7 +260,7 @@ class SettingsAppearanceMixin:
             if _chk_auto is not None:
                 self._syncing_autostart = True
                 try:
-                    _chk_auto.setChecked(bool(_state))
+                    _chk_auto.setChecked(_state is True)
                 finally:
                     self._syncing_autostart = False
         except Exception:  # noqa: BLE001
@@ -249,8 +268,16 @@ class SettingsAppearanceMixin:
         _slider = getattr(self, "slider_volume", None)
         if _slider is not None and _earcons is not None:
             _slider.blockSignals(True)
-            _slider.setValue(int(_earcons.volume * 100))
-            _slider.blockSignals(False)
+            try:
+                _vol = _earcons.volume
+                if isinstance(_vol, bool) or not isinstance(
+                        _vol, (int, float)) or _vol != _vol \
+                        or abs(_vol) == float("inf"):
+                    _vol = 0.5
+                _slider.setValue(int(round(
+                    max(0.0, min(1.0, float(_vol))) * 100)))
+            finally:
+                _slider.blockSignals(False)
         # v5.17: earcon family + per-cue switches, pace chips.
         if _earcons is not None:
             try:
@@ -258,23 +285,31 @@ class SettingsAppearanceMixin:
                 from voice_assistant.gui.sounds import CUE_NAMES as _CUES
                 for _cue in _CUES:
                     _earcons.set_cue_enabled(
-                        _cue, bool(qsettings_get(f"sounds/cue_{_cue}", settings=self.settings)))
+                        _cue, qsettings_get(
+                            f"sounds/cue_{_cue}",
+                            settings=self.settings) is True)
             except Exception:  # noqa: BLE001
                 pass
         self._sync_earcon_family_buttons()
         self._sync_pace_buttons()
 
     def _on_theme_selected(self, name: str):
+        if not isinstance(name, str):
+            return
+        name = clean_display_text(name, limit=60)
         # D3: heal a legacy stored name on apply, so the stored
         # value itself migrates to Cyan on next apply.
         name = migrate_theme_name(name)
+        if name not in STYLE_THEMES and name not in THEMES \
+                and name != "Custom":
+            name = "Cyan"
         # SENSES v5.16: one Appearance choice drives BOTH the window
         # chrome (style.py themes) and the orb palette where a matching
         # orb palette exists. Chrome-only themes leave the orb as-is.
         # v5.17: that last sentence was a bug wearing a design's
         # clothes — the orb is the product's face, so EVERY theme now
         # recolours it (see _apply_theme_to_orb).
-        qsettings_set("theme", name, settings=self.settings)
+        self._appearance_saved("theme", name, "The theme")
         self._apply_theme_to_orb()
         self._apply_appearance()
 
@@ -342,7 +377,9 @@ class SettingsAppearanceMixin:
             try:
                 from .w9_wiring_theme import follow_windows_theme, stylesheet_for
                 theme_arg, _sync = follow_windows_theme(
-                    theme_arg, bool(qsettings_get("appearance/follow_windows", settings=self.settings)))
+                    theme_arg, qsettings_get(
+                        "appearance/follow_windows",
+                        settings=self.settings) is True)
                 self._w9_theme_sync = _sync
                 _sheet, _src = stylesheet_for(
                     theme_arg, font_scale=scale, density=density)
@@ -678,9 +715,10 @@ class SettingsAppearanceMixin:
                 "appearance/font_scale", settings=self.settings))
         except (TypeError, ValueError):
             scale = 1.0
-        if scale not in (0.9, 1.0, 1.1, 1.15, 1.2, 1.3, 1.5):
+        if scale != scale or scale in (
+                float("inf"), float("-inf")):
             scale = 1.0
-        return scale
+        return max(0.5, min(3.0, scale))
 
     def _apply_font_scale_to_painted_pages(self, scale: float) -> None:
         """Scale the painted / explicit-font text (batch 5, item 12).
@@ -965,14 +1003,37 @@ class SettingsAppearanceMixin:
         # D4: store the gated (effective) value, so the label
         # always shows the accent actually applied. A failing pick
         # lands on cyan; no new dialog is raised here.
-        hexv = gate_custom_accent(hexv.upper())
-        if derive_theme(hexv) is None:
+        if not isinstance(hexv, str):
+            self._note_settings_feedback(
+                "That accent colour could not be read — "
+                "nothing changed.")
             return
-        qsettings_set("appearance/custom_hex", hexv, settings=self.settings)
+        hexv = gate_custom_accent(hexv.strip().upper())
+        if derive_theme(hexv) is None:
+            self._note_settings_feedback(
+                "That accent colour could not be used — "
+                "nothing changed.")
+            return
+        if not qsettings_set_noted(
+                "appearance/custom_hex", hexv,
+                settings=self.settings):
+            self._note_settings_feedback(
+                "The accent colour could not be saved — it was "
+                "not applied.")
+            return
         self._on_theme_selected("Custom")
 
     def _on_font_scale_selected(self, scale: float):
-        qsettings_set("appearance/font_scale", float(scale), settings=self.settings)
+        if isinstance(scale, bool) or not isinstance(
+                scale, (int, float)):
+            return
+        scale = float(scale)
+        if scale != scale or scale in (
+                float("inf"), float("-inf")):
+            return
+        scale = max(0.5, min(3.0, scale))
+        self._appearance_saved(
+            "appearance/font_scale", scale, "The text size")
         self._apply_appearance()
 
     def _on_hud_profile_selected(self, profile_name: str):
@@ -1002,6 +1063,9 @@ class SettingsAppearanceMixin:
                     except Exception:  # noqa: BLE001
                         before = ""
                 self._hud_preview_before = before or "Cinematic"
+            if profile_name not in (
+                    "Cinematic", "Professional", "Minimal"):
+                return
             self._hud_preview_current = profile_name
             if hasattr(self, "_apply_hud_profile"):
                 self._apply_hud_profile(profile_name)
@@ -1023,7 +1087,8 @@ class SettingsAppearanceMixin:
         canonical store."""
         try:
             profile_name = getattr(self, "_hud_preview_current", None)
-            if not profile_name:
+            if profile_name not in (
+                    "Cinematic", "Professional", "Minimal"):
                 return
             try:
                 from voice_assistant.core.gui_facade import (
@@ -1032,16 +1097,27 @@ class SettingsAppearanceMixin:
                 _cfg.hud_profile = profile_name
             except Exception:  # noqa: BLE001
                 pass
+            saved = qsettings_set_noted(
+                "appearance/hud_profile", profile_name,
+                settings=self.settings)
             try:
-                qsettings_set("appearance/hud_profile", profile_name,
-                              settings=self.settings)
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                self._persist_config_setting(
-                    "VYUK_HUD_PROFILE", profile_name)
-            except Exception:  # noqa: BLE001
-                pass
+                if self._persist_config_setting(
+                        "VYUK_HUD_PROFILE", profile_name) is False:
+                    saved = False
+            except Exception:
+                saved = False
+            if not saved:
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        config as _cfg2)
+                    _cfg2.hud_profile = getattr(
+                        self, "_hud_preview_before", None) or "Cinematic"
+                except Exception:
+                    pass
+                self._note_settings_feedback(
+                    "The HUD profile could not be saved — the "
+                    "preview is still open, nothing was kept.")
+                return
             self._hud_preview_before = None
             self._hud_preview_current = None
             for widget in (getattr(self, "hud_preview_label", None),
@@ -1086,12 +1162,28 @@ class SettingsAppearanceMixin:
             combo = getattr(self, "pulse_cadence_combo", None)
             if combo is None:
                 return
-            ms = int(combo.itemData(index))
+            if isinstance(index, bool) or not isinstance(index, int):
+                return
+            ms = combo.itemData(index)
+            if isinstance(ms, bool) or not isinstance(ms, int):
+                return
             if ms not in (1000, 2000, 5000):
                 return
-            qsettings_set("pulse/refresh_ms", ms,
-                          settings=self.settings)
-        except Exception:  # noqa: BLE001 — cadence never breaks Settings
+            if not qsettings_set_noted(
+                    "pulse/refresh_ms", ms,
+                    settings=self.settings):
+                stored = qsettings_get(
+                    "pulse/refresh_ms", settings=self.settings)
+                for i in range(combo.count()):
+                    if combo.itemData(i) == stored:
+                        combo.blockSignals(True)
+                        combo.setCurrentIndex(i)
+                        combo.blockSignals(False)
+                        break
+                self._note_settings_feedback(
+                    "The pulse cadence could not be saved — the "
+                    "stored choice is unchanged.")
+        except Exception:
             pass
 
     def _on_home_city_edit_finished(self):
@@ -1100,8 +1192,11 @@ class SettingsAppearanceMixin:
         edit = getattr(self, "home_city_edit", None)
         if edit is None:
             return
-        city = edit.text().strip()
+        city = clean_display_text(edit.text(), limit=120)
         if not city:
+            self._note_settings_feedback(
+                "The home city is empty — the saved city is "
+                "unchanged.")
             return
         try:
             from voice_assistant.core.gui_facade import config as _cfg
@@ -1109,14 +1204,18 @@ class SettingsAppearanceMixin:
             _cfg.home_city = city
         except Exception:  # noqa: BLE001
             pass
+        saved = qsettings_set_noted(
+            "home/city", city, settings=self.settings)
         try:
-            qsettings_set("home/city", city, settings=self.settings)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            self._persist_config_setting("VYUK_HOME_CITY", city)
-        except Exception:  # noqa: BLE001
-            pass
+            if self._persist_config_setting(
+                    "VYUK_HOME_CITY", city) is False:
+                saved = False
+        except Exception:
+            saved = False
+        if not saved:
+            self._note_settings_feedback(
+                "The home city could not be saved — it applies "
+                "for this session only.")
         try:
             if hasattr(self, "_refresh_home_weather"):
                 self._refresh_home_weather()
@@ -1136,14 +1235,24 @@ class SettingsAppearanceMixin:
             config.reply_verbosity = level
         except Exception:  # noqa: BLE001
             pass
+        saved = True
         try:
-            self._persist_config_setting("VYUK_REPLY_VERBOSITY", level)
-        except Exception:  # noqa: BLE001 — in-session value already set
-            pass
+            if self._persist_config_setting(
+                    "VYUK_REPLY_VERBOSITY", level) is False:
+                saved = False
+        except Exception:
+            saved = False
+        if not saved:
+            self._note_settings_feedback(
+                "Reply verbosity could not be saved — it applies "
+                "for this session only.")
         self._sync_appearance_controls()
 
     def _on_density_selected(self, density: str):
-        qsettings_set("appearance/density", density, settings=self.settings)
+        if density not in ("comfortable", "compact"):
+            return
+        self._appearance_saved(
+            "appearance/density", density, "The density")
         self._apply_appearance()
 
     # ------------------------------------------------- v5.57 motion intensity
@@ -1179,7 +1288,8 @@ class SettingsAppearanceMixin:
             # direct reduced write spoke last and re-migrates.
             reduced_flag = None
             if qsettings_contains("motion/reduced", settings=settings):
-                reduced_flag = bool(qsettings_get("motion/reduced", settings=settings))
+                reduced_flag = qsettings_get(
+                "motion/reduced", settings=settings) is True
             if level in self.MOTION_LEVELS and reduced_flag is not None \
                     and reduced_flag != (level in ("subtle", "off")):
                 level = "off" if reduced_flag else "full"
@@ -1224,8 +1334,17 @@ class SettingsAppearanceMixin:
         # persist — a write that never lands reverts the motion
         # level at the next launch. Noted on failure, never
         # swallowed.
-        qsettings_set_noted("motion/level", level, settings=self.settings)
-        qsettings_set_noted("motion/reduced", level in ("subtle", "off"), settings=self.settings)
+        saved = qsettings_set_noted(
+            "motion/level", level, settings=self.settings)
+        saved = qsettings_set_noted(
+            "motion/reduced", level in ("subtle", "off"),
+            settings=self.settings) and saved
+        if not saved:
+            self._sync_motion_controls()
+            self._note_settings_feedback(
+                "The motion level could not be saved — the "
+                "stored choice is unchanged.")
+            return
         self._sync_motion_controls(level)
         try:
             self._apply_ambience()

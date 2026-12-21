@@ -40,6 +40,21 @@ from PySide6.QtWidgets import (
 
 from voice_assistant.core.gui_facade import memory_store
 
+_HIDDEN = {code: " " for code in
+           list(range(0x00, 0x20)) + list(range(0x7F, 0xA0))
+           + [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A,
+              0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067,
+              0x2068, 0x2069, 0xFEFF]}
+
+
+def _clean_text(value, cap=200):
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.translate(_HIDDEN).split())
+    text = "".join(
+        ch for ch in text if not 0xD800 <= ord(ch) <= 0xDFFF)
+    return text[:cap]
+
 
 def _day_key(entry) -> str | None:
     """The local calendar date (YYYY-MM-DD) of a stored row — the
@@ -47,16 +62,18 @@ def _day_key(entry) -> str | None:
     mixin's conversion: the table's timestamp is SQLite
     CURRENT_TIMESTAMP (UTC), so it is converted to local time
     before the date is taken."""
-    raw = str((entry or {}).get("timestamp") or "").strip()
-    if not raw:
+    if not isinstance(entry, dict):
+        return None
+    raw = entry.get("timestamp")
+    if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        parsed = datetime.datetime.fromisoformat(raw)
-    except ValueError:
+        parsed = datetime.datetime.fromisoformat(raw.strip())
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.astimezone().date().isoformat()
+    except (ValueError, OverflowError, OSError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed.astimezone().date().isoformat()
 
 
 def _meta_path() -> Path | None:
@@ -96,6 +113,7 @@ class ConversationsDialog(QDialog):
             "in place; Pin puts a day first.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
+        self._hint = hint
         layout.addWidget(hint)
 
         self._search = QLineEdit()
@@ -165,20 +183,31 @@ class ConversationsDialog(QDialog):
                     blob = handle.read(1024 * 1024 + 1)
                 if len(blob) > 1024 * 1024:
                     return {}
-                data = json.loads(blob.decode("utf-8"))
+                def _no_dupes(pairs):
+                    seen = {}
+                    for k, v in pairs:
+                        if k in seen:
+                            raise ValueError("duplicate key")
+                        seen[k] = v
+                    return seen
+
+                data = json.loads(blob.decode("utf-8"),
+                                  object_pairs_hook=_no_dupes)
                 if not isinstance(data, dict):
                     return {}
                 out = {}
                 for key, value in list(data.items())[:5000]:
-                    if not isinstance(key, str) or len(key) > 64:
+                    if not isinstance(key, str) or len(key) != 10:
+                        continue
+                    try:
+                        datetime.date.fromisoformat(key)
+                    except ValueError:
                         continue
                     if not isinstance(value, dict):
                         continue
-                    title = value.get("title")
                     out[key] = {
                         "pinned": value.get("pinned") is True,
-                        "title": title[:200]
-                        if isinstance(title, str) else "",
+                        "title": _clean_text(value.get("title")),
                     }
                 return out
         except Exception:
@@ -212,24 +241,49 @@ class ConversationsDialog(QDialog):
                     _os.replace(path, target)
             from voice_assistant.core.gui_facade import store_base
 
+            clean = {}
+            meta = self._meta if isinstance(self._meta, dict) else {}
+            for key, value in list(meta.items())[:5000]:
+                if not isinstance(key, str) or len(key) != 10 \
+                        or not isinstance(value, dict):
+                    continue
+                try:
+                    datetime.date.fromisoformat(key)
+                except ValueError:
+                    continue
+                title = _clean_text(value.get("title"))
+                pinned = value.get("pinned") is True
+                if pinned or title:
+                    clean[key] = {"pinned": pinned, "title": title}
+            self._meta = clean
             store_base.atomic_write(
                 path,
-                json.dumps(self._meta, indent=2, sort_keys=True))
+                json.dumps(clean, indent=2, sort_keys=True))
         except Exception:  # noqa: BLE001 — meta loss is not fatal
             pass
 
     def _is_pinned(self, day):
+        if not isinstance(day, dict):
+            return False
         key = day.get("_key") or ""
-        return bool((self._meta.get(key) or {}).get("pinned"))
+        meta = self._meta if isinstance(self._meta, dict) else {}
+        entry = meta.get(key)
+        return isinstance(entry, dict) \
+            and entry.get("pinned") is True
 
     def _effective_title(self, day):
         """The custom title when one was saved, else the day's
         first question."""
+        if not isinstance(day, dict):
+            return ""
         key = day.get("_key") or ""
-        custom = (self._meta.get(key) or {}).get("title")
+        meta = self._meta if isinstance(self._meta, dict) else {}
+        entry = meta.get(key)
+        custom = _clean_text(
+            entry.get("title")) if isinstance(entry, dict) else ""
         if custom:
-            return str(custom)
-        return (day.get("title") or "").strip()
+            return custom
+        return _clean_text(day.get("title"))
 
     # -- days ---------------------------------------------------
     def _prepare_days(self, days):
@@ -241,10 +295,18 @@ class ConversationsDialog(QDialog):
         it stranded at the top (a stable sort alone would keep
         the pinned order)."""
         prepared = []
-        for order, day in enumerate(days):
+        if not isinstance(days, (list, tuple)):
+            days = []
+        for order, day in enumerate(days[:5000]):
+            if not isinstance(day, dict):
+                continue
             day = dict(day)
+            rows = day.get("rows")
+            day["rows"] = [row for row in rows
+                           if isinstance(row, dict)] \
+                if isinstance(rows, (list, tuple)) else []
             key = None
-            for row in day.get("rows") or []:
+            for row in day["rows"]:
                 key = _day_key(row)
                 if key:
                     break
@@ -262,7 +324,7 @@ class ConversationsDialog(QDialog):
         title = self._effective_title(day)
         if len(title) > 60:
             title = title[:57] + "…"
-        label = day.get("label") or ""
+        label = _clean_text(day.get("label"), 80)
         text = f"{label} — {title}" if title else label
         if self._is_pinned(day):
             text = "[Pinned] " + text
@@ -288,10 +350,14 @@ class ConversationsDialog(QDialog):
                 if day.get("_key"):
                     item.setFlags(
                         item.flags() | Qt.ItemFlag.ItemIsEditable)
-                count = int(day.get("count") or 0)
+                count = day.get("count")
+                if isinstance(count, bool) \
+                        or not isinstance(count, int) or count < 0:
+                    count = len(day.get("rows") or [])
+                count = min(count, 999999)
                 item.setToolTip(
                     f"{count} message{'s' if count != 1 else ''} "
-                    f"on {day.get('label') or ''}")
+                    f"on {_clean_text(day.get('label'), 80)}")
                 item.setData(Qt.ItemDataRole.UserRole, idx)
                 self._list.addItem(item)
         finally:
@@ -322,7 +388,8 @@ class ConversationsDialog(QDialog):
         if item is None:
             return None
         data = item.data(Qt.ItemDataRole.UserRole)
-        if data is None or data >= len(self._days):
+        if isinstance(data, bool) or not isinstance(data, int) \
+                or not 0 <= data < len(self._days):
             return None
         return self._days[data]
 
@@ -344,14 +411,20 @@ class ConversationsDialog(QDialog):
     def _apply_search(self):
         """Filter the rows in place (hidden, not removed) —
         the match is against the day label + its title."""
-        query = (self._search.text() or "").strip().lower()
+        query = _clean_text(self._search.text(), 200).lower()
         for i in range(self._list.count()):
             item = self._list.item(i)
             if not query:
                 item.setHidden(False)
                 continue
-            day = self._days[item.data(Qt.ItemDataRole.UserRole)]
-            hay = (f"{day.get('label') or ''} "
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, bool) \
+                    or not isinstance(data, int) \
+                    or not 0 <= data < len(self._days):
+                item.setHidden(True)
+                continue
+            day = self._days[data]
+            hay = (f"{_clean_text(day.get('label'), 80)} "
                    f"{self._effective_title(day)}").lower()
             item.setHidden(query not in hay)
 
@@ -366,13 +439,14 @@ class ConversationsDialog(QDialog):
         """The edited row text back to a bare title: strip the
         "[Pinned] " prefix and the "Label — " prefix when the
         user left them in place."""
-        title = (text or "").strip()
+        title = _clean_text(text)
         if title.startswith("[Pinned] "):
             title = title[len("[Pinned] "):]
-        label = day.get("label") or ""
+        label = _clean_text(
+            day.get("label"), 80) if isinstance(day, dict) else ""
         if label and title.startswith(label + " — "):
             title = title[len(label) + 3:]
-        return title.strip()
+        return _clean_text(title)
 
     def _on_item_changed(self, item):
         """An inline edit finished: save the new title (empty
@@ -382,7 +456,8 @@ class ConversationsDialog(QDialog):
         if self._updating:
             return
         idx = item.data(Qt.ItemDataRole.UserRole)
-        if idx is None or idx >= len(self._days):
+        if isinstance(idx, bool) or not isinstance(idx, int) \
+                or not 0 <= idx < len(self._days):
             return
         day = self._days[idx]
         key = day.get("_key")
@@ -406,7 +481,7 @@ class ConversationsDialog(QDialog):
             return
         key = day["_key"]
         entry = self._meta.setdefault(key, {})
-        entry["pinned"] = not bool(entry.get("pinned"))
+        entry["pinned"] = entry.get("pinned") is not True
         if not entry["pinned"] and not entry.get("title"):
             self._meta.pop(key, None)
         self._save_meta()
@@ -421,15 +496,27 @@ class ConversationsDialog(QDialog):
         day = self._selected_day()
         if day is None:
             return
-        if not self._delete_armed:
+        if self._delete_armed is not True:
             self._delete_armed = True
             self._delete_btn.setText("Click again to delete")
             QTimer.singleShot(4000, self._disarm_delete)
             return
         self._delete_armed = False
         self._delete_btn.setText("Delete")
-        rows = day.get("rows") or []
-        ids = [r.get("id") for r in rows if r.get("id") is not None]
+        rows = day.get("rows")
+        rows = rows if isinstance(rows, (list, tuple)) else []
+        ids = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            rid = r.get("id")
+            if isinstance(rid, int) and not isinstance(rid, bool) \
+                    and rid > 0 and rid not in ids:
+                ids.append(rid)
+        if rows and not ids:
+            self._delete_btn.setText(
+                "Delete failed - try again")
+            return
         if ids:
             try:
                 # The store has no dedicated clear for a day;
@@ -460,12 +547,21 @@ class ConversationsDialog(QDialog):
 
     # -- open ---------------------------------------------------
     def _open_selected(self, *_args):
-        try:
-            day = self._selected_day()
-            if day is None:
-                return
+        day = self._selected_day()
+        if day is None:
+            return
+        rows = day.get("rows")
+        rows = list(rows) if isinstance(rows, (list, tuple)) else []
+        if self._on_open is None:
             self.accept()
-            if self._on_open is not None:
-                self._on_open(day.get("rows") or [])
-        except Exception:  # noqa: BLE001 — the dialog never breaks chat
-            pass
+            return
+        try:
+            self._on_open(rows)
+        except Exception:
+            hint = getattr(self, "_hint", None)
+            if hint is not None:
+                hint.setText(
+                    "That day could not be opened - "
+                    "try again.")
+            return
+        self.accept()

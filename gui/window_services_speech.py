@@ -13,7 +13,7 @@ from voice_assistant.core.gui_facade import perf as _perf  # Fix 6: own-process 
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import audio_manager
 from voice_assistant.core.gui_facade import wake_word_detector
-from voice_assistant.core.gui_facade import qsettings_get, qsettings_set
+from voice_assistant.core.gui_facade import qsettings_get, qsettings_set, qsettings_set_noted
 from .window_services_confirm import (
     _mic_health_presentation,  # GUI split #10 batch 2 INTENTIONAL: moved with the speech methods that call it
     # (batch 1's facade imported it for the remainder; the facade keeps its own re-export).
@@ -29,14 +29,16 @@ class ServicesSpeechMixin:
             config.whisper_hours_enabled = bool(on)
         except Exception:  # noqa: BLE001
             pass
-        self._persist_config_setting("WHISPER_HOURS_ENABLED", "true" if on else "false")
-        # UI settings slice: read per speech enqueue from config
-        # (core/voice/local_client.py), so the change applies to the
-        # next thing she hears — and it had no feedback.
+        saved = self._persist_config_setting(
+            "WHISPER_HOURS_ENABLED", "true" if on else "false")
         self._note_settings_feedback(
-            "Whisper hours on — applies to the next thing she hears."
-            if on else
-            "Whisper hours off — applies to the next thing she hears.")
+            ("Whisper hours on — applies to the next thing she hears."
+             if on else
+             "Whisper hours off — applies to the next thing she hears.")
+            if saved else
+            "Whisper hours changed for this session only — "
+            "saving failed, so the next launch keeps the old "
+            "choice.")
 
     def _on_whisper_times_changed(self, *_args):
         start = self.time_whisper_start.time().toString("HH:mm")
@@ -46,13 +48,15 @@ class ServicesSpeechMixin:
             config.whisper_end = end
         except Exception:  # noqa: BLE001
             pass
-        self._persist_config_setting("WHISPER_START", start)
-        self._persist_config_setting("WHISPER_END", end)
-        # UI settings slice: same per-enqueue read as the hours
-        # toggle above — applies to the next thing she hears.
+        saved = self._persist_config_setting("WHISPER_START", start)
+        saved = self._persist_config_setting(
+            "WHISPER_END", end) and saved
         self._note_settings_feedback(
             f"Whisper hours {start}–{end} — applies to the next "
-            "thing she hears.")
+            "thing she hears." if saved else
+            f"Whisper hours {start}–{end} for this session "
+            "only — saving failed, so the next launch keeps "
+            "the old times.")
 
     def _on_whisper_factor_changed(self, value: int):
         factor = value / 100.0
@@ -60,17 +64,44 @@ class ServicesSpeechMixin:
             config.whisper_factor = factor
         except Exception:  # noqa: BLE001
             pass
-        self._persist_config_setting("WHISPER_FACTOR", f"{factor:.2f}")
+        if not self._persist_config_setting(
+                "WHISPER_FACTOR", f"{factor:.2f}"):
+            self._note_settings_feedback(
+                "Whisper softness changed for this session "
+                "only — saving failed, so the next launch "
+                "keeps the old level.")
 
     def _on_briefing_speed_changed(self, value: int):
-        qsettings_set("voice/briefing_speed", value / 100.0, settings=self.settings)
+        if not qsettings_set_noted(
+                "voice/briefing_speed", value / 100.0,
+                settings=self.settings):
+            slider = getattr(self, "slider_briefing_speed", None)
+            if slider is not None:
+                try:
+                    saved = float(qsettings_get(
+                        "voice/briefing_speed",
+                        settings=self.settings))
+                except Exception:
+                    saved = 1.0
+                slider.blockSignals(True)
+                slider.setValue(int(round(saved * 100)))
+                slider.blockSignals(False)
+            self._note_settings_feedback(
+                "Couldn't save the briefing speed — it stays "
+                "as it was.")
 
     def _on_earcon_family_selected(self, family: str):
+        if not qsettings_set_noted(
+                "sounds/family", family, settings=self.settings):
+            self._sync_earcon_family_buttons()
+            self._note_settings_feedback(
+                "Couldn't save the sound style — it stays "
+                "as it was.")
+            return
         try:
             self.earcons.set_family(family)
         except Exception:  # noqa: BLE001
             pass
-        qsettings_set("sounds/family", family, settings=self.settings)
         self._sync_earcon_family_buttons()
 
     def _sync_earcon_family_buttons(self):
@@ -79,11 +110,15 @@ class ServicesSpeechMixin:
             btn.setChecked(fam == family)
 
     def _on_cue_toggled(self, name: str, on: bool):
+        widget = getattr(self, "cue_checks", {}).get(name)
+        if not self._settings_toggle_saved(
+                f"sounds/cue_{name}", on, widget,
+                f"the {name} cue sound switch"):
+            return
         try:
             self.earcons.set_cue_enabled(name, bool(on))
         except Exception:  # noqa: BLE001
             pass
-        qsettings_set(f"sounds/cue_{name}", bool(on), settings=self.settings)
         # UI settings slice: the earcons object applies this
         # live, but nothing visible said so.
         self._note_settings_feedback(

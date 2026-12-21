@@ -437,6 +437,26 @@ def briefing_summary_for(schedule_text):
 # anywhere.
 # ------------------------------------------------------------------
 
+def _clean_line(value, cap=240):
+    if not isinstance(value, str):
+        return ""
+    text = "".join(
+        ch for ch in value
+        if ch not in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
+        and (ch >= " " or ch in "\t\n\r"))
+    return " ".join(text.split())[:cap]
+
+
+def _clean_version(value):
+    if not isinstance(value, str) or len(value.strip()) > 40:
+        return ""
+    version = _clean_line(value, 40)
+    if not version or any(
+            not (ch.isalnum() or ch in ".+-") for ch in version):
+        return ""
+    return version
+
+
 def _first_sentence(text):
     """The first sentence of a warning ("..." up to the first
     ". "), or None when there is none. Brain track Phase 2
@@ -445,7 +465,7 @@ def _first_sentence(text):
     paraphrase, never the honest-limit note that follows it."""
     if not isinstance(text, str):
         return None
-    stripped = text.strip()
+    stripped = _clean_line(text, 300)
     if not stripped:
         return None
     if ". " in stripped:
@@ -486,11 +506,11 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
     warning). A comfortable count ("ok") has nothing to say
     and the line hides.
     """
-    if isinstance(pending, dict) and str(
-            pending.get("version") or "").strip():
-        version = str(pending.get("version") or "").strip()
-        if pending.get("manual_install"):
-            message = str(pending.get("message") or "").strip()
+    if isinstance(pending, dict) and _clean_version(
+            pending.get("version")):
+        version = _clean_version(pending.get("version"))
+        if pending.get("manual_install") is True:
+            message = _clean_line(pending.get("message"))
             text = message or (
                 f"VYUK {version} is available. This installed "
                 "copy cannot update itself in place. Download "
@@ -501,22 +521,35 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
                          "VYUK to install it."),
                 "visible": True, "action": "settings_about"}
     if isinstance(offer, dict) and offer.get("version"):
-        version = str(offer.get("version") or "").strip()
-        if not version:
-            return {"text": None, "visible": False, "action": None}
-        if offer.get("applies") is False:
-            minimum = str(offer.get("min_version") or "").strip()
-            return {"text": (f"VYUK {version} is available, but it "
-                             f"needs VYUK {minimum} first — install "
-                             "that one, then this one."),
+        version = _clean_version(offer.get("version"))
+        if version and offer.get("applies") is False:
+            minimum = _clean_version(offer.get("min_version"))
+            if minimum:
+                return {"text": (f"VYUK {version} is available, "
+                                 f"but it needs VYUK {minimum} "
+                                 "first — install that one, then "
+                                 "this one."),
+                        "visible": True,
+                        "action": "settings_about"}
+            return {"text": (f"VYUK {version} is available, but "
+                             "it needs an earlier version first."),
                     "visible": True, "action": "settings_about"}
-        if offer.get("manual_install"):
-            message = str(offer.get("message") or "").strip()
+        if version and offer.get("applies") not in (True, False):
+            return {"text": f"VYUK {version} is available.",
+                    "visible": True, "action": "settings_about"}
+        if version and offer.get("manual_install") is True:
+            message = _clean_line(offer.get("message"))
             text = f"VYUK {version} is available."
             if message:
                 text += f" {message}"
             else:
-                url = str(offer.get("download_url") or "").strip()
+                _raw_url = offer.get("download_url")
+                url = _clean_line(_raw_url, 300)
+                if not isinstance(_raw_url, str) or \
+                        _raw_url.strip() != url or \
+                        not url.startswith("https://") or \
+                        " " in url or "@" in url.split("/", 3)[2]:
+                    url = ""
                 text += (
                     " This installed copy cannot update itself "
                     "in place. Download the new installer"
@@ -524,14 +557,17 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
                     + " and run it to update.")
             return {"text": text, "visible": True,
                     "action": "download_page"}
-        return {"text": (f"VYUK {version} is ready — what's new, "
-                         "download"),
-                "visible": True, "action": "settings_about"}
-    entries = [e for e in (whats_new or []) if isinstance(e, dict)]
+        if version:
+            return {"text": (f"VYUK {version} is ready — "
+                             "what's new, download"),
+                    "visible": True,
+                    "action": "settings_about"}
+    entries = [e for e in whats_new if isinstance(e, dict)] \
+        if isinstance(whats_new, (list, tuple)) else []
     if entries:
         newest = entries[-1]
-        version = str(newest.get("version") or "").strip()
-        text = str(newest.get("text") or "").strip()
+        version = _clean_version(newest.get("version"))
+        text = _clean_line(newest.get("text"), 200)
         if version and text:
             return {"text": (f"New in VYUK {version}: {text}"),
                     "visible": True, "action": "whats_new"}
@@ -543,12 +579,14 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
                 return {"text": sentence, "visible": True,
                         "action": "settings_about"}
         elif action == "warn":
-            try:
-                requests = int(allowance.get("requests_today"))
-                budget = int(allowance.get("budget"))
-            except (TypeError, ValueError):
+            requests = allowance.get("requests_today")
+            budget = allowance.get("budget")
+            if isinstance(requests, bool) or not isinstance(
+                    requests, int) or isinstance(budget, bool) \
+                    or not isinstance(budget, int):
                 requests = budget = None
-            if requests is not None and budget:
+            if requests is not None and 0 <= requests <= 100000 \
+                    and 0 < budget <= 100000:
                 left = max(0, budget - requests)
                 return {"text": (f"Cloud brain: {requests} of "
                                 f"{budget} cloud turns used today — "

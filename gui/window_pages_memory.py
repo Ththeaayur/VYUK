@@ -282,7 +282,7 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
-            return bool(_private_mode.private_mode_on())
+            return _private_mode.private_mode_on() is not False
         except Exception:
             return True
 
@@ -761,6 +761,11 @@ class PagesMemoryMixin:
         if self._mem_private_on():
             self._doc_count_label.setText(
                 "Private mode is on — documents are hidden.")
+            search = getattr(self, "_doc_search", None)
+            if search is not None and search.text():
+                search.blockSignals(True)
+                search.clear()
+                search.blockSignals(False)
             self._doc_list.clear()
             self._doc_results = []
             self._doc_selected_source = None
@@ -787,11 +792,21 @@ class PagesMemoryMixin:
                     "into document memory, or add a folder below.")
                 return
             data = _dm.list_documents(limit=50)
-        except Exception:  # noqa: BLE001 — the page must still build
+        except Exception:
             self._doc_count_label.setText(
                 "Document memory unavailable")
+            self._doc_list.clear()
+            self._doc_results = []
+            self._doc_selected_source = None
+            self._doc_forget_btn.setEnabled(False)
+            self._doc_detail.setText(
+                "Documents couldn't be read just now.")
             return
-        files = data.get("files", []) or []
+        if not isinstance(data, dict):
+            data = {}
+        files = [e for e in (data.get("files") or [])
+                 if isinstance(e, dict)] \
+            if isinstance(data.get("files"), list) else []
         if data.get("semantic_available"):
             state = "semantic search ready"
         elif data.get("model_ready"):
@@ -800,9 +815,20 @@ class PagesMemoryMixin:
             state = "semantic search off — embedding runtime unavailable"
         else:
             state = "semantic search off — embedding model not installed"
+        total_files = data.get("total_files", 0)
+        total_files = total_files if isinstance(
+            total_files, int) and not isinstance(
+            total_files, bool) and total_files >= 0 else len(files)
+        total_passages = data.get("total_passages", 0)
+        total_passages = total_passages if isinstance(
+            total_passages, int) and not isinstance(
+            total_passages, bool) and total_passages >= 0 else 0
+        shown_note = ""
+        if total_files > len(files):
+            shown_note = f"Showing {len(files)} of {total_files} · "
         self._doc_count_label.setText(
-            f"{data.get('total_files', 0)} file(s) · "
-            f"{data.get('total_passages', 0)} passage(s) · {state}")
+            f"{shown_note}{total_files} file(s) · "
+            f"{total_passages} passage(s) · {state}")
         self._doc_results = files
         self._doc_selected_source = None
         self._doc_forget_btn.setEnabled(False)
@@ -828,11 +854,24 @@ class PagesMemoryMixin:
             from voice_assistant.core.gui_facade import (
                 document_memory as _dm)
             data = _dm.search_documents(query, limit=20)
-        except Exception as exc:  # noqa: BLE001 — say so, don't crash
+        except Exception as exc:
+            self._doc_list.clear()
+            self._doc_results = []
+            self._doc_selected_source = None
+            self._doc_forget_btn.setEnabled(False)
             self._doc_detail.setText(f"Document search failed. {plain_error_text(exc)}")
             return
-        results = data.get("results", []) or []
-        lanes = data.get("lanes", []) or []
+        if self._mem_private_on():
+            self._refresh_documents()
+            return
+        if not isinstance(data, dict):
+            data = {}
+        results = [e for e in (data.get("results") or [])
+                   if isinstance(e, dict)] \
+            if isinstance(data.get("results"), list) else []
+        lanes = [str(x) for x in (data.get("lanes") or [])
+                 if isinstance(x, str)] \
+            if isinstance(data.get("lanes"), list) else []
         self._doc_results = results
         self._doc_selected_source = None
         self._doc_forget_btn.setEnabled(False)
@@ -847,13 +886,16 @@ class PagesMemoryMixin:
                 "No documents matched that — try different words, "
                 "or index a folder first.")
             return
-        lane_line = "Matched by: " + ", ".join(lanes) + "."
+        lane_line = ("Matched by: " + ", ".join(lanes) + "."
+                     if lanes else "Match lane not reported.")
         if not data.get("semantic_available"):
             lane_line += (" Semantic search is unavailable "
                           "(embedding model not installed) — "
                           "these are keyword matches.")
+        cap_note = (" Showing the first 20; more may match."
+                    if len(results) >= 20 else "")
         self._doc_detail.setText(
-            f"{len(results)} match(es). {lane_line} "
+            f"{len(results)} match(es).{cap_note} {lane_line} "
             "Pick one to read it.")
 
     def _on_doc_selected(self, item) -> None:
@@ -871,6 +913,9 @@ class PagesMemoryMixin:
         self._doc_forget_btn.setEnabled(bool(source))
         # A search hit already carries its passage; a list row
         # fetches the file's passages.
+        if self._mem_private_on():
+            self._refresh_documents()
+            return
         if entry.get("passage"):
             self._doc_detail.setText(
                 f"{title}\n{source}\n\n{entry.get('passage')}")
@@ -881,6 +926,9 @@ class PagesMemoryMixin:
             data = _dm.get_document_passages(source)
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
             self._doc_detail.setText(f"Couldn't read it. {plain_error_text(exc)}")
+            return
+        if self._mem_private_on():
+            self._refresh_documents()
             return
         passages = data.get("passages", []) or []
         if not passages:
@@ -904,6 +952,9 @@ class PagesMemoryMixin:
             "themselves are never moved or changed.")
         if not folder:
             return
+        if self._mem_private_on():
+            self._refresh_documents()
+            return
         try:
             from voice_assistant.core.gui_facade import (
                 document_memory as _dm)
@@ -911,8 +962,9 @@ class PagesMemoryMixin:
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
             self._doc_detail.setText(f"Couldn't index it. {plain_error_text(exc)}")
             return
-        self._doc_detail.setText(str(summary))
         self._refresh_documents()
+        if not self._mem_private_on():
+            self._doc_detail.setText(str(summary))
 
     def _on_doc_refresh(self) -> None:
         """Re-index the remembered folders, then re-list."""
@@ -926,8 +978,9 @@ class PagesMemoryMixin:
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
             self._doc_detail.setText(f"Refresh failed. {plain_error_text(exc)}")
             return
-        self._doc_detail.setText(str(summary))
         self._refresh_documents()
+        if not self._mem_private_on():
+            self._doc_detail.setText(str(summary))
 
     def _on_doc_forget(self) -> None:
         """Forget the selected document (confirm first)."""
@@ -943,6 +996,9 @@ class PagesMemoryMixin:
                 f"Forget this document?\n{source}\n\nIts passages leave "
                 "VYUK's memory. The file itself is not deleted."):
             return
+        if self._mem_private_on():
+            self._refresh_documents()
+            return
         try:
             from voice_assistant.core.gui_facade import (
                 document_memory as _dm)
@@ -950,14 +1006,19 @@ class PagesMemoryMixin:
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
             self._doc_detail.setText(f"Couldn't forget it. {plain_error_text(exc)}")
             return
-        if not result.get("ok"):
+        if not isinstance(result, dict) or not result.get("ok"):
+            reason = result.get("reason", "unknown") \
+                if isinstance(result, dict) else "unknown"
             self._doc_detail.setText(
-                f"Couldn't forget it: {result.get('reason', 'unknown')}")
+                f"Couldn't forget it: {reason}")
             return
-        self._doc_detail.setText(
-            f"Forgotten: {result.get('passages_removed', 0)} "
-            "passage(s) removed.")
+        removed = result.get("passages_removed", 0)
+        removed = removed if isinstance(removed, int) and not \
+            isinstance(removed, bool) and removed >= 0 else 0
         self._refresh_documents()
+        if not self._mem_private_on():
+            self._doc_detail.setText(
+                f"Forgotten: {removed} passage(s) removed.")
 
     # ------------------------------------------------- Phase 1 sections
 
@@ -1089,6 +1150,11 @@ class PagesMemoryMixin:
         _add_memory_fact)."""
         if not isinstance(fact, dict):
             return
+        if self._mem_private_on():
+            self._notify(
+                "Private mode is on — memories are not shown "
+                "or edited until it is off.")
+            return
         self._mem_editing_fact = dict(fact)
         self.input_mem_k.setText(str(fact.get("key") or ""))
         self.input_mem_v.setText(str(fact.get("value") or ""))
@@ -1105,16 +1171,31 @@ class PagesMemoryMixin:
         """Pin toggles the store flag (D-M4): the pin feeds the
         store's pinned-first ordering but does NOT exempt the
         fact from the memory cap."""
-        if not isinstance(fact, dict) or fact.get("id") is None:
+        if not isinstance(fact, dict) \
+                or isinstance(fact.get("id"), bool) \
+                or not isinstance(fact.get("id"), int):
+            return
+        if self._mem_private_on():
+            self._notify(
+                "Private mode is on — memories are not changed "
+                "until it is off.")
             return
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
+            current = fact.get("user_pinned") is True
+            getter = getattr(_store, "get_all_facts", None)
+            if callable(getter):
+                for row in getter() or []:
+                    if isinstance(row, dict) \
+                            and row.get("id") == fact.get("id"):
+                        current = row.get("user_pinned") is True
+                        break
             ok = _store.set_user_pinned(
-                fact["id"], not bool(fact.get("user_pinned")))
-        except Exception:  # noqa: BLE001
+                fact["id"], not current) is True
+        except Exception:
             ok = False
-        if ok is False:
+        if not ok:
             self._notify(
                 "Could not change that pin — the memory may "
                 "already be gone.")
@@ -1479,21 +1560,26 @@ class PagesMemoryMixin:
         # Hunt fix (c) item 6: the "Learned" stat counts what
         # the card shows — all user facts, not the "learned"
         # category alone — so it cannot drift from the card.
-        learned_facts = []
+        learned_facts = None
         try:
             module = self._learning_module()
             if module is not None:
                 getter = getattr(module, "get_all_user_facts",
                                  module.get_learned_facts)
-                learned_facts = [
-                    f for f in (getter() or [])
-                    if isinstance(f, dict)]
-        except Exception:  # noqa: BLE001
-            learned_facts = []
+                rows = getter()
+                if isinstance(rows, list):
+                    learned_facts = [
+                        f for f in rows if isinstance(f, dict)]
+        except Exception:
+            learned_facts = None
         doc_n = self._mem_document_count()
         ep_n = self._mem_episode_count()
-        counts = [len(all_facts), len(learned_facts), doc_n, ep_n]
-        week = [_week_delta(all_facts), _week_delta(learned_facts),
+        counts = [len(all_facts),
+                  len(learned_facts) if learned_facts is not None
+                  else None, doc_n, ep_n]
+        week = [_week_delta(all_facts),
+                _week_delta(learned_facts)
+                if learned_facts is not None else None,
                 None, None]
         for i, lbl in enumerate(numbers):
             lbl.setText("—" if counts[i] is None else str(counts[i]))
@@ -1510,11 +1596,16 @@ class PagesMemoryMixin:
             if not _dm.document_store_exists():
                 return None
             data = _dm.list_documents(limit=50)
-            return int(data.get("total_files", 0) or 0)
+            total = data.get("total_files") \
+                if isinstance(data, dict) else None
+            if isinstance(total, bool) or not isinstance(total, int) \
+                    or total < 0:
+                return None
+            return total
         except Exception:  # noqa: BLE001
             return None
 
-    def _mem_episode_count(self) -> int:
+    def _mem_episode_count(self):
         """Stat-strip Episodes count: day-journal entries."""
         try:
             from voice_assistant.core.gui_facade import (
@@ -1522,10 +1613,13 @@ class PagesMemoryMixin:
             rows = _store._execute(
                 "SELECT COUNT(*) AS n FROM episodes", fetch_one=True)
             if isinstance(rows, dict):
-                return int(rows.get("n") or 0)
-        except Exception:  # noqa: BLE001
+                n = rows.get("n")
+                if isinstance(n, int) and not isinstance(n, bool) \
+                        and n >= 0:
+                    return n
+        except Exception:
             pass
-        return 0
+        return None
 
     def _refresh_memory_learned_strip(self, all_facts, private) -> None:
         """"Added or updated today / this week" (M-02) + the
@@ -1597,7 +1691,11 @@ class PagesMemoryMixin:
         self._mem_chip_private.setVisible(False)
         counts: dict[str, int] = {}
         for fact in all_facts or []:
-            cat = str((fact or {}).get("category") or "general")
+            raw_cat = (fact or {}).get("category") \
+                if isinstance(fact, dict) else None
+            cat = raw_cat.strip().lower() \
+                if isinstance(raw_cat, str) and raw_cat.strip() \
+                else "general"
             counts[cat] = counts.get(cat, 0) + 1
         cats = (view or {}).get("categories") or sorted(counts)
         combo = getattr(self, "mem_cat_filter", None)
@@ -1679,6 +1777,7 @@ class PagesMemoryMixin:
                     f"{k} {v}" for k, v in schedule.items())
             text = name if not schedule else f"{name} — {schedule}"
             lbl = QLabel(text)
+            lbl.setTextFormat(Qt.TextFormat.PlainText)
             lbl.setWordWrap(True)
             self._mem_profile_routines.addWidget(lbl)
         self._mem_profile_routines_empty.setVisible(not routines)
@@ -1691,6 +1790,12 @@ class PagesMemoryMixin:
         if layout is None:
             return
         self._mem_clear_layout(layout)
+        if private:
+            lbl = QLabel("Private mode is on")
+            lbl.setObjectName("muted")
+            layout.addWidget(lbl)
+            self._mem_projects_empty.setVisible(False)
+            return
         goals = self._mem_goal_entries(all_facts)
         plans = self._mem_plan_entries()
         for goal in goals:
@@ -1699,6 +1804,7 @@ class PagesMemoryMixin:
             head = QLabel(
                 f"Goal — {name}: {goal['progress']:g}{unit} of "
                 f"{goal['target']:g}{unit}")
+            head.setTextFormat(Qt.TextFormat.PlainText)
             head.setWordWrap(True)
             layout.addWidget(head)
             self._mem_projects_add_links(layout, name, all_facts, private)
@@ -1706,6 +1812,7 @@ class PagesMemoryMixin:
             head = QLabel(
                 f"Plan — {plan['goal']}: {plan['done']}/{plan['total']} "
                 "steps done")
+            head.setTextFormat(Qt.TextFormat.PlainText)
             head.setWordWrap(True)
             layout.addWidget(head)
             self._mem_projects_add_links(
@@ -1732,6 +1839,7 @@ class PagesMemoryMixin:
         for fact in linked:
             lbl = QLabel(
                 f"{fact.get('key', '')} — {fact.get('value', '')}")
+            lbl.setTextFormat(Qt.TextFormat.PlainText)
             lbl.setObjectName("muted")
             lbl.setWordWrap(True)
             layout.addWidget(lbl)
@@ -1819,6 +1927,12 @@ class PagesMemoryMixin:
             return
         self._mem_episodes_private.setVisible(False)
         days = self._mem_episode_days()
+        if days is None:
+            timeline.setVisible(False)
+            self._mem_episodes_empty.setText(
+                "Your journal couldn't be read just now.")
+            self._mem_episodes_empty.setVisible(True)
+            return
         if not days:
             timeline.setVisible(False)
             self._mem_episodes_empty.setVisible(True)
@@ -1827,7 +1941,11 @@ class PagesMemoryMixin:
         self._mem_episodes_empty.setVisible(False)
         for day_row in days:
             date_str = str(day_row.get("date") or "")
-            count = int(day_row.get("count") or 0)
+            raw_count = day_row.get("count") \
+                if isinstance(day_row, dict) else None
+            count = raw_count if isinstance(raw_count, int) \
+                and not isinstance(raw_count, bool) \
+                and raw_count >= 0 else 0
             try:
                 parsed = datetime.date.fromisoformat(date_str)
                 date_lbl = parsed.strftime("%A %d %B")
@@ -1846,7 +1964,13 @@ class PagesMemoryMixin:
             dot.setStyleSheet(
                 f"background: {ACCENT}; border-radius: 5px;")
             header.addWidget(dot)
-            head_lbl = QLabel(f"{date_lbl} · {count} entries")
+            entries = self._mem_episode_entries(date_str)
+            shown_note = ""
+            if count > len(entries):
+                shown_note = f" · showing {len(entries)} of {count}"
+            head_lbl = QLabel(
+                f"{date_lbl} · {count} entries{shown_note}")
+            head_lbl.setTextFormat(Qt.TextFormat.PlainText)
             head_lbl.setWordWrap(True)
             header.addWidget(head_lbl, stretch=1)
             entries_wrap = QWidget()
@@ -1864,12 +1988,12 @@ class PagesMemoryMixin:
                  b.setText("▾" if b.isChecked() else "▸")))
             header.addWidget(toggle)
             group_layout.addLayout(header)
-            for entry in self._mem_episode_entries(date_str):
+            for entry in entries:
                 kind = str(entry.get("kind") or "").strip().lower()
                 text = str(entry.get("text") or "")
                 cap = 1200 if kind == "session" else 500
                 if len(text) > cap:
-                    text = text[:cap] + " …"
+                    text = text[:cap] + " … (truncated)"
                 row = QHBoxLayout()
                 row.setContentsMargins(0, 0, 0, 0)
                 row.setSpacing(8)
@@ -1877,6 +2001,7 @@ class PagesMemoryMixin:
                 kind_lbl.setObjectName("muted")
                 row.addWidget(kind_lbl)
                 text_lbl = QLabel(text)
+                text_lbl.setTextFormat(Qt.TextFormat.PlainText)
                 text_lbl.setWordWrap(True)
                 text_lbl.setTextInteractionFlags(
                     Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1902,9 +2027,11 @@ class PagesMemoryMixin:
                 "SELECT date, COUNT(*) AS count FROM episodes "
                 "GROUP BY date ORDER BY date DESC LIMIT 30",
                 fetch=True)
-            return list(rows) if isinstance(rows, list) else []
-        except Exception:  # noqa: BLE001
-            return []
+            if not isinstance(rows, list):
+                return None
+            return [r for r in rows if isinstance(r, dict)]
+        except Exception:
+            return None
 
     def _mem_episode_entries(self, date_str):
         """One day's entries, oldest first (episodes.day()'s
@@ -1916,8 +2043,10 @@ class PagesMemoryMixin:
                 "SELECT id, date, ts, kind, text FROM episodes "
                 "WHERE date = ? ORDER BY id ASC LIMIT 50",
                 (date_str,), fetch=True)
-            return list(rows) if isinstance(rows, list) else []
-        except Exception:  # noqa: BLE001
+            if not isinstance(rows, list):
+                return []
+            return [r for r in rows if isinstance(r, dict)]
+        except Exception:
             return []
 
     def _refresh_memory_graph(self, private) -> None:
@@ -1963,10 +2092,24 @@ class PagesMemoryMixin:
                 reviewed = [reviewed]
             rows = collect_inbox_rows(
                 _store, seen_ids=seen, reviewed_ids=reviewed)
-        except Exception:  # noqa: BLE001
+        except Exception:
+            rows = None
+        if rows is not None and not isinstance(rows, list):
+            rows = None
+        if rows is None:
+            self._mem_inbox_count.setText(
+                "Review inbox couldn't be read just now.")
             rows = []
-        if not isinstance(rows, list):
-            rows = []
+            if private:
+                self._mem_inbox_rows_wrap.setVisible(False)
+                self._mem_inbox_empty.setVisible(False)
+                self._mem_inbox_private.setVisible(True)
+                return
+            self._mem_inbox_private.setVisible(False)
+            self._mem_inbox_rows_wrap.setVisible(True)
+            self._mem_inbox_empty.setVisible(True)
+            return
+        rows = [r for r in rows if isinstance(r, dict)]
         self._mem_inbox_count.setText(
             f"{len(rows)} to review" if rows else "Nothing to review")
         if private:
@@ -1977,8 +2120,13 @@ class PagesMemoryMixin:
         self._mem_inbox_private.setVisible(False)
         self._mem_inbox_rows_wrap.setVisible(True)
         self._mem_inbox_empty.setVisible(not rows)
-        for row in rows:
+        for row in rows[:50]:
             wrap.addWidget(self._mem_inbox_row_widget(row))
+        if len(rows) > 50:
+            more = QLabel(
+                f"Showing 50 of {len(rows)} to review.")
+            more.setObjectName("muted")
+            wrap.addWidget(more)
 
     def _mem_inbox_row_widget(self, row):
         """One Review Inbox row: its title, its why line (the
@@ -1991,9 +2139,11 @@ class PagesMemoryMixin:
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
         title = QLabel(str(row.get("title") or ""))
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setWordWrap(True)
         lay.addWidget(title)
         why = QLabel(str(row.get("why") or ""))
+        why.setTextFormat(Qt.TextFormat.PlainText)
         why.setObjectName("reviewInboxWhy")
         why.setWordWrap(True)
         lay.addWidget(why)
@@ -2002,12 +2152,14 @@ class PagesMemoryMixin:
                 continue
             fact_lbl = QLabel(
                 f"{fact.get('key', '')} — {fact.get('value', '')}")
+            fact_lbl.setTextFormat(Qt.TextFormat.PlainText)
             fact_lbl.setWordWrap(True)
             lay.addWidget(fact_lbl)
             age = str(fact.get("_age") or "")
             age_text = f"last updated {age}" if age else "no date recorded"
             meta = QLabel(
                 f"{age_text} · source {fact.get('source') or 'unknown'}")
+            meta.setTextFormat(Qt.TextFormat.PlainText)
             meta.setObjectName("muted")
             lay.addWidget(meta)
         actions = QHBoxLayout()
@@ -2047,6 +2199,12 @@ class PagesMemoryMixin:
     def _on_inbox_approve(self, row):
         """Approve = mark reviewed ONLY (M-04): the record keeps
         its kind and never returns to the inbox."""
+        if self._mem_private_on():
+            self._notify(
+                "Private mode is on — the review inbox is "
+                "paused until it is off.")
+            self._refresh_memories()
+            return
         try:
             from voice_assistant.core.gui_facade import (
                 review_inbox as _review_inbox)
@@ -2057,8 +2215,10 @@ class PagesMemoryMixin:
             self._store_learned_seen_ids(seen)
             qsettings_set("learning/reviewed_ids", reviewed,
                           settings=self.settings)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            self._notify(
+                "That review could not be saved — it is still "
+                "waiting in the inbox.")
         self._refresh_memories()
 
     def _mem_reviewed_ids(self):
@@ -2073,6 +2233,12 @@ class PagesMemoryMixin:
 
     def _on_inbox_reject(self, row):
         """Reject = forget (the existing delete path + undo bar)."""
+        if self._mem_private_on():
+            self._notify(
+                "Private mode is on — the review inbox is "
+                "paused until it is off.")
+            self._refresh_memories()
+            return
         ids = [f.get("id") for f in (row.get("facts") or [])
                if isinstance(f, dict) and f.get("id") is not None]
         if ids:
@@ -2086,8 +2252,12 @@ class PagesMemoryMixin:
             self._on_fact_edit(facts[0])
 
     def _on_inbox_conflict(self, row, choice):
-        """A conflict row resolves only by an explicit choice —
-        never a single silent resolve (M-03)."""
+        if self._mem_private_on():
+            self._notify(
+                "Private mode is on — the review inbox is "
+                "paused until it is off.")
+            self._refresh_memories()
+            return
         try:
             from voice_assistant.core.gui_facade import (
                 review_inbox as _review_inbox)
@@ -2104,8 +2274,10 @@ class PagesMemoryMixin:
             self._store_learned_seen_ids(seen)
             qsettings_set("learning/reviewed_ids", reviewed,
                           settings=self.settings)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            self._notify(
+                "That conflict could not be resolved — nothing "
+                "was marked reviewed.")
         self._refresh_memories()
 
     def _build_skills_page(self) -> QWidget:

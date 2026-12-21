@@ -78,7 +78,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
-from .task_state import render_task
+from .task_state import _HIDDEN_CHARS, render_task
 
 # --- The four weights -------------------------------------------------
 # Headline line, section heading, row value, metadata. The 13 and
@@ -117,10 +117,15 @@ def headline_counts(records: list) -> dict:
     the History tab's own filter; attention is the mission log's
     rendered Failed + Partial across every record.
     """
-    records = [r for r in (records or []) if isinstance(r, dict)]
+    records = [r for r in records if isinstance(r, dict)] \
+        if isinstance(records, (list, tuple)) else []
+
+    def _state(record):
+        value = record.get("state", "")
+        return value.strip().lower() if isinstance(value, str) else ""
+
     live = [r for r in records
-            if str(r.get("state", "")) not in
-            ("completed", "failed", "cancelled")]
+            if _state(r) not in ("completed", "failed", "cancelled")]
     waiting = 0
     for record in live:
         if render_task(record)["state"] in (
@@ -130,15 +135,20 @@ def headline_counts(records: list) -> dict:
         ):
             waiting += 1
     finished = [
-        r
-        for r in records
-        if str(r.get("state", "")) in ("completed", "failed", "cancelled")
+        r for r in records
+        if _state(r) in ("completed", "failed", "cancelled")
     ]
     attention = 0
     for record in records:
         if render_task(record)["state"] in ("Failed", "Partial"):
             attention += 1
-    latest_finished = finished[0].get("title", "") if finished else ""
+    latest_finished = ""
+    if finished:
+        for _field in ("title", "classification", "task_id"):
+            _value = finished[0].get(_field, "")
+            if isinstance(_value, str) and _value.strip():
+                latest_finished = _value
+                break
     return {
         "live": len(live),
         "waiting": waiting,
@@ -159,21 +169,31 @@ def headline_line(section: str, counts: dict) -> str:
     them. An empty section says so in words instead of showing
     a 0.
     """
+    counts = counts if isinstance(counts, dict) else {}
+
+    def _count(name):
+        value = counts.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 0
+        return max(0, min(value, 9999))
+
     if section == "in_progress":
-        live = int(counts.get("live", 0))
+        live = _count("live")
         if not live:
             return "Nothing in progress"
-        waiting = int(counts.get("waiting", 0))
+        waiting = min(_count("waiting"), live)
         line = f"In progress — {live}"
         if waiting:
             line += f" · {waiting} waiting on you"
         return line
     if section == "history":
-        finished = int(counts.get("finished", 0))
+        finished = _count("finished")
         if not finished:
             return "Nothing finished yet"
+        _latest_raw = counts.get("latest_finished", "")
         latest = " ".join(
-            str(counts.get("latest_finished", "") or "").split())
+            _latest_raw.translate(_HIDDEN_CHARS).split()) \
+            if isinstance(_latest_raw, str) else ""
         if len(latest) > 40:
             latest = latest[:39] + "…"
         line = f"Finished — {finished}"
@@ -181,10 +201,10 @@ def headline_line(section: str, counts: dict) -> str:
             line += f" · latest: {latest}"
         return line
     if section == "mission_log":
-        attention = int(counts.get("attention", 0))
+        attention = _count("attention")
         if not attention:
             return "Nothing needs attention"
-        total = int(counts.get("total", 0))
+        total = max(_count("total"), attention)
         line = f"Need attention — {attention}"
         if total:
             line += f" · of {total} missions"
@@ -196,20 +216,45 @@ def _reminder_when(reminder):
     if not isinstance(reminder, dict):
         return None
     fire_at = reminder.get("fire_at")
+    if isinstance(fire_at, (int, float)) and not isinstance(
+            fire_at, bool):
+        try:
+            return datetime.fromtimestamp(float(fire_at))
+        except (OverflowError, OSError, ValueError):
+            return None
     if not isinstance(fire_at, str) or not fire_at.strip():
+        epoch = reminder.get("fire_at_epoch")
+        if isinstance(epoch, (int, float)) and not isinstance(
+                epoch, bool):
+            try:
+                return datetime.fromtimestamp(float(epoch))
+            except (OverflowError, OSError, ValueError):
+                return None
         return None
-    try:
-        when = datetime.fromisoformat(fire_at.strip())
-    except ValueError:
+    text = fire_at.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         try:
             return datetime.combine(
-                date.fromisoformat(fire_at.strip()[:10]),
-                datetime.min.time())
+                date.fromisoformat(text), datetime.min.time())
         except ValueError:
             return None
+    try:
+        when = datetime.fromisoformat(
+            text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    except ValueError:
+        return None
     if when.tzinfo is not None:
         when = when.astimezone().replace(tzinfo=None)
     return when
+
+
+def _reminder_fired(reminder):
+    value = reminder.get("fired")
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return value == 1 and not isinstance(value, bool)
 
 
 def due_today(reminders: list, today: date) -> tuple[int, int]:
@@ -222,10 +267,11 @@ def due_today(reminders: list, today: date) -> tuple[int, int]:
     """
     due = 0
     upcoming = 0
-    for reminder in reminders or []:
+    for reminder in reminders if isinstance(
+            reminders, (list, tuple)) else []:
         if not isinstance(reminder, dict):
             continue
-        if reminder.get("fired") is True:
+        if _reminder_fired(reminder):
             continue
         when = _reminder_when(reminder)
         if when is None:
@@ -245,16 +291,32 @@ def scheduled_line(reminders: list, today: date, now=None) -> str:
     explainer sentence ("VYUK will speak these out loud…")
     lives behind the "?" beside the heading, not on the page.
     """
-    reminders = [r for r in (reminders or []) if isinstance(r, dict)]
+    reminders = [r for r in reminders if isinstance(r, dict)] \
+        if isinstance(reminders, (list, tuple)) else []
     due, _upcoming = due_today(reminders, today)
-    spoken = sum(1 for r in reminders if r.get("fired") is True)
+    spoken = sum(1 for r in reminders if _reminder_fired(r))
     overdue = 0
+    floor = None
+    if isinstance(now, datetime):
+        floor = now.astimezone().replace(tzinfo=None) \
+            if now.tzinfo is not None else now
     for reminder in reminders:
-        if reminder.get("fired") is True:
+        if _reminder_fired(reminder):
             continue
         when = _reminder_when(reminder)
-        if when is not None and when.date() < today:
+        if when is None:
+            continue
+        if when.date() < today or (
+                floor is not None and when.date() == today
+                and when < floor):
             overdue += 1
+    if floor is not None:
+        due = max(0, due - sum(
+            1 for reminder in reminders
+            if not _reminder_fired(reminder)
+            and (_reminder_when(reminder) is not None)
+            and _reminder_when(reminder).date() == today
+            and _reminder_when(reminder) < floor))
     parts = [f"{due} due today" if due else "Nothing due today"]
     if overdue:
         parts.append(f"{overdue} overdue")
@@ -277,10 +339,11 @@ def _next_fire_text(reminders: list, today: date, now=None) -> str:
         if floor.tzinfo is not None:
             floor = floor.astimezone().replace(tzinfo=None)
     best = None
-    for reminder in reminders or []:
+    for reminder in reminders if isinstance(
+            reminders, (list, tuple)) else []:
         if not isinstance(reminder, dict):
             continue
-        if reminder.get("fired") is True:
+        if _reminder_fired(reminder):
             continue
         when = _reminder_when(reminder)
         if when is None or when.date() < today:
@@ -336,8 +399,16 @@ def progress_frac(progress: str) -> str:
     string it already produces ("2/5 steps done"). "no steps
     defined" has no fraction, so the number stays hidden.
     """
-    match = _FRACTION.match(str(progress or "").strip())
-    return match.group(1) if match else ""
+    if not isinstance(progress, str):
+        return ""
+    match = _FRACTION.match(progress.strip())
+    if not match:
+        return ""
+    done_text, total_text = match.group(1).split("/")
+    if len(done_text) > 9 or len(total_text) > 9:
+        return ""
+    done, total = int(done_text), int(total_text)
+    return f"{done}/{total}" if total > 0 and done <= total else ""
 
 
 # --- Error lines ----------------------------------------------------------
@@ -352,9 +423,17 @@ UNKNOWN_WHY = "I don't know why this failed"
 
 def error_line(what: str, why: str | None, recovery: str) -> str:
     """Build one error sentence from its three parts."""
-    what = str(what or "").strip().rstrip(".")
-    why = str(why or "").strip().rstrip(".")
-    recovery = str(recovery or "").strip().rstrip(".")
+    def _part(value):
+        if not isinstance(value, str):
+            return ""
+        return " ".join(
+            value.translate(_HIDDEN_CHARS).split())[:300].rstrip(".")
+
+    what = _part(what)
+    why = _part(why)
+    recovery = _part(recovery)
+    what = what or "This failed"
+    recovery = recovery or "Try again"
     if why:
         return f"{what} — {why}. {recovery}."
     return f"{what} — {UNKNOWN_WHY}. {recovery}."
@@ -365,8 +444,11 @@ def error_line(what: str, why: str | None, recovery: str) -> str:
 # where the user keeps it. A lone "/" never matches: every
 # segment needs at least one path character.
 _ABS_PATH_RE = re.compile(
-    r"(?:/[A-Za-z0-9_.\-]+)+/?"
-    r"|[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*")
+    r"file://[^\s\"']+"
+    r"|\\\\[^\s\\]+(?:\\[^\s\\]+)+"
+    r"|(?<![\w/])~/[^\s\"']+"
+    r"|(?<![:/\w])(?:/[A-Za-z0-9_.\-]+)+/?"
+    r"|(?<![A-Za-z])[A-Za-z]:[\\/](?:[^\\/:*?\"<>|\r\n]+[\\/])*[^\\/:*?\"<>|\r\n]*")
 
 
 def strip_absolute_paths(text: str) -> str:

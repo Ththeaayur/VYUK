@@ -171,8 +171,11 @@ class SessionTypedMixin:
         self._typed_local_begin()
         # S12 (C2): remember what was sent so Up can recall it.
         hist = getattr(self, "_sent_history", None)
-        if hist is None:
+        if not isinstance(hist, list):
             hist = self._sent_history = []
+        hist[:] = [entry for entry in hist
+                   if isinstance(entry, str) and entry
+                   and len(entry) <= 100000]
         hist.append(text)
         del hist[:-50]
         # Conversion Wave 9: conversation check as DIAGNOSTICS ONLY

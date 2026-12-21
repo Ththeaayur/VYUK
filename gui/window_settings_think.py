@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 from voice_assistant.core.gui_facade import config
 
+from .plain_error import clean_display_text
 from .style import ACCENT
 
 
@@ -286,12 +287,14 @@ class SettingsThinkMixin:
         lbl = getattr(self, "brain_truth_lbl", None)
         if lbl is None:
             return
+        stored_failed = False
         try:
             from voice_assistant.core.gui_facade import (
                 _stored_env_file_value as _stored)
             stored = _stored("BRAIN_ENGINE")
         except Exception:  # noqa: BLE001 — truth display degrades
             stored = None
+            stored_failed = True
         if stored not in ("gemini", "local"):
             stored = None
         combo = getattr(self, "combo_brain_engine", None)
@@ -300,10 +303,13 @@ class SettingsThinkMixin:
             picked = combo.itemData(combo.currentIndex())
         if picked not in ("gemini", "local"):
             picked = self._brain_engine()
-        fallback = bool(getattr(self, "_brain_fallback_active", False))
+        fallback = getattr(self, "_brain_fallback_active", False) is True
         effective = "local" if (fallback and picked == "gemini") else picked
         names = {"gemini": "Cloud", "local": "On this PC"}
-        if stored is None:
+        if stored_failed:
+            line = ("Saved brain could not be read — this "
+                    f"session is running on {names[effective]}.")
+        elif stored is None:
             line = ("Saved brain: not saved yet — this session's "
                     f"pick ({names[effective]}) won't survive a restart.")
         else:
@@ -327,7 +333,8 @@ class SettingsThinkMixin:
             _status = _live_session.provider_status()
         except Exception:  # noqa: BLE001 — truth display degrades
             _status = None
-        if _status and _status.get("frozen_override"):
+        if isinstance(_status, dict) and _status.get(
+                "frozen_override") is True:
             line += (" · Running on-device because the brain is "
                      "frozen — your saved pick is unchanged.")
         lbl.setText(line)
@@ -366,9 +373,14 @@ class SettingsThinkMixin:
         file reader (None degrades to 'not saved yet')."""
         if label is None:
             return
+        stored_failed = False
         try:
             stored = stored_reader(env_key) if stored_reader else None
         except Exception:  # noqa: BLE001 — truth display degrades
+            stored = None
+            stored_failed = True
+        if not isinstance(stored, str) or not clean_display_text(
+                stored):
             stored = None
         try:
             current = input_box.text().strip() \
@@ -393,7 +405,10 @@ class SettingsThinkMixin:
             else:
                 attempt_matches = bool(
                     current == attempt and stored != attempt)
-        if attempt_matches:
+        if stored_failed:
+            label.setText(
+                f"{prefix}: the saved state could not be read.")
+        elif attempt_matches:
             label.setText(
                 f"{prefix}: the save didn't land — try saving again.")
         elif current and stored != current:
@@ -414,11 +429,13 @@ class SettingsThinkMixin:
         """One stored-vs-effective cloud-service line."""
         if label is None:
             return
+        stored_failed = False
         try:
             stored = stored_reader("CLOUD_PROVIDER") \
                 if stored_reader else None
         except Exception:  # noqa: BLE001 — truth display degrades
             stored = None
+            stored_failed = True
         # Wave 2 Track A (Phase 11, 11-7): the names come from
         # the provider table now, not a two-provider literal — a
         # BYOK pick used to read as "not saved yet" here.
@@ -427,19 +444,28 @@ class SettingsThinkMixin:
                 TEXT_PROVIDER_TABLE as _table)
 
             names = {"gemini": "Gemini Live"}
-            names.update({pid: str(row["display"])
-                          for pid, row in _table.items()})
+            names.update({
+                pid: clean_display_text(row.get("display"), limit=60)
+                or str(pid)
+                for pid, row in _table.items()
+                if isinstance(pid, str) and isinstance(row, dict)})
         except Exception:  # noqa: BLE001
             names = {"gemini": "Gemini Live", "groq": "Groq"}
-        if stored not in names:
+        if not isinstance(stored, str) or stored not in names:
+            if stored not in (None, ""):
+                stored_failed = True
             stored = None
         try:
             picked = self._cloud_provider()
         except Exception:  # noqa: BLE001
             picked = "gemini"
-        if picked not in names:
+        if not isinstance(picked, str) or picked not in names:
             picked = "gemini"
-        if stored is None:
+        if stored_failed:
+            label.setText(
+                "Saved service could not be read — running on "
+                f"{names[picked]} this session.")
+        elif stored is None:
             label.setText(
                 "Saved service: not saved yet — running on "
                 f"{names[picked]} this session.")

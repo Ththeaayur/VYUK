@@ -50,12 +50,18 @@ class ChatThreadMixin:
         marker is consumed by one echo; markers expire after
         20 s (the _self_sent_texts shape)."""
         try:
+            if not isinstance(text, str) or not text:
+                return
             pending = getattr(self, "_chat_suppress_echo", None)
-            if pending is None:
+            if not isinstance(pending, list):
                 pending = self._chat_suppress_echo = []
             now = time.monotonic()
-            pending[:] = [(t, exp) for (t, exp) in pending
-                          if exp > now]
+            pending[:] = [
+                (t, exp) for (t, exp) in pending
+                if isinstance(t, str)
+                and isinstance(exp, (int, float))
+                and not isinstance(exp, bool)
+                and now < exp <= now + 20.0][-20:]
             pending.append((text, now + 20.0))
         except Exception:  # noqa: BLE001
             pass
@@ -63,15 +69,19 @@ class ChatThreadMixin:
     def _consume_suppressed_echo(self, text: str) -> bool:
         try:
             pending = getattr(self, "_chat_suppress_echo", None)
-            if not pending:
+            if not isinstance(pending, list) or not pending:
                 return False
             now = time.monotonic()
+            pending[:] = [
+                (t, exp) for (t, exp) in pending
+                if isinstance(t, str)
+                and isinstance(exp, (int, float))
+                and not isinstance(exp, bool)
+                and now < exp <= now + 20.0]
             for i, (t, exp) in enumerate(pending):
-                if exp > now and t == text:
+                if t == text:
                     del pending[i]
                     return True
-            pending[:] = [(t, exp) for (t, exp) in pending
-                          if exp > now]
             return False
         except Exception:  # noqa: BLE001
             return False
@@ -80,12 +90,18 @@ class ChatThreadMixin:
         """A typed submit's text, so its echo is recognised as
         typed (not spoken) when it lands in _on_transcript."""
         try:
+            if not isinstance(text, str) or not text:
+                return
             pending = getattr(self, "_chat_typed_echo", None)
-            if pending is None:
+            if not isinstance(pending, list):
                 pending = self._chat_typed_echo = []
             now = time.monotonic()
-            pending[:] = [(t, exp) for (t, exp) in pending
-                          if exp > now]
+            pending[:] = [
+                (t, exp) for (t, exp) in pending
+                if isinstance(t, str)
+                and isinstance(exp, (int, float))
+                and not isinstance(exp, bool)
+                and now < exp <= now + 20.0][-20:]
             pending.append((text, now + 20.0))
         except Exception:  # noqa: BLE001
             pass
@@ -93,15 +109,19 @@ class ChatThreadMixin:
     def _consume_typed_echo(self, text: str) -> bool:
         try:
             pending = getattr(self, "_chat_typed_echo", None)
-            if not pending:
+            if not isinstance(pending, list) or not pending:
                 return False
             now = time.monotonic()
+            pending[:] = [
+                (t, exp) for (t, exp) in pending
+                if isinstance(t, str)
+                and isinstance(exp, (int, float))
+                and not isinstance(exp, bool)
+                and now < exp <= now + 20.0]
             for i, (t, exp) in enumerate(pending):
-                if exp > now and t == text:
+                if t == text:
                     del pending[i]
                     return True
-            pending[:] = [(t, exp) for (t, exp) in pending
-                          if exp > now]
             return False
         except Exception:  # noqa: BLE001
             return False
@@ -161,8 +181,11 @@ class ChatThreadMixin:
         swapping one bubble's text and leaving its branch
         behind."""
         try:
+            if isinstance(delta, bool) or delta not in (-1, 1):
+                return
             live = getattr(self, "_live_reply", None)
-            if live is not None and not live.get("finalized"):
+            if isinstance(live, dict) \
+                    and live.get("finalized") is not True:
                 self._notify(
                     "Wait for this reply to finish first.")
                 return
@@ -190,7 +213,9 @@ class ChatThreadMixin:
             node = thread.get(msg_id)
             if node is None or node.role != "user" or node.deleted:
                 return
-            if len(node.text or "") > 100000:
+            if not isinstance(node.text, str):
+                return
+            if len(node.text) > 100000:
                 self._notify(
                     "That message is too long to edit here.")
                 return
@@ -249,26 +274,38 @@ class ChatThreadMixin:
             self._suppress_user_echo(text)
             self._note_self_sent(text)
             _sent = False
+            _send_failed = False
             if self.worker is not None and self.worker.loop is not None \
-                    and live_session.is_connected:
-                _sent = True
-                _fut = asyncio.run_coroutine_threadsafe(
-                    live_session.send_text(text), self.worker.loop)
-                self._typed_send_future = _fut
-                self._chat_turn_in_flight = True
+                    and live_session.is_connected is True:
+                try:
+                    _fut = asyncio.run_coroutine_threadsafe(
+                        live_session.send_text(text),
+                        self.worker.loop)
+                except Exception:
+                    _send_failed = True
+                    _fut = None
+                if _fut is not None:
+                    _sent = True
+                    self._typed_send_future = _fut
+                    self._chat_turn_in_flight = True
                 # Field-check fix #7 (U4 #29/#30): an edit's
                 # resend is a send like any other — tag its
                 # generation, and tell the done callback it was
                 # a typed send, not a regenerate resend.
-                self._chat_note_send(text)
-                _fut.add_done_callback(
-                    lambda f: self._on_typed_send_done(f, kind="typed"))
-                self._show_thinking_bubble()
+                    self._chat_note_send(text)
+                    _fut.add_done_callback(
+                        lambda f: self._on_typed_send_done(
+                            f, kind="typed"))
+                    self._show_thinking_bubble()
             # The edit is committed: only now does the composer
             # clear (a failed commit above leaves the text in
             # place, so Enter can try again instead of losing it).
             self._cancel_composer_context()
-            if not _sent:
+            if _send_failed:
+                self._add_system(
+                    "Edited, but the new answer could not be "
+                    "asked for - send the message again.")
+            elif not _sent:
                 self._add_system(
                     "Edited. You're not connected, so no new "
                     "answer was asked for yet.")
@@ -284,11 +321,14 @@ class ChatThreadMixin:
         try:
             thread = self._chat_thread()
             node = thread.get(msg_id)
-            if node is None:
+            if node is None or node.deleted \
+                    or not isinstance(node.text, str):
                 return
+            if getattr(self, "_editing_msg_id", None) is not None:
+                self._cancel_composer_context()
             self._quoting_msg_id = msg_id
             self._editing_msg_id = None
-            first = (node.text or "").strip().split("\n")[0]
+            first = " ".join(node.text.split())
             if len(first) > 50:
                 first = first[:47] + "…"
             self._show_composer_context(f"Replying to “{first}”")
@@ -318,6 +358,8 @@ class ChatThreadMixin:
     # ------------------------------------------------------------ pin / delete
     def _toggle_pin(self, msg_id: int, pinned: bool):
         try:
+            if not isinstance(pinned, bool):
+                return
             thread = self._chat_thread()
             if not thread.set_pinned(msg_id, pinned):
                 return
@@ -336,14 +378,17 @@ class ChatThreadMixin:
         reconstruction."""
         try:
             live = getattr(self, "_live_reply", None)
-            if live is not None and not live.get("finalized") \
+            if isinstance(live, dict) \
+                    and live.get("finalized") is not True \
+                    and isinstance(live.get("msg_id"), int) \
+                    and not isinstance(live.get("msg_id"), bool) \
                     and live.get("msg_id") == msg_id:
                 self._notify(
                     "Stop this reply before deleting it.")
                 return
             thread = self._chat_thread()
             node = thread.get(msg_id)
-            if node is None:
+            if node is None or node.deleted:
                 return
             bubble = self._chat_bubble_for(msg_id)
             row_index = self._chat_row_index_for(bubble) \
@@ -626,9 +671,12 @@ class ChatThreadMixin:
         streaming, or the status says SPEAKING. A typed send
         in that window queues instead of going live."""
         live = getattr(self, "_live_reply", None)
-        if live is not None and not live.get("finalized"):
+        if isinstance(live, dict) \
+                and live.get("finalized") is not True:
             return True
-        return (getattr(self, "_status_raw", "") or "") == "SPEAKING"
+        status = getattr(self, "_status_raw", "")
+        return isinstance(status, str) \
+            and status.strip().upper() == "SPEAKING"
 
     def _chat_queue_typed(self, text: str) -> bool:
         """Queue a typed message while she speaks: it shows at
@@ -637,19 +685,42 @@ class ChatThreadMixin:
         the queue is full — the draft stays in the composer
         and the user is told why."""
         try:
+            if not isinstance(text, str) or not text.strip() \
+                    or len(text) > 100000:
+                return False
             queue = getattr(self, "_chat_queue", None)
-            if queue is None:
+            if not isinstance(queue, list):
                 queue = self._chat_queue = []
+            _ids_now = getattr(self, "_chat_queue_ids", None)
+            if isinstance(_ids_now, list):
+                _pairs = [(item, _ids_now[i] if i < len(_ids_now)
+                           else None)
+                          for i, item in enumerate(queue)
+                          if isinstance(item, str) and item.strip()]
+                queue[:] = [item for item, _id in _pairs]
+                self._chat_queue_ids = [_id for _item, _id in _pairs]
+            else:
+                queue[:] = [item for item in queue
+                            if isinstance(item, str) and item.strip()]
             if len(queue) >= _CHAT_QUEUE_CAP:
                 self._add_system(
                     "The queue is full — your message is still "
-                    "in the composer. It will send when she's done.")
+                    "in the composer. Send it again when she's done.")
                 return False
             bubble = self._add_bubble_queued(text)
-            queue.append(text)
+            if bubble is None:
+                self._add_system(
+                    "That message could not be queued — it is "
+                    "still in the composer.")
+                return False
             ids = getattr(self, "_chat_queue_ids", None)
-            if ids is None:
-                ids = self._chat_queue_ids = []
+            if not isinstance(ids, list):
+                ids = self._chat_queue_ids = [
+                    None] * len(queue)
+            del ids[len(queue):]
+            while len(ids) < len(queue):
+                ids.append(None)
+            queue.append(text)
             ids.append(getattr(bubble, "_chat_msg_id", None))
             return True
         except Exception:  # noqa: BLE001
@@ -688,6 +759,32 @@ class ChatThreadMixin:
         its Queued line cleared."""
         try:
             queue = getattr(self, "_chat_queue", None)
+            if not isinstance(queue, list) or not queue:
+                return
+            ids = getattr(self, "_chat_queue_ids", None)
+            if not isinstance(ids, list):
+                ids = []
+            pairs = []
+            _seen_ids = set()
+            for index, item in enumerate(queue):
+                if not isinstance(item, str) or not item.strip() \
+                        or len(item) > 100000:
+                    continue
+                msg_id = ids[index] if index < len(ids) else None
+                if isinstance(msg_id, bool) \
+                        or not isinstance(msg_id, int):
+                    msg_id = None
+                if msg_id is not None and msg_id in _seen_ids:
+                    continue
+                if msg_id is not None:
+                    _seen_ids.add(msg_id)
+                    node = self._chat_thread().get(msg_id)
+                    if node is None or node.deleted \
+                            or node.text != item:
+                        continue
+                pairs.append((item, msg_id))
+            queue[:] = [item for item, _id in pairs]
+            self._chat_queue_ids = [_id for _item, _id in pairs]
             if not queue:
                 return
             if self._chat_is_mid_reply():
@@ -698,43 +795,63 @@ class ChatThreadMixin:
             # turn to land — otherwise the turn-landed flush and
             # the LISTENING flush would send two queued messages
             # for one turn end.
-            if getattr(self, "_chat_turn_in_flight", False):
+            if getattr(self, "_chat_turn_in_flight",
+                       False) is True:
                 return
             if not (self.worker is not None
                     and self.worker.loop is not None
-                    and live_session.is_connected):
+                    and live_session.is_connected is True):
+                if getattr(self, "_chat_queue_offline_noted",
+                           False) is not True:
+                    self._chat_queue_offline_noted = True
+                    self._add_system(
+                        "Queued messages are waiting - not "
+                        "connected yet. They will send when the "
+                        "connection is back.")
                 return
+            self._chat_queue_offline_noted = False
+            ids = self._chat_queue_ids
             text = queue.pop(0)
-            ids = getattr(self, "_chat_queue_ids", None) or []
             msg_id = ids.pop(0) if ids else None
-            self._chat_queue_ids = ids
-            if msg_id is not None:
-                node = self._chat_thread().get(msg_id)
-                if node is None or node.deleted \
-                        or node.text != text:
-                    self._chat_queue_flush()
-                    return
             bubble = None
-            for b in self._chat_bubbles():
-                if msg_id is not None and getattr(
-                        b, "_chat_msg_id", None) == msg_id:
-                    bubble = b
-                    break
-                if getattr(b, "_chat_queued_text", None) == text:
-                    bubble = b
-                    break
-            self._suppress_user_echo(text)
-            self._note_self_sent(text)
-            _fut = asyncio.run_coroutine_threadsafe(
-                live_session.send_text(text), self.worker.loop)
+            if msg_id is not None:
+                for b in self._chat_bubbles():
+                    bid = getattr(b, "_chat_msg_id", None)
+                    if isinstance(bid, int) \
+                            and not isinstance(bid, bool) \
+                            and bid == msg_id:
+                        bubble = b
+                        break
+            if bubble is None and msg_id is None:
+                for b in self._chat_bubbles():
+                    if getattr(b, "_chat_queued_text", None) == text:
+                        bubble = b
+                        break
+            try:
+                self._suppress_user_echo(text)
+                self._note_self_sent(text)
+                _fut = asyncio.run_coroutine_threadsafe(
+                    live_session.send_text(text), self.worker.loop)
+            except Exception:
+                queue.insert(0, text)
+                ids.insert(0, msg_id)
+                self._chat_queue_ids = ids
+                self._add_system(
+                    "A queued message could not send yet - it "
+                    "is still queued.")
+                return
             self._typed_send_future = _fut
             self._chat_turn_in_flight = True
             # Field-check fix #7 (U4 #29/#30): a queued flush
             # is a typed send — tag its generation, and tell
             # the done callback so.
             self._chat_note_send(text)
-            _fut.add_done_callback(
-                lambda f: self._on_typed_send_done(f, kind="typed"))
+            try:
+                _fut.add_done_callback(
+                    lambda f: self._on_typed_send_done(
+                        f, kind="typed"))
+            except Exception:
+                pass
             if bubble is not None:
                 bubble._chat_queued_text = None
                 bubble.set_status("", "", show_retry=False)
@@ -763,11 +880,25 @@ class ChatThreadMixin:
         dictation, not a command. Returns True when it consumed
         the utterance."""
         try:
-            if not getattr(self, "_dictation_mode", False):
+            if getattr(self, "_dictation_mode", False) is not True:
                 return False
-            normalised = (text or "").strip().lower()
+            if not isinstance(text, str):
+                return False
+            normalised = "".join(
+                ch if ch.isprintable() or ch.isspace() else " "
+                for ch in text)
+            normalised = " ".join(
+                normalised.strip().lower().split())
             while normalised and normalised[-1] in ".,!?;:":
                 normalised = normalised[:-1].rstrip()
+            for _prefix in ("please ", "ok ", "okay "):
+                if normalised.startswith(_prefix):
+                    normalised = normalised[len(_prefix):]
+                    break
+            if normalised.endswith(" please"):
+                normalised = normalised[:-len(" please")].rstrip()
+                while normalised and normalised[-1] in ".,!?;:":
+                    normalised = normalised[:-1].rstrip()
             if normalised not in self._STOP_DICTATION_COMMANDS:
                 return False
             self._chat_toggle_dictation()
@@ -814,8 +945,8 @@ class ChatThreadMixin:
         "Dictate", and a system line says why, same shape as the
         typed path's "You're not connected yet" notice."""
         try:
-            on = not bool(getattr(self, "_dictation_mode", False))
-            if on and not live_session.is_connected:
+            on = getattr(self, "_dictation_mode", False) is not True
+            if on and live_session.is_connected is not True:
                 # Run #26 (2026-12-08): one notice, not one per
                 # tap — the owner pressed Dictate three times and
                 # got three identical "Connect first" lines.
@@ -859,10 +990,30 @@ class ChatThreadMixin:
         Returns True when the words were staged (the caller
         then skips the bubble entirely)."""
         try:
-            if not getattr(self, "_dictation_mode", False):
+            if getattr(self, "_dictation_mode", False) is not True:
                 return False
-            current = (self.input_cmd.text() or "").strip()
-            staged = f"{current} {text}".strip() if current else text
+            if not isinstance(text, str) or not text.strip():
+                return False
+            if getattr(self, "_editing_msg_id", None) is not None:
+                return False
+            if getattr(self, "_quoting_msg_id", None) is not None:
+                return False
+            _raw_current = self.input_cmd.text()
+            current = _raw_current.strip() \
+                if isinstance(_raw_current, str) else ""
+            staged = f"{current} {text.strip()}".strip() \
+                if current else text.strip()
+            if len(staged) > 100000:
+                if getattr(self, "_dictation_capped_noted",
+                           False) is not True:
+                    self._dictation_capped_noted = True
+                    self._add_system(
+                        "Dictation stopped at the composer "
+                        "limit - the extra words were not "
+                        "added.")
+                staged = staged[:100000]
+            else:
+                self._dictation_capped_noted = False
             self.input_cmd.setText(staged)
             self._chat_save_composer_draft()
             return True
@@ -906,20 +1057,74 @@ class ChatThreadMixin:
                                   settings=self.settings) or ""
             if not isinstance(draft, str):
                 draft = ""
+            draft = "".join(
+                ch for ch in draft
+                if not 0xD800 <= ord(ch) <= 0xDFFF)[:100000]
             if draft and not (self.input_cmd.text() or "").strip():
                 self.input_cmd.setText(draft)
                 import os as _os
                 import re as _re
                 staged = []
+                _protected = {
+                    ".env", "credentials.json", "id_rsa", "id_ed25519",
+                    "id_ecdsa", "id_dsa", ".netrc", ".npmrc",
+                    "token.json", "google_token.json",
+                    "gemini_token.json", "secrets.json",
+                    "secret.json", "auth.json", "passwords.txt",
+                    "password.txt", "wallet.dat", ".envrc",
+                    ".htpasswd", ".pypirc", ".git-credentials",
+                    "credentials", ".credentials"}
                 for path in _re.findall(
                         r"\[file: ([^\]\n]+)\]", draft):
                     if len(staged) >= 10:
                         break
-                    if _os.path.isfile(path) \
-                            and path not in staged:
+                    path = path.strip().strip("\"'")
+                    _parts = [part.lower().rstrip(". ")
+                              for part in
+                              _re.split(r"[\\/]+", path) if part]
+                    _base = _parts[-1].split(":")[0] if _parts else ""
+                    if not _parts or _base in _protected \
+                            or ":" in _parts[-1] \
+                            or _base.startswith(
+                                (".env.", "client_secret",
+                                 "service_account")) \
+                            or _base.endswith(
+                                (".pem", ".key", ".p12", ".pfx",
+                                 ".kdbx", ".jks", ".keystore",
+                                 ".envrc", "_token.json",
+                                 "_secret.json")) \
+                            or _base.startswith("token_") \
+                            or ".ssh" in _parts or ".aws" in _parts \
+                            or ".gnupg" in _parts \
+                            or ".azure" in _parts \
+                            or ".kube" in _parts \
+                            or ".docker" in _parts:
+                        continue
+                    _key = _os.path.normcase(_os.path.normpath(path))
+                    if _os.path.isfile(path) and all(
+                            _os.path.normcase(_os.path.normpath(item))
+                            != _key for item in staged):
                         staged.append(path)
                 if staged:
-                    self._attached_files = staged
+                    existing = getattr(
+                        self, "_attached_files", None)
+                    existing = [item for item in existing
+                                if isinstance(item, str) and item] \
+                        if isinstance(existing, (list, tuple)) else []
+                    _dropped = 0
+                    for item in staged:
+                        if item in existing:
+                            continue
+                        if len(existing) >= 10:
+                            _dropped += 1
+                            continue
+                        existing.append(item)
+                    self._attached_files = existing[:10]
+                    if _dropped:
+                        self._notify(
+                            "Some files named in the restored "
+                            "draft were not attached - the "
+                            "attachment limit is already full.")
                     refresh = getattr(
                         self, "_refresh_attach_row", None)
                     if refresh is not None:

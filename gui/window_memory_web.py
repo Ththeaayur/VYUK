@@ -38,7 +38,8 @@ from .memory_web import (
     category_color,
     category_label,
 )
-from .window_chat import ChatMixin  # v5.50 item 43: _delete_layout_items lives there now
+from .window_chat import ChatMixin
+from .window_shell_memoryio import _clean_fact_text, _flat_label  # v5.50 item 43: _delete_layout_items lives there now
 from voice_assistant.core.gui_facade import qsettings_set
 
 # Memory tab indices in the memory section's QTabWidget
@@ -115,7 +116,32 @@ class MemoryWebMixin:
         # GAPS-28 (G-V1): the store query, the category list and
         # the filter live in gui/memory_view.py — this method only
         # renders what the view returns.
-        view = memory_facts_view(query=query, category=chosen)
+        try:
+            view = memory_facts_view(query=query, category=chosen)
+        except Exception:
+            while self.memory_list.count():
+                _item = self.memory_list.item(0)
+                _widget = self.memory_list.itemWidget(_item)
+                self.memory_list.takeItem(0)
+                if _widget is not None:
+                    _widget.setParent(None)
+                    _widget.deleteLater()
+                del _item
+            self._mem_facts_by_id = {}
+            label = getattr(self, "mem_count_label", None)
+            if label is not None:
+                label.setText("Couldn't read your memories just now.")
+            _empty = getattr(self, "mem_empty", None)
+            if _empty is not None:
+                _empty.setVisible(True)
+                try:
+                    _empty.set_headline(
+                        "Your memories couldn't be read just now.")
+                except Exception:
+                    pass
+            self._refresh_memory_sections(
+                [], {"facts": [], "categories": [], "total": 0})
+            return
         total = view["total"]
         # S12 (M4): keep the category list honest, then filter.
         cats = view["categories"]
@@ -132,7 +158,11 @@ class MemoryWebMixin:
                 chosen = combo.currentText() or "All categories"
                 # The chosen category changed under us (it
                 # vanished): re-filter with the new choice.
-                view = memory_facts_view(query=query, category=chosen)
+                try:
+                    view = memory_facts_view(query=query, category=chosen)
+                except Exception:
+                    view = {"facts": [], "categories": cats,
+                            "total": total, "shown": 0}
         shown = view["facts"]
         # The sections read the WHOLE store from one shared read
         # (never a second read per cell), and forget needs facts
@@ -162,6 +192,44 @@ class MemoryWebMixin:
             _priv = getattr(self, "_mem_list_private", None)
             if _priv is not None:
                 _priv.setVisible(True)
+            self._mem_undone_facts = []
+            self._mem_facts_by_id = {}
+            self._mem_editing_fact = None
+            for _name in ("input_mem_k", "input_mem_v"):
+                _w = getattr(self, _name, None)
+                if _w is not None:
+                    _w.clear()
+            _search_w = getattr(self, "mem_search", None)
+            if _search_w is not None and _search_w.text():
+                _search_w.blockSignals(True)
+                _search_w.clear()
+                _search_w.blockSignals(False)
+            _export_label = getattr(self, "mem_export_label", None)
+            if _export_label is not None:
+                _export_label.setText("")
+            _chip = getattr(self, "web_detail_chip", None)
+            if _chip is not None:
+                _chip.setText("")
+            _links = getattr(self, "web_detail_links", None)
+            if _links is not None:
+                ChatMixin._delete_layout_items(_links)
+            _links_title = getattr(
+                self, "web_detail_links_title", None)
+            if _links_title is not None:
+                _links_title.setVisible(False)
+            _undo_label = getattr(self, "_mem_undo_label", None)
+            if _undo_label is not None:
+                _undo_label.setText("")
+            self._web_selected_fact = None
+            self._disarm_web_forget()
+            _detail = getattr(self, "mem_web_detail", None)
+            if _detail is not None:
+                _detail.setVisible(False)
+            for _name in ("web_detail_key", "web_detail_value",
+                          "web_detail_date", "web_detail_source"):
+                _w = getattr(self, _name, None)
+                if _w is not None:
+                    _w.setText("")
             self._refresh_memory_web()
             self._set_mem_count_label(0, total)
             self._refresh_memory_sections(all_facts, view)
@@ -246,7 +314,10 @@ class MemoryWebMixin:
         # graph is rebuilt just above; setting it before would
         # read the previous facts and leave the header stale for
         # a whole show whenever the store changed under Web view.
-        self._set_mem_count_label(len(rendered), total)
+        self._set_mem_count_label(
+            len(rendered), total, matched=len(shown),
+            filtered=bool(query) or chosen != "All categories"
+            or getattr(self, "_mem_undated_only", False))
         self._sync_mem_filter_button()
         self._on_mem_selection_changed()
         self._refresh_memory_sections(all_facts, view)
@@ -270,7 +341,8 @@ class MemoryWebMixin:
         return sum(1 for n in graph.nodes
                    if getattr(n, "kind", "") == "fact")
 
-    def _set_mem_count_label(self, shown, total):
+    def _set_mem_count_label(self, shown, total, matched=None,
+                             filtered=False):
         """Set the header count line for the current view (E-F204 +
         follow-up). List view: the unique facts shown/total
         (memory_header_text) — the Learned card renders the same
@@ -296,6 +368,10 @@ class MemoryWebMixin:
             if n is None:
                 n = total
             self.mem_count_label.setText(memory_web_header_text(n))
+            return
+        if filtered and matched is not None and matched > shown:
+            self.mem_count_label.setText(
+                f"{shown} of {matched} matching facts shown")
             return
         self.mem_count_label.setText(
             memory_header_text(shown, total))
@@ -386,11 +462,12 @@ class MemoryWebMixin:
         in ONE action, the pin carries over, and one undo
         restores both. The save runs first so a refused value
         (a credential-shaped fact) leaves the old fact intact."""
-        k = self.input_mem_k.text().strip()
-        v = self.input_mem_v.text().strip()
+        k = _clean_fact_text(self.input_mem_k.text(), 500)
+        v = _clean_fact_text(self.input_mem_v.text(), 10000)
         if not (k and v):
             self._notify(
-                "Both a name and a detail are needed to save a memory.")
+                "Both a plain name and a plain detail are needed "
+                "to save a memory.")
             return
         if self._mem_private_on():
             self._notify(
@@ -403,20 +480,67 @@ class MemoryWebMixin:
         except Exception:  # noqa: BLE001
             return
         editing = getattr(self, "_mem_editing_fact", None)
-        if isinstance(editing, dict) and editing.get("id") is not None:
+        if isinstance(editing, dict) \
+                and isinstance(editing.get("id"), int) \
+                and not isinstance(editing.get("id"), bool):
             old = editing
             old_key = str(old.get("key") or "")
             old_cat = str(old.get("category") or "general")
             old_source = str(old.get("source") or "user")
-            was_pinned = bool(old.get("user_pinned"))
+            was_pinned = old.get("user_pinned") is True
             widgets = getattr(self, "_mem_add_row_widgets", [])
+            _all_rows = getattr(_store, "get_all_facts", None)
+            if callable(_all_rows):
+                try:
+                    _rows_now = _all_rows()
+                except Exception:
+                    _rows_now = None
+                if not isinstance(_rows_now, list):
+                    self._notify(
+                        "That memory could not be checked just "
+                        "now \u2014 your edit was not saved.")
+                    self._refresh_memories()
+                    return
+                if isinstance(_rows_now, list):
+                    _live = next(
+                        (r for r in _rows_now
+                         if isinstance(r, dict)
+                         and r.get("id") == old.get("id")), None)
+                    if _live is None:
+                        self._notify(
+                            "That memory is already gone — it was "
+                            "not saved again.")
+                        self._refresh_memories()
+                        return
+                    if str(_live.get("value") or "") != str(
+                            old.get("value") or "") or str(
+                            _live.get("key") or "") != old_key \
+                            or str(_live.get("category")
+                                   or "general").lower() \
+                            != old_cat.lower() \
+                            or (_live.get("user_pinned") is True) \
+                            != was_pinned \
+                            or str(_live.get("source")
+                                   or "user") != old_source:
+                        self._notify(
+                            "That memory changed since you opened "
+                            "it — your edit was not saved over the "
+                            "newer version.")
+                        self._refresh_memories()
+                        return
             if k.lower() != old_key.lower():
                 _all = getattr(_store, "get_all_facts", None)
                 if callable(_all):
                     try:
-                        _rows = _all() or []
-                    except Exception:  # noqa: BLE001
-                        _rows = []
+                        _rows = _all()
+                    except Exception:
+                        _rows = None
+                    if not isinstance(_rows, list):
+                        self._notify(
+                            "That rename could not be checked "
+                            "just now \u2014 nothing was changed.")
+                        self._refresh_memories()
+                        return
                     _clash = any(
                         isinstance(r, dict)
                         and r.get("id") != old.get("id")
@@ -437,8 +561,8 @@ class MemoryWebMixin:
                 widgets[2].setText("Remember this")
             if k == old_key:
                 try:
-                    saved = bool(_store.save_fact(
-                        old_cat, k, v, source=old_source))
+                    saved = _store.save_fact(
+                        old_cat, k, v, source=old_source) is True
                 except Exception:  # noqa: BLE001 — refused save
                     saved = False
                 if not saved:
@@ -452,8 +576,8 @@ class MemoryWebMixin:
                     return
             else:
                 try:
-                    saved = bool(_store.save_fact(
-                        old_cat, k, v, source=old_source))
+                    saved = _store.save_fact(
+                        old_cat, k, v, source=old_source) is True
                 except Exception:  # noqa: BLE001 — refused save
                     saved = False
                 if not saved:
@@ -465,20 +589,55 @@ class MemoryWebMixin:
                         "was refused, so the old one is untouched.")
                     self._refresh_memories()
                     return
-                fresh = _store.get_fact(old_cat, k)
+                try:
+                    fresh = _store.get_fact(old_cat, k)
+                except Exception:
+                    fresh = None
                 new_id = fresh.get("id") \
                     if isinstance(fresh, dict) else None
+                if isinstance(new_id, bool) \
+                        or not isinstance(new_id, int) \
+                        or str(fresh.get("key") or "").lower() \
+                        != k.lower() \
+                        or str(fresh.get("category")
+                               or "general").lower() \
+                        != old_cat.lower():
+                    new_id = None
+                pin_note = ""
+                if was_pinned and new_id is None:
+                    pin_note = " Its pin could not be carried over."
                 if was_pinned and new_id is not None:
                     try:
-                        _store.set_user_pinned(new_id, True)
-                    except Exception:  # noqa: BLE001
-                        pass
-                try:
-                    removed = bool(_store.delete_fact(old["id"]))
-                except Exception:  # noqa: BLE001
+                        pinned_ok = _store.set_user_pinned(
+                            new_id, True) is True
+                    except Exception:
+                        pinned_ok = False
+                    if not pinned_ok:
+                        pin_note = " Its pin could not be carried over."
+                if new_id is not None and new_id == old.get("id"):
+                    removed = True
+                elif new_id is None:
                     removed = False
+                else:
+                    try:
+                        removed = _store.delete_fact(
+                            old["id"]) is True
+                    except Exception:
+                        removed = False
+                    if not removed and callable(
+                            getattr(_store, "get_all_facts", None)):
+                        try:
+                            removed = not any(
+                                isinstance(r, dict)
+                                and r.get("id") == old.get("id")
+                                for r in _store.get_all_facts() or [])
+                        except Exception:
+                            pass
                 old_copy = dict(old)
                 old_copy["_rename_new_id"] = new_id
+                old_copy["_rename_new_value"] = v
+                old_copy["_rename_new_key"] = k
+                old_copy["_rename_new_category"] = old_cat
                 # 10b F12: the save landed, so the rename itself
                 # happened — but if the old row could not be
                 # removed, say so in the undo label instead of
@@ -486,6 +645,7 @@ class MemoryWebMixin:
                 label = (f"Renamed “{old_key}”." if removed else
                          f"Renamed “{old_key}” — the old entry "
                          "could not be removed, so both are stored.")
+                label += pin_note
                 self._show_mem_undo(
                     [old_copy], label=label)
             self.input_mem_k.clear()
@@ -494,20 +654,47 @@ class MemoryWebMixin:
             return
         _existing = None
         try:
-            _existing = _store.get_fact("general", k)
+            _all_rows = _store.get_all_facts()
         except Exception:  # noqa: BLE001
-            _existing = None
+            _all_rows = None
+        if not isinstance(_all_rows, (list, tuple)):
+            self._notify(
+                "That memory could not be checked just now — "
+                "it was not saved.")
+            self._refresh_memories()
+            return
+        for _row in _all_rows:
+            if isinstance(_row, dict) and str(
+                    _row.get("key") or "").strip().lower() == k.lower():
+                if str(_row.get("category")
+                       or "general").lower() != "general":
+                    self._notify(
+                        f"A memory named “{_flat_label(k)}” already "
+                        f"exists under "
+                        f"{_flat_label(_row.get('category'))} — "
+                        "nothing was changed, so it is not stored "
+                        "twice.")
+                    self._refresh_memories()
+                    return
+                _existing = _row
+                break
         try:
-            saved = bool(_store.save_fact("general", k, v))
+            saved = _store.save_fact("general", k, v) is True
         except Exception:  # noqa: BLE001 — refused save
             saved = False
         if saved:
             self.input_mem_k.clear()
             self.input_mem_v.clear()
             if isinstance(_existing, dict):
-                self._notify(
-                    f"Updated the existing memory “{k}” — its "
-                    "previous detail was replaced.")
+                if str(_existing.get("value") or "") == v:
+                    self._notify(
+                        f"That memory “{_flat_label(k)}” is "
+                        "already saved exactly like that.")
+                else:
+                    self._notify(
+                        f"Updated the existing memory "
+                        f"“{_flat_label(k)}” — its previous "
+                        "detail was replaced.")
         else:
             self._notify(
                 "Could not save that memory — it was refused, "
@@ -594,7 +781,7 @@ class MemoryWebMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
-            return bool(_private_mode.private_mode_on())
+            return _private_mode.private_mode_on() is not False
         except Exception:  # noqa: BLE001
             return True
 
@@ -921,7 +1108,13 @@ class MemoryWebMixin:
         if not getattr(self, "_web_forget_armed", False):
             self._web_forget_armed = True
             self.btn_web_forget.setText("Tap again to forget")
-            QTimer.singleShot(4000, self._disarm_web_forget)
+            generation = getattr(
+                self, "_web_forget_generation", 0) + 1
+            self._web_forget_generation = generation
+            QTimer.singleShot(
+                4000,
+                lambda generation=generation:
+                self._disarm_web_forget(generation))
             return
         self._disarm_web_forget()
         fact_id = fact.get("id")
@@ -953,6 +1146,8 @@ class MemoryWebMixin:
         # undoable, unlike the list forget).
         if ok:
             self.show_toast("Forgot this fact.")
+        else:
+            self.show_toast("That fact could not be forgotten.")
         if cat == "learned":
             self._refresh_learned_facts(mark_seen=True)
         if ok:
@@ -966,7 +1161,10 @@ class MemoryWebMixin:
                     "Forgot — I'll no longer remember "
                     f"{fact.get('key') or 'that'}.")
 
-    def _disarm_web_forget(self):
+    def _disarm_web_forget(self, generation=None):
+        if generation is not None and generation != getattr(
+                self, "_web_forget_generation", None):
+            return
         if not getattr(self, "_web_forget_armed", False):
             return
         self._web_forget_armed = False

@@ -64,13 +64,26 @@ class ChatHistoryMixin:
             try:
                 last_day = None
                 today = datetime.date.today()
+                _seen_store_ids = set()
                 for entry in entries:
                     role = entry.get("role")
                     role = role.strip().lower() \
                         if isinstance(role, str) else ""
                     content = entry.get("content")
-                    if not isinstance(content, str) or not content:
+                    if not isinstance(content, str) \
+                            or not content.strip():
                         continue
+                    if len(content) > 100000:
+                        content = content[:100000] + (
+                            "\n[older text cut off in this view]")
+                    if role not in ("user", "assistant"):
+                        continue
+                    _sid = entry.get("id")
+                    if isinstance(_sid, int) \
+                            and not isinstance(_sid, bool):
+                        if _sid in _seen_store_ids:
+                            continue
+                        _seen_store_ids.add(_sid)
                     day = self._history_entry_date(entry)
                     if day is not None and day != last_day:
                         last_day = day
@@ -173,7 +186,8 @@ class ChatHistoryMixin:
         restore WITHOUT a preceding clear (Back to latest with
         no saved tree) leaves the old button in the layout, so
         reuse it instead of stacking a second one."""
-        has_older = bool(getattr(self, "_chat_history_has_older", False))
+        has_older = getattr(
+            self, "_chat_history_has_older", False) is True
         old = getattr(self, "_btn_load_older", None)
         if old is not None:
             still_there = False
@@ -213,16 +227,19 @@ class ChatHistoryMixin:
         price of an order-correct restore: the thread has no
         insert-at-front."""
         live = getattr(self, "_live_reply", None)
-        if getattr(self, "_chat_queue", None) or (
-                live is not None and not live.get("finalized")) \
-                or getattr(self, "_chat_turn_in_flight", False):
+        queue = getattr(self, "_chat_queue", None)
+        if (isinstance(queue, list) and queue) or (
+                isinstance(live, dict)
+                and live.get("finalized") is not True) \
+                or getattr(self, "_chat_turn_in_flight",
+                           False) is True:
             self._notify(
                 "Wait for this reply and any queued messages "
                 "before loading older history.")
             return
         current = getattr(self, "_chat_history_limit", 30)
         if not isinstance(current, int) \
-                or isinstance(current, bool):
+                or isinstance(current, bool) or current <= 0:
             current = 30
         if isinstance(current, int) and current >= 420:
             self._notify(
@@ -274,11 +291,21 @@ class ChatHistoryMixin:
                 last_seen = self._chat_last_seen_id()
             if last_seen is None or not entries:
                 return None
-            _ids = [e.get("id") for e in entries]
+            if isinstance(last_seen, bool) \
+                    or not isinstance(last_seen, int):
+                return None
+            _ids = [e.get("id") for e in entries
+                    if isinstance(e, dict)
+                    and isinstance(e.get("id"), int)
+                    and not isinstance(e.get("id"), bool)]
             if last_seen not in _ids or last_seen == _ids[-1]:
                 return None
             _seen_entry = next(
-                e for e in entries if e.get("id") == last_seen)
+                e for e in entries
+                if isinstance(e, dict)
+                and e.get("id") == last_seen
+                and isinstance(e.get("id"), int)
+                and not isinstance(e.get("id"), bool))
             _day = self._history_entry_date(_seen_entry)
             _label = ("New since " + _day.strftime("%a %d %b")
                       if _day is not None else "New since last visit")
@@ -288,7 +315,10 @@ class ChatHistoryMixin:
             for _b in self._chat_bubbles():
                 _node = self._chat_thread().get(
                     getattr(_b, "_chat_msg_id", None) or -1)
-                if _node is not None and _node.store_id == last_seen:
+                if _node is not None \
+                        and isinstance(_node.store_id, int) \
+                        and not isinstance(_node.store_id, bool) \
+                        and _node.store_id == last_seen:
                     _bubble = _b
                     break
             if _bubble is None:
@@ -310,31 +340,37 @@ class ChatHistoryMixin:
         """The local calendar date of a conversation_logs entry. The
         table's timestamp is SQLite CURRENT_TIMESTAMP (UTC), so it is
         converted to local time before the date is taken."""
-        raw = str((entry or {}).get("timestamp") or "").strip()
-        if not raw:
+        if not isinstance(entry, dict):
+            return None
+        raw = entry.get("timestamp")
+        if not isinstance(raw, str) or not raw.strip():
             return None
         try:
-            parsed = datetime.datetime.fromisoformat(raw)
-        except ValueError:
+            parsed = datetime.datetime.fromisoformat(raw.strip())
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(
+                    tzinfo=datetime.timezone.utc)
+            return parsed.astimezone().date()
+        except (ValueError, OverflowError, OSError):
             return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-        return parsed.astimezone().date()
     @staticmethod
     def _history_entry_time(entry) -> str | None:
         """The local HH:MM of a conversation_logs entry (its
         stored timestamp is UTC), or None when unparseable —
         restored bubbles show their real time (chatbox #8)."""
-        raw = str((entry or {}).get("timestamp") or "").strip()
-        if not raw:
+        if not isinstance(entry, dict):
+            return None
+        raw = entry.get("timestamp")
+        if not isinstance(raw, str) or not raw.strip():
             return None
         try:
-            parsed = datetime.datetime.fromisoformat(raw)
-        except ValueError:
+            parsed = datetime.datetime.fromisoformat(raw.strip())
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(
+                    tzinfo=datetime.timezone.utc)
+            return parsed.astimezone().strftime("%H:%M")
+        except (ValueError, OverflowError, OSError):
             return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-        return parsed.astimezone().strftime("%H:%M")
     def _clear_chat_view(self):
         """Empty the on-screen chat (bubbles, cards, system lines) —
         every row leaves the layout."""
@@ -411,7 +447,7 @@ class ChatHistoryMixin:
         and the on-screen chat with it. Build 6: the button left
         the Memory page for the "···" overflow, so the arming is
         reported on the page's status line instead of a button."""
-        if not getattr(self, "_history_clear_armed", False):
+        if getattr(self, "_history_clear_armed", False) is not True:
             self._history_clear_armed = True
             if hasattr(self, "btn_clear_history"):
                 self.btn_clear_history.setText("Tap again to clear")
@@ -426,6 +462,25 @@ class ChatHistoryMixin:
         if hasattr(self, "btn_clear_history"):
             self.btn_clear_history.setText("Clear conversation history")
         self._hide_clear_history_note()
+        _saved_queue = getattr(self, "_chat_queue", None)
+        _saved_queue = list(_saved_queue) \
+            if isinstance(_saved_queue, list) else []
+        _saved_ids = getattr(self, "_chat_queue_ids", None)
+        _saved_ids = list(_saved_ids) \
+            if isinstance(_saved_ids, list) else []
+        _saved_in_flight = getattr(
+            self, "_chat_turn_in_flight", False)
+        stop = getattr(self, "_stop_live_reply", None)
+        if stop is not None:
+            try:
+                stop()
+            except Exception:
+                pass
+        self._chat_turn_in_flight = False
+        self._chat_queue = []
+        self._chat_queue_ids = []
+        self._chat_stopped_generation = getattr(
+            self, "_chat_send_generation", 0)
         try:
             # core.memory.memory has no dedicated clear for conversation_logs;
             # the deletion goes through the store's own connection
@@ -434,17 +489,14 @@ class ChatHistoryMixin:
             memory_store._execute("DELETE FROM conversation_logs")
         except Exception as exc:  # noqa: BLE001
             print(f"[History] clear failed: {exc}")
+            self._chat_queue = _saved_queue
+            self._chat_queue_ids = _saved_ids
+            self._chat_turn_in_flight = _saved_in_flight
             self._add_system(
                 "Conversation history could not be cleared - "
                 "nothing was deleted. Check the disk and try "
                 "again.")
             return
-        stop = getattr(self, "_stop_live_reply", None)
-        if stop is not None:
-            try:
-                stop()
-            except Exception:  # noqa: BLE001
-                pass
         history = getattr(self, "_transcript_history", None)
         if history is not None:
             try:
@@ -453,6 +505,7 @@ class ChatHistoryMixin:
                 pass
         self._sent_history = []
         self._recall_idx = None
+        self._recall_shown = None
         try:
             qsettings_set("chat/composer_draft", "",
                           settings=self.settings)
