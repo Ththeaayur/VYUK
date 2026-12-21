@@ -204,14 +204,14 @@ class TestEffectLines(unittest.TestCase):
         from voice_assistant.core.gui_facade import settings_search as ss
         # UI Phase 5 (2026-11-27): the "Home hub" card joins the
         # effect table as instant (34 entries, 31 instant).
-        self.assertEqual(len(ss.CARD_EFFECT), 37)
+        self.assertEqual(len(ss.CARD_EFFECT), 35)
         nxt = {t for t, v in ss.CARD_EFFECT.items()
                if v == "Takes effect the next time you connect."}
         self.assertEqual(
             nxt, {"How VYUK thinks", "Voice", "Local brain"})
         inst = {t for t, v in ss.CARD_EFFECT.items()
                 if v == "Applies instantly."}
-        self.assertEqual(len(inst), 34)
+        self.assertEqual(len(inst), 29)
         # The two owed timings are absent, never guessed.
         self.assertEqual(ss.card_effect_line("Presence"), "")
         self.assertEqual(ss.card_effect_line("Your settings file"), "")
@@ -797,10 +797,11 @@ class TestSettingsEffectLinesQt(_WindowBaseCase):
             for t, lbl in eff.items():
                 if lbl.isVisible():
                     visible[t] = lbl.text()
-        self.assertEqual(len(visible), 33)
+        self.assertEqual(len(visible), 31)
         hidden = set(eff) - set(visible)
-        self.assertEqual(hidden, {"Devices", "Help", "Presence",
-                                  "Usage & cost",
+        self.assertEqual(hidden, {"About", "Devices", "Help",
+                                  "Presence", "Usage & cost",
+                                  "What's new",
                                   "Your own model keys",
                                   "Your settings file"})
         nxt = {t for t, v in visible.items()

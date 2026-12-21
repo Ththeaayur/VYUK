@@ -610,7 +610,7 @@ class RtpTests(unittest.TestCase):
                 time.sleep(0.005)
             time.sleep(0.05)
             self.assertLessEqual(len(session.audio), 1500)
-            self.assertEqual(session.audio[-1],
+            self.assertEqual(session.audio[-1][1],
                              bytes([(total - 1) % 251]) * 160)
         finally:
             session.close()

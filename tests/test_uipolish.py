@@ -431,8 +431,8 @@ class Ui08Tests(unittest.TestCase):
         # added zero font-size literals — the pin was stale).
         self.assertEqual(
             Counter(_numeric_literals()),
-            Counter({"8": 1, "10": 15, "11": 36, "11.5": 1,
-                     "12": 62, "12.5": 1, "13": 27, "14": 3,
+            Counter({"8": 1, "10": 15, "11": 35, "11.5": 1,
+                     "12": 63, "12.5": 1, "13": 27, "14": 3,
                      "16": 11, "17": 1, "18": 2, "20": 9}))
 
     def test_migrated_sites_use_tokens_at_original_size(self):

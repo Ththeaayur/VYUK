@@ -846,7 +846,8 @@ class GrantSiteTests(_TmpData):
 
         with mock.patch.object(
                 _route, "send_act_command",
-                return_value={"ok": True}) as send:
+                return_value={"ok": True,
+                              "origin": "https://example.com"}) as send:
             result = _result(_call("grant_site",
                                    {"site": "example.com"},
                                    approve=True))

@@ -55,14 +55,12 @@ class RankTests(unittest.TestCase):
         self.assertIn("Notices", ranked)
 
     def test_keyboard_top_is_keyboard_shortcuts(self):
-        # "keyboard" is an exact synonym of Keyboard shortcuts;
-        # How VYUK thinks only matches because its synonym "key"
-        # is a substring of "keyboard" (phrase tier).
+        # "keyboard" is an exact synonym of Keyboard shortcuts.
+        # Round 39: How VYUK thinks no longer matches through
+        # its synonym "key" sitting mid-word in "keyboard".
         ranked = search.rank_cards("keyboard", _TITLES, {})
         self.assertEqual(ranked[0], "Keyboard shortcuts")
-        self.assertIn("How VYUK thinks", ranked)
-        self.assertLess(ranked.index("Keyboard shortcuts"),
-                        ranked.index("How VYUK thinks"))
+        self.assertNotIn("How VYUK thinks", ranked)
 
     def test_connect_top_is_how_vyuk_thinks(self):
         # "connect" is an exact synonym of How VYUK thinks —
@@ -122,8 +120,11 @@ class RankTests(unittest.TestCase):
             search.match_tier("theme", "Appearance", ""), 1)
         self.assertEqual(
             search.match_tier("theme", "Theme packs", ""), 2)
+        self.assertIsNone(
+            search.match_tier("keyboard", "How VYUK thinks", ""))
         self.assertEqual(
-            search.match_tier("keyboard", "How VYUK thinks", ""), 3)
+            search.match_tier(
+                "make her quieter please", "Sounds", ""), 3)
         self.assertEqual(
             search.match_tier("battery", "Notices",
                               "notices battery toggle"), 4)
@@ -251,7 +252,7 @@ class RankWindowTests(WindowBase):
                           "Power & network", "System status"})
         self._search("keyboard")
         self.assertEqual(self._result_set(),
-                         {"How VYUK thinks", "Keyboard shortcuts"})
+                         {"Keyboard shortcuts"})
         self._search("connect")
         # UI Phase 4 (D-P4-31): the Voice card carries the effect
         # line "Takes effect the next time you connect." — card

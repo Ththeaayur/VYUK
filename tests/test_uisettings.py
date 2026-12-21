@@ -99,7 +99,7 @@ import types
 import unittest
 from pathlib import Path
 
-from core.config_spec import qsettings_set
+from core.config_spec import qsettings_set, qsettings_set_noted
 
 ROOT = Path(__file__).resolve().parent.parent
 GUI = ROOT / "gui"
@@ -180,6 +180,10 @@ class _Shell:
     def _set_presence_status(self, text):
         self.status = text
 
+    def _settings_toggle_saved(self, key, on, widget, what):
+        return qsettings_set_noted(key, bool(on),
+                                   settings=self.settings)
+
 
 class TestFeedbackMechanism(unittest.TestCase):
     def test_feedback_label_and_helper_exist(self):
@@ -190,18 +194,23 @@ class TestFeedbackMechanism(unittest.TestCase):
         helper = _func_source(GUI / "window_settings.py",
                               "_note_settings_feedback")
         self.assertIn("settings_feedback_label", helper)
-        self.assertIn("setText(text)", helper)
+        self.assertIn("setText(clean_display_text(text, limit=300))", helper)
 
     def test_helper_sets_label_and_never_breaks(self):
         shell = _Shell()
+        from gui.plain_error import clean_display_text
         _exec_func(GUI / "window_settings.py",
-                   "_note_settings_feedback", {}, shell, "hello")
+                   "_note_settings_feedback",
+                   {"clean_display_text": clean_display_text},
+                   shell, "hello")
         self.assertEqual(shell.settings_feedback_label.text, "hello")
         self.assertTrue(shell.settings_feedback_label.visible)
         # Missing label: guarded, never raises.
         bare = types.SimpleNamespace()
         _exec_func(GUI / "window_settings.py",
-                   "_note_settings_feedback", {}, bare, "hello")
+                   "_note_settings_feedback",
+                   {"clean_display_text": clean_display_text},
+                   bare, "hello")
 
     def test_volume_readout_is_the_feedback(self):
         # INTENTIONAL (refactor P1 step 5): the voice section moved
@@ -434,7 +443,9 @@ class TestFeedbackCalls(unittest.TestCase):
         # time during exec, so the stub class must be a global.
         _exec_func(GUI / "window_memory_presence.py",  # GUI split #12 batch 1 INTENTIONAL: _on_briefing_time_changed moved verbatim here.
                    "_on_briefing_time_changed",
-                   {"QTime": _QTime, "qsettings_set": qsettings_set},
+                   {"QTime": _QTime, "qsettings_set": qsettings_set,
+                    "qsettings_set_noted": qsettings_set_noted,
+                    "qsettings_get": lambda k, settings=None: settings.value(k)},
                    shell, _QTime())
         self.assertEqual(
             shell.settings.values["presence/briefing_time"], "07:30")

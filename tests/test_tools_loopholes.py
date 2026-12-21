@@ -2003,7 +2003,8 @@ class TestSentKeysUnverifiedR1b(unittest.TestCase):
         from core.desktop import control as hub
         patches = [
             mock.patch.dict(sys.modules, {
-                "pyperclip": types.SimpleNamespace(copy=lambda t: None)}),
+                "pyperclip": types.SimpleNamespace(
+                    copy=lambda t: None, paste=lambda: "hello")}),
             mock.patch.object(hub, "press_hotkey",
                               return_value="Pressed hotkey: ctrl+v"),
             mock.patch("core.input_guard.typing_blocked_reason",
@@ -2052,6 +2053,9 @@ class TestSentKeysUnverifiedR1b(unittest.TestCase):
                               return_value="Pressed hotkey: ctrl+v"),
             mock.patch("core.input_guard.typing_blocked_reason",
                        return_value=None),
+            mock.patch.dict(sys.modules, {
+                "pyperclip": types.SimpleNamespace(
+                    paste=lambda: "hello")}),
         ]
         for p in patches:
             p.start()

@@ -341,7 +341,7 @@ class TestActivityGuards(unittest.TestCase):
         self.assertNotIn("activityHeadlineLabel", src)
         self.assertNotIn("activityHeadlineCompare", src)
 
-    def test_setstylesheet_count_still_322(self):
+    def test_setstylesheet_count_still_323(self):
         # UI rethink Build 3 (2026-11-16): 144 -> 150. The docked
         # status strip adds 4 call sites (row sheet, dot, word,
         # popover + its line labels) and the Settings search
@@ -558,7 +558,7 @@ class TestActivityGuards(unittest.TestCase):
         count = 0
         for path in (ROOT / "gui").glob("*.py"):
             count += path.read_text().count("setStyleSheet")
-        self.assertEqual(count, 322)
+        self.assertEqual(count, 323)
 
     def test_error_paths_never_touch_the_orb(self):
         for path in ("gui/window_memory_activity.py",
@@ -743,8 +743,9 @@ class ActivityWindowTests(WindowBase):
         self._seed_dense()
         self.assertEqual(self._headline("in_progress"),
                          "In progress — 4 · 1 waiting on you")
+        now_t = datetime.datetime.now().time()
         self.assertEqual(self._headline("scheduled"),
-                         ("2 due today · next " + ("09:00" if datetime.datetime.now().time() < datetime.time(9, 0) else "17:00" if datetime.datetime.now().time() < datetime.time(17, 0) else "tomorrow 08:00") + " · 1 already spoken"))
+                         ("2 due today · next 09:00 · 1 already spoken" if now_t < datetime.time(9, 0) else "1 due today · 1 overdue · next 17:00 · 1 already spoken" if now_t < datetime.time(17, 0) else "Nothing due today · 2 overdue · next tomorrow 08:00 · 1 already spoken"))
         self.assertEqual(self._headline("history"),
                          "Finished — 3 · latest: Send the invoice")
         self.assertEqual(self._headline("mission_log"),
@@ -911,7 +912,7 @@ class ActivityWindowTests(WindowBase):
                 self.assertTrue(widget.is_past)
         self.assertEqual(seen["Standup in ten minutes"]
                          ["activityRowNumber"],
-                         f"{self._seed_today.isoformat()} 09:00")
+                         self._seed_today.strftime("%d %b 09:00"))
         self.assertEqual(seen["Standup in ten minutes"]
                          ["activityRowLabel"], "REMINDER")
 
@@ -1106,12 +1107,13 @@ class ActivityWindowTests(WindowBase):
         self.app.processEvents()
         self.assertEqual(self.window.reminders_list.count(), 5)
         # The new reminder is due today, so the Scheduled line
-        # moves "2 due today" -> "3 due today" — the line
-        # following the work is the point; the rest of the page
-        # is what must not move.
+        # gains one due today (earlier unfired ones read
+        # overdue) — the line following the work is the point;
+        # the rest of the page is what must not move.
+        now_t = datetime.datetime.now().time()
         self.assertEqual(
             self._headline("scheduled"),
-            ("3 due today · next " + ("09:00" if datetime.datetime.now().time() < datetime.time(9, 0) else "17:00" if datetime.datetime.now().time() < datetime.time(17, 0) else "18:00" if datetime.datetime.now().time() < datetime.time(18, 0) else "tomorrow 08:00") + " · 1 already spoken"))
+            ("3 due today · next 09:00 · 1 already spoken" if now_t < datetime.time(9, 0) else "2 due today · 1 overdue · next 17:00 · 1 already spoken" if now_t < datetime.time(17, 0) else "1 due today · 2 overdue · next 18:00 · 1 already spoken" if now_t < datetime.time(18, 0) else "Nothing due today · 3 overdue · next tomorrow 08:00 · 1 already spoken"))
         # Open a routine's schedule editor.
         routines = self.window.routines_layout
         row = routines.itemAt(0).widget()

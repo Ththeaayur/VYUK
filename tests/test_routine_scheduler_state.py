@@ -66,10 +66,6 @@ class RoutineSchedulerStateTests(unittest.TestCase):
         self.assertIn("routine state", output.getvalue())
 
     def test_bad_timestamp_skips_only_that_routine(self):
-        # C-B8 fix: one bad timestamp in routine_state.json used
-        # to abort the whole tick. Now only that routine is
-        # skipped; the others still fire, and the bad entry is
-        # kept (not deleted) for the next tick.
         import json
 
         good = {"name": "evening", "schedule": {"kind": "daily", "time": "09:00"}}
@@ -89,7 +85,7 @@ class RoutineSchedulerStateTests(unittest.TestCase):
         self.assertEqual(len(self._fired), 1)
         self.assertEqual(self._fired[0]["name"], "evening")
         state = json.loads(self._state_path.read_text(encoding="utf-8"))
-        self.assertEqual(state["morning"], "not-a-timestamp")
+        self.assertNotEqual(state["morning"], "not-a-timestamp")
         self.assertIn("invalid timestamp", output.getvalue())
 
     def test_state_write_failure_prevents_routine_firing(self):

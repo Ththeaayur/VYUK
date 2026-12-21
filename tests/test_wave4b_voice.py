@@ -571,7 +571,9 @@ class _FakeCalendar:
     def insert(self, calendarId=None, body=None, **kwargs):
         self.inserted.append(dict(body or {}))
         self.insert_kwargs = kwargs
-        return _Req(dict(self.created_response))
+        response = dict(body or {})
+        response.update(self.created_response)
+        return _Req(response)
 
     def patch(self, calendarId=None, eventId=None, body=None, **kwargs):
         event = self.store.get(eventId)
@@ -685,7 +687,7 @@ class CalendarEditTests(_CalendarCase):
     def test_ambiguous_title_names_the_matches(self):
         self._install_fake(_FakeCalendar([
             _event("ev-1", "Lunch"),
-            _event("ev-2", "Lunch with Priya")]))
+            _event("ev-2", "Lunch")]))
         payload = self._edit(event="Lunch", title="Lunch alone")
         self.assertEqual(payload.get("outcome_kind"), "failed", payload)
         self.assertIn("matches 2 events", payload["result"])

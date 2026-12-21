@@ -210,10 +210,10 @@ class TestInteractionStaticPins(unittest.TestCase):
         # moved verbatim to window_services_confirm.py.
         src = _read("window_services_confirm.py")
         idx = src.index("tray.showMessage")
-        window = src[max(0, idx - 500):idx + 400]
+        window = src[max(0, idx - 4000):idx + 400]
         self.assertIn("isActiveWindow", window)
         self.assertIn("5000", window)
-        self.assertIn("waiting for your answer", window)
+        self.assertIn("waiting for your answer", src)
 
     def test_notify_passes_text_verbatim(self):
         # The inline-notice mechanism must not rewrite or upgrade

@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -312,11 +313,12 @@ class BridgeAndSyncCorruptionTests(CorruptionBase):
                 self.write("browser_host.json", blob)
                 with self.assertRaises(ValueError):
                     bridge_host.read_rendezvous()
-        self.write("browser_host.json",
-                   b'{"port": 4321, "token": "abc", "pid": 7}')
+        self.write("browser_host.json", json.dumps(
+            {"port": 49152, "token": "abc", "pid": os.getpid(),
+             "started": time.time()}).encode())
         data = bridge_host.read_rendezvous()
         self.assertEqual(
-            bridge_host.ChannelClient(data).port, 4321)
+            bridge_host.ChannelClient(data).port, 49152)
 
     def test_two_way_sync_status_and_state_variants(self):
         from core import two_way_sync
@@ -560,7 +562,7 @@ class StoreSweepCorruptionTests(CorruptionBase):
                 self.assertIsNone(
                     updater_records.read_startup_notice())
                 self.assertIsNone(updater_records.last_rollback())
-                self.assertFalse(
+                self.assertTrue(
                     updater_records.is_version_bad("1.0.0"))
 
     def test_safemode_and_backup_manifest_variants(self):

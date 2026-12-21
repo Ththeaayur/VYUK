@@ -389,8 +389,7 @@ class TestVerbosity(unittest.TestCase):
 class TestLargerText(unittest.TestCase):
     def test_choices_run_to_150(self):
         appearance = _read("window_settings_appearance.py")
-        self.assertIn("(0.9, 1.0, 1.1, 1.15, 1.2, 1.3, 1.5)",
-                      appearance)
+        self.assertIn("return max(0.5, min(3.0, scale))", appearance)
         self.assertIn("1.0 / 1.15 / 1.3 / 1.5", appearance)
 
     def test_painted_widgets_scale(self):

@@ -260,7 +260,7 @@ class TestLoop(_LoopGuard):
         be, clock = _fresh_backend()
         started = sc.start_capture(monitor=2, backend=be, clock=clock)
         self.assertTrue(started["ok"], started["reason"])
-        got = sc.latest_frame()
+        got = sc.latest_frame(clock=clock)
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["source"], "latest-buffered")
         self.assertEqual(got["monitor"], 2)

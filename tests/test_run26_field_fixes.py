@@ -44,7 +44,7 @@ class DictationDedupeTests(unittest.TestCase):
         src = _read("gui/window_chat_thread.py")
         self.assertIn("def _last_system_line_is", src)
         m = re.search(
-            r"if on and not live_session\.is_connected:(.*?)\n"
+            r"if on and live_session\.is_connected is not True:(.*?)\n"
             r"            self\._dictation_mode = on",
             src, re.S)
         self.assertIsNotNone(m, "dictation refusal block not found")

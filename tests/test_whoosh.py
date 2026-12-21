@@ -372,7 +372,7 @@ class NoWhooshTests(unittest.TestCase):
                          # 63da614, where this test already
                          # failed) — the intent (no third-party /
                          # Whoosh dep) still holds.
-                         "calendar", "datetime", "funnel",
+                         "calendar", "datetime", "funnel", "math",
                          "photo_organise",
                          "skills_files5_helpers",
                          # Merge to main #3 (2026-12-06): the
@@ -384,7 +384,7 @@ class NoWhooshTests(unittest.TestCase):
                          # verified live by AST on wiring-fix
                          # 4b1c10d, where this test already failed;
                          # not a merge delta.
-                         "hashlib", "vision_backend", ""},
+                         "hashlib", "vision_backend", "re", ""},
             imported)
 
     def test_fts5_available_both_interpreters(self):

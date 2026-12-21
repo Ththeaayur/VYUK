@@ -280,7 +280,7 @@ class TestWiring(unittest.TestCase):
                 top_imports.update(a.name.split(".")[0] for a in node.names)
             elif isinstance(node, ast.ImportFrom):
                 top_imports.add((node.module or "").split(".")[0])
-        self.assertEqual(top_imports, {"__future__", "json"})
+        self.assertEqual(top_imports, {"__future__", "json", "re"})
 
     def test_widget_imports_qt_lazily(self):
         tree = ast.parse((TREE / "gui" / "task_state.py").read_text())

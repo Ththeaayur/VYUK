@@ -346,6 +346,14 @@ class TestBrainDownloadGate(unittest.TestCase):
     def _run_ensure(self, consent, download_file):
         from core.voice import local_assets as assets_mod
         from core.voice import local_assets_ensure as ensure_mod
+        landed = {"done": False}
+
+        def fake_download(*args, **kwargs):
+            result = download_file(*args, **kwargs)
+            if result is None:
+                landed["done"] = True
+            return result
+
         with mock.patch.object(
                 ensure_mod, "brain_consent_status",
                 return_value=consent), \
@@ -359,12 +367,13 @@ class TestBrainDownloadGate(unittest.TestCase):
                                lambda emit, ce: None), \
              mock.patch.object(ensure_mod, "_fetch_piper_voice",
                                lambda emit, ce: None), \
-             mock.patch.object(ensure_mod, "model_ready",
-                               return_value=False), \
+             mock.patch.object(
+                 ensure_mod, "model_ready",
+                 side_effect=lambda: landed["done"]), \
              mock.patch.object(ensure_mod, "_fetch_vlm_model",
                                lambda emit, ce: None), \
              mock.patch.object(ensure_mod, "download_file",
-                               side_effect=download_file):
+                               side_effect=fake_download):
             lines = ensure_mod._ensure_local_assets_serialized(
                 lambda line: None, None)
         tier_name, tier = assets_mod.model_tier_for(
