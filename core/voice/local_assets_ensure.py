@@ -165,7 +165,11 @@ def _ensure_local_assets_serialized(
         return "ok"
 
     def cancelled() -> bool:
-        return cancel_event is not None and cancel_event.is_set()
+        try:
+            return cancel_event is not None \
+                and cancel_event.is_set() is True
+        except Exception:  # noqa: BLE001 — a broken event is not a cancel
+            return False
 
     def paused(lines_so_far: list[str]) -> list[str]:
         _progress_set_run_state("paused")
@@ -218,6 +222,10 @@ def _ensure_local_assets_serialized(
                 ok = outcome == "ok" and ok
             if ok and kokoro_ready():
                 emit("Voice (Kokoro) ready.")
+            elif ok:
+                emit("ERROR: The voice download finished but "
+                     "the voice is not usable yet - try setup "
+                     "again.")
         if cancelled():
             return paused(lines)
 
@@ -283,21 +291,26 @@ def _ensure_local_assets_serialized(
                                        asset="brain")
                 if outcome == "cancelled":
                     return paused(lines)
-                if outcome == "ok":
+                if outcome == "ok" and model_ready():
                     emit(f"Brain model ready ({tier['label']}, {tier['gb']:g} GB).")
+                elif outcome == "ok":
+                    emit("ERROR: The brain model download finished "
+                         "but the file is not usable yet - try "
+                         "setup again.")
         else:
             _custom_path = download_model_path()
+            shown_file = " ".join(str(eff_file).split())[:120]
             if _size(_custom_path) > 0:
                 emit(
                     f"ERROR: The custom brain model at "
-                    f"data/models/{eff_file} is present but is not "
+                    f"data/models/{shown_file} is present but is not "
                     "a usable GGUF file - replace it with a valid "
                     "GGUF model."
                 )
             else:
                 emit(
                     f"ERROR: Custom brain model expected at "
-                    f"data/models/{eff_file} — place the GGUF "
+                    f"data/models/{shown_file} — place the GGUF "
                     "there (auto-download covers the Lite, Balanced and "
                     "Quality tier models)."
                 )
@@ -311,7 +324,9 @@ def _ensure_local_assets_serialized(
         if cancelled():
             return paused(lines)
     except Exception as e:  # noqa: BLE001 — setup must report, never raise
-        emit(f"ERROR: local setup failed: {e}")
+        from ..plain_errors import plain_error_text
+
+        emit("ERROR: local setup failed: " + plain_error_text(e))
 
     # The run's end state for pack_progress(): complete only when
     # every piece is actually on disk; an ERROR line leaves the run
@@ -362,6 +377,10 @@ class DownloadManager:
               done_cb: Callable[[list[str]], None] | None = None) -> bool:
         """Starts a background setup run. Returns False (and does
         nothing) when a run is already in flight."""
+        if not callable(progress_cb):
+            return False
+        if done_cb is not None and not callable(done_cb):
+            return False
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 if (self._cancel_event is not None
@@ -380,7 +399,12 @@ class DownloadManager:
             daemon=True,
             name="NovaOfflinePackDownload",
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except Exception:  # noqa: BLE001 — a run that cannot start says so
+            self._thread = None
+            self._cancel_event = None
+            return False
         return True
 
     def _run(self, progress_cb, done_cb, cancel_event=None):
@@ -424,6 +448,8 @@ class DownloadManager:
             self._pending_restart = None
         if event is not None:
             event.set()
+            return True
+        return False
 
     def last_lines(self) -> list[str]:
         """The progress lines of the current (or last finished) run."""

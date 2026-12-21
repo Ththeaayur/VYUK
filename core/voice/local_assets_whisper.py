@@ -9,6 +9,7 @@ from .. import config_spec
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_model).
 from .local_assets_model import (
     _bundled_child,
+    _regular_size,
     _size,
     total_ram_gb,
 )
@@ -27,6 +28,7 @@ from .local_assets_piperwake import (
     PIPER_VOICE_URL,
     WAKE_MODEL_URL,
     _extract_wake_model,
+    _piper_config_ready,
     _wake_zip_plausible,
     download_piper_paths,
     download_wake_zip_path,
@@ -204,7 +206,15 @@ def explicit_whisper_model() -> str | None:
     value is just the built-in default. Mirrors
     explicit_model_file(): a hand-set value is the user's pick."""
     value = (config_spec.explicit("WHISPER_MODEL") or "").strip()
-    return value or None
+    if not value or len(value) > 255:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127
+           or 0x202A <= ord(c) <= 0x202E
+           or 0x2066 <= ord(c) <= 0x2069
+           or ord(c) in (0x200B, 0x200C, 0x200D, 0xFEFF)
+           for c in value):
+        return None
+    return value
 
 
 def whisper_repo_for(model_name: str) -> str:
@@ -278,7 +288,7 @@ def _hub_whisper_snapshot(model_name: str) -> Path | None:
     if not snapshots.is_dir():
         return None
     for snapshot in sorted(snapshots.iterdir()):
-        if _size(snapshot / "model.bin") > MIN_WHISPER_BYTES:
+        if _regular_size(snapshot / "model.bin") > MIN_WHISPER_BYTES:
             return snapshot
     return None
 
@@ -334,7 +344,7 @@ def bundled_whisper_path(model_name: str | None = None) -> Path | None:
     else:
         plain_dir = None
     if plain_dir is not None and plain_dir.is_dir():
-        if _size(plain_dir / "model.bin") > MIN_WHISPER_BYTES:
+        if _regular_size(plain_dir / "model.bin") > MIN_WHISPER_BYTES:
             return plain_dir
     whisper_dir = _bundled_child("whisper")
     if whisper_dir is None or not whisper_dir.is_dir():
@@ -343,7 +353,7 @@ def bundled_whisper_path(model_name: str | None = None) -> Path | None:
     snapshots = repo_dir / "snapshots"
     if snapshots.is_dir():
         for snapshot in sorted(snapshots.iterdir()):
-            if _size(snapshot / "model.bin") > MIN_WHISPER_BYTES:
+            if _regular_size(snapshot / "model.bin") > MIN_WHISPER_BYTES:
                 return snapshot
     return None
 
@@ -573,7 +583,7 @@ def _fetch_piper_voice(emit: Callable[[str], None],
         return
     dl_voice, dl_config = download_piper_paths()
     res_voice, res_config = piper_paths()
-    if _size(res_voice) <= MIN_PIPER_VOICE_BYTES:
+    if _regular_size(res_voice) <= MIN_PIPER_VOICE_BYTES:
         err = download_file(PIPER_VOICE_URL, dl_voice, emit,
                             "fallback voice (Piper)", cancel_event,
                             progress_asset="piper_voice")
@@ -584,7 +594,7 @@ def _fetch_piper_voice(emit: Callable[[str], None],
             emit("Fallback voice (Piper) didn't download just now — "
                  "the main voice carries on; setup retries it next run.")
             return
-    if not res_config.exists():
+    if not _piper_config_ready(res_config):
         err = download_file(PIPER_CONFIG_URL, dl_config, emit,
                             "fallback voice config (Piper)",
                             cancel_event, progress_asset="piper_config")

@@ -179,17 +179,33 @@ def _load_notes() -> tuple[list, int]:
     return entries, broken
 
 
+def _clean_line_text(value) -> str:
+    text = "".join(
+        ch for ch in str(value or "")
+        if ch not in "\u200b\u200c\u200d\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch >= " " or ch in "\t\n\r")
+        and not "\x7f" <= ch <= "\x9f")
+    return " ".join(text.split())
+
+
 def _note_line(entry: dict, n: int, duplicate_title: bool = False) -> str:
-    head = entry["title"] or entry["text"].splitlines()[0][:60]
-    line = f"{n}. {head} ({entry['added']})"
+    head = _clean_line_text(
+        entry.get("title")) or _clean_line_text(
+        entry.get("text"))[:60]
+    head = head[:120]
+    added = _clean_line_text(entry.get("added"))[:40]
+    line = f"{n}. {head} ({added})"
     if duplicate_title:
-        excerpt = " ".join(entry["text"].split())[:60]
+        excerpt = _clean_line_text(entry.get("text"))[:60]
         if excerpt and excerpt != head:
             line += f" - {excerpt}"
     # Phase 21 §4: the capture context rides the list line, so a
     # note is findable by what was on screen when it was taken.
     if entry.get("context"):
-        line += f" — {entry['context']}"
+        context = _clean_line_text(entry.get("context"))[:120]
+        line += f" — {context}"
     return line
 
 
@@ -254,7 +270,11 @@ def _search_notes(entries: list, query: str) -> list:
 
     stems = [_stem_word(term) for term in terms]
     scored = []
+    if not isinstance(entries, (list, tuple)):
+        return []
     for position, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
         title_tokens = stemmed(str(entry.get("title", "") or ""))
         body_tokens = stemmed(str(entry.get("text", "") or ""))
         context_tokens = stemmed(
@@ -326,10 +346,11 @@ def notes(action: str = "", text: str = "", title: str = "",
         # Phase 21 §4: "What did I note about X?" — keyword
         # search over title + text + context, ranked, top 5 spoken.
         hits = _search_notes(entries, query)
+        shown_query = " ".join(str(query or "").split())[:120]
         if not hits:
-            return (f"No notes mention '{' '.join(str(query or '').split())}'."
+            return (f"No notes mention '{shown_query}'."
                     f"{broken_note}")
-        lines = [f"Notes about '{' '.join(str(query or '').split())}' "
+        lines = [f"Notes about '{shown_query}' "
                  f"({len(hits)}):"]
         dupes = _duplicate_title_keys(hits)
         lines += [_note_line(
@@ -340,6 +361,8 @@ def notes(action: str = "", text: str = "", title: str = "",
             lines.append(
                 f"Showing the first 5 of {len(hits)} matches - "
                 "add a word to narrow the search.")
+        if broken:
+            lines.append(broken_note.strip())
         return "\n".join(lines)
     if action in ("read", "remove"):
         entry, err = _by_index(entries, index, "note")

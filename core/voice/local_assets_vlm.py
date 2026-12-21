@@ -10,6 +10,7 @@ from .. import config_spec
 from .local_assets_model import (
     MODELS_DIR,
     _bundled_child,
+    _regular_size,
     _size,
     effective_model,
 )
@@ -152,9 +153,24 @@ def vlm_ready() -> bool:
     see, so the pair is ready together or not at all."""
     model, mmproj = vlm_paths()
     return (
-        _size(model) > MIN_VLM_MODEL_BYTES
-        and _size(mmproj) > MIN_VLM_MMPROJ_BYTES
+        _gguf_file_ready(model, MIN_VLM_MODEL_BYTES)
+        and _gguf_file_ready(mmproj, MIN_VLM_MMPROJ_BYTES)
     )
+
+
+def _gguf_file_ready(path, floor) -> bool:
+    import stat as _stat
+
+    try:
+        info = path.lstat()
+        if path.is_symlink() or not _stat.S_ISREG(info.st_mode):
+            return False
+        if info.st_size <= floor:
+            return False
+        with open(path, "rb") as handle:
+            return handle.read(4) == b"GGUF"
+    except OSError:
+        return False
 
 
 def vlm_explicit_pick() -> bool:
@@ -260,7 +276,18 @@ def _download_one(url: str, dest: Path, label: str, expected_sha: str,
     success, "CANCELLED" when paused, or an error string. A
     mismatch deletes the file (exactly like a corrupt brain).
     Never raises."""
-    if _size(dest) > floor:
+    if dest.is_symlink():
+        try:
+            dest.unlink()
+        except OSError:
+            return (f"ERROR: The {label} destination is a link "
+                    "that could not be removed. Remove it and "
+                    "download again.")
+    elif dest.exists() and _regular_size(dest) == 0 \
+            and not dest.is_file():
+        return (f"ERROR: The {label} destination is not a file. "
+                "Remove it and download again.")
+    if _regular_size(dest) > floor:
         try:
             if sha256_of(dest) == expected_sha:
                 return None
@@ -277,8 +304,13 @@ def _download_one(url: str, dest: Path, label: str, expected_sha: str,
         if sha256_of(dest) != expected_sha:
             try:
                 dest.unlink()
+                removed = not dest.exists()
             except OSError:
-                pass
+                removed = False
+            if not removed:
+                return (f"ERROR: The {label} download arrived "
+                        "damaged and the bad file could not be "
+                        "removed. Remove it and download again.")
             return (f"ERROR: The {label} download arrived "
                     "damaged, so the bad file was removed. "
                     "Download it again.")
@@ -318,7 +350,7 @@ def _ensure_qwen3_vlm_assets_impl(progress_cb: Callable[[str], None],
     if qwen3_vlm_ready():
         emit("Local screen vision (Qwen3-VL-2B) ready.")
         return lines
-    if not consented and not vlm_tier_allowed():
+    if consented is not True and not vlm_tier_allowed():
         tier = None
         try:
             tier = effective_model().get("tier")
@@ -350,6 +382,9 @@ def _ensure_qwen3_vlm_assets_impl(progress_cb: Callable[[str], None],
             return lines
     if qwen3_vlm_ready():
         emit("Local screen vision (Qwen3-VL-2B) ready.")
+    else:
+        emit("ERROR: The vision model download finished but "
+             "the pair is not usable yet - try setup again.")
     return lines
 
 
@@ -385,7 +420,7 @@ def _ensure_granite_assets_impl(progress_cb: Callable[[str], None],
             return lines
     except Exception:  # noqa: BLE001 — a broken probe is "not ready"
         pass
-    if not consented and not vlm_tier_allowed():
+    if consented is not True and not vlm_tier_allowed():
         tier = None
         try:
             tier = effective_model().get("tier")
@@ -415,28 +450,59 @@ def _ensure_granite_assets_impl(progress_cb: Callable[[str], None],
             return lines
     for rel in GRANITE_META_FILES:
         dest = base / rel
-        if not dest.is_file():
-            err = download_file(
-                f"https://huggingface.co/{GRANITE_REPO}/resolve/main/{rel}",
-                dest, emit, f"document reader ({rel})", cancel_event)
-            if err == "CANCELLED":
-                emit("Download paused — it will resume where it left off.")
-                return lines
-            if err is not None:
-                emit(f"ERROR: {err}")
-                return lines
-        try:
-            _json.loads(dest.read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001 — an unreadable meta file is an error
-            emit("ERROR: Part of the document reader arrived "
-                 "damaged. Download it again.")
-            return lines
+        for _attempt in range(2):
+            if dest.is_symlink() or not dest.is_file():
+                if dest.is_symlink():
+                    try:
+                        dest.unlink()
+                    except OSError:
+                        pass
+                err = download_file(
+                    f"https://huggingface.co/{GRANITE_REPO}/resolve/main/{rel}",
+                    dest, emit, f"document reader ({rel})", cancel_event)
+                if err == "CANCELLED":
+                    emit("Download paused — it will resume where it left off.")
+                    return lines
+                if err is not None:
+                    emit(f"ERROR: {err}")
+                    return lines
+            try:
+                if not 0 < _regular_size(dest) <= 1048576:
+                    raise ValueError("meta file is not a small file")
+
+                def _no_duplicates(pairs):
+                    record = {}
+                    for key, value in pairs:
+                        if key in record:
+                            raise ValueError("duplicate key")
+                        record[key] = value
+                    return record
+
+                parsed = _json.loads(
+                    dest.read_text(encoding="utf-8"),
+                    object_pairs_hook=_no_duplicates)
+                if not isinstance(parsed, dict):
+                    raise ValueError("meta file is not a record")
+                break
+            except Exception:  # noqa: BLE001 — damaged meta re-downloads once
+                try:
+                    dest.unlink()
+                except OSError:
+                    pass
+                if _attempt:
+                    emit("ERROR: Part of the document reader arrived "
+                         "damaged. Download it again.")
+                    return lines
     try:
         from ..vision_backend import granite_ready as _ready
         if _ready():
             emit("Local document reader (Granite-Docling-258M) ready.")
+        else:
+            emit("ERROR: The document reader download finished "
+                 "but it is not usable yet - try setup again.")
     except Exception:  # noqa: BLE001 — the lines already say what landed
-        pass
+        emit("ERROR: The document reader download finished "
+             "but it could not be checked - try setup again.")
     return lines
 
 
@@ -474,10 +540,11 @@ def request_vlm_download(kind: str = "qwen3",
     "failed", "reason": str} — a caller that only wants to KNOW
     whether vision is available reads qwen3_vlm_ready() /
     vlm_download_status() instead."""
-    kind = str(kind or "qwen3").strip().lower()
+    kind = str(kind or "qwen3").strip().lower() \
+        if isinstance(kind, str) else ""
     if kind not in ("qwen3", "granite"):
         return {"started": False, "status": "failed",
-                "reason": f"unknown vision download kind {kind!r} "
+                "reason": "unknown vision download kind "
                           "(qwen3 or granite)"}
     ready_fn = (qwen3_vlm_ready if kind == "qwen3" else None)
     ensure_fn = (ensure_qwen3_vlm_assets if kind == "qwen3"
@@ -518,7 +585,8 @@ def request_vlm_download(kind: str = "qwen3",
                 except Exception as exc:  # noqa: BLE001 — thread must not die loudly
                     ok = False
                     with _vlm_download_lock:
-                        _vlm_download_state[kind]["error"] = str(exc)
+                        _vlm_download_state[kind]["error"] = \
+                            plain_error_text(exc)
                 with _vlm_download_lock:
                     _vlm_download_state[kind]["status"] = (
                         "ready" if ok else "failed")

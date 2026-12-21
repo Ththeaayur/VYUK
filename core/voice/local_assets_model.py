@@ -98,8 +98,10 @@ def _bundled_child(*parts: str) -> Path | None:
 def model_tier_for(filename: str) -> tuple[str, dict] | None:
     """Returns (tier_name, tier_dict) when `filename` is one of the
     auto-downloadable tier models, else None (a custom model)."""
+    if not isinstance(filename, str):
+        return None
     for tier_name, tier in MODEL_TIERS.items():
-        if tier["file"] == filename:
+        if tier["file"].casefold() == filename.casefold():
             return (tier_name, tier)
     return None
 
@@ -117,7 +119,7 @@ def _valid_ram_gb(value) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     ram = float(value)
-    if not math.isfinite(ram) or ram <= 0:
+    if not math.isfinite(ram) or ram <= 0 or ram > 100000:
         return None
     return ram
 
@@ -132,8 +134,10 @@ def total_ram_gb() -> float | None:
     try:
         import psutil
 
-        total = _valid_ram_gb(psutil.virtual_memory().total)
-        return total / 1_000_000_000 if total is not None else None
+        raw = psutil.virtual_memory().total
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        return _valid_ram_gb(raw / 1_000_000_000)
     except Exception:  # noqa: BLE001 — sizing must never break setup
         return None
 
@@ -314,12 +318,27 @@ def write_machine_profile(profile: dict, data_dir=None) -> Path:
     best-effort)."""
     import json
 
+    if not isinstance(profile, dict):
+        raise ValueError("machine profile must be a record")
+    text = json.dumps(profile, indent=2, sort_keys=True)
+    if len(text) > 65536:
+        raise ValueError("machine profile is too large")
     path = machine_profile_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(profile, indent=2, sort_keys=True),
-                   encoding="utf-8")
-    os.replace(tmp, path)
+    import tempfile
+
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -329,9 +348,11 @@ def read_machine_profile(data_dir=None) -> dict | None:
     import json
 
     try:
-        data = json.loads(
-            machine_profile_path(data_dir).read_text(
-                encoding="utf-8"))
+        profile_path = machine_profile_path(data_dir)
+        if profile_path.is_symlink() \
+                or profile_path.stat().st_size > 65536:
+            return None
+        data = json.loads(profile_path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 — absent/corrupt: not measured
         return None
     return data if isinstance(data, dict) else None
@@ -390,7 +411,7 @@ def machine_profile_sentence(profile: dict | None) -> str:
                 if ram is not None else "RAM unknown")
     cores = profile.get("cpu_cores")
     if isinstance(cores, bool) or not isinstance(cores, int) \
-            or cores < 1:
+            or cores < 1 or cores > 100000:
         cores = None
     cores_part = (f"{cores} core" + ("s" if cores != 1 else "")
                   if cores is not None else "cores unknown")
@@ -400,7 +421,7 @@ def machine_profile_sentence(profile: dict | None) -> str:
     gpu_part = (f"dedicated graphics ({gpu})" if gpu
                 else "no dedicated graphics")
     tier = profile.get("local_tier")
-    if tier not in MODEL_TIERS:
+    if not isinstance(tier, str) or tier not in MODEL_TIERS:
         tier = "balanced"
     tier_part = f"running the {tier.capitalize()} brain"
     return f"{ram_part}, {cores_part}, {gpu_part} — {tier_part}."
@@ -411,37 +432,53 @@ def explicit_model_file() -> str | None:
     .env), or None when nothing was set and the config value is just
     the built-in default — the distinction that makes a file "their
     pick" rather than "the default"."""
-    value = (config_spec.explicit("LOCAL_MODEL_FILE") or "").strip()
-    if not value:
+    raw = config_spec.explicit("LOCAL_MODEL_FILE")
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value or len(value) > 255:
         return None
     if value != Path(value).name or value in (".", ".."):
+        return None
+    if any(c in value for c in '\\/:*?"<>|') \
+            or any(ord(c) < 32 or ord(c) == 127
+                   or 0x202A <= ord(c) <= 0x202E
+                   or 0x2066 <= ord(c) <= 0x2069
+                   or ord(c) in (0x200B, 0x200C, 0x200D, 0xFEFF)
+                   for c in value):
+        return None
+    if value.endswith((".", " ")):
+        return None
+    stem = value.split(".", 1)[0].upper()
+    if not stem:
+        return None
+    if stem in {"CON", "PRN", "AUX", "NUL"} or (
+            len(stem) == 4 and stem[:3] in ("COM", "LPT")
+            and stem[3].isdigit()):
         return None
     return value
 
 
 def _existing_tier_file() -> str | None:
-    """A tier GGUF already fully downloaded in data/models, if any:
-    the configured file first, then the biggest tier present.
-
-    GAPS-22 (B-V1): the scan goes through
-    ``model_manager.resolve_model`` now — the one resolution, over
-    real discovery with the readiness floor — instead of a second
-    hand-rolled candidate loop. Behaviour is preserved exactly,
-    including the tier-only rule: a configured file that is not a
-    tier file is not preferred here (the explicit pick is
-    ``effective_model()``'s own first branch, above) — a
-    configured custom file still falls through to the biggest
-    tier present, as before.
-    """
-    from ..model_manager import discover_models, resolve_model
-
     configured = (config.local_model_file or "").strip() or None
-    if configured is not None and model_tier_for(configured) is None:
-        configured = None
-    resolved = resolve_model(discover_models(DATA_DIR),
-                             preferred_file=configured,
-                             min_bytes=MIN_MODEL_BYTES)
-    return resolved["file"] if resolved["status"] == "ok" else None
+    candidates = []
+    if configured is not None and model_tier_for(configured):
+        candidates.append(model_tier_for(configured)[1]["file"])
+    for tier_name in ("quality", "balanced", "lite"):
+        filename = MODEL_TIERS[tier_name]["file"]
+        if filename not in candidates:
+            candidates.append(filename)
+    for filename in candidates:
+        if _gguf_plausible(MODELS_DIR / filename):
+            return filename
+    return None
+
+
+def _serving_file_for(filename: str) -> str:
+    if _gguf_plausible(MODELS_DIR / filename):
+        return filename
+    bundled = bundled_model_path()
+    return bundled.name if bundled is not None else filename
 
 
 def effective_model() -> dict:
@@ -461,6 +498,7 @@ def effective_model() -> dict:
             "label": found[1]["label"] if found else picked,
             "source": "your pick",
             "ram_gb": ram_gb,
+            "serving_file": _serving_file_for(picked),
         }
     existing = _existing_tier_file()
     if existing:
@@ -471,6 +509,7 @@ def effective_model() -> dict:
             "label": tier["label"],
             "source": "already downloaded",
             "ram_gb": ram_gb,
+            "serving_file": existing,
         }
     tier_name = auto_tier_for_ram(ram_gb)
     tier = MODEL_TIERS[tier_name]
@@ -480,6 +519,7 @@ def effective_model() -> dict:
         "label": tier["label"],
         "source": "auto",
         "ram_gb": ram_gb,
+        "serving_file": _serving_file_for(tier["file"]),
     }
 
 
@@ -496,7 +536,7 @@ def explicit_n_ctx() -> int | None:
     unreadable. Mirrors explicit_model_file(): a hand-set value is
     the user's own tuning and always wins over the RAM rules."""
     raw = (config_spec.explicit("LLM_N_CTX") or "").strip()
-    if not raw:
+    if not raw or not raw.isascii() or not raw.isdigit():
         return None
     try:
         value = int(raw)
@@ -539,12 +579,28 @@ MIN_CUSTOM_MODEL_BYTES = 10_000_000
 
 
 def _gguf_plausible(path: Path) -> bool:
+    import stat as _stat
+
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if path.is_symlink() or not _stat.S_ISREG(info.st_mode):
+        return False
     floor = MIN_MODEL_BYTES
+    found = model_tier_for(path.name)
+    if found:
+        try:
+            gb = float(found[1].get("gb") or 0)
+        except (TypeError, ValueError):
+            gb = 0
+        if gb > 0:
+            floor = max(floor, int(gb * 800_000_000))
     picked = explicit_model_file()
-    if picked and path.name == picked \
+    if picked and path.name.casefold() == picked.casefold() \
             and model_tier_for(picked) is None:
         floor = MIN_CUSTOM_MODEL_BYTES
-    if _size(path) <= floor:
+    if info.st_size <= floor:
         return False
     try:
         with open(path, "rb") as handle:
@@ -558,6 +614,18 @@ def _size(path: Path) -> int:
         return path.stat().st_size
     except OSError:
         return 0
+
+
+def _regular_size(path: Path) -> int:
+    import stat as _stat
+
+    try:
+        info = path.lstat()
+    except (OSError, TypeError, ValueError):
+        return 0
+    if path.is_symlink() or not _stat.S_ISREG(info.st_mode):
+        return 0
+    return info.st_size
 
 
 def bundled_model_path() -> Path | None:
@@ -580,7 +648,8 @@ def bundled_model_path() -> Path | None:
                              min_bytes=MIN_MODEL_BYTES)
     if resolved["status"] != "ok":
         return None
-    return models / resolved["file"]
+    candidate = models / resolved["file"]
+    return candidate if _gguf_plausible(candidate) else None
 
 
 def model_path() -> Path:

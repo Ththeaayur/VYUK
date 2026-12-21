@@ -407,7 +407,10 @@ def paste_snippet(name: str) -> str:
 
         _pw_blocked = input_guard.typing_blocked_reason()
     except Exception:  # noqa: BLE001
-        _pw_blocked = None
+        return (f"Snippet '{key}' was not pasted: the "
+                "password-field check could not run, so "
+                "pasting was refused rather than risk typing "
+                "into a password field.")
     if _pw_blocked:
         return _pw_blocked
     try:
@@ -431,15 +434,25 @@ def paste_snippet(name: str) -> str:
 
         known_chars = clipboard_text_chars()
         if known_chars is not None:
-            current = read_clipboard_text_prefix(len(text))
-            if known_chars != len(text) or (
-                    current is not None and current != text):
+            current = read_clipboard_text_prefix(len(text) + 1)
+            if known_chars != len(text) or current != text:
+                return (f"Snippet '{key}' was not pasted: another "
+                        "app changed the clipboard after it was "
+                        "placed, so pressing Ctrl+V would have "
+                        "pasted the wrong content.")
+        else:
+            import pyperclip
+
+            if pyperclip.paste() != text:
                 return (f"Snippet '{key}' was not pasted: another "
                         "app changed the clipboard after it was "
                         "placed, so pressing Ctrl+V would have "
                         "pasted the wrong content.")
     except Exception:
-        pass
+        return (f"Snippet '{key}' is on the clipboard, but it "
+                "could not be read back to confirm it stayed, "
+                "so Ctrl+V was not pressed — press Ctrl+V "
+                "yourself to use it.")
     try:
         chord = control.press_hotkey("ctrl+v")
     except Exception as e:  # noqa: BLE001

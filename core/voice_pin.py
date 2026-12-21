@@ -44,8 +44,8 @@ _MAX_PIN_FILE_BYTES = 65536
 
 _DIGIT_RUN = r"\d(?:[ ]?\d){3,7}"
 _PIN_PHRASE_SEARCH_RE = re.compile(
-    r"(?:voice\s+pin|unlock\s+voice|my\s+voice\s+pin\s+is)"
-    r"\s+(" + _DIGIT_RUN + r")(?![ ]?\d)",
+    r"\b(?:voice[\s-]*pin|my\s+(?:voice\s+)?pin|unlock\s+voice|pin)"
+    r"\s*(?:is\s+)?[:=]?\s*(\d(?:[ ]?\d){3,})",
     re.IGNORECASE)
 _PIN_PHRASE_RE = re.compile(
     r"^\s*(?:please\s+)?"
@@ -63,7 +63,7 @@ def normalize_pin_digits(text) -> str | None:
     fold to ASCII; digit lookalikes that no transcript can
     carry (superscripts and kin) refuse."""
     raw = str(text or "").strip().replace(" ", "")
-    if not raw:
+    if not raw or len(raw) > 64:
         return None
     out = []
     for char in raw:
@@ -117,6 +117,8 @@ def _attempts_path(data_dir: str) -> str:
 
 
 def _read_pin_file(data_dir: str) -> bytes | None:
+    if os.path.islink(_pin_path(data_dir)):
+        return b""
     try:
         with open(_pin_path(data_dir), "rb") as fh:
             blob = fh.read(_MAX_PIN_FILE_BYTES + 1)
@@ -157,11 +159,27 @@ def has_voice_pin(data_dir: str) -> bool:
     return get_voice_pin(data_dir) is not None
 
 
+def _loads_no_duplicates(text):
+    def hook(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
+    return json.loads(text, object_pairs_hook=hook)
+
+
 def _load_attempts(data_dir: str, now: float) -> dict:
     path = _attempts_path(data_dir)
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+        if os.path.islink(path):
+            raise OSError("linked attempts")
+        with open(path, "rb") as fh:
+            raw = fh.read(65537)
+        if len(raw) > 65536:
+            raise OSError("oversized attempts")
+        data = _loads_no_duplicates(raw.decode("utf-8"))
     except FileNotFoundError:
         return {"failed": 0, "locked_until": 0.0}
     except (OSError, ValueError):
@@ -179,13 +197,18 @@ def _load_attempts(data_dir: str, now: float) -> dict:
     if isinstance(failed, bool) or not isinstance(failed, int) \
             or failed < 0:
         failed = MAX_FAILED_ATTEMPTS
+    failed = min(failed, MAX_FAILED_ATTEMPTS)
     locked_until = data.get("locked_until")
+    try:
+        locked_value = float(locked_until)
+    except (TypeError, ValueError, OverflowError):
+        locked_value = float("nan")
     if isinstance(locked_until, bool) \
             or not isinstance(locked_until, (int, float)) \
-            or not math.isfinite(locked_until):
-        locked_until = now + LOCK_SECONDS if failed else 0.0
+            or not math.isfinite(locked_value):
+        locked_value = now + LOCK_SECONDS if failed else 0.0
     return {"failed": failed,
-            "locked_until": min(float(locked_until),
+            "locked_until": min(locked_value,
                                 now + LOCK_SECONDS)}
 
 
@@ -228,12 +251,26 @@ def _clear_attempts(data_dir: str) -> None:
         pass
 
 
+def _valid_now(now_epoch):
+    if now_epoch is None:
+        return time.time()
+    if isinstance(now_epoch, bool):
+        return None
+    try:
+        value = float(now_epoch)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def pin_lock_seconds_remaining(data_dir: str,
                                now_epoch: float | None = None) -> int:
     """Seconds until PIN checks for this data dir unlock, 0
     when not locked. Never more than the lock window, whatever
     the clock did."""
-    now = time.time() if now_epoch is None else float(now_epoch)
+    now = _valid_now(now_epoch)
+    if now is None:
+        return LOCK_SECONDS
     with _ATTEMPT_LOCK:
         state = _merged_attempts(data_dir, now)
     remaining = state["locked_until"] - now
@@ -252,13 +289,17 @@ def check_voice_pin(data_dir: str, pin: str,
     stored = get_voice_pin(data_dir)
     if stored is None:
         return False
-    now = time.time() if now_epoch is None else float(now_epoch)
-    candidate = normalize_pin_digits(pin) or ""
+    now = _valid_now(now_epoch)
+    if now is None:
+        return False
+    candidate = _valid_pin_shape(pin)
+    if candidate is None:
+        return False
     with _ATTEMPT_LOCK:
         state = _merged_attempts(data_dir, now)
         if state["locked_until"] > now:
             return False
-        if candidate and hmac.compare_digest(candidate, stored):
+        if hmac.compare_digest(candidate, stored):
             if state["failed"] or state["locked_until"]:
                 _clear_attempts(data_dir)
             return True
@@ -355,7 +396,12 @@ def resolve_owner_pin_dir(base) -> str:
     base data dir. Every owner-PIN surface resolves through
     here so two different PINs can never both be live."""
     owner_root = os.path.join(str(base), "profiles", "owner")
-    if has_voice_pin(owner_root):
+    expected = os.path.join(
+        os.path.realpath(str(base)), "profiles", "owner")
+    if not os.path.islink(owner_root) \
+            and os.path.normcase(os.path.realpath(owner_root)) \
+            == os.path.normcase(expected) \
+            and has_voice_pin(owner_root):
         return owner_root
     return str(base)
 
@@ -372,18 +418,24 @@ def set_owner_voice_pin(base, pin: str) -> str:
         if digits is None:
             raise ValueError(
                 "A voice PIN is 4 to 8 digits - nothing else.")
-        guest_pin = get_voice_pin(guest_root)
+        guest_pin = (None if os.path.islink(guest_root)
+                     else get_voice_pin(guest_root))
         if guest_pin is not None and hmac.compare_digest(
                 digits, guest_pin):
             raise ValueError(
                 "That PIN is already the second person's PIN - "
                 "pick a different one.")
-        target = owner_root if os.path.isdir(owner_root) else base
+        owner_real = os.path.isdir(owner_root) \
+            and not os.path.islink(owner_root)
+        target = owner_root if owner_real else base
         other = base if target == owner_root else owner_root
         path = set_voice_pin(target, digits)
-        if has_voice_pin(other) or os.path.exists(_pin_path(other)):
-            _delete_pin_file(other)
+        if other == base or owner_real:
+            if has_voice_pin(other) or os.path.exists(
+                    _pin_path(other)):
+                _delete_pin_file(other)
         return path
     _delete_pin_file(base)
-    _delete_pin_file(owner_root)
+    if not os.path.islink(owner_root):
+        _delete_pin_file(owner_root)
     return _pin_path(base)

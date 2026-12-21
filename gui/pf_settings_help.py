@@ -56,7 +56,7 @@ SETTING_EXPLANATIONS = (
         "presence", "Presence",
         "How VYUK lives on this PC — starting by herself, "
         "the floating orb, and speaking first.",
-        "Settings → Presence",
+        "Settings → Connections → Presence",
         "wiring: reset presence to the shipped defaults"),
     SettingExplanation(
         "privacy_security", "Privacy & security",
@@ -197,8 +197,9 @@ class SettingsExplainedWidget(QWidget):
             self.rows_layout.addWidget(_muted(item.plain_line))
             if item.reset_seam:
                 self.rows_layout.addWidget(_muted(
-                    f"Reset: {item.reset_seam} (wiring step "
-                    "adds the working reset button)."))
+                    "Reset: Settings → Advanced → Settings "
+                    "store has a reset button for each stored "
+                    "setting."))
         self.empty_label.setVisible(not shown)
         if not shown:
             self.empty_label.setText(
@@ -361,11 +362,11 @@ HELP_INDEX = (
     HelpTopic(
         "find_a_setting", "Find a setting",
         "Open Settings and type in the search box at the "
-        "top: matching cards stay visible and the rest "
-        "hide, including cards behind Advanced. "
+        "top: a results list shows the matching cards, "
+        "best match first, and picking one jumps to it. "
         "Next step: if search finds nothing, clear it and "
-        "browse Advanced — every card lives there "
-        "or on the main Settings page.",
+        "browse the sections on the left — every card "
+        "lives in one of them.",
         ("settings", "find", "search", "where")),
     HelpTopic(
         "what_she_remembers", "What does VYUK remember?",

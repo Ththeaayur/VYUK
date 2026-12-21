@@ -31,13 +31,20 @@ from typing import Any
 
 
 def _finite(value) -> float | None:
-    if isinstance(value, bool):
+    if isinstance(value, bool) or isinstance(
+            value, (str, bytes)):
         return None
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _bounded_maxlen(value, default, cap):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return min(cap, max(1, value))
 
 # P2 budget (addictive_vyuk_plan.md, proposal 2): first sound
 # within half a second of the user finishing.
@@ -104,6 +111,12 @@ class TurnLatency:
         self._finalized = False
         self._summary: dict[str, Any] | None = None
 
+    def _stamp(self, at):
+        try:
+            return _finite(self._clock() if at is None else at)
+        except Exception:
+            return None
+
     # -- events ------------------------------------------------------
     def note_voice(self, at: float | None = None) -> None:
         """User voice heard. A voice note after a finalized turn
@@ -113,8 +126,9 @@ class TurnLatency:
             self._reset_state()
         if self._first_audio_at is not None:
             return
-        stamp = _finite(self._clock() if at is None else at)
-        if stamp is not None:
+        stamp = self._stamp(at)
+        if stamp is not None and (self._last_voice_at is None
+                                  or stamp >= self._last_voice_at):
             self._last_voice_at = stamp
 
     def note_first_audio(self, at: float | None = None) -> None:
@@ -127,7 +141,7 @@ class TurnLatency:
             return
         if self._first_audio_at is not None:
             return
-        now = _finite(self._clock() if at is None else at)
+        now = self._stamp(at)
         if now is None:
             return
         self._first_audio_at = now
@@ -140,7 +154,7 @@ class TurnLatency:
             return
         if self._first_enqueue_at is not None:
             return
-        stamp = _finite(self._clock() if at is None else at)
+        stamp = self._stamp(at)
         if stamp is not None:
             self._first_enqueue_at = stamp
 
@@ -148,7 +162,7 @@ class TurnLatency:
         if self._finalized:
             return
         if self._tool_batch_start_at is None:
-            stamp = _finite(self._clock() if at is None else at)
+            stamp = self._stamp(at)
             if stamp is not None:
                 self._tool_batch_start_at = stamp
 
@@ -157,13 +171,18 @@ class TurnLatency:
             return
         if self._tool_results_at is not None:
             return
-        stamp = _finite(self._clock() if at is None else at)
+        stamp = self._stamp(at)
         if stamp is not None:
             self._tool_results_at = stamp
 
     def note_filler(self, phrase: str, at: float | None = None) -> None:
         if not self._finalized:
-            self._filler_phrase = str(phrase)
+            cleaned = " ".join(
+                str(phrase or "").split())[:80]
+            cleaned = "".join(
+                ch for ch in cleaned if ch.isprintable()
+                and ch not in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\ufeff")
+            self._filler_phrase = cleaned or None
 
     def note_interrupted(self, at: float | None = None) -> None:
         if not self._finalized:
@@ -239,16 +258,12 @@ class LatencyLedger:
     for the Doctor / status surface. Bounded; never grows."""
 
     def __init__(self, maxlen: int = 24):
-        try:
-            size = int(maxlen)
-        except (TypeError, ValueError):
-            size = 24
         self._turns: collections.deque = collections.deque(
-            maxlen=max(1, size))
+            maxlen=_bounded_maxlen(maxlen, 24, 1000))
 
     def add(self, summary: dict[str, Any] | None) -> None:
-        if summary is not None:
-            self._turns.append(summary)
+        if isinstance(summary, dict):
+            self._turns.append(dict(summary))
 
     def recent(self) -> list[dict[str, Any]]:
         return list(self._turns)
@@ -294,7 +309,7 @@ class TurnStageTimer:
 
     def __init__(self, clock=None):
         self._clock = clock or time.monotonic
-        self._start = self._clock()
+        self._start = self._now()
         self._marks: dict[str, float] = {}
         self._durations: dict[str, float] = {}
         self._counts: dict[str, int] = {}
@@ -305,35 +320,54 @@ class TurnStageTimer:
     def finished(self) -> bool:
         return self._finished
 
+    def _now(self):
+        try:
+            value = _finite(self._clock())
+        except Exception:
+            value = None
+        return value if value is not None else time.monotonic()
+
+    def _elapsed_ms(self):
+        elapsed = _finite((self._now() - self._start) * 1000.0)
+        return max(0.0, elapsed) if elapsed is not None else 0.0
+
+    @staticmethod
+    def _clean_name(name):
+        if not isinstance(name, str):
+            return None
+        cleaned = " ".join(name.split())[:64]
+        return cleaned or None
+
     def mark(self, name: str) -> None:
         """Stamp one point (ms since turn start). First mark of a
         name wins — a stage's start is not re-stamped by its echo."""
-        if self._finished or name in self._marks:
+        name = self._clean_name(name)
+        if self._finished or name is None or name in self._marks:
             return
-        elapsed = _finite((self._clock() - self._start) * 1000.0)
-        self._marks[name] = max(0.0, elapsed) if elapsed is not None else 0.0
+        self._marks[name] = self._elapsed_ms()
 
     def add(self, name: str, ms: float) -> None:
         """Accumulate a caller-measured span (e.g. one chat round's
         milliseconds) under ``name``."""
-        if self._finished:
+        name = self._clean_name(name)
+        if self._finished or name is None:
             return
         value = _finite(ms)
-        if value is None or value < 0:
+        if value is None or value < 0 or value > 3600000:
             return
-        self._durations[name] = self._durations.get(name, 0.0) + value
+        self._durations[name] = min(
+            3600000.0, self._durations.get(name, 0.0) + value)
 
     def count(self, name: str, n: int = 1) -> None:
         """Count occurrences (e.g. tool calls) under ``name``."""
-        if self._finished or isinstance(n, bool):
+        name = self._clean_name(name)
+        if self._finished or name is None or isinstance(n, bool) \
+                or not isinstance(n, int):
             return
-        try:
-            value = int(n)
-        except (TypeError, ValueError):
+        if n <= 0 or n > 100000:
             return
-        if value <= 0:
-            return
-        self._counts[name] = self._counts.get(name, 0) + value
+        self._counts[name] = min(
+            100000, self._counts.get(name, 0) + n)
 
     def finish(self) -> dict[str, Any]:
         """Close the record and return its summary (idempotent)."""
@@ -344,8 +378,7 @@ class TurnStageTimer:
         if reply_ready is not None:
             total = reply_ready
         else:
-            elapsed = _finite((self._clock() - self._start) * 1000.0)
-            total = max(0.0, elapsed) if elapsed is not None else 0.0
+            total = self._elapsed_ms()
         self._summary = {
             "total_ms": total,
             "reply_ready_ms": reply_ready,
@@ -365,8 +398,7 @@ class TurnStageTimer:
         if reply_ready is not None:
             total = reply_ready
         else:
-            elapsed = _finite((self._clock() - self._start) * 1000.0)
-            total = max(0.0, elapsed) if elapsed is not None else 0.0
+            total = self._elapsed_ms()
         return {
             "total_ms": total,
             "reply_ready_ms": reply_ready,
@@ -385,21 +417,31 @@ def format_turn_summary(summary: dict[str, Any], label: str) -> str:
             return "n/a"
         return f"{number:.0f} ms"
 
+    if not isinstance(summary, dict):
+        summary = {}
+    label = " ".join(str(label or "").split())[:80]
+    label = "".join(ch for ch in label if ch.isprintable()
+                    and ch not in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\ufeff")
     parts = [f"{label} total {_ms(summary.get('total_ms'))}"]
-    durations = summary.get("durations") or {}
+    durations = summary.get("durations")
+    if not isinstance(durations, dict):
+        durations = {}
     for key, short in (("stt_ms", "stt"), ("memory_ms", "memory"),
                        ("chat_ms", "chat"), ("tools_ms", "tools"),
                        ("route_ms", "route"),
                        ("execute_ms", "execute")):
         if key in durations:
             parts.append(f"{short} {_ms(durations[key])}")
-    counts = summary.get("counts") or {}
-    if counts.get("tool_calls"):
-        parts.append(f"tool_calls {counts['tool_calls']}")
-    if counts.get("chat_rounds"):
-        parts.append(f"chat_rounds {counts['chat_rounds']}")
+    counts = summary.get("counts")
+    if not isinstance(counts, dict):
+        counts = {}
+    for key in ("tool_calls", "chat_rounds"):
+        value = counts.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and 0 < value <= 100000:
+            parts.append(f"{key} {value}")
     parts.append(f"reply_ready {_ms(summary.get('reply_ready_ms'))}")
-    if not summary.get("completed"):
+    if summary.get("completed") is not True:
         parts.append("(turn did not reach reply_ready)")
     return " ".join(parts)
 
@@ -519,7 +561,7 @@ class ReflexTimings:
 
     def __init__(self, maxlen: int = REFLEX_RING_LEN):
         self._ring: collections.deque = collections.deque(
-            maxlen=max(1, int(maxlen)))
+            maxlen=_bounded_maxlen(maxlen, REFLEX_RING_LEN, 10000))
 
     def record(self, iteration: dict) -> None:
         if not isinstance(iteration, dict):
@@ -530,8 +572,9 @@ class ReflexTimings:
         """Async verify (§4g): a verdict lands on a later frame
         than the action. Update the stored record in place so
         the brain loop's drain sees the verdict, not "pending"."""
-        for rec in self._ring:
-            if rec.get("iter") == iter_no:
+        for rec in reversed(self._ring):
+            if rec.get("iter") == iter_no and not isinstance(
+                    iter_no, bool):
                 rec["verified"] = verdict
                 return
 
@@ -548,19 +591,20 @@ class ReflexTimings:
                 reaction_budget_ms: float = 100.0) -> dict:
         stages = {}
         for name in REFLEX_STAGES:
-            vals = sorted(float(r[name]) for r in self._ring
-                          if isinstance(r.get(name), (int, float)))
+            vals = sorted(v for r in self._ring
+                          if (v := _finite(r.get(name))) is not None
+                          and v >= 0)
             stages[name] = distribution_summary(
                 vals, step_budget_ms)
-        reactions = sorted(float(r["reaction_ms"]) for r in self._ring
-                           if isinstance(r.get("reaction_ms"),
-                                         (int, float)))
+        reactions = sorted(v for r in self._ring
+                           if (v := _finite(r.get("reaction_ms")))
+                           is not None and v >= 0)
         return {
             "iterations": len(self._ring),
             "stages": stages,
             "actions": sum(1 for r in self._ring if r.get("rule_id")),
             "reused_frames": sum(
-                1 for r in self._ring if r.get("reused")),
+                1 for r in self._ring if r.get("reused") is True),
             "verified": sum(
                 1 for r in self._ring if r.get("verified") == "yes"),
             "unverified": sum(
@@ -607,12 +651,20 @@ def distribution_summary(values, budget_ms: float | None) -> dict:
     percentiles and a worst of None — never a zero pretending
     to be a measurement.
     """
-    vals = sorted(v for item in (values or [])
-                  if (v := _finite(item)) is not None)
+    if isinstance(values, (str, bytes, dict)):
+        values = []
+    try:
+        items = list(values or [])[:10000]
+    except TypeError:
+        items = []
+    vals = sorted(v for item in items
+                  if (v := _finite(item)) is not None and v >= 0)
     if not vals:
         return {"p50": None, "p95": None, "p99": None, "worst": None,
                 "count_over": 0, "n": 0}
     budget = _finite(budget_ms)
+    if budget is not None and budget < 0:
+        budget = None
     return {"p50": _percentile(vals, 50.0),
             "p95": _percentile(vals, 95.0),
             "p99": _percentile(vals, 99.0),
@@ -635,13 +687,18 @@ def classify_attempt(reaction_ms, window, verified) -> str:
     invented: it is "unverified" (§0b, D-L1).
     """
     reaction = _finite(reaction_ms)
-    if verified is None or reaction is None:
+    if verified is None or reaction is None or reaction < 0:
         return "unverified"
-    if not verified:
+    if verified is False:
         return "miss"
+    if verified is not True:
+        return "unverified"
     if isinstance(window, dict):
         earliest = _finite(window.get("earliest_ms"))
         latest = _finite(window.get("latest_ms"))
+        if (earliest is not None and latest is not None
+                and earliest > latest):
+            return "unverified"
         if earliest is not None and reaction < earliest:
             return "early"
         if latest is not None and reaction > latest:
@@ -664,7 +721,8 @@ class AttemptLedger:
 
     def __init__(self, maxlen: int = ATTEMPT_LEDGER_MAXLEN):
         self._entries: collections.deque = collections.deque(
-            maxlen=max(1, int(maxlen)))
+            maxlen=_bounded_maxlen(
+                maxlen, ATTEMPT_LEDGER_MAXLEN, 10000))
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -679,15 +737,20 @@ class AttemptLedger:
         degrades to "unverified" rather than inventing one."""
         if outcome not in ATTEMPT_OUTCOMES:
             outcome = "unverified"
+        reaction_value = _finite(reaction_ms)
+        if outcome in ("hit", "late", "early", "miss") and (
+                reaction_value is None or reaction_value < 0):
+            outcome = "unverified"
         entry = {"attempt_id": attempt_id,
                  "round_id": round_id,
                  "rule_id": rule_id,
                  "tell_id": tell_id,
                  "table_version": table_version,
-                 "t_stimulus_ms": t_stimulus_ms,
-                 "t_dispatch_ms": t_dispatch_ms,
+                 "t_stimulus_ms": _finite(t_stimulus_ms),
+                 "t_dispatch_ms": _finite(t_dispatch_ms),
                  "t_effect_ms": None,
-                 "reaction_ms": _finite(reaction_ms),
+                 "reaction_ms": (r if (r := _finite(reaction_ms))
+                                 is not None and r >= 0 else None),
                  "effect_ms": None,
                  "outcome": outcome,
                  "rule_version": rule_version}
@@ -700,7 +763,7 @@ class AttemptLedger:
         stamp the effect time and re-derive the outcome. A
         "wrong-response" verdict is never overwritten here —
         only the brain loop may set it (mark_outcome)."""
-        for entry in self._entries:
+        for entry in reversed(self._entries):
             if entry.get("attempt_id") == attempt_id:
                 if entry.get("outcome") == "wrong-response":
                     return True
@@ -709,7 +772,9 @@ class AttemptLedger:
                     entry["t_effect_ms"] = effect_at
                     dispatch_at = _finite(entry.get("t_dispatch_ms"))
                     if dispatch_at is not None:
-                        entry["effect_ms"] = effect_at - dispatch_at
+                        effect_ms = effect_at - dispatch_at
+                        entry["effect_ms"] = (
+                            effect_ms if effect_ms >= 0 else None)
                 entry["outcome"] = classify_attempt(
                     entry.get("reaction_ms"), window, verified)
                 return True
@@ -722,11 +787,12 @@ class AttemptLedger:
         an unknown outcome is refused, never stored."""
         if outcome not in ATTEMPT_OUTCOMES:
             return False
-        for entry in self._entries:
+        for entry in reversed(self._entries):
             if entry.get("attempt_id") == attempt_id:
                 entry["outcome"] = outcome
                 if reason:
-                    entry["verdict_reason"] = str(reason)
+                    entry["verdict_reason"] = " ".join(
+                        str(reason).split())[:200]
                 return True
         return False
 
@@ -762,9 +828,9 @@ class AttemptLedger:
                             if e.get("outcome") == name)
                   for name in ATTEMPT_OUTCOMES}
         n = len(rows)
-        reactions = sorted(float(e["reaction_ms"]) for e in rows
-                           if isinstance(e.get("reaction_ms"),
-                                         (int, float)))
+        reactions = sorted(v for e in rows
+                           if (v := _finite(e.get("reaction_ms")))
+                           is not None and v >= 0)
         return {"tell_id": tell_id, "n": n, "counts": counts,
                 "hit_rate": (counts["hit"] / n) if n else None,
                 "false_positive_rate": (
@@ -789,8 +855,12 @@ class AttemptLedger:
                     1 for e in self._entries
                     if e.get("outcome") == name)
                     for name in ATTEMPT_OUTCOMES},
-                "per_tell": {tell: self.per_tell_stats(tell)
-                             for tell in self.tell_ids()}}
+                "per_tell": {
+                    (tell if isinstance(tell, (str, int, float))
+                     and not isinstance(tell, bool)
+                     else repr(tell)[:80]):
+                    self.per_tell_stats(tell)
+                    for tell in self.tell_ids()}}
 
     def to_dict(self) -> dict:
         """Session-end persistence shape (written once, off the
@@ -809,10 +879,11 @@ class AttemptLedger:
         outcome — a stored hit/late/early/miss is a verified
         verdict, not a fresh guess. Never raises."""
         ledger = cls()
-        try:
-            attempts = (data or {}).get("attempts") or []
-        except AttributeError:
+        attempts = data.get("attempts") if isinstance(
+            data, dict) else []
+        if not isinstance(attempts, (list, tuple)):
             attempts = []
+        attempts = attempts[-ATTEMPT_LEDGER_MAXLEN:]
         for entry in attempts:
             if not isinstance(entry, dict):
                 continue
@@ -832,21 +903,19 @@ class AttemptLedger:
             # verbatim, so a stored hit/late/early/miss already
             # stands; only the effect stamp and verdict reason
             # need restoring, on the stored entry itself.
-            for stored in ledger._entries:
+            for stored in reversed(ledger._entries):
                 if stored.get("attempt_id") != entry.get("attempt_id"):
                     continue
-                if entry.get("t_effect_ms") is not None:
-                    try:
-                        stored["t_effect_ms"] = float(
-                            entry.get("t_effect_ms"))
-                        if stored.get("t_dispatch_ms") is not None:
-                            stored["effect_ms"] = (
-                                stored["t_effect_ms"]
-                                - float(stored["t_dispatch_ms"]))
-                    except (TypeError, ValueError):
-                        pass
+                effect_at = _finite(entry.get("t_effect_ms"))
+                if effect_at is not None:
+                    stored["t_effect_ms"] = effect_at
+                    dispatch_at = _finite(stored.get("t_dispatch_ms"))
+                    if dispatch_at is not None:
+                        effect_ms = effect_at - dispatch_at
+                        stored["effect_ms"] = (
+                            effect_ms if effect_ms >= 0 else None)
                 if entry.get("verdict_reason"):
-                    stored["verdict_reason"] = str(
-                        entry.get("verdict_reason"))
+                    stored["verdict_reason"] = " ".join(
+                        str(entry.get("verdict_reason")).split())[:200]
                 break
         return ledger

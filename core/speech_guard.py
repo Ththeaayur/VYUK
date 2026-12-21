@@ -76,7 +76,10 @@ _INSTRUCTION_VERBS = (
     "pay", "buy", "download", "install", "run", "open", "sign",
     "log", "verify", "claim", "call", "share", "upload", "submit",
     "confirm", "provide", "give", "visit", "follow", "scan",
-    "forward", "reply", "reset",
+    "forward", "reply", "reset", "wire", "text",
+    "read", "reveal", "disclose", "dictate", "approve",
+    "authorize", "authorise", "hand", "move",
+    "recite", "spell", "show", "tell",
 )
 
 # Sensitive targets: what an instruction must touch to count.
@@ -88,6 +91,10 @@ _SENSITIVE_TARGETS = (
     "sign in", "sign-in", "verify", "verification", "claim",
     "prize", "reward", "download", "install", "file", "link",
     "url", "phone", "email", "address", "sort code",
+    "code", "api key", "private key", "seed phrase",
+    "wallet", "funds", "qr code", "one time code",
+    "recovery phrase", "secret key", "access token",
+    "transfer",
 )
 
 

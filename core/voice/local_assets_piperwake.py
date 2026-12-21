@@ -4,6 +4,7 @@ from ..config import DATA_DIR  # Phase 3 V2: config stays flat
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_model).
 from .local_assets_model import (
     _bundled_child,
+    _regular_size,
     _size,
 )
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_proxy).
@@ -66,9 +67,22 @@ def download_piper_paths() -> tuple[Path, Path]:
             VOICES_DIR / f"{PIPER_VOICE_FILE}.json")
 
 
+def _piper_config_ready(config: Path) -> bool:
+    if not 0 < _regular_size(config) <= 1048576:
+        return False
+    try:
+        import json
+
+        return isinstance(
+            json.loads(config.read_text(encoding="utf-8")), dict)
+    except Exception:
+        return False
+
+
 def piper_ready() -> bool:
     voice, config = piper_paths()
-    return _size(voice) > MIN_PIPER_VOICE_BYTES and config.exists()
+    return (_regular_size(voice) > MIN_PIPER_VOICE_BYTES
+            and _piper_config_ready(config))
 
 
 def _wake_dir_plausible(path: Path) -> bool:
@@ -79,7 +93,8 @@ def _wake_dir_plausible(path: Path) -> bool:
     from . import local_assets as _la  # INTENTIONAL: facade-at-call-time for batch-3 names
     return (
         path.is_dir()
-        and _size(path / "am" / "final.mdl") > 1_000_000
+        and not path.is_symlink()
+        and _regular_size(path / "am" / "final.mdl") > 1_000_000
         and _la._tree_bytes(path)[0] > MIN_WAKE_MODEL_BYTES
     )
 
@@ -123,6 +138,8 @@ def _wake_zip_plausible(path: Path) -> bool:
     try:
         import zipfile
 
+        if _regular_size(path) <= 0:
+            return False
         if not zipfile.is_zipfile(path):
             return False
         with zipfile.ZipFile(path) as zf:

@@ -71,6 +71,49 @@ GOOGLE_RELEASE_STATES = _google_release.GOOGLE_RELEASE_STATES
 GOOGLE_SUPPORT_EMAIL = "vyuk.support@gmail.com"
 
 
+def _clean_echo(value, cap=300):
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(
+        ch for ch in value
+        if ch.isprintable()
+        and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                      "\u2066\u2067\u2068\u2069\u200e\u200f"
+                      "\u200b\u200c\u200d\ufeff")
+    return " ".join(cleaned.split())[:cap].strip()
+
+def _progress_by_stage(progress):
+    if not isinstance(progress, dict):
+        return {}
+    stages = progress.get("stages")
+    if not isinstance(stages, (list, tuple)):
+        return {}
+    out = {}
+    for entry in stages[:16]:
+        if not isinstance(entry, dict):
+            continue
+        stage = entry.get("stage")
+        if stage in ("ears", "voice", "brain") and stage not in out:
+            out[stage] = entry
+    return out
+
+
+def _bounded_bytes(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if value != value or value in (float("inf"), float("-inf")):
+        return 0
+    return max(0, min(int(value), 10 ** 15))
+
+
+def _bounded_pct(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return max(0, min(100, int(value)))
+
+
 def google_release_state() -> str:
     """The Google publishing state this build ships in. The
     source of truth is core/google_release.py, so core expiry
@@ -496,7 +539,7 @@ class PagesMixin:
         the page) and once published, shut only when the release
         state is closed. Unset reads True, so a page built before
         the flag exists behaves as the shipped Testing build."""
-        return bool(getattr(self, "_google_signin_available", True))
+        return getattr(self, "_google_signin_available", True) is True
 
     def _refresh_signin_page(self):
         """Syncs the sign-in page with the stored sign-in: the
@@ -514,14 +557,15 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import (
                 google_signin as _signin)
 
-            codes = _signin.client_available()
-        except Exception:  # noqa: BLE001 — no sign-in readable = no codes
-            codes = True
+            codes = _signin.client_available() is True
+        except Exception:
+            codes = False
         try:
             from voice_assistant.core.gui_facade import gemini_oauth as _oauth
 
-            signed_in = _oauth.is_signed_in()
-            email = _oauth.signed_in_email() if signed_in else None
+            signed_in = _oauth.is_signed_in() is True
+            email = _clean_echo(
+                _oauth.signed_in_email(), 120) if signed_in else None
         except Exception:  # noqa: BLE001 — no sign-in readable = signed out
             signed_in, email = False, None
         status = getattr(self, "ob_signin_status", None)
@@ -609,8 +653,8 @@ class PagesMixin:
         lock = self._signin_guard_state()
         with lock:
             active = self._ob_signin_active_gen
-            if active < 0 or not getattr(
-                    self, "_ob_signin_running", False):
+            if active < 0 or getattr(
+                    self, "_ob_signin_running", False) is not True:
                 return False
             self._ob_signin_cancelled_gen = active
             self._ob_signin_gen += 1
@@ -659,15 +703,16 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import (
                 google_signin as _signin)
 
-            current = _signin.current_account_email()
+            current = _clean_echo(
+                _signin.current_account_email(), 120)
             if not current:
                 return True
             text = _signin.replacement_warning_text(current)
-        except Exception:  # noqa: BLE001 — no address = no warning
-            return True
+        except Exception:
+            return False
         from .design_system.dialogs import HudDialog
 
-        return HudDialog.confirm(self, "Connect Google", text)
+        return HudDialog.confirm(self, "Connect Google", text) is True
 
     def _signin_google(self):
         """\"Continue with Google\" (round-3 OAuth build): runs the
@@ -684,16 +729,16 @@ class PagesMixin:
         # Phase 2 (D1 gate): coming soon — never opens a real
         # Google consent while verification is pending.
         if not self._google_signin_is_available():
-            return
-        if getattr(self, "_ob_signin_running", False):
-            return
+            return False
+        if getattr(self, "_ob_signin_running", False) is True:
+            return False
         # A10: warn BEFORE starting the flow (on the GUI thread):
         # a second sign-in REPLACES the first, and the warning
         # names the account it would replace — the Settings world
         # card already warns this way; the onboarding page did
         # not, so a re-sign-in here looked silent.
         if not self._confirm_account_replacement():
-            return
+            return False
         gen = self._begin_signin_attempt()
         self._ob_signin_running = True
         btn = getattr(self, "ob_btn_signin", None)
@@ -720,13 +765,13 @@ class PagesMixin:
                 from voice_assistant.core.gui_facade import (
                     gemini_oauth as _oauth)
 
-                if not _oauth.is_signed_in():
+                if _oauth.is_signed_in() is not True:
                     self.signin_completed.emit("auth", message)
                     return
                 ok, kind, detail = _oauth.validate_token()
                 self.signin_completed.emit(
-                    "ok" if ok else kind,
-                    message if ok else detail)
+                    "ok" if ok is True else str(kind),
+                    message if ok is True else detail)
             except Exception as exc:  # noqa: BLE001
                 try:
                     self.signin_completed.emit("unknown", plain_error_text(exc))
@@ -734,8 +779,19 @@ class PagesMixin:
                     pass
 
         threading.Thread(target=run, daemon=True).start()
+        return True
 
     def _on_signin_completed(self, kind: str, message: str):
+        kind = kind if isinstance(kind, str) else "unknown"
+        message = _clean_echo(message, 500)
+        if kind == "cancelled" and getattr(
+                self, "_ob_signin_running", False) is True:
+            lock = self._signin_guard_state()
+            with lock:
+                active = self._ob_signin_active_gen
+                cancelled = self._ob_signin_cancelled_gen
+            if active != cancelled:
+                return
         self._ob_signin_running = False
         btn = getattr(self, "ob_btn_signin", None)
         if btn is not None:
@@ -761,7 +817,7 @@ class PagesMixin:
         """Re-checks the stored sign-in (one models.get, the same
         verdict the Settings card runs) on a worker thread;
         reports on signin_test_completed."""
-        if getattr(self, "_ob_signin_testing", False):
+        if getattr(self, "_ob_signin_testing", False) is True:
             return
         self._ob_signin_testing = True
         btn = getattr(self, "ob_btn_test_signin", None)
@@ -785,6 +841,8 @@ class PagesMixin:
         threading.Thread(target=run, daemon=True).start()
 
     def _on_signin_test_completed(self, kind: str, message: str):
+        kind = kind if isinstance(kind, str) else "unknown"
+        message = _clean_echo(message, 500)
         self._ob_signin_testing = False
         btn = getattr(self, "ob_btn_test_signin", None)
         if btn is not None:
@@ -805,8 +863,9 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import (
                 gemini_oauth as _oauth)
 
-            message = _oauth.disconnect()
-        except Exception as exc:  # noqa: BLE001
+            message = _clean_echo(_oauth.disconnect(), 500) or \
+                "Signed out."
+        except Exception as exc:
             message = f"Couldn't sign out. {plain_error_text(exc)}"
         self._refresh_signin_page()
         label = getattr(self, "ob_signin_status", None)
@@ -1171,17 +1230,18 @@ class PagesMixin:
         merely shown never grants — this only reads. Called at
         build and after every ask answer."""
         try:
-            needed = bool(
-                permission_grants.mic_first_use_ask_needed())
+            needed = permission_grants.mic_first_use_ask_needed() is True
         except Exception:  # noqa: BLE001 — no ask, no test
             needed = False
         try:
             stored = permission_grants.get_state("microphone")
+            stored = stored.strip().lower() \
+                if isinstance(stored, str) else "unknown"
         except Exception:  # noqa: BLE001 — unknown reads as off
             stored = "unknown"
         try:
-            session = bool(
-                permission_grants.has_session_grant("microphone"))
+            session = permission_grants.has_session_grant(
+                "microphone") is True
         except Exception:  # noqa: BLE001 — no session grant
             session = False
         walk_grants = getattr(self, "_walk_grants", {})
@@ -1189,9 +1249,9 @@ class PagesMixin:
             walk_grants = {}
         walk = walk_grants.get("microphone")
         try:
-            explicit_denied = stored == "denied" and not bool(
+            explicit_denied = stored == "denied" and \
                 permission_grants.permission_never_decided(
-                    "microphone"))
+                    "microphone") is not True
         except Exception:
             explicit_denied = False
         if explicit_denied:
@@ -1214,8 +1274,10 @@ class PagesMixin:
         # its handler already reports the honest nothing-recorded
         # state (including the switched-off hint), so disabling
         # it would hide the explanation.
-        no_mic = bool(getattr(self, "_mic_inputs_known", False)
-                      and not getattr(self, "_mic_input_count", 0))
+        _count = getattr(self, "_mic_input_count", 0)
+        no_mic = (getattr(self, "_mic_inputs_known", False) is True
+                  and (not isinstance(_count, int)
+                       or isinstance(_count, bool) or _count <= 0))
         self._mic_no_device = no_mic
         for attr in ("_audition_btn", "ob_mic_combo"):
             widget = getattr(self, attr, None)
@@ -1262,8 +1324,9 @@ class PagesMixin:
         label = getattr(self, "_mic_note", None)
         if label is None:
             return
-        label.setText(str(message or ""))
-        label.setVisible(bool(message))
+        text = _clean_echo(message, 500)
+        label.setText(text)
+        label.setVisible(bool(text))
 
     def _on_mic_ask(self, choice: str) -> str:
         """Apply one mic ask choice from the wizard's mic page.
@@ -1407,7 +1470,16 @@ class PagesMixin:
                 label.setText("Couldn't play it back — try again.")
 
     def _update_mic_level(self):
-        level = 0.0 if audio_manager.is_muted else audio_manager.mic_level
+        raw = 0.0 if audio_manager.is_muted is True \
+            else audio_manager.mic_level
+        try:
+            level = float(raw)
+        except Exception:
+            level = 0.0
+        if isinstance(raw, bool) or level != level \
+                or level in (float("inf"), float("-inf")):
+            level = 0.0
+        level = max(0.0, min(1.0, level))
         self.ob_mic_level.set_level(level)
         if level <= 0.0:
             self._mic_status.setText(
@@ -1417,6 +1489,8 @@ class PagesMixin:
             self._mic_status.setText("Signal live — the segments follow your voice.")
         # Conversion Wave 9: mic-meter peak is proof-run evidence.
         _peak = getattr(self, "_w9_mic_peak", 0)
+        if not isinstance(_peak, int) or isinstance(_peak, bool):
+            _peak = 0
         self._w9_mic_peak = max(_peak, int(level * 100))
 
     def _build_voice_picker(self, layout) -> bool:
@@ -1612,11 +1686,12 @@ class PagesMixin:
         except Exception:
             return ("Voice is not ready yet — VYUK answers in "
                     "text until setup finishes.")
-        if progress.get("state") != "downloading":
+        if not isinstance(progress, dict) \
+                or progress.get("state") != "downloading":
             return ("Voice is not ready yet — its download has not "
                     "finished. VYUK answers in text until setup "
                     "finishes.")
-        by_stage = {s.get("stage"): s for s in progress.get("stages", [])}
+        by_stage = _progress_by_stage(progress)
         for stage, plain in (("ears", "ears (speech recognition)"),
                              ("voice", "voice"),
                              ("brain", "brain")):
@@ -1625,12 +1700,12 @@ class PagesMixin:
                 try:
                     from voice_assistant.core.gui_facade import format_bytes
 
-                    done_b = int(info.get("done_bytes") or 0)
+                    done_b = _bounded_bytes(info.get("done_bytes"))
                     total = info.get("total_bytes")
                     if total:
                         return (f"Voice is still downloading — the {plain} "
                                 f"is {format_bytes(done_b)} of "
-                                f"{format_bytes(int(total))} so far. VYUK "
+                                f"{format_bytes(_bounded_bytes(total))} so far. VYUK "
                                 "answers in text until it lands.")
                     if done_b:
                         return (f"Voice is still downloading — the {plain} "
@@ -1653,7 +1728,7 @@ class PagesMixin:
         try:
             from voice_assistant.core.gui_facade import local_assets
 
-            if local_assets.voice_ready():
+            if local_assets.voice_ready() is True:
                 return True
         except Exception:  # noqa: BLE001 — fall through to the cloud
             pass
@@ -1661,7 +1736,7 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import (
                 gemini_oauth as _oauth)
 
-            return bool(_oauth.is_signed_in())
+            return _oauth.is_signed_in() is True
         except Exception:  # noqa: BLE001 — unreadable reads as unready
             return False
 
@@ -1670,7 +1745,8 @@ class PagesMixin:
         """The spoken test's answer: the capabilities line for
         "what can you do", a plain acknowledgement otherwise.
         Never a fake transcript — `heard` is the real STT text."""
-        low = (heard or "").lower()
+        heard = _clean_echo(heard, 200)
+        low = heard.lower()
         if "what can you do" in low:
             return ("I can open apps, read your screen, handle files, "
                     "check your mail and calendar, and answer questions "
@@ -1708,7 +1784,7 @@ class PagesMixin:
         try:
             from voice_assistant.core.gui_facade import local_assets
 
-            ears_ready = bool(local_assets.whisper_ready())
+            ears_ready = local_assets.whisper_ready() is True
         except Exception:  # noqa: BLE001 — unready reads as downloading
             ears_ready = False
         if not ears_ready or not self._voice_ready_for_test():
@@ -1755,7 +1831,8 @@ class PagesMixin:
             try:
                 from voice_assistant.core.voice import asr as _asr
 
-                heard = _asr.transcribe_text(pcm).strip()
+                raw = _asr.transcribe_text(pcm)
+                heard = raw.strip() if isinstance(raw, str) else ""
             except Exception:
                 heard = ""
             if not heard:
@@ -1771,9 +1848,10 @@ class PagesMixin:
             except Exception:
                 result = ""
             low = str(result or "").lower()
-            spoken = not any(w in low for w in (
-                "isn't available", "not available", "failed",
-                "couldn't confirm"))
+            spoken = isinstance(result, str) and not any(
+                w in low for w in (
+                    "isn't available", "not available", "failed",
+                    "couldn't confirm"))
             if spoken:
                 outcome["text"] = f"Heard: \u201c{heard}\u201d — {reply}"
             else:
@@ -1813,7 +1891,7 @@ class PagesMixin:
         except Exception:  # noqa: BLE001 — hidden, never a stale line
             label.setVisible(False)
             return
-        if progress.get("complete"):
+        if isinstance(progress, dict) and progress.get("complete") is True:
             label.setVisible(False)
             return
         # Installer Phase 3 (F3): the wake word ("Hey VYUK")
@@ -1828,10 +1906,11 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import (
                 degradation as _degradation)
 
-            wake_note = _degradation.wake_word_note()
+            wake_note = _clean_echo(
+                _degradation.wake_word_note(), 300)
         except Exception:  # noqa: BLE001 — status stands without it
             wake_note = ""
-        by_stage = {s.get("stage"): s for s in progress.get("stages", [])}
+        by_stage = _progress_by_stage(progress)
         for stage, plain in (("ears", "ears"), ("voice", "voice"),
                              ("brain", "brain")):
             info = by_stage.get(stage) or {}
@@ -1839,12 +1918,12 @@ class PagesMixin:
                 try:
                     from voice_assistant.core.gui_facade import format_bytes
 
-                    done_b = int(info.get("done_bytes") or 0)
+                    done_b = _bounded_bytes(info.get("done_bytes"))
                     total = info.get("total_bytes")
                     if total:
                         text = (f"Downloading in the background — {plain}: "
                                 f"{format_bytes(done_b)} of "
-                                f"{format_bytes(int(total))}.")
+                                f"{format_bytes(_bounded_bytes(total))}.")
                     elif done_b:
                         text = (f"Downloading in the background — {plain}: "
                                 f"{format_bytes(done_b)} so far.")
@@ -1859,7 +1938,8 @@ class PagesMixin:
                 label.setText(text)
                 label.setVisible(True)
                 return
-        _state = progress.get("state")
+        _state = progress.get("state") \
+            if isinstance(progress, dict) else None
         if _state == "downloading":
             _fallback = ("Downloading in the background — the "
                          "one-time setup is still landing.")
@@ -1964,10 +2044,13 @@ class PagesMixin:
         persists as USER_NAME in .env (see _persist_name_choice);
         leaving it blank records nothing."""
         self._name_edit = QLineEdit()
+        self._name_edit.setMaxLength(60)
         self._name_edit.setPlaceholderText("Your first name")
         self._name_edit.setAccessibleName("Your name")
         try:
-            stored = str(getattr(config, "user_name", "") or "").strip()
+            stored = " ".join(
+                str(getattr(config, "user_name", "") or "").split()
+            )[:60].strip()
         except Exception:  # noqa: BLE001 — a blank field stands
             stored = ""
         if stored:
@@ -2127,7 +2210,12 @@ class PagesMixin:
         if not isinstance(grants, dict):
             grants = {}
             self._walk_grants = grants
-        grants[str(pid)] = kind
+        if pid not in first_run_asks.ASK_COPY \
+                and pid != "microphone":
+            return
+        if kind not in ("durable", "session"):
+            return
+        grants[pid] = kind
 
     def _page_ask(self, permission_id: str) -> QWidget:
         """One just-in-time ask page (camera / screen / files).
@@ -2154,6 +2242,8 @@ class PagesMixin:
         the ask still shows on a fresh install or when the store
         holds no camera record yet. A corrupt store still hides
         the ask (D2 no-ask-again, as the mic page does)."""
+        if permission_id not in first_run_asks.ASK_COPY:
+            raise ValueError("unknown permission ask")
         copy = first_run_asks.ASK_COPY[permission_id]
         page = QWidget()
         page.permission_id = permission_id
@@ -2231,11 +2321,14 @@ class PagesMixin:
             return ("Keeping what is on screen is switched off. "
                     "You can switch it on any time in Settings → "
                     "Permissions.")
-        if state == "granted":
-            return ("Done — VYUK can already use your files. You can "
-                    "add more folders later in Settings → Permissions.")
-        return ("Files are switched off. You can switch them on any "
-                "time in Settings → Permissions.")
+        if permission_id == "files":
+            if state == "granted":
+                return ("Done — VYUK can already use your files. You can "
+                        "add more folders later in Settings → Permissions.")
+            return ("Files are switched off. You can switch them on any "
+                    "time in Settings → Permissions.")
+        return ("That permission isn't recognised — nothing was "
+                "switched on.")
 
     @staticmethod
     def _hide_ask_buttons(page) -> None:
@@ -2252,6 +2345,17 @@ class PagesMixin:
         visible so the user can retry; a skip or a grant hides
         them — the ask is answered either way."""
         confirm = getattr(page, "_confirm_label", None)
+        if permission_id not in first_run_asks.ASK_COPY:
+            page.ask_result = "failed"
+            if confirm is not None:
+                confirm.setText(
+                    "That permission isn't recognised — nothing "
+                    "was switched on.")
+                confirm.setVisible(True)
+            return "failed"
+        if getattr(page, "ask_result", "unanswered") in (
+                "granted", "folder", "skipped"):
+            return page.ask_result
 
         def _say(text: str) -> None:
             if confirm is not None:
@@ -2276,7 +2380,8 @@ class PagesMixin:
             return "skipped"
         if permission_id == "files":
             folder = _pick_folder(self)
-            if not folder:
+            if not isinstance(folder, str) or not folder.strip() \
+                    or len(folder) > 4096 or "\x00" in folder:
                 # Picker cancelled — a skip, not a grant.
                 page.ask_result = "skipped"
                 _say("No folder picked — skipped. VYUK will ask you "
@@ -2284,8 +2389,8 @@ class PagesMixin:
                 self._hide_ask_buttons(page)
                 return "skipped"
             try:
-                ok = bool(permission_grants.add_folder(
-                    folder, via="settings"))
+                ok = permission_grants.add_folder(
+                    folder, via="settings") is True
             except Exception:  # noqa: BLE001 — a failed add says so
                 ok = False
             if not ok:
@@ -2317,7 +2422,8 @@ class PagesMixin:
             page.ask_result = "folder"
             page.chosen_folder = folder
             self._record_walk_grant("files", "durable")
-            _say(f"Done — VYUK can use {folder}. You can add more "
+            _say(f"Done — VYUK can use {_clean_echo(folder, 300)}. "
+                 "You can add more "
                  "later in Settings → Permissions.")
             self._hide_ask_buttons(page)
             return "folder"
@@ -2380,15 +2486,15 @@ class PagesMixin:
         try:
             from voice_assistant.core.gui_facade import local_assets
 
-            return not (local_assets.whisper_ready()
-                        and local_assets.voice_ready()
-                        and local_assets.brain_ready())
+            return not (local_assets.whisper_ready() is True
+                        and local_assets.voice_ready() is True
+                        and local_assets.brain_ready() is True)
         except Exception:  # noqa: BLE001
             return False
 
     @staticmethod
     def _setup_body_text(done: bool) -> str:
-        if done:
+        if done is True:
             return "All set — VYUK is at its best."
         size_clause = ""
         try:
@@ -2396,12 +2502,12 @@ class PagesMixin:
 
             eff = local_assets.effective_model()
             tier = local_assets.MODEL_TIERS.get(eff.get("tier") or "")
-            if tier:
+            gb = float(tier["gb"]) if isinstance(tier, dict) else 0
+            if tier and gb == gb and 0 < gb <= 100:
                 size_clause = (
                     " - about %g GB for the brain on %s, plus "
                     "smaller ears and voice downloads"
-                    % (float(tier["gb"]),
-                       (eff["tier"] or "").capitalize()))
+                    % (gb, str(eff.get("tier") or "")[:40].capitalize()))
         except Exception:  # noqa: BLE001 — the size is a nicety
             size_clause = ""
         # Commercial Phase 2: a Lite-bundled install on a PC that
@@ -2562,11 +2668,14 @@ class PagesMixin:
             progress = local_assets.pack_progress()
         except Exception:  # noqa: BLE001 — a broken probe leaves the page as-is
             return
-        by_stage = {s.get("stage"): s for s in progress.get("stages", [])}
+        by_stage = _progress_by_stage(progress)
         for stage, lbl in rows.items():
             info = by_stage.get(stage) or {}
             state = info.get("state", "waiting")
-            pct = info.get("pct")
+            if not isinstance(state, str):
+                state = "waiting"
+            state = state.strip().lower()
+            pct = _bounded_pct(info.get("pct"))
             if state == "done":
                 text = "✓ Done"
             elif info.get("error"):
@@ -2585,39 +2694,41 @@ class PagesMixin:
                     verb = ("Downloading…" if state == "downloading"
                             else "Partly downloaded…")
                     total = info.get("total_bytes")
-                    done_b = int(info.get("done_bytes") or 0)
+                    done_b = _bounded_bytes(info.get("done_bytes"))
                     if total:
-                        pct_text = (f" ({int(pct)}%)"
+                        pct_text = (f" ({pct}%)"
                                     if pct is not None else "")
                         text = (f"{verb} {format_bytes(done_b)} of "
-                                f"{format_bytes(int(total))}{pct_text}")
+                                f"{format_bytes(_bounded_bytes(total))}{pct_text}")
                     elif done_b:
                         text = f"{verb} {format_bytes(done_b)} so far"
                     else:
                         text = verb
                 except Exception:  # noqa: BLE001 — fall back, never break the page
-                    text = (f"Downloading… {int(pct)}%" if pct is not None
+                    text = (f"Downloading… {pct}%" if pct is not None
                             else "Downloading…")
             else:
                 text = "Waiting"
             lbl.setText(text)
-        overall = progress.get("overall_pct")
+        overall = _bounded_pct(progress.get("overall_pct")) \
+            if isinstance(progress, dict) else None
         if overall is None:
-            self.setup_progress.setRange(0, 0)  # indeterminate — honestly unknown
+            self.setup_progress.setRange(0, 0)
         else:
             self.setup_progress.setRange(0, 100)
-            self.setup_progress.setValue(int(overall))
-        if progress.get("complete"):
+            self.setup_progress.setValue(overall)
+        if isinstance(progress, dict) and progress.get("complete") is True:
             self.setup_body.setText(self._setup_body_text(done=True))
         note = getattr(self, "setup_note", None)
         if note is not None:
-            top = progress.get("state")
+            top = progress.get("state") \
+                if isinstance(progress, dict) else None
             any_error = any((by_stage.get(s) or {}).get("error")
                             for s in rows)
-            if progress.get("complete"):
+            if isinstance(progress, dict) and progress.get("complete") is True:
                 note.setText("Setup download finished.")
             elif top in ("failed", "error") or any_error:
-                detail = str(progress.get("last_error") or "").strip()
+                detail = _clean_echo(progress.get("last_error"), 300)
                 note.setText(
                     "Setup download failed"
                     + (f": {detail}" if detail else "")
@@ -2643,8 +2754,9 @@ class PagesMixin:
         # downloading — never on a finished or waiting page.
         pause = getattr(self, "btn_setup_pause", None)
         if pause is not None:
-            _running = (progress.get("state") == "downloading"
-                        and not progress.get("complete") and any(
+            _running = (isinstance(progress, dict)
+                        and progress.get("state") == "downloading"
+                        and progress.get("complete") is not True and any(
                 (by_stage.get(s) or {}).get("state")
                 in ("downloading", "partial")
                 for s in ("ears", "voice", "brain")))

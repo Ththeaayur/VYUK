@@ -92,10 +92,16 @@ def pending_approval_summary(pending):
     to a fabricated label.
     """
     pending = pending if isinstance(pending, dict) else {}
-    tool = str(pending.get("tool") or "")
-    label = str(pending.get("label") or "") or tool
-    sentence = str(pending.get("sentence") or "")
-    confirm_arg = str(pending.get("confirm_arg") or "")
+    _hidden = dict.fromkeys(
+        [0x00AD, 0x061C, 0x180E, 0x200B, 0x200E, 0x200F, 0x202A,
+         0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067,
+         0x2068, 0x2069, 0xFEFF] + list(range(0x7F, 0xA0)))
+    def _text(value):
+        return str(value or "").translate(_hidden)
+    tool = _text(pending.get("tool"))
+    label = _text(pending.get("label")) or tool
+    sentence = _text(pending.get("sentence"))
+    confirm_arg = _text(pending.get("confirm_arg"))
     lines = [f"Step: {label}"]
     if sentence:
         lines.append(sentence)

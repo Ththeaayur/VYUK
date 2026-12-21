@@ -56,7 +56,11 @@ def _feature_cards() -> tuple:
     try:
         from voice_assistant.core.gui_facade import tools  # Phase 4 S1b INTENTIONAL: registry split to funnel
 
-        count = str(len(tools.get_declarations()))
+        declarations = tools.get_declarations()
+        if not isinstance(declarations, (list, tuple)) \
+                or not declarations:
+            raise ValueError("no declarations")
+        count = str(len(declarations))
     except Exception:  # noqa: BLE001
         count = "hundreds of"
     # L-31 (loophole batch 8): the privacy card reads its
@@ -113,7 +117,7 @@ class _ChoiceCard(QFrame):
         self.clicked.emit()
 
     def set_selected(self, value: bool):
-        self._selected = bool(value)
+        self._selected = value is True
         self._restyle()
 
     def _restyle(self):

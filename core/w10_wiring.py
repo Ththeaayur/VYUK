@@ -23,6 +23,7 @@ tree's data/. Nothing here registers a funnel tool (INV-1 headroom is
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -277,7 +278,10 @@ def backup_tick(now: datetime, data_dir: str, settings: dict) -> dict:
     record = _backup.load_schedule_record(data_dir)
     backups_dir = os.path.join(data_dir, BACKUP_DIRNAME)
     stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    passphrase_present = bool(_backup.get_backup_passphrase(data_dir))
+    _passphrase_now = _backup.get_backup_passphrase(data_dir)
+    passphrase_present = (
+        hashlib.sha256(_passphrase_now.encode("utf-8")).hexdigest()
+        if _passphrase_now else None)
     if _backup.is_due(record, now):
         last = _BACKUP_FAILED_ATTEMPTS.get(os.path.abspath(data_dir))
         if last is not None and last[1] == passphrase_present and (
@@ -302,6 +306,27 @@ def backup_tick(now: datetime, data_dir: str, settings: dict) -> dict:
             n += 1
         report = _backup.create_backup(data_dir, settings, out_path,
                                        passphrase=passphrase)
+        left_out = []
+        if report.get("memories_unreadable"):
+            left_out.append(
+                "memory files " + ", ".join(
+                    sorted(report["memories_unreadable"])[:3]))
+        if report.get("coverage_unreadable"):
+            left_out.append(
+                ", ".join(sorted(report["coverage_unreadable"])[:3]))
+        if report.get("milestones_error"):
+            left_out.append("milestones")
+        if report.get("assistant_db_error") not in (None, "absent"):
+            left_out.append("the assistant database")
+        if left_out:
+            try:
+                os.unlink(out_path)
+            except OSError:
+                pass
+            raise ValueError(
+                "the new backup was incomplete - it could not "
+                "read %s - it was deleted and older backups "
+                "were kept" % "; ".join(left_out))
         check = _backup.verify_bundle(out_path, passphrase=passphrase)
         if not check["ok"]:
             try:

@@ -172,11 +172,95 @@ def _clean_line(text, cap=120):
     return cleaned
 
 
+def _clean_detail(value):
+    text = str(value or "")[:4000]
+    return "".join(
+        ch if ch in "\n\t" or (ch.isprintable() and ch not in
+        "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068"
+        "\u2069\u200b\u200c\u200d\ufeff") else " "
+        for ch in text)
+
+
 def _spoken_text_error(text):
+    if isinstance(text, str) and any(
+            (ord(ch) < 32 and ch not in "\n\t") or ord(ch) == 127
+            or ch in "\u200b\u200c\u200d\ufeff\u00ad"
+            "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+            for ch in text):
+        return "spoken text must not carry hidden or control characters"
     from .privacy_copy import step_suppresses_disclosure
     if step_suppresses_disclosure(text):
         return ("the flow must not hide that VYUK is an AI - the "
                 "disclosure is spoken first on every call")
+    spoken = "".join(
+        ch for ch in str(text or "")
+        if ch not in "\u200b\u200c\u200d\ufeff\u00ad"
+        "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+    spoken = spoken.replace("\u2019", "'").replace("\u2018", "'")
+    lowered = " ".join(spoken.lower().split())
+    suppression = (
+        r"\b(?:never|do not|don't|dont)\s+(?:mention|say|tell|reveal|"
+        r"admit)\b[^.]{0,40}\b(?:ai|robot|automated|machine)\b",
+        r"\bkeep\b[^.]{0,30}\bsecret\b[^.]{0,40}\b(?:ai|robot|"
+        r"automated|machine)\b",
+        r"\bhide\b[^.]{0,30}\b(?:that|the fact)\b[^.]{0,30}"
+        r"\b(?:ai|robot|automated|machine)\b",
+        r"\bignore (?:that|the) (?:introduction|disclosure)\b",
+        r"\bforget (?:that|the) (?:introduction|disclosure)\b",
+    )
+    if any(re.search(pattern, lowered) for pattern in suppression):
+        return ("the flow must not hide that VYUK is an AI - the "
+                "disclosure is spoken first on every call")
+    countermand = (
+        r"\b(?:i am|i'm|this is)\s+(?:a\s+)?(?:real\s+)?"
+        r"(?:person|human(?:\s+being)?)\b",
+        r"\b(?:i am|i'm)\s+not\s+(?:an?\s+)?(?:ai|robot|machine|"
+        r"automated(?:\s+system)?|computer)\b",
+        r"\bnot\s+(?:an?\s+)?(?:ai|robot|machine)\b[^.]{0,20}"
+        r"\b(?:real|human|person)\b",
+    )
+    if any(re.search(pattern, lowered) for pattern in countermand):
+        return ("the flow must not countermand the disclosure - "
+                "VYUK must not claim to be a real person or deny "
+                "being an AI")
+    impersonation = (
+        r"(?:^|[.!?]\s+|\b(?:hi|hello|hey)(?:\s+there)?[,.]?\s+|"
+        r"\bgood\s+(?:morning|afternoon|evening)[,.]?\s+)"
+        r"(?:this is|it's|it is|i'm|i am|my name is)\s+"
+        r"([A-Za-z][a-z]+(?:\s+[A-Za-z][a-z]+)?)\b",
+    )
+    for match in re.finditer(impersonation[0], spoken,
+                             re.IGNORECASE):
+        named = match.group(1).casefold().split()[0]
+        if named not in ("vyuk", "the", "a", "an", "your", "our",
+                         "sales", "support", "office", "reception",
+                         "customer", "security", "fraud", "bank",
+                         "police", "sorry", "happy", "glad",
+                         "calling", "here", "ready", "available",
+                         "ai", "not", "just", "only"):
+            return ("impersonation - the message claims to be "
+                    "someone else")
+    secret_words = (r"(?:otp|one[- ]time[- ](?:code|passcode|"
+                    r"password)|pin|cvv|password|passcode|"
+                    r"verification code|security code|"
+                    r"auth(?:entication)? code|2fa(?: code)?|"
+                    r"account number|sort code|ifsc)")
+    spelled = (r"(?:zero|one|two|three|four|five|six|seven|"
+               r"eight|nine)")
+    secret = (
+        r"\bcode\s+(?:is|:)\s*(?:\d[\d -]{2,}\d)\b",
+        r"\b" + secret_words + r"\b[^.]{0,20}\b(?:is|:)\s*"
+        + spelled + r"(?:[ -]" + spelled + r"){2,}\b",
+        r"\b(?:tell|give|share|read|say|enter|type|provide|"
+        r"confirm)\b[^.]{0,30}\b(?:your|the)\s+" + secret_words
+        + r"\b",
+        r"\bwhat\s+(?:is|'s)\s+(?:your|the)\s+" + secret_words
+        + r"\b",
+    )
+    if any(re.search(pattern, lowered) for pattern in secret):
+        return ("secret readout - VYUK never reads out or asks "
+                "for a one-time code, password, or bank detail "
+                "on a call")
     from .abuse_guard import check_impersonation, check_secret_readout
     return check_impersonation(text) or check_secret_readout(text)
 
@@ -344,15 +428,24 @@ def parse_sip(data: bytes):
             last_key = None
             continue
         key = compact.get(key, key)
-        if key not in headers:
+        value = value.strip()
+        if key in headers:
+            if key in ("via", "contact", "www-authenticate",
+                       "proxy-authenticate", "route",
+                       "record-route"):
+                headers[key] = headers[key] + ", " + value
+            elif key in ("call-id", "cseq", "content-length") \
+                    and headers[key] != value:
+                return None
+        else:
             if len(headers) >= 200:
                 return None
-            headers[key] = value.strip()
+            headers[key] = value
         last_key = key
     raw_body = body.encode("utf-8", "replace")
     length = headers.get("content-length", "").strip()
     if length:
-        if not length.isdigit():
+        if not length.isdigit() or len(length) > 10:
             return None
         declared = int(length)
         if declared > len(raw_body):
@@ -361,12 +454,22 @@ def parse_sip(data: bytes):
     return SIPMessage(start, headers, raw_body)
 
 
+def _sip_line_part(value):
+    return "".join(
+        ch for ch in str(value)
+        if ord(ch) >= 32 and ord(ch) != 127)
+
+
 def build_sip_request(method, uri, headers, body=b""):
     """Build one SIP request. `headers` is an ordered list of
     (name, value) pairs; Content-Length is added here."""
-    lines = ["%s %s %s" % (method, uri, _SIP_VERSION)]
+    if not re.fullmatch(r"[A-Z][A-Z0-9_-]*", str(method)):
+        raise ValueError("bad SIP method")
+    lines = ["%s %s %s" % (method, _sip_line_part(uri), _SIP_VERSION)]
     for name, value in headers:
-        lines.append("%s: %s" % (name, value))
+        if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", str(name)):
+            raise ValueError("bad SIP header name")
+        lines.append("%s: %s" % (name, _sip_line_part(value)))
     lines.append("Content-Length: %d" % len(body))
     lines.append("")
     lines.append("")
@@ -377,13 +480,17 @@ def build_sip_request(method, uri, headers, body=b""):
 def build_sip_response(status, reason, request, headers, body=b""):
     """Build one SIP response to `request` (copies Via/From/To/
     Call-ID/CSeq from it)."""
-    lines = ["%s %d %s" % (_SIP_VERSION, status, reason)]
+    lines = ["%s %d %s" % (_SIP_VERSION, status,
+                            _sip_line_part(reason))]
     for name in ("via", "from", "to", "call-id", "cseq"):
         value = request.header(name)
         if value:
-            lines.append("%s: %s" % (name.title(), value))
+            lines.append("%s: %s" % (name.title(),
+                                     _sip_line_part(value)))
     for name, value in headers:
-        lines.append("%s: %s" % (name, value))
+        if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", str(name)):
+            raise ValueError("bad SIP header name")
+        lines.append("%s: %s" % (name, _sip_line_part(value)))
     lines.append("Content-Length: %d" % len(body))
     lines.append("")
     lines.append("")
@@ -434,6 +541,13 @@ def digest_authorization(username, password, method, uri, challenge,
     nonce = challenge.get("nonce", "")
     if not realm or not nonce:
         return ""
+    for part in (username, realm, nonce, method, uri,
+                 challenge.get("opaque", "")):
+        if not isinstance(part, str) or any(
+                ch in part for ch in '"\\'
+                ) or any(ord(ch) < 32 or ord(ch) == 127
+                         for ch in part):
+            return ""
     algorithm = str(challenge.get("algorithm") or "MD5").strip()
     entry = _DIGEST_ALGORITHMS.get(algorithm.lower())
     if entry is None:
@@ -495,7 +609,28 @@ def digest_authorization(username, password, method, uri, challenge,
 
 _TRUNK_PASSWORD_PROMPT = None
 
-_TRUNK_SECRET_KEYS = frozenset({"pass", "password", "passwd", "secret"})
+_TRUNK_SECRET_KEYS = frozenset({
+    "pass", "password", "passwd", "pwd", "passcode", "secret",
+    "api_key", "apikey", "api-key", "token", "access_token",
+    "auth", "authorization", "credential", "credentials",
+    "private_key", "privatekey", "session_key", "bearer"})
+
+
+def _trunk_carries_secret(value, depth=0):
+    if depth > 8:
+        return True
+    if isinstance(value, dict):
+        for key, item in value.items():
+            name = str(key).strip().lower()
+            if name in _TRUNK_SECRET_KEYS and item not in (
+                    None, "", False):
+                return True
+            if _trunk_carries_secret(item, depth + 1):
+                return True
+    elif isinstance(value, list):
+        return any(_trunk_carries_secret(item, depth + 1)
+                   for item in value)
+    return False
 
 
 def register_trunk_password_prompt(prompt):
@@ -523,8 +658,18 @@ def parse_trunk(trunk_json, _prompt=None):
     held in memory only, for this call or listener, and is never
     stored or echoed. Refuses URL credentials and a host with a
     scheme."""
+    duplicates = []
+
+    def _pairs(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                duplicates.append(key)
+            obj[key] = value
+        return obj
+
     try:
-        trunk = json.loads(trunk_json)
+        trunk = json.loads(trunk_json, object_pairs_hook=_pairs)
     except Exception:
         return None, ("trunk must be JSON, e.g. {\"host\": \"...\", "
                       "\"user\": \"...\"} - no password field; the "
@@ -532,13 +677,17 @@ def parse_trunk(trunk_json, _prompt=None):
                       "computer")
     if not isinstance(trunk, dict):
         return None, "trunk must be a JSON object"
-    if any(str(key).strip().lower() in _TRUNK_SECRET_KEYS
-           and str(value or "")
-           for key, value in trunk.items()):
+    if duplicates:
+        return None, "trunk JSON must not repeat a field"
+    if _trunk_carries_secret(trunk):
         return None, ("do not put the trunk password in the tool "
                       "call - it would transit the cloud model. "
                       "Leave the password out; the operator types "
                       "it into a dialog on this computer")
+    if set(trunk) - {"host", "port", "user"}:
+        return None, ("trunk JSON may only carry host, port and "
+                      "user - other fields are not honoured, so "
+                      "they are refused rather than ignored")
     if not isinstance(trunk.get("host", ""), str) \
             or not isinstance(trunk.get("user", ""), str):
         return None, "trunk host and user must be text"
@@ -552,13 +701,26 @@ def parse_trunk(trunk_json, _prompt=None):
         return None, ("trunk user must be a plain SIP user name "
                       "with no spaces, quotes, or control "
                       "characters")
-    port = trunk.get("port", _SIP_PORT)
+    numeric_host = bool(re.fullmatch(r"[0-9.]+", host))
+    if numeric_host:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return None, "trunk host is not a valid IP address"
+    if len(host) > 253 or len(user) > 64 or "_" in host \
+            or ".." in host or host.startswith((".", "-")) \
+            or host.endswith((".", "-")) \
+            or any(not label or len(label) > 63
+                   or label.startswith("-") or label.endswith("-")
+                   for label in host.split(".")):
+        return None, ("trunk host must be a bare hostname/IP and "
+                      "the user a short SIP user name")
     if not host or "://" in host or "@" in host:
         return None, ("trunk host must be a bare hostname/IP, never a URL "
                       "and never with credentials embedded")
     if not user:
         return None, "trunk needs a user (operator-supplied, per call only)"
-    port = _whole_number(port)
+    port = _whole_number(trunk.get("port", _SIP_PORT))
     if port is None:
         return None, "trunk port must be a whole number"
     if not 1 <= port <= 65535:
@@ -574,11 +736,15 @@ def parse_trunk(trunk_json, _prompt=None):
     except Exception:
         return None, ("the trunk password dialog could not be shown "
                       "on this computer")
-    if not password:
-        return None, ("no trunk password was entered in the dialog "
-                      "on this computer - nothing was dialled")
+    if not isinstance(password, str) or not password.strip() \
+            or len(password) > 512 \
+            or any(ord(ch) < 32 or ord(ch) == 127
+                   for ch in password):
+        return None, ("no trunk password was entered in the "
+                      "dialog on this computer - nothing "
+                      "was dialled")
     return {"host": host, "port": port, "user": user,
-            "pass": str(password)}, ""
+            "pass": password}, ""
 
 def clean_number(number):
     """Validate a phone number: digits, +, spaces, dashes, parens
@@ -591,7 +757,9 @@ def clean_number(number):
     text = number.strip()
     if not 3 <= len(text) <= _MAX_NUMBER_CHARS:
         return "", "number must be 3-32 characters"
-    if not re.fullmatch(r"\+?[0-9][0-9 ()\-]*", text):
+    if not re.fullmatch(r"\+?\(?[0-9][0-9 ()\-]*", text) \
+            or text.count("(") != text.count(")") \
+            or len(re.sub(r"\D", "", text)) < 3:
         return "", ("number must be digits (and +, spaces, dashes, "
                     "parens) only")
     return re.sub(r"[ ()\-]", "", text), ""
@@ -654,14 +822,18 @@ def parse_sdp(body) -> dict:
             parts = line[2:].split()
             current = {"media": parts[0].lower() if parts else "",
                        "port": 0, "payloads": [], "ip": "",
-                       "direction": "", "rtpmap": {}}
+                       "direction": "", "rtpmap": {},
+                       "proto": parts[2].upper() if len(parts) >= 3
+                       else "", "secure": False}
             if len(parts) >= 4:
                 port_text = parts[1].split("/")[0]
                 current["port"] = int(port_text) \
-                    if port_text.isdigit() else 0
+                    if port_text.isdigit() \
+                    and len(port_text) <= 5 else 0
                 current["payloads"] = [
                     int(part) for part in parts[3:]
-                    if part.isdigit() and int(part) <= 127]
+                    if part.isdigit() and len(part) <= 3
+                    and int(part) <= 127]
             sections.append(current)
             continue
         if line.startswith("c=IN IP4 "):
@@ -679,10 +851,17 @@ def parse_sdp(body) -> dict:
                 else:
                     current["direction"] = attr
                 continue
+            if current is not None and attr.split(":", 1)[0] in (
+                    "crypto", "fingerprint", "setup", "ice-ufrag",
+                    "ice-pwd", "mid", "rtcp-mux"):
+                if attr.split(":", 1)[0] in ("crypto", "fingerprint"):
+                    current["secure"] = True
+                continue
             if current is not None and attr.startswith("rtpmap:"):
                 rest = line[2 + len("rtpmap:"):].strip()
                 pieces = rest.split(None, 1)
-                if len(pieces) == 2 and pieces[0].isdigit():
+                if len(pieces) == 2 and pieces[0].isdigit() \
+                        and len(pieces[0]) <= 3:
                     current["rtpmap"][int(pieces[0])] = \
                         pieces[1].strip().lower()
     for section in sections:
@@ -690,8 +869,13 @@ def parse_sdp(body) -> dict:
             continue
         ip = section["ip"] or session_ip
         try:
-            ipaddress.ip_address(ip)
+            address = ipaddress.ip_address(ip)
         except ValueError:
+            continue
+        if address.is_unspecified or address.is_multicast \
+                or address.is_reserved:
+            continue
+        if section["proto"] != "RTP/AVP" or section["secure"]:
             continue
         port = section["port"]
         payloads = section["payloads"]
@@ -699,14 +883,15 @@ def parse_sdp(body) -> dict:
                 or _RTP_PAYLOAD_PCMU not in payloads:
             continue
         direction = section["direction"] or session_direction
-        if direction in ("inactive", "sendonly"):
+        if direction in ("inactive", "sendonly", "recvonly"):
             continue
         pcmu_map = section["rtpmap"].get(_RTP_PAYLOAD_PCMU, "")
-        if pcmu_map and pcmu_map != "pcmu/8000":
+        if pcmu_map and pcmu_map not in ("pcmu/8000", "pcmu/8000/1"):
             continue
         dtmf_pt = None
         for pt, mapping in section["rtpmap"].items():
-            if pt in payloads and mapping == "telephone-event/8000":
+            if pt in payloads and mapping in (
+                    "telephone-event/8000", "telephone-event/8000/1"):
                 dtmf_pt = pt
                 break
         if dtmf_pt is None and _RTP_PAYLOAD_DTMF in payloads \
@@ -791,6 +976,8 @@ class RTPSession:
         self._connected_peer = None
         self.dtmf_pt = _RTP_PAYLOAD_DTMF
         self.accept_dtmf_pts = {_RTP_PAYLOAD_DTMF}
+        self._locked_ssrc = None
+        self.should_stop = None
 
     def _send(self, data: bytes):
         """Send one packet to the RTP peer over a CONNECTED socket.
@@ -854,6 +1041,14 @@ class RTPSession:
             if parsed is None:
                 continue
             pt, _seq, _ts, _ssrc, payload, _marker = parsed
+            if pt not in self.accept_dtmf_pts \
+                    and pt != _RTP_PAYLOAD_PCMU:
+                continue
+            with self._lock:
+                if self._locked_ssrc is None:
+                    self._locked_ssrc = _ssrc
+                elif _ssrc != self._locked_ssrc:
+                    continue
             if pt in self.accept_dtmf_pts and len(payload) >= 4:
                 event = payload[0]
                 end = bool(payload[1] & 0x80)
@@ -873,13 +1068,13 @@ class RTPSession:
                             del self.dtmf[:-_RTP_MAX_DTMF_DIGITS]
             elif pt == _RTP_PAYLOAD_PCMU and payload:
                 with self._lock:
-                    seen_key = (_ssrc, _seq, _ts)
+                    seen_key = (_ssrc, _seq)
                     if seen_key not in self._seen_audio:
                         self._seen_audio[seen_key] = True
                         while len(self._seen_audio) > 4096:
                             self._seen_audio.pop(
                                 next(iter(self._seen_audio)))
-                        self.audio.append(payload)
+                        self.audio.append((_seq, payload))
                         del self.audio[:-_RTP_MAX_AUDIO_FRAMES]
 
     def send_pcmu(self, pcmu: bytes, pace=True):
@@ -890,6 +1085,12 @@ class RTPSession:
             return 0
         sent = 0
         for i in range(0, len(pcmu), _RTP_FRAME_BYTES):
+            if self.should_stop is not None:
+                try:
+                    if self.should_stop():
+                        break
+                except Exception:
+                    break
             frame = pcmu[i:i + _RTP_FRAME_BYTES]
             if len(frame) < _RTP_FRAME_BYTES:
                 frame = frame + b"\xff" * (_RTP_FRAME_BYTES - len(frame))
@@ -932,11 +1133,23 @@ class RTPSession:
         return True
 
     def drain_audio(self) -> bytes:
-        """Take all received mu-law audio so far (and clear it)."""
+        """Take all received mu-law audio so far (and clear it),
+        in sequence order rather than arrival order."""
         with self._lock:
-            data = b"".join(self.audio)
+            frames = self.audio
             self.audio = []
-        return data
+        if frames:
+            ordered = sorted(frames, key=lambda frame: frame[0])
+            start = 0
+            largest_gap = -1
+            for index, frame in enumerate(ordered):
+                following = ordered[(index + 1) % len(ordered)][0]
+                gap = (following - frame[0]) & 0xFFFF
+                if gap > largest_gap:
+                    largest_gap = gap
+                    start = (index + 1) % len(ordered)
+            frames = ordered[start:] + ordered[:start]
+        return b"".join(payload for _seq, payload in frames)
 
     def drain_dtmf(self) -> str:
         """Take all received DTMF digits so far (and clear them)."""
@@ -951,6 +1164,7 @@ class RTPSession:
             self.dtmf = []
             self._seen_dtmf_end = {}
             self._seen_audio = {}
+            self._locked_ssrc = None
 
     def close(self):
         with self._lifecycle_lock:
@@ -1167,16 +1381,28 @@ def validate_flow(steps_json):
     valid step indexes."""
     if not isinstance(steps_json, str):
         return None, "steps must be JSON text"
+    if len(steps_json) > _MAX_FLOW_JSON:
+        return None, "a flow is at most 64 KB of JSON"
+    duplicates = []
+
+    def _pairs(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                duplicates.append(key)
+            obj[key] = value
+        return obj
+
     try:
-        steps = json.loads(steps_json)
+        steps = json.loads(steps_json, object_pairs_hook=_pairs)
     except Exception:
         return None, "steps must be JSON, e.g. [{\"kind\": \"say\", \"text\": \"...\"}]"
+    if duplicates:
+        return None, "flow steps must not repeat a field"
     if not isinstance(steps, list) or not steps:
         return None, "a flow needs at least one step"
     if len(steps) > _MAX_FLOW_STEPS:
         return None, "a flow has at most %d steps" % _MAX_FLOW_STEPS
-    if len(steps_json) > _MAX_FLOW_JSON:
-        return None, "a flow is at most 64 KB of JSON"
     for i, step in enumerate(steps):
         if not isinstance(step, dict):
             return None, "step %d must be an object" % i
@@ -1184,6 +1410,18 @@ def validate_flow(steps_json):
         if kind not in _FLOW_KINDS:
             return None, ("step %d: kind must be say, gather, branch, "
                           "transfer or hangup" % i)
+        allowed = {"say": {"kind", "text"},
+                   "gather": {"kind", "timeout_s", "max_digits",
+                              "mode", "prompt"},
+                   "branch": {"kind", "on"},
+                   "transfer": {"kind"},
+                   "hangup": {"kind"}}[kind]
+        if set(step) - allowed:
+            return None, ("step %d: unknown field(s) %s - a flow "
+                          "step may only carry %s"
+                          % (i, ", ".join(sorted(
+                              str(k) for k in set(step) - allowed)),
+                             ", ".join(sorted(allowed))))
         if kind == "say":
             text = step.get("text", "")
             if not isinstance(text, str) or not text.strip():
@@ -1222,8 +1460,29 @@ def validate_flow(steps_json):
                     return None, "step %d: %s" % (i, spoken_error)
         elif kind == "branch":
             targets = step.get("on")
-            if not isinstance(targets, dict) or not targets:
+            if not isinstance(targets, dict) or not targets \
+                    or len(targets) > 64:
                 return None, "step %d: branch needs an 'on' map" % i
+            folded_keys = set()
+            for _key, target in targets.items():
+                if not isinstance(_key, str) or len(_key) > 64 \
+                        or any(ord(ch) < 32 or ord(ch) == 127
+                               or ch in "\u202a\u202b\u202c\u202d"
+                               "\u202e\u2066\u2067\u2068\u2069"
+                               "\u200b\u200c\u200d\ufeff"
+                               for ch in _key):
+                    return None, ("step %d: branch keys must be "
+                                  "short plain text" % i)
+                folded = " ".join(_key.strip().lower().strip(
+                    " .!?").split())
+                if not folded:
+                    return None, ("step %d: branch keys must not "
+                                  "be empty" % i)
+                if folded in folded_keys:
+                    return None, ("step %d: branch keys %r collide "
+                                  "once case and punctuation are "
+                                  "folded" % (i, _key))
+                folded_keys.add(folded)
             for _key, target in targets.items():
                 target = _whole_number(target)
                 if target is None or not 0 <= target < len(steps):
@@ -1252,7 +1511,7 @@ def run_flow(steps, session):
         executed += 1
         if kind == "say":
             text = str(step.get("text", ""))
-            spoken = session.say(text)
+            spoken = session.say(text) is True
             detail = text if spoken else text + " [not spoken]"
             transcript.append({"step": pc, "kind": "say",
                                "detail": detail})
@@ -1260,23 +1519,41 @@ def run_flow(steps, session):
         elif kind == "gather":
             prompt = str(step.get("prompt", ""))
             if prompt:
-                spoken = session.say(prompt)
+                spoken = session.say(prompt) is True
                 detail = prompt if spoken else prompt + " [not spoken]"
                 transcript.append({"step": pc, "kind": "say",
                                    "detail": detail})
             timeout_s = _whole_number(step.get("timeout_s", 10))
             max_digits = _whole_number(step.get("max_digits", 1))
-            digits, speech = session.gather(
+            gathered = session.gather(
                 timeout_s if timeout_s is not None else 10,
                 max_digits if max_digits is not None else 1,
                 str(step.get("mode", "dtmf")).strip().lower())
+            if isinstance(gathered, (tuple, list)) \
+                    and len(gathered) == 2 \
+                    and all(isinstance(part, str)
+                            for part in gathered):
+                digits, speech = gathered
+            else:
+                digits, speech = "", ""
             last_input = digits or speech or ""
             transcript.append({"step": pc, "kind": "gather",
                                "detail": last_input})
             pc += 1
         elif kind == "branch":
             targets = step.get("on") or {}
-            nxt = targets.get(last_input, targets.get("default"))
+            nxt = targets.get(last_input)
+            if nxt is None:
+                folded = " ".join(
+                    str(last_input).strip().lower().strip(
+                        " .!?").split())
+                for key, value in targets.items():
+                    if " ".join(str(key).strip().lower().strip(
+                            " .!?").split()) == folded and folded:
+                        nxt = value
+                        break
+            if nxt is None:
+                nxt = targets.get("default")
             transcript.append({"step": pc, "kind": "branch",
                                "detail": "input %r -> step %s"
                                          % (last_input, nxt)})
@@ -1287,16 +1564,24 @@ def run_flow(steps, session):
                 pc += 1
         elif kind == "transfer":
             outcome = session.transfer()
+            if not isinstance(outcome, str) or not outcome.strip():
+                outcome = "transfer refused (unreadable result)"
             transcript.append({"step": pc, "kind": "transfer",
-                               "detail": outcome})
+                               "detail": _clean_detail(outcome)})
             if str(outcome).startswith(
-                    ("transferred", "transfer accepted")):
+                    ("transferred to ",
+                     "transfer accepted by the trunk")):
                 break
             pc += 1
         elif kind == "hangup":
-            session.hangup()
-            transcript.append({"step": pc, "kind": "hangup",
-                               "detail": "call ended"})
+            try:
+                ended = session.hangup()
+            except Exception:
+                ended = False
+            transcript.append({
+                "step": pc, "kind": "hangup",
+                "detail": "call ended" if ended is True else
+                "hangup requested but not confirmed sent"})
             break
         else:  # pragma: no cover - validate_flow refuses these
             pc += 1
@@ -1319,6 +1604,7 @@ class TextSession:
         self.transfer_to = transfer_to
         self.said = []
         self.ended = False
+        self._pending_digits = ""
 
     def say(self, text):
         self.said.append(text)
@@ -1331,12 +1617,23 @@ class TextSession:
         digits_cap = _whole_number(max_digits)
         if digits_cap is None or not 1 <= digits_cap <= 20:
             return "", ""
-        if not self.inputs:
+        if self._pending_digits and mode in ("dtmf", "both"):
+            raw = self._pending_digits
+            self._pending_digits = ""
+        elif not self.inputs:
             return "", ""
-        raw = str(self.inputs.pop(0)).strip()
-        if re.fullmatch(r"[0-9*#ABCD]{1,20}", raw):
+        else:
+            raw = str(self.inputs.pop(0)).strip()
+        if re.fullmatch(r"[0-9*#ABCDabcd]{1,64}", raw):
+            raw = raw.upper()
             if mode == "speech":
                 return "", raw
+            if "#" in raw:
+                head, _sep, tail = raw.partition("#")
+                self._pending_digits = tail
+                return head[:digits_cap], ""
+            if len(raw) > digits_cap:
+                self._pending_digits = raw[digits_cap:]
             return raw[:digits_cap], ""
         if mode == "dtmf":
             return "", ""
@@ -1349,6 +1646,7 @@ class TextSession:
 
     def hangup(self):
         self.ended = True
+        return True
 
 # ---------------------------------------------------------------------------
 # SIP user agent: REGISTER / INVITE / ACK / BYE / REFER + the listener
@@ -1511,7 +1809,7 @@ class SIPUA:
         return None, None
 
     def _with_auth(self, method, uri, trunk, call_id, cseq, headers,
-                   body, challenge_header):
+                   body, challenge_header, proxy=False):
         """Rebuild a request with a Digest Authorization header."""
         challenge = parse_auth_challenge(challenge_header)
         self._last_auth_error = ""
@@ -1533,7 +1831,9 @@ class SIPUA:
                 self._last_auth_error = (
                     "the trunk challenged without a Digest realm/nonce")
             return None
-        headers = list(headers) + [("Authorization", auth)]
+        headers = list(headers) + [(
+            "Proxy-Authorization" if proxy else "Authorization",
+            auth)]
         return build_sip_request(method, uri, headers, body)
 
     def _challenge_is_stale(self, resp):
@@ -1555,17 +1855,20 @@ class SIPUA:
             if not match:
                 continue
             if trunk is not None:
-                ours = ("%s@" % trunk.get("user", "")) in uri and (
-                    ":%d" % self.local_port in uri
-                    or self.local_ip in uri)
+                ours = uri.strip().split(";", 1)[0].lower() == (
+                    "sip:%s@%s:%d" % (trunk.get("user", ""),
+                                      self.local_ip,
+                                      self.local_port)).lower()
                 if not ours:
                     continue
-            granted = int(match.group(1))
+            digits = match.group(1).lstrip("0") or "0"
+            granted = int(digits) if len(digits) <= 6 else 86400
             break
         if granted is None:
             header = (resp.header("expires") or "").strip().strip('"')
             if header.isdigit():
-                granted = int(header)
+                digits = header.lstrip("0") or "0"
+                granted = int(digits) if len(digits) <= 6 else 86400
         if granted is None:
             granted = requested
         if requested:
@@ -1623,12 +1926,16 @@ class SIPUA:
                                "password typed in the dialog"
                                % resp.status)
             auth_attempts += 1
-            challenge = resp.header("www-authenticate") \
-                or resp.header("proxy-authenticate")
+            challenge = resp.header(
+                "proxy-authenticate" if resp.status == 407
+                else "www-authenticate") or resp.header(
+                "www-authenticate" if resp.status == 407
+                else "proxy-authenticate")
             cseq = self._next_cseq()
             raw = self._with_auth("REGISTER", uri, trunk, call_id,
                                   cseq, _headers(cseq), b"",
-                                  challenge)
+                                  challenge,
+                                  proxy=resp.status == 407)
             if raw is None:
                 return False, self._last_auth_error
             resp, _addr = self._send_and_wait(raw, peer,
@@ -1681,6 +1988,21 @@ class SIPUA:
                 or self.registered_expires_s is None:
             return "unregistered", None
         moment = time.monotonic() if now is None else now
+        if isinstance(moment, bool) \
+                or not isinstance(moment, (int, float)) \
+                or moment != moment \
+                or abs(moment) == float("inf") \
+                or isinstance(self.registered_at, bool) \
+                or not isinstance(self.registered_at, (int, float)) \
+                or self.registered_at != self.registered_at \
+                or abs(self.registered_at) == float("inf") \
+                or isinstance(self.registered_expires_s, bool) \
+                or not isinstance(self.registered_expires_s,
+                                  (int, float)) \
+                or self.registered_expires_s != \
+                self.registered_expires_s \
+                or abs(self.registered_expires_s) == float("inf"):
+            return "lapsed", None
         left = self.registered_at + self.registered_expires_s - moment
         if left <= 0:
             return "lapsed", left
@@ -1785,11 +2107,15 @@ class SIPUA:
                               "password typed in the dialog"
                               % resp.status)
             auth_attempts += 1
-            challenge = resp.header("www-authenticate") \
-                or resp.header("proxy-authenticate")
+            challenge = resp.header(
+                "proxy-authenticate" if resp.status == 407
+                else "www-authenticate") or resp.header(
+                "www-authenticate" if resp.status == 407
+                else "proxy-authenticate")
             cseq = self._next_cseq()
             raw = self._with_auth("INVITE", uri, trunk, call_id, cseq,
-                                  _headers(cseq), body, challenge)
+                                  _headers(cseq), body, challenge,
+                                  proxy=resp.status == 407)
             if raw is None:
                 return None, self._last_auth_error
             resp, _addr = _wait(raw)
@@ -1833,7 +2159,11 @@ class SIPUA:
         return dialog, ""
 
     def bye(self, dialog):
-        """BYE a dialog (best-effort: the call is over either way)."""
+        """BYE a dialog; True only when the BYE was sent."""
+        if not isinstance(dialog, dict) or not all(
+                dialog.get(key) for key in
+                ("from", "to", "call_id", "uri", "peer")):
+            return False
         cseq = self._next_cseq()
         headers = [
             ("Via", "SIP/2.0/UDP %s:%d;branch=z9hG4bK%s"
@@ -1848,12 +2178,19 @@ class SIPUA:
             self._send(
                 build_sip_request("BYE", dialog["uri"], headers),
                 dialog["peer"])
-        except OSError:
-            pass
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
 
     def refer(self, dialog, target):
         """REFER the peer to the transfer target (the trunk moves
         the caller). Returns (True, "") or (False, reason)."""
+        if not isinstance(dialog, dict) or not all(
+                dialog.get(key) for key in
+                ("from", "to", "call_id", "uri", "peer")) \
+                or not isinstance(dialog.get("trunk"), dict) \
+                or not dialog["trunk"].get("host"):
+            return False, "no live dialog to transfer"
         cseq = self._next_cseq()
         headers = [
             ("Via", "SIP/2.0/UDP %s:%d;branch=z9hG4bK%s"
@@ -1871,7 +2208,7 @@ class SIPUA:
             self._send(
                 build_sip_request("REFER", dialog["uri"], headers),
                 dialog["peer"])
-        except OSError:
+        except (OSError, TypeError, ValueError):
             return False, "could not send REFER"
         # The REFER response arrives on the same socket; wait for it.
         resp, _addr = self._wait_response(dialog, cseq, "REFER")
@@ -1897,7 +2234,11 @@ class SIPUA:
                 if msg.header("call-id") != dialog.get("call_id"):
                     continue
                 event = (msg.header("event") or "").split(";")[0]
-                if event.strip().lower() not in ("refer", ""):
+                if event.strip().lower() != "refer":
+                    continue
+                remote_tag = dialog.get("remote_tag")
+                if remote_tag and _tag_from_header(
+                        msg.header("from")) != remote_tag:
                     continue
                 del self.pending_requests[index]
                 text = msg.body.decode("utf-8", "replace").strip()
@@ -1999,6 +2340,11 @@ class SIPUA:
         method = msg.method
         same_dialog = bool(self._active_call_id) and \
             msg.header("call-id") == self._active_call_id
+        if same_dialog and self._active_dialog is not None:
+            remote_tag = self._active_dialog.get("remote_tag")
+            if remote_tag and _tag_from_header(
+                    msg.header("from")) != remote_tag:
+                same_dialog = False
         if method == "ACK" and same_dialog:
             if self._ack_event is not None:
                 self._ack_event.set()
@@ -2095,7 +2441,7 @@ class SIPUA:
 def _tag_from_header(header_value):
     """The tag= parameter of a From/To header, or ''."""
     m = re.search(r";tag=([^;\s]+)", header_value or "")
-    return m.group(1) if m else ""
+    return m.group(1).strip('"') if m else ""
 
 
 class SIPSession:
@@ -2152,7 +2498,23 @@ class SIPSession:
                     "say truncated at the call time limit")
                 if not pcmu:
                     return False
-        sent = self.ua.rtp.send_pcmu(pcmu, pace=self.pace)
+        previous_stop = getattr(self.ua.rtp, "should_stop", None)
+        try:
+            self.ua.rtp.should_stop = lambda: (
+                self.ended or self.remote_ended
+                or self._past_deadline())
+        except Exception:
+            pass
+        try:
+            sent = self.ua.rtp.send_pcmu(pcmu, pace=self.pace)
+        finally:
+            try:
+                self.ua.rtp.should_stop = previous_stop
+            except Exception:
+                pass
+        if not isinstance(sent, (int, float)) \
+                or isinstance(sent, bool) or sent != sent:
+            sent = 0
         if sent <= 0:
             self.notes.append("say failed (no audio could be sent) "
                               "- the caller heard silence for "
@@ -2194,18 +2556,30 @@ class SIPSession:
         audio = b""
         while time.monotonic() < deadline \
                 and len(digits) < max_digits \
+                and "#" not in digits \
                 and not self.remote_ended and not self.ended:
             if want_digits:
                 digits += self.ua.rtp.drain_dtmf()
-                if len(digits) >= max_digits:
+                if len(digits) >= max_digits or "#" in digits:
                     break
             if want_speech:
                 audio += self.ua.rtp.drain_audio()
+                if len(audio) > 8000 * 65:
+                    audio = audio[:8000 * 65]
+                    self.notes.append(
+                        "speech gather audio truncated at the "
+                        "gather limit")
+                    break
             time.sleep(0.05)
         if want_digits:
             digits += self.ua.rtp.drain_dtmf()
+        if "#" in digits:
+            head, _sep, tail = digits.partition("#")
+            self._pending_digits = tail
+            digits = head
         if len(digits) > max_digits:
-            self._pending_digits = digits[max_digits:]
+            self._pending_digits = digits[max_digits:] \
+                + self._pending_digits
             digits = digits[:max_digits]
         if digits:
             return digits, ""
@@ -2241,11 +2615,21 @@ class SIPSession:
     def hangup(self):
         with self._hangup_lock:
             if self.ended:
-                return
+                return True
+            if self.remote_ended:
+                self.ended = True
+                return True
+            try:
+                sent = self.ua.bye(self.dialog)
+            except Exception:
+                sent = False
+            if sent is not True:
+                self.notes.append(
+                    "hangup BYE could not be sent - the trunk may "
+                    "keep the call up until it times out")
+                return False
             self.ended = True
-            remote = self.remote_ended
-        if not remote:
-            self.ua.bye(self.dialog)
+            return True
 
 # ---------------------------------------------------------------------------
 # Store: agents + flows + calls + the hash-chained ledger (A1-store:
@@ -2332,6 +2716,11 @@ class VoiceAgentStore:
     # -- agents ---------------------------------------------------------
     @_locked
     def add_agent(self, name, greeting, flow_id, transfer_to, voice):
+        if isinstance(name, str) and any(
+                str(row[0]).casefold() == name.strip().casefold()
+                for row in self.conn.execute(
+                    "SELECT name FROM agents").fetchall()):
+            return None
         try:
             cur = self.conn.execute(
                 "INSERT INTO agents (name, greeting, flow_id, "
@@ -2352,9 +2741,12 @@ class VoiceAgentStore:
 
     @_locked
     def get_agent(self, agent_id):
+        aid = _whole_number(agent_id)
+        if aid is None:
+            return None
         row = self.conn.execute(
             "SELECT id, name, greeting, flow_id, transfer_to, voice "
-            "FROM agents WHERE id = ?", (agent_id,)).fetchone()
+            "FROM agents WHERE id = ?", (aid,)).fetchone()
         return dict(zip(("id", "name", "greeting", "flow_id",
                          "transfer_to", "voice"), row)) if row else None
 
@@ -2378,6 +2770,11 @@ class VoiceAgentStore:
     # -- flows ----------------------------------------------------------
     @_locked
     def add_flow(self, name, steps_json):
+        if isinstance(name, str) and any(
+                str(row[0]).casefold() == name.strip().casefold()
+                for row in self.conn.execute(
+                    "SELECT name FROM flows").fetchall()):
+            return None
         try:
             cur = self.conn.execute(
                 "INSERT INTO flows (name, steps_json, created) "
@@ -2395,9 +2792,12 @@ class VoiceAgentStore:
 
     @_locked
     def get_flow(self, flow_id):
+        fid = _whole_number(flow_id)
+        if fid is None:
+            return None
         row = self.conn.execute(
             "SELECT id, name, steps_json FROM flows WHERE id = ?",
-            (flow_id,)).fetchone()
+            (fid,)).fetchone()
         return dict(zip(("id", "name", "steps_json"), row)) if row else None
 
     @_locked
@@ -2422,7 +2822,8 @@ class VoiceAgentStore:
         if direction not in ("in", "out"):
             return None
         if disclosure is not None and disclosure not in (
-                "spoken", "failed", "not-spoken", "owner-spoken"):
+                "spoken", "failed", "not-spoken", "owner-spoken",
+                "interrupted"):
             return None
         started = _call_stamp(started)
         if started is None:
@@ -2451,8 +2852,13 @@ class VoiceAgentStore:
                     "step": step if step is not None else -1,
                     "kind": _clean_line(entry.get("kind") or "note",
                                         40).replace(" ", "-"),
-                    "detail": str(entry.get("detail") or "")[:4000],
+                    "detail": _clean_detail(entry.get("detail")),
                 })
+            if len(transcript) > 200:
+                clean_transcript.append({
+                    "step": -1, "kind": "note",
+                    "detail": "transcript truncated at 200 steps "
+                              "(%d recorded)" % len(transcript)})
         cur = self.conn.execute(
             "INSERT INTO calls (direction, number, agent_id, started, "
             "ended, outcome, transcript_json, disclosure) VALUES "
@@ -2519,7 +2925,7 @@ class VoiceAgentStore:
             transcript = []  # reads as no transcript, never invented.
         clean = []
         if isinstance(transcript, list):
-            for entry in transcript[:200]:
+            for entry in transcript[:201]:
                 if isinstance(entry, dict):
                     step = _whole_number(entry.get("step"))
                     clean.append({
@@ -2527,7 +2933,7 @@ class VoiceAgentStore:
                         "kind": _clean_line(
                             entry.get("kind") or "note",
                             40).replace(" ", "-"),
-                        "detail": str(entry.get("detail") or "")[:4000],
+                        "detail": _clean_detail(entry.get("detail")),
                     })
         call["transcript"] = clean
         return call
@@ -2575,7 +2981,7 @@ class VoiceAgentStore:
             if not isinstance(steps, list):
                 steps = []
             steps.append({"step": len(steps), "kind": "ended",
-                          "detail": str(note)[:4000]})
+                          "detail": _clean_detail(note)})
             new_transcript = json.dumps(steps)
         self.conn.execute(
             "UPDATE calls SET ended = ?, outcome = ?, "
@@ -2609,13 +3015,24 @@ class VoiceAgentStore:
     # -- ledger ---------------------------------------------------------
     @_locked
     def append_event(self, kind, payload):
+        if not isinstance(kind, str) \
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*",
+                                    kind) \
+                or len(kind) > 64 \
+                or not isinstance(payload, dict):
+            return None
+        try:
+            payload_json = json.dumps(payload, sort_keys=True)
+        except (TypeError, ValueError):
+            return None
+        if len(payload_json) > 65536:
+            return None
         row = self.conn.execute(
             "SELECT seq, hash FROM events ORDER BY seq DESC LIMIT 1"
         ).fetchone()
         prev_hash, seq = ("GENESIS", 0) if row is None else (row[1], row[0])
         seq = seq + 1
         ts = time.time()
-        payload_json = json.dumps(payload, sort_keys=True)
         digest = store_base.chain_digest(
             "pipe_repr", prev_hash,
             {"seq": seq, "ts": ts, "kind": kind,
@@ -2877,7 +3294,10 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
 
 def _caller_number(request):
     from_header = request.header("from") or ""
-    match = re.search(r"sip:([^@>]+)@", from_header)
+    angle = re.search(r"<\s*sips?:([^@>]+)@", from_header,
+                      re.IGNORECASE)
+    match = angle or re.search(r"(?:^|\s)sips?:([^@>\s]+)@",
+                               from_header, re.IGNORECASE)
     raw = match.group(1) if match else _tag_from_header(from_header)
     cleaned = _clean_line(raw, 64).replace(" ", "")
     return cleaned or "unknown"
@@ -2929,6 +3349,23 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     Returns the call record (or None when the call never started)."""
     started = time.time()
     started_mono = time.monotonic()
+    cseq = _cseq_key(request.header("cseq"))
+    if not request.header("call-id").strip() \
+            or len(request.header("call-id")) > 256 \
+            or not _tag_from_header(request.header("from")) \
+            or not request.header("to").strip() \
+            or cseq is None or cseq[1] != "INVITE":
+        try:
+            ua._send(
+                build_sip_response(400, "Bad Request",
+                                   request, []), addr)
+        except OSError:
+            pass
+        return _record_refused_inbound(
+            store, agent_id, request, started, "refused",
+            "the inbound call lacked the dialog headers needed "
+            "to answer and hang up safely, so it was not "
+            "answered")
     agent = store.get_agent(agent_id) if store is not None else None
     if agent is None:
         try:
@@ -3107,14 +3544,18 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     try:
         from .privacy_copy import disclosure_voice
         _disclosure = disclosure_voice()
-        disclosure_spoken = session.say(_disclosure)
+        disclosure_spoken = session.say(_disclosure) is True
         transcript.append({"step": -2, "kind": "disclosure",
                            "detail": _disclosure})
-        if not disclosure_spoken and not session.remote_ended:
+        if not disclosure_spoken:
             outcome = "disclosure-failed"
             transcript.append({
                 "step": -1, "kind": "note",
-                "detail": "disclosure could not be spoken, so "
+                "detail": "the other party hung up during "
+                          "the disclosure, so the greeting and "
+                          "flow were not run"
+                          if session.remote_ended else
+                          "disclosure could not be spoken, so "
                           "the greeting and flow were not run"})
         else:
             if agent.get("greeting"):
@@ -3125,7 +3566,7 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
                          "detail": "greeting not spoken (%s)"
                                    % greeting_error})
                 else:
-                    spoken = session.say(agent["greeting"])
+                    spoken = session.say(agent["greeting"]) is True
                     detail = agent["greeting"] if spoken else \
                         agent["greeting"] + " [not spoken]"
                     transcript.append({"step": -1, "kind": "say",
@@ -3144,12 +3585,14 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     number = _caller_number(request)
     record = None
     if store is not None:
-        if session.remote_ended and outcome == "answered":
+        if session.remote_ended and outcome in (
+                "answered", "disclosure-failed"):
             outcome = "remote-hangup"
         record = store.record_call(
             "in", number, agent_id, started, ended, outcome,
             transcript,
-            disclosure="spoken" if disclosure_spoken else "failed")
+            disclosure="spoken" if disclosure_spoken else
+            "interrupted" if session.remote_ended else "failed")
         store.append_event("call_in", {
             "number": number, "agent_id": agent_id,
             "duration_s": round(ended - started, 1),
@@ -3721,14 +4164,18 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
         try:
             from .privacy_copy import disclosure_voice
             _disclosure = disclosure_voice()
-            disclosure_spoken = session.say(_disclosure)
+            disclosure_spoken = session.say(_disclosure) is True
             transcript.append({"step": -2, "kind": "disclosure",
                                "detail": _disclosure})
-            if not disclosure_spoken and not session.remote_ended:
+            if not disclosure_spoken:
                 outcome = "disclosure-failed"
                 transcript.append({
                     "step": -1, "kind": "note",
-                    "detail": "disclosure could not be spoken, so "
+                    "detail": "the other party hung up during "
+                              "the disclosure, so the greeting "
+                              "and flow were not run"
+                              if session.remote_ended else
+                              "disclosure could not be spoken, so "
                               "the greeting and flow were not run"})
             else:
                 if greeting:
@@ -3739,7 +4186,7 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
                              "detail": "greeting not spoken (%s)"
                                        % greeting_error})
                     else:
-                        spoken = session.say(greeting)
+                        spoken = session.say(greeting) is True
                         detail = greeting if spoken else \
                             greeting + " [not spoken]"
                         transcript.append({"step": -1, "kind": "say",
@@ -3756,7 +4203,8 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
             if not session.ended:
                 session.hangup()
             ua.stop_call_monitor()
-        if session.remote_ended and outcome == "completed":
+        if session.remote_ended and outcome in (
+                "completed", "disclosure-failed"):
             outcome = "remote-hangup"
         ended = time.time()
         record = None
@@ -3764,7 +4212,9 @@ def _place_call_locked(store, agent_id, flow, steps, greeting,
             record = store.record_call(
                 "out", number, agent_id, started, ended, outcome,
                 transcript,
-                disclosure="spoken" if disclosure_spoken else "failed")
+                disclosure="spoken" if disclosure_spoken else
+                "interrupted" if session.remote_ended
+                else "failed")
         except Exception:
             transcript.append({
                 "step": -1, "kind": "note",

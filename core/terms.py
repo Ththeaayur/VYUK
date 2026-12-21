@@ -94,9 +94,33 @@ This is product terms, not legal advice.
 """
 
 
+def _clean_text(value, cap=100) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(
+        ch for ch in value
+        if ch.isprintable()
+        and ch not in "\u202a\u202b\u202c\u202d\u202e"
+                      "\u2066\u2067\u2068\u2069\u200e\u200f"
+                      "\u200b\u200c\u200d\ufeff")
+    return " ".join(cleaned.split())[:cap].strip()
+
+
+def _valid_data_dir(data_dir) -> str:
+    if not isinstance(data_dir, (str, os.PathLike)):
+        return ""
+    text = str(data_dir).strip()
+    if not text or "\x00" in text:
+        return ""
+    return text
+
+
 def acceptance_path(data_dir: str) -> str:
     """Path of the acceptance record file inside a data/ directory."""
-    return os.path.join(str(data_dir), ACCEPTANCE_FILENAME)
+    base = _valid_data_dir(data_dir)
+    if not base:
+        raise ValueError("data_dir must name a folder")
+    return os.path.join(base, ACCEPTANCE_FILENAME)
 
 
 def _utcnow() -> str:
@@ -110,15 +134,18 @@ def record_acceptance(data_dir: str, accepted_by: str = "user") -> dict:
     revision is a fresh record). Returns the record written.
     Raises ValueError for a blank ``accepted_by``.
     """
-    if not str(accepted_by or "").strip():
+    who = _clean_text(accepted_by)
+    if not who:
         raise ValueError("accepted_by must name who accepted")
     record = {
         "terms_version": TERMS_VERSION,
         "accepted_at": _utcnow(),
-        "accepted_by": str(accepted_by),
+        "accepted_by": who,
         "method": "explicit-accept",
     }
     path = acceptance_path(data_dir)
+    if os.path.islink(path):
+        raise OSError("acceptance record is a link; refusing to write through it")
     store_base.save_json_store(
         path, record, expect=dict, indent=2, sort_keys=True)
     return record
@@ -131,15 +158,40 @@ def get_acceptance(data_dir: str) -> dict | None:
     or timestamp reads as no acceptance — never as a pass. Reading
     never writes and never records anything.
     """
+    if not _valid_data_dir(data_dir):
+        return None
     path = acceptance_path(data_dir)
     try:
+        if os.path.islink(path) or os.path.getsize(path) > 65536:
+            return None
         with open(path, "r", encoding="utf-8") as fh:
-            record = json.load(fh)
+            pairs = json.load(fh, object_pairs_hook=lambda p: p)
     except (OSError, ValueError):
         return None
-    if not isinstance(record, dict):
+    if not isinstance(pairs, list) or any(
+            not isinstance(pair, (list, tuple)) or len(pair) != 2
+            for pair in pairs):
         return None
-    if not record.get("terms_version") or not record.get("accepted_at"):
+    keys = [pair[0] for pair in pairs]
+    if len(set(keys)) != len(keys):
+        return None
+    record = dict(pairs)
+    if not isinstance(record.get("terms_version"), str) \
+            or not record["terms_version"].strip():
+        return None
+    stamp = record.get("accepted_at")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        when = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    if (when - datetime.now(timezone.utc).replace(tzinfo=None)
+            ).total_seconds() > 86400:
+        return None
+    if not _clean_text(record.get("accepted_by")):
+        return None
+    if record.get("method") != "explicit-accept":
         return None
     return record
 

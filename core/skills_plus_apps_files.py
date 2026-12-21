@@ -714,6 +714,20 @@ def _find_rank(name: str, pattern: str) -> int:
     return 3
 
 
+def _clean_search_echo(value, cap=300):
+    text = "".join(
+        ch for ch in str(value)
+        if ch not in "\u200b\u200c\u200d\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch >= " " or ch in "\t\n\r")
+        and not "\x7f" <= ch <= "\x9f")
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap - 3] + "..."
+    return text
+
+
 def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                min_size_kb: int = 0, max_size_kb: int = 0,
                newest_first: bool = False) -> str:
@@ -741,12 +755,33 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
     if not pattern:
         return "Finding files needs a name or pattern, like 'report' or '*.pdf'."
     def _size_kb(value):
-        if isinstance(value, bool) or not isinstance(value, int):
+        if value is None:
             return 0
-        return max(0, value) * 1024
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value.strip())
+        if isinstance(value, float) and not value == value:
+            return 0
+        if isinstance(value, float) and value in (
+                float("inf"), float("-inf")):
+            return 0
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if not isinstance(value, int) or value < 0:
+            return None
+        return value * 1024
 
     min_bytes = _size_kb(min_size_kb)
     max_bytes = _size_kb(max_size_kb)
+    if min_bytes is None or max_bytes is None:
+        return ("The size filter must be given as whole "
+                "kilobytes, like min_size_kb=100 - nothing "
+                "was searched.")
+    if max_bytes and min_bytes > max_bytes:
+        return ("That size filter can never match: the minimum "
+                "is larger than the maximum - nothing was "
+                "searched.")
     if isinstance(newest_first, str):
         newest = newest_first.strip().lower() in ("true", "1", "yes")
     else:
@@ -769,9 +804,11 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
     # caller explicitly supplied gets the deeper budget from the audit.
     max_depth = _FIND_EXPLICIT_MAX_DEPTH if explicit_root else _FIND_MAX_DEPTH
     if not base.exists():
-        return f"That place doesn't exist on this PC: {base}"
+        return ("That place doesn't exist on this PC: "
+                + _clean_search_echo(base))
     if not base.is_dir():
-        return f"That's a file, not a folder to search in: {base}"
+        return ("That's a file, not a folder to search in: "
+                + _clean_search_echo(base))
     cap = limit if isinstance(limit, int) \
         and not isinstance(limit, bool) else 20
     cap = max(1, min(cap, 50))
@@ -784,6 +821,7 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
     skipped_dir_names: set[str] = set()
     depth_limited_dir_count = 0
     stopped_at_result_limit = False
+    stopped_at_match_cap = False
     stopped_at_time_budget = False
     dirs_searched = 0
     walk_deadline = time.monotonic() + _FIND_TIME_BUDGET_S
@@ -836,7 +874,11 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                 if not extended and len(results) >= cap:
                     stopped_at_result_limit = True
                     break
-        if stopped_at_result_limit or stopped_at_time_budget:
+                if extended and len(results) >= 5000:
+                    stopped_at_match_cap = True
+                    break
+        if stopped_at_result_limit or stopped_at_time_budget \
+                or stopped_at_match_cap:
             break
     skipped_names = ", ".join(sorted(skipped_dir_names)) or "none encountered"
     if stopped_at_time_budget:
@@ -847,6 +889,11 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                        "stopped; narrow the root (Desktop, Documents, "
                        "Downloads, or a folder) or the name to search it "
                        "fully.")
+    elif stopped_at_match_cap:
+        coverage = ("stopped after collecting 5000 matches, so "
+                    "the ordering covers those only, after "
+                    "searching")
+        budget_note = ""
     elif stopped_at_result_limit:
         coverage = "stopped early at the result limit after searching"
         budget_note = ""
@@ -854,8 +901,9 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         coverage = "searched"
         budget_note = ""
     scope = (
-        f"Search scope: {coverage} root {base} (requested root: {root_label}) "
-        f"for pattern '{' '.join(pattern.split())[:120]}' "
+        f"Search scope: {coverage} root {_clean_search_echo(base)} "
+        f"(requested root: {_clean_search_echo(root_label)}) "
+        f"for pattern '{_clean_search_echo(pattern, 120)}' "
         f"up to {max_depth} levels deep; "
         f"{skipped_dir_count} folder(s) were skipped by policy ({skipped_names}), "
         f"{protected_skipped} protected file(s)/folder(s) were never "
@@ -887,11 +935,11 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
                 item[0].name.lower()))
         if not kept:
             if results and size_filter:
-                return (f"No files matching '{' '.join(str(name_pattern).split())[:120]}' under {root_label} "
+                return (f"No files matching '{_clean_search_echo(name_pattern, 120)}' under {_clean_search_echo(root_label)} "
                         f"passed the size filter — it dropped all "
                         f"{dropped} match(es). {scope}")
-            return (f"No files matching '{' '.join(str(name_pattern).split())[:120]}' within {max_depth} levels "
-                    f"under {root_label}. {scope}")
+            return (f"No files matching '{_clean_search_echo(name_pattern, 120)}' within {max_depth} levels "
+                    f"under {_clean_search_echo(root_label)}. {scope}")
         truncated = len(kept) > cap
         shown = kept[:cap]
         filter_note = ""
@@ -907,18 +955,18 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
         for hit, size, _mtime in shown:
             shown_size = _human_size(size) if size is not None else "?"
             ext_lines.append(
-                f"• {' '.join(str(hit).split())} ({shown_size})")
+                f"• {_clean_search_echo(hit)} ({shown_size})")
         more = (" (showing the first "
                 f"{cap} — narrow the name or the filters to see more)"
                 if truncated else "")
-        body = (f"Found {len(shown)} file(s) matching '{' '.join(str(name_pattern).split())[:120]}' "
-                f"under {root_label}{more}:\n" + "\n".join(ext_lines))
+        body = (f"Found {len(shown)} file(s) matching '{_clean_search_echo(name_pattern, 120)}' "
+                f"under {_clean_search_echo(root_label)}{more}:\n" + "\n".join(ext_lines))
         if filter_note:
             body += f"\n{filter_note}"
         return body + f"\n{scope}"
     if not results:
-        return (f"No files matching '{' '.join(str(name_pattern).split())[:120]}' within {max_depth} levels "
-                f"under {root_label}. {scope}")
+        return (f"No files matching '{_clean_search_echo(name_pattern, 120)}' within {max_depth} levels "
+                f"under {_clean_search_echo(root_label)}. {scope}")
     results.sort(key=lambda p: (_find_rank(p.name, pattern),
                                 p.name.lower()))
     lines = []
@@ -932,5 +980,5 @@ def find_files(name_pattern: str, root: str = "home", limit: int = 20,
             "first found, not the best across the whole root - "
             "narrow the name to see more)"
             if stopped_at_result_limit else "")
-    return (f"Found {len(results)} file(s) matching '{' '.join(str(name_pattern).split())[:120]}' under {root_label}{more}:\n"
+    return (f"Found {len(results)} file(s) matching '{_clean_search_echo(name_pattern, 120)}' under {_clean_search_echo(root_label)}{more}:\n"
             + "\n".join(lines) + f"\n{scope}")

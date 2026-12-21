@@ -103,9 +103,14 @@ def si_sdr(reference: np.ndarray, estimate: np.ndarray) -> float | None:
     lengths before calling; mismatched lengths return None
     rather than silently truncating a measurement.
     """
-    ref = np.asarray(reference, dtype=np.float64).reshape(-1)
-    est = np.asarray(estimate, dtype=np.float64).reshape(-1)
+    try:
+        ref = np.asarray(reference, dtype=np.float64).reshape(-1)
+        est = np.asarray(estimate, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return None
     if ref.size == 0 or est.size != ref.size:
+        return None
+    if not (np.all(np.isfinite(ref)) and np.all(np.isfinite(est))):
         return None
     if float(np.dot(ref, ref)) == 0.0:
         return None
@@ -196,6 +201,13 @@ class RNNoiseSuppressor(NeuralSuppressor):
             "VYUK_RNNOISE_LIB", "noise", "librnnoise"))
         self.weights_path = (Path(weights) if weights else _find_asset(
             "VYUK_RNNOISE_WEIGHTS", "noise", "rnnoise_weights.bin"))
+        for attr in ("library_path", "weights_path"):
+            path = getattr(self, attr)
+            try:
+                if path is not None and not path.is_file():
+                    setattr(self, attr, None)
+            except Exception:  # noqa: BLE001
+                setattr(self, attr, None)
         if self.library_path is None or self.weights_path is None:
             self._error = (
                 "librnnoise and/or weights blob not present in tree "
@@ -203,7 +215,13 @@ class RNNoiseSuppressor(NeuralSuppressor):
 
     @property
     def available(self) -> bool:
-        return self.library_path is not None and self.weights_path is not None
+        try:
+            return bool(self.library_path is not None
+                        and self.weights_path is not None
+                        and self.library_path.is_file()
+                        and self.weights_path.is_file())
+        except Exception:  # noqa: BLE001
+            return False
 
     def status(self) -> dict[str, Any]:
         merged = super().status()
@@ -234,6 +252,11 @@ class GTCRNSuppressor(NeuralSuppressor):
         super().__init__()
         self.model_path = (Path(model) if model else _find_asset(
             "VYUK_GTCRN_ONNX", "noise", "gtcrn.onnx"))
+        try:
+            if self.model_path is not None and not self.model_path.is_file():
+                self.model_path = None
+        except Exception:  # noqa: BLE001
+            self.model_path = None
         if self.model_path is None:
             self._error = (
                 "no runtime-loadable GTCRN model present (upstream "
@@ -242,7 +265,11 @@ class GTCRNSuppressor(NeuralSuppressor):
 
     @property
     def available(self) -> bool:
-        return self.model_path is not None
+        try:
+            return bool(self.model_path is not None
+                        and self.model_path.is_file())
+        except Exception:  # noqa: BLE001
+            return False
 
     def status(self) -> dict[str, Any]:
         merged = super().status()
@@ -277,12 +304,29 @@ class SpectralGateBaseline:
     native_rate = 16000
 
     def __init__(self, frame_samples: int = 160, floor: float = 0.1):
-        self.frame_samples = int(frame_samples)
-        self.floor = float(floor)
+        try:
+            frame = int(frame_samples)
+        except (TypeError, ValueError, OverflowError):
+            frame = 160
+        if isinstance(frame_samples, bool) or frame <= 0:
+            frame = 160
+        self.frame_samples = min(frame, 16000)
+        try:
+            level = float(floor)
+        except (TypeError, ValueError):
+            level = 0.1
+        if isinstance(floor, bool) or level != level \
+                or level in (float("inf"), float("-inf")):
+            level = 0.1
+        self.floor = min(1.0, max(0.0, level))
         self._noise = 0.0
 
     def process(self, pcm_16k_float: np.ndarray) -> np.ndarray:
-        arr = np.asarray(pcm_16k_float, dtype=np.float32).reshape(-1)
+        try:
+            arr = np.asarray(pcm_16k_float, dtype=np.float32).reshape(-1)
+        except (TypeError, ValueError):
+            return np.zeros(0, dtype=np.float32)
+        arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
         out = np.zeros_like(arr)
         for i in range(0, arr.size, self.frame_samples):
             frame = arr[i:i + self.frame_samples]
@@ -318,7 +362,7 @@ def chain_suppressors(*suppressors: Any) -> Any:
             + ", ".join(s.name for s in neural))
     if not suppressors:
         raise ValueError("chain_suppressors needs at least one suppressor")
-    return suppressors[0]
+    return neural[0] if neural else suppressors[0]
 
 
 def select_single_suppressor(
@@ -380,7 +424,12 @@ class SpeechScoreHarness:
         """
         results: dict[str, Any] = {}
         for sup in suppressors:
-            name = getattr(sup, "name", "?")
+            name = str(getattr(sup, "name", "?") or "?")
+            if name in results:
+                suffix = 2
+                while f"{name}#{suffix}" in results:
+                    suffix += 1
+                name = f"{name}#{suffix}" 
             if isinstance(sup, NeuralSuppressor) and not sup.available:
                 results[name] = {
                     "ran": False,
@@ -394,8 +443,11 @@ class SpeechScoreHarness:
                     enhanced = sup.process(
                         np.asarray(case["noisy"], dtype=np.float32))
                     s = self.score(case["clean"], case["noisy"], enhanced)
-                    if s["si_sdr_db"] is not None:
-                        scores.append(float(s["si_sdr_db"]))
+                    value = s["si_sdr_db"]
+                    if isinstance(value, (int, float)) \
+                            and not isinstance(value, bool) \
+                            and value == value:
+                        scores.append(float(value))
                 except Exception:  # noqa: BLE001
                     continue
             results[name] = {

@@ -57,7 +57,7 @@ from pathlib import Path
 
 # INTENTIONAL: cross-module import — asset facts live in
 # local_assets_model, the same source vlm_paths() reads.
-from .voice.local_assets_model import MODELS_DIR, _bundled_child, _size
+from .voice.local_assets_model import MODELS_DIR, _bundled_child, _regular_size, _size
 
 # ---------------------------------------------------------------------------
 # Model configs
@@ -180,6 +180,16 @@ _GRANITE_MAX_NEW_TOKENS = 4096  # the card's own cap
 # Resolution — disk only, never a download
 # ---------------------------------------------------------------------------
 
+def _gguf_ready(path: Path, floor: int) -> bool:
+    if _regular_size(path) <= floor:
+        return False
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
 def _candidate_model_dirs() -> list[Path]:
     """Where vision weights may live, in priority order: the
     explicit override, then the bundled install copy, then
@@ -212,13 +222,13 @@ def _scan_pair(model_glob: str, mmproj_glob: str,
             continue
         if model is None:
             preferred = directory / preferred_model
-            if _size(preferred) > model_floor:
+            if _gguf_ready(preferred, model_floor):
                 model = preferred
             else:
                 cands = sorted(
                     p for p in directory.glob(model_glob)
                     if not p.name.startswith("mmproj")
-                    and _size(p) > model_floor)
+                    and _gguf_ready(p, model_floor))
                 if len(cands) == 1:
                     model = cands[0]
                 elif len(cands) > 1:
@@ -227,12 +237,12 @@ def _scan_pair(model_glob: str, mmproj_glob: str,
                         + ", ".join(p.name for p in cands))
         if mmproj is None:
             preferred_p = directory / preferred_mmproj
-            if _size(preferred_p) > mmproj_floor:
+            if _gguf_ready(preferred_p, mmproj_floor):
                 mmproj = preferred_p
             else:
                 cands = sorted(
                     p for p in directory.glob(mmproj_glob)
-                    if _size(p) > mmproj_floor)
+                    if _gguf_ready(p, mmproj_floor))
                 if len(cands) == 1:
                     mmproj = cands[0]
                 elif len(cands) > 1:
@@ -269,15 +279,36 @@ def granite_dir() -> tuple[Path | None, list[str]]:
     (None, missing-files). The snapshot mirrors the repo layout:
     the six onnx/ files plus config.json and
     preprocessor_config.json at its root."""
+    incomplete = None
     for directory in _candidate_model_dirs():
         candidate = directory / GRANITE_DIR_NAME
-        if not candidate.is_dir():
+        if not candidate.is_dir() or candidate.is_symlink():
             continue
-        missing = [f for f in GRANITE_ONNX_FILES + GRANITE_META_FILES
-                   if not (candidate / f).is_file()]
+        missing = []
+        for name in GRANITE_ONNX_FILES:
+            floor = 10000000 if name.endswith("_data") else 0
+            if _regular_size(candidate / name) <= floor:
+                missing.append(name)
+        for name in GRANITE_META_FILES:
+            meta = candidate / name
+            if not 0 < _regular_size(meta) <= 1048576:
+                missing.append(name)
+                continue
+            try:
+                import json
+
+                if not isinstance(
+                        json.loads(meta.read_text(encoding="utf-8")),
+                        dict):
+                    missing.append(name)
+            except Exception:
+                missing.append(name)
         if not missing:
             return candidate, []
-        return candidate, missing
+        if incomplete is None:
+            incomplete = (candidate, missing)
+    if incomplete is not None:
+        return incomplete
     return None, list(GRANITE_ONNX_FILES + GRANITE_META_FILES)
 
 

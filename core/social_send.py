@@ -122,6 +122,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.parse
 import webbrowser
@@ -194,6 +195,7 @@ url_opener = None          # callable(url) -> bool
 # input ladder, lazily imported so this module stays stdlib-only
 # at import time).
 key_presser = None         # callable() -> str
+_STATE_LOCK = threading.RLock()
 
 
 def _default_presser() -> str:
@@ -301,16 +303,40 @@ def text_sha(text: str) -> str:
 
 def _norm(text) -> str:
     """Casefolded, whitespace-collapsed text for comparisons."""
-    return " ".join(str(text or "").split()).casefold()
+    import unicodedata
+    folded = unicodedata.normalize("NFC", str(text or ""))
+    return " ".join(folded.split()).casefold()
+
+
+def _clean_echo(value, cap=200) -> str:
+    cleaned = "".join(
+        ch for ch in " ".join(str(value or "").split())
+        if ord(ch) >= 32 and ord(ch) != 127
+        and not 0x202A <= ord(ch) <= 0x202E
+        and not 0x2066 <= ord(ch) <= 0x2069
+        and not 0xD800 <= ord(ch) <= 0xDFFF
+        and ord(ch) not in (0x200B, 0xFEFF))
+    if len(cleaned) > cap:
+        cleaned = cleaned[:cap] + "..."
+    return cleaned
 
 
 def is_press_enter_phrase(text) -> bool:
     """True when the utterance is a press-Enter phrase — the words
     that belong to Windows Voice Access while a send is pending."""
-    cleaned = _norm(text).strip(" .!?")
+    if not isinstance(text, str):
+        return False
+    visible = "".join(
+        ch for ch in text
+        if ord(ch) not in (0x200B, 0x200C, 0x200D, 0xFEFF)
+        and not 0x202A <= ord(ch) <= 0x202E
+        and not 0x2066 <= ord(ch) <= 0x2069)
+    cleaned = _norm(visible).strip(" .!?")
     for prefix in ("please ", "ok ", "okay "):
         if cleaned.startswith(prefix):
             cleaned = cleaned[len(prefix):].strip(" .!?")
+    if cleaned.endswith(" now"):
+        cleaned = cleaned[:-len(" now")].strip(" .!?")
     if cleaned.endswith(" please"):
         cleaned = cleaned[:-len(" please")].strip(" .!?")
     return cleaned in _PRESS_ENTER_PHRASES
@@ -342,9 +368,24 @@ def _header_matches(header_text, recipient_name, number_digits,
                      if str(exclude_text or "").strip() else corpus)
     name_ok = False
     if recipient_name:
-        name_ok = re.search(
-            r"\b" + re.escape(_norm(recipient_name)) + r"\b",
-            header_corpus) is not None
+        name_norm = _norm(recipient_name)
+        if header_corpus == name_norm:
+            name_ok = True
+        elif header_corpus.startswith(name_norm + " "):
+            remainder = header_corpus[len(name_norm) + 1:].strip()
+            exact_status = (
+                "online", "en l\u00ednea", "en ligne", "typing",
+                "typing...", "view contact", "click here",
+                "tap here", "click here for contact info",
+                "tap here for contact info", "last seen",
+                "last seen recently", "was online recently")
+            name_ok = remainder in exact_status or bool(
+                re.fullmatch(
+                    r"last seen(?: (?:today|yesterday|recently|at|on|"
+                    r"within|a|long|time|ago|week|month|"
+                    r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?|"
+                    r"[\d/.,-]+))*",
+                    remainder))
     number_ok = False
     if number_digits:
         spaced = r"\D?".join(re.escape(d) for d in number_digits)
@@ -375,6 +416,9 @@ def _word_box(word):
         right = float(word["right"])
         bottom = float(word["bottom"])
     except (KeyError, TypeError, ValueError):
+        return None
+    import math
+    if not all(math.isfinite(v) for v in (left, top, right, bottom)):
         return None
     if right <= left or bottom <= top:
         return None
@@ -416,7 +460,13 @@ def _pane_boxes(words, rect):
     height = win_bottom - win_top
     if width <= 0 or height <= 0:
         return None, None, None
-    boxes = [b for b in (_word_box(w) for w in (words or []))
+    import math
+    if not all(math.isfinite(v) for v in
+               (win_left, win_top, win_right, win_bottom)):
+        return None, None, None
+    word_list = list(words or [])[:5000] \
+        if isinstance(words, (list, tuple)) else []
+    boxes = [b for b in (_word_box(w) for w in word_list)
              if b is not None]
     pane_left = win_left + _PANE_LEFT_FRACTION * width
     chrome_bottom = win_top + max(_CHROME_MIN_PX,
@@ -491,10 +541,15 @@ def _normalise_probe(probe):
         text = probe.get("text")
         if text is None or not str(text).strip():
             return None
-        return {"text": str(text),
-                "header_text": probe.get("header_text"),
-                "pane_text": probe.get("pane_text"),
-                "box_text": probe.get("box_text")}
+        def _field(key):
+            value = probe.get(key)
+            return value if isinstance(value, str) else None
+        if not isinstance(text, str):
+            return None
+        return {"text": text,
+                "header_text": _field("header_text"),
+                "pane_text": _field("pane_text"),
+                "box_text": _field("box_text")}
     if not str(probe).strip():
         return None
     return {"text": str(probe), "header_text": None,
@@ -502,14 +557,24 @@ def _normalise_probe(probe):
 
 
 
+_GROUP_MEMBER_WORDS = (
+    "members?|participants?|subscribers?|admins?|administrators?|"
+    "participantes|teilnehmer|mitglieder|partecipanti|membri|"
+    "deelnemers|leden|abonn\u00e9s|abonnenten|suscriptores|"
+    "miembros|iscritti|assinantes|administradores|"
+    "administratoren|amministratori|beheerders|"
+    "\u092a\u094d\u0930\u0924\u093f\u092d\u093e\u0917\u0940|"
+    "\u0938\u0926\u0938\u094d\u092f")
 _GROUP_MEMBER_COUNT = re.compile(
-    r"\b\d[\d.,]*\s*[km]?\s+"
-    r"(members?|participants?|subscribers?)\b")
-_DM_STATUS_MARKERS = ("online", "last seen", "typing", "click here",
-                      "tap here", "view contact", "encryption")
+    r"\b\d[\d.,]*\s*[km]?\s+(?:" + _GROUP_MEMBER_WORDS + r")\b")
+_DM_STATUS_MARKERS = (
+    "online", "en l\u00ednea", "en ligne", "last seen",
+    "\u00faltima vez", "\u00falt. vez", "derni\u00e8re connexion",
+    "typing", "escribiendo", "\u00e9crit", "click here",
+    "tap here", "view contact", "encryption", "recording audio")
 
 
-def _header_is_group(header_text) -> bool:
+def _header_is_group(header_text, recipient_name=None) -> bool:
     """True when the header shape is a group conversation: a
     participant list under (or as) the title, or a member count.
     A direct chat header carries a status line instead."""
@@ -517,22 +582,73 @@ def _header_is_group(header_text) -> bool:
              str(header_text or "").splitlines() if line.strip()]
     if not lines:
         return False
-    if lines[0].count(",") >= 2:
-        return True
-    for line in lines[1:]:
+    if _norm(lines[0]) != _norm(recipient_name or ""):
+        if lines[0].count(",") >= 1:
+            return True
+        if re.search(r"\s(?:&|\+|/)\s", lines[0]):
+            return True
+    subtitle_lines = list(lines[1:])
+    name_norm = _norm(recipient_name or "")
+    title_norm = _norm(lines[0])
+    if name_norm and title_norm.startswith(name_norm + " "):
+        subtitle_lines.insert(0, title_norm[len(name_norm) + 1:])
+    for line in subtitle_lines:
         lowered = _norm(line)
         if _GROUP_MEMBER_COUNT.search(lowered):
+            return True
+        if re.search(
+                r"\b(?:" + _GROUP_MEMBER_WORDS + r")"
+                r"\s*[:\-]\s*\d", lowered):
+            return True
+        if re.fullmatch(
+                r"\d[\d.,]*\s*(?:online|people|en l\u00ednea|"
+                r"en ligne)", lowered):
+            return True
+        if re.fullmatch(
+                r"(?:online|en l\u00ednea|en ligne)\s*[:\-]\s*\d+",
+                lowered):
+            return True
+        if re.search(
+                r"\b(?:group info|broadcast|community|announcement"
+                r"|channel|created by|created group|created this"
+                r" group|info del grupo|informaci\u00f3n del grupo"
+                r"|gruppeninfo|infos du groupe"
+                r"|informa\u00e7\u00f5es do grupo|info gruppo"
+                r"|groepsinfo)\b", lowered):
             return True
         if re.search(r"\b(?:is|are) typing\b", lowered):
             return True
         if any(lowered.startswith(marker)
                for marker in _DM_STATUS_MARKERS):
             continue
+        if lowered in ("business account", "was online recently",
+                       "last seen recently", "bot"):
+            continue
+        if re.fullmatch(r"@[\w.]{2,}", lowered):
+            continue
+        if re.fullmatch(r"\+?[\d\s\-().]+", lowered):
+            continue
         tokens = [t.strip() for t in line.split(",") if t.strip()]
         if len(tokens) >= 2:
             return True
+        words = lowered.split()
+        if len(words) == 1 and words[0] in (
+                "admin", "admins", "owner", "you", "moderator",
+                "moderators"):
+            return True
+        if (len(words) >= 2
+                and not any(ch.isdigit() for ch in lowered)
+                and all(word.replace("'", "").replace("-", "")
+                        .isalpha() for word in words)):
+            return True
+        name_words = re.findall(r"[^\W\d_]+", lowered,
+                                flags=re.UNICODE)
+        if (len(words) >= 2 and name_words
+                and (any(ch.isdigit() for ch in lowered)
+                     or "(" in lowered or "~" in lowered)):
+            return True
         if (re.search(r"\band\b", lowered)
-                and len(lowered.split()) <= 5
+                and len(words) <= 5
                 and not any(ch.isdigit() for ch in lowered)):
             return True
     return False
@@ -555,7 +671,7 @@ def _header_title_conflicts(header_text, recipient_name) -> bool:
 
 def _header_proves(header_text, recipient_name, number_digits,
                    exclude_text="") -> bool:
-    if _header_is_group(header_text):
+    if _header_is_group(header_text, recipient_name):
         return False
     if _header_title_conflicts(header_text, recipient_name):
         return False
@@ -609,7 +725,7 @@ def guard_check(probe, recipient_name, number_digits, text):
     header_text = normalised.get("header_text")
     if header_text is None or not str(header_text).strip():
         return False, "header_unverifiable"
-    if _header_is_group(header_text):
+    if _header_is_group(header_text, recipient_name):
         return False, "group_conversation"
     if _header_title_conflicts(header_text, recipient_name):
         return False, "group_conversation"
@@ -657,7 +773,19 @@ def thread_contains(probe, text) -> bool:
                            + corpus_norm[at + len(box_norm):])
         elif text_norm in corpus_norm:
             corpus_norm = corpus_norm.replace(text_norm, " ", 1)
-    return text_norm in corpus_norm
+    if not text_norm:
+        return False
+    start = 0
+    while True:
+        at = corpus_norm.find(text_norm, start)
+        if at < 0:
+            return False
+        before = corpus_norm[at - 1] if at else ""
+        end = at + len(text_norm)
+        after = corpus_norm[end] if end < len(corpus_norm) else ""
+        if not before.isalnum() and not after.isalnum():
+            return True
+        start = at + 1
 
 
 # ---------------------------------------------------------------------------
@@ -669,11 +797,23 @@ def _load_state() -> dict:
     missing or corrupt (a corrupt file reads as empty — the draft
     is re-prepared, never trusted on a guess)."""
     try:
-        raw = Path(state_path()).read_text(encoding="utf-8")
+        path = Path(state_path())
+        if path.is_symlink() or not path.is_file():
+            return {}
+        if path.stat().st_size > 65536:
+            return {}
+        raw = path.read_text(encoding="utf-8")
     except Exception:  # noqa: BLE001 — missing/corrupt reads as empty
         return {}
+    def _no_dupes(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate key")
+            out[key] = value
+        return out
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=_no_dupes)
     except Exception:  # noqa: BLE001 — corrupt JSON reads as empty
         return {}
     if not isinstance(data, dict):
@@ -688,10 +828,20 @@ def _save_state(state: dict) -> tuple[bool, str]:
     try:
         path = Path(state_path())
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, sort_keys=True),
-                       encoding="utf-8")
-        os.replace(tmp, path)
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=path.name + ".",
+            suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(state, sort_keys=True))
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         back = json.loads(path.read_text(encoding="utf-8"))
         if back != state:
             return False, "state re-read mismatch"
@@ -713,7 +863,7 @@ def _draft_expired(state: dict) -> bool:
         return True
     try:
         created = float(raw or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return True
     if created != created or created in (float("inf"),
                                           float("-inf")):
@@ -722,6 +872,16 @@ def _draft_expired(state: dict) -> bool:
     if created > now + 300:
         return True
     return (now - created) > _DRAFT_TTL_SECONDS
+
+
+def _has_forbidden_chars(text) -> bool:
+    for ch in str(text or ""):
+        code = ord(ch)
+        if code < 32 or code == 127 or 0x202A <= code <= 0x202E \
+                or 0x2066 <= code <= 0x2069 or code in (0x200B, 0xFEFF) \
+                or 0xD800 <= code <= 0xDFFF:
+            return True
+    return False
 
 
 def _state_shape_ok(state: dict) -> bool:
@@ -734,6 +894,12 @@ def _state_shape_ok(state: dict) -> bool:
     if not state["recipient"].strip():
         return False
     if len(state["recipient"]) > _MAX_NAME_CHARS:
+        return False
+    if len(state["draft_id"]) > 128:
+        return False
+    if _has_forbidden_chars(state["recipient"]):
+        return False
+    if _has_forbidden_chars(state["draft_id"]):
         return False
     number = state.get("number")
     if not isinstance(number, str):
@@ -750,6 +916,8 @@ def _state_shape_ok(state: dict) -> bool:
         return False
     mode = state.get("send_mode")
     if mode is not None and mode not in ("voice", "tap", "vyuk"):
+        return False
+    if state.get("state") not in ("prepared", "opened", "sent"):
         return False
     return True
 
@@ -792,6 +960,8 @@ def resolve_recipient(recipient, contacts_loader=None):
     back to a group. Returns (name, number) or (None, reason).
     """
     given = str(recipient or "").strip()
+    if _has_forbidden_chars(given):
+        return None, "that recipient contains characters that cannot be shown safely"
     if not given:
         return None, "a recipient is needed — a name or a phone number"
     if len(given) > _MAX_NAME_CHARS:
@@ -809,6 +979,17 @@ def resolve_recipient(recipient, contacts_loader=None):
         return None, "could not read the contact cards: %s" % exc
     from .skills_admin_helpers import person_key, same_phone
 
+    if not isinstance(cards, (list, tuple)):
+        return None, "the contact cards could not be read"
+    clean_cards = []
+    for entry in cards:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            continue
+        person, detail = entry
+        if not isinstance(person, str) or not isinstance(detail, str):
+            continue
+        clean_cards.append((person, detail))
+    cards = clean_cards
     persons: dict[str, str] = {}
     for person, _detail in cards:
         key = person_key(person)
@@ -818,6 +999,8 @@ def resolve_recipient(recipient, contacts_loader=None):
         return None, ("no contact called '%s' — save their number "
                       "first with contact_card" % given)
     name = persons[person_key(given)]
+    if _has_forbidden_chars(name):
+        return None, "that contact name contains characters that cannot be shown safely"
     numbers = []
     for person, detail in cards:
         if person_key(person) != person_key(given):
@@ -979,11 +1162,11 @@ def voice_access_status(reader=None) -> dict:
                           "11 feature, so its state cannot be "
                           "checked here",
                 "guidance": mac_guidance}
-    if value == _VA_ON:
+    if type(value) is int and value == _VA_ON:
         return {"state": "on",
                 "reason": "Voice Access is on",
                 "guidance": ""}
-    if value == _VA_OFF:
+    if type(value) is int and value == _VA_OFF:
         return {"state": "off",
                 "reason": "Voice Access is off",
                 "guidance": guidance}
@@ -1018,13 +1201,16 @@ def note_press_enter_heard() -> bool:
     """Record that the owner said 'press Enter' while a send was
     pending — the send confirmation verify() needs. Returns True
     when a pending send was marked, False otherwise."""
-    state = _load_state()
-    if not is_send_pending(state):
-        return False
-    state["press_enter_heard"] = True
-    state["press_enter_ts"] = time.time()
-    ok, _err = _save_state(state)
-    return ok
+    with _STATE_LOCK:
+        state = _load_state()
+        if not is_send_pending(state):
+            return False
+        if not _state_shape_ok(state):
+            return False
+        state["press_enter_heard"] = True
+        state["press_enter_ts"] = time.time()
+        ok, _err = _save_state(state)
+        return ok
 
 
 # ---------------------------------------------------------------------------
@@ -1139,10 +1325,12 @@ def social_send(action, recipient="", text="", platform="whatsapp",
     production calls pass none of them.
     """
     try:
-        return _social_send_impl(
-            action, recipient, text, platform, draft_id,
-            _reader=_reader, _opener=_opener, _va_reader=_va_reader,
-            _contacts_loader=_contacts_loader, _presser=_presser)
+        with _STATE_LOCK:
+            return _social_send_impl(
+                action, recipient, text, platform, draft_id,
+                _reader=_reader, _opener=_opener,
+                _va_reader=_va_reader,
+                _contacts_loader=_contacts_loader, _presser=_presser)
     except Exception as exc:  # noqa: BLE001 — module raises become an error JSON
         return _fail("internal_error: %s" % exc)
 
@@ -1189,9 +1377,19 @@ def _social_send_impl(action, recipient, text, platform, draft_id,
                               _va_reader=_va_reader)
 
     if action == "events":
+        receipts = []
+        for receipt in _receipts():
+            if not isinstance(receipt, dict):
+                continue
+            data = receipt.get("data")
+            if isinstance(data, dict):
+                data = {_clean_echo(key): _clean_receipt_value(value)
+                        for key, value in list(data.items())[:20]}
+                receipt = dict(receipt, data=data)
+            receipts.append(receipt)
         return _ok({"action": "events",
                     "platform": platform,
-                    "receipts": _receipts(),
+                    "receipts": receipts,
                     "receipt_note": "receipts store who, when and "
                                     "the outcome — never the message "
                                     "text"})
@@ -1225,9 +1423,52 @@ def _social_send_impl(action, recipient, text, platform, draft_id,
     return _fail("unknown action")
 
 
+def _disclosure_missing(text) -> bool:
+    from .privacy_copy import message_with_disclosure
+    return message_with_disclosure(str(text or "")) != str(text or "")
+
+
+def _clean_thread_text(value) -> str:
+    return "".join(
+        ch for ch in str(value or "")
+        if ch in "\n\t"
+        or (ord(ch) >= 32 and ord(ch) != 127
+            and not 0x202A <= ord(ch) <= 0x202E
+            and not 0x2066 <= ord(ch) <= 0x2069
+            and not 0xD800 <= ord(ch) <= 0xDFFF
+            and ord(ch) not in (0x200B, 0x200C, 0x200D, 0xFEFF)))
+
+
+def _clean_receipt_value(value, depth=0):
+    if isinstance(value, str):
+        return _clean_echo(value)
+    if depth >= 3:
+        return _clean_echo(value)
+    if isinstance(value, dict):
+        return {_clean_echo(key): _clean_receipt_value(item, depth + 1)
+                for key, item in list(value.items())[:20]}
+    if isinstance(value, (list, tuple)):
+        return [_clean_receipt_value(item, depth + 1)
+                for item in list(value)[:20]]
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, int):
+        return value if abs(value) <= 10 ** 15 else None
+    if isinstance(value, float):
+        return value if value == value and abs(value) != float("inf") \
+            else None
+    return _clean_echo(value)
+
+
 def _action_status(platform=None, _va_reader=None):
     state = _load_state()
     pending = None
+    damaged = None
+    if state and not _state_shape_ok(state):
+        damaged = {"note": "a pending draft is on file but "
+                           "damaged - it cannot be sent; prepare "
+                           "a new draft"}
+        state = {}
     if state and not _draft_expired(state):
         pending = {"draft_id": state.get("draft_id"),
                    "recipient": state.get("recipient"),
@@ -1254,6 +1495,7 @@ def _action_status(platform=None, _va_reader=None):
                 "platform": (pending or {}).get("platform")
                 or platform or _PLATFORM,
                 "pending": pending,
+                "damaged_pending": damaged,
                 "expired_pending": expired,
                 "voice_access": va,
                 "recent_receipts": len(_receipts(limit=5))})
@@ -1266,6 +1508,8 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
     if not given_text.strip():
         return _fail("a message is needed — say the exact text to "
                      "send")
+    if _has_forbidden_chars(given_text.replace("\n", "").replace("\t", "")):
+        return _fail("that message contains control or direction-override characters, so it cannot be shown exactly as it would read - nothing was prepared")
     if len(given_text) > _MAX_TEXT_CHARS:
         return _fail("that message is too long — %d characters "
                      "maximum" % _MAX_TEXT_CHARS)
@@ -1275,6 +1519,8 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
     # be stripped between approval and send without the hash failing.
     from .privacy_copy import message_with_disclosure
     given_text = message_with_disclosure(given_text)
+    if len(given_text) > _MAX_TEXT_CHARS:
+        return _fail("that message with its disclosure line is too long — %d characters maximum" % _MAX_TEXT_CHARS)
     name, number_or_reason = resolve_recipient(
         recipient, contacts_loader=_contacts_loader)
     if name is None:
@@ -1287,8 +1533,9 @@ def _action_prepare(recipient, text, platform=_PLATFORM,
     # re_confirm_duplicate=True after the owner re-confirms it.
     from .abuse_guard import check_outbound
     existing = _load_state()
-    if (existing.get("reconfirm_pending")
+    if (existing.get("reconfirm_pending") is True
             and not _draft_expired(existing)
+            and (existing.get("platform") or _PLATFORM) == platform
             and existing.get("recipient") == name
             and existing.get("number") == number
             and existing.get("text_sha256") == text_sha(given_text)):
@@ -1359,7 +1606,8 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
     if _draft_expired(state):
         _clear_state()
         return _fail("that draft has expired — call prepare again")
-    if state.get("reconfirm_pending") not in (False, None):
+    if state.get("reconfirm_pending") is not False \
+            and state.get("reconfirm_pending") is not None:
         return _fail("that message needs a re-confirm first — ask "
                      "the owner about the repetition, then prepare "
                      "the same message again")
@@ -1371,6 +1619,10 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
         return _fail("that text does not match the approved draft "
                      "— open the exact approved text, or prepare "
                      "a new draft")
+    if _disclosure_missing(given_text):
+        return _fail("that draft does not carry the AI disclosure "
+                     "line, so it will not be opened - prepare a "
+                     "new draft")
     number = state.get("number")
     name = state.get("recipient")
     platform = state.get("platform") or _PLATFORM
@@ -1383,7 +1635,7 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
             else webbrowser.open(link)
     except Exception as exc:  # noqa: BLE001 — the opener never raises
         opened = False
-        open_error = str(exc)
+        open_error = _clean_echo(exc)
     else:
         open_error = ""
     if opened is not True:
@@ -1490,7 +1742,8 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
                      "new draft; nothing was sent")
     if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
         return _fail("that draft_id does not match the open send")
-    if state.get("reconfirm_pending") not in (False, None):
+    if state.get("reconfirm_pending") is not False \
+            and state.get("reconfirm_pending") is not None:
         return _fail("that message needs a re-confirm first — "
                      "prepare the same message again after asking "
                      "the owner")
@@ -1505,6 +1758,10 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
         return _fail("the exact message text is needed to send")
     if text_sha(given_text) != state.get("text_sha256"):
         return _fail("that text does not match the approved draft")
+    if _disclosure_missing(given_text):
+        return _fail("that draft does not carry the AI disclosure "
+                     "line, so nothing was pressed - prepare a "
+                     "new draft")
     name = state.get("recipient")
     number = state.get("number")
     # D-A47 — the minute throttle: a `done` receipt for the same
@@ -1516,7 +1773,7 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
     now = time.time()
     try:
         created = float(state.get("created_ts") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         created = 0
     for receipt in _receipts(limit=50):
         if not isinstance(receipt, dict):
@@ -1526,7 +1783,7 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
             continue
         try:
             receipt_ts = float(data.get("ts") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if (data.get("number") == number
                 and data.get("outcome") in (
@@ -1596,9 +1853,13 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
         _clear_state()
         return _fail("VYUK could not press Enter — the message was "
                      "not sent (%s). Prepare a new draft to try "
-                     "again." % (pressed or "no press result"),
+                     "again." % (_clean_echo(pressed)
+                                 or "no press result"),
                      platform=platform,
                      draft_id=state.get("draft_id"))
+    from .abuse_guard import record_outbound
+    record_outbound("message", name, given_text)
+    state["abuse_recorded"] = True
     state["state"] = "sent"
     state["vyuk_pressed"] = True
     state["vyuk_press_ts"] = time.time()
@@ -1681,7 +1942,17 @@ def _action_verify(draft_id, text, _reader=None):
                               "and no send has been confirmed — "
                               "say 'press Enter' to send, then "
                               "verify again"})
-    in_thread = thread_contains(screen, given_text) and \
+    box_norm = _norm(screen.get("box_text") or "")
+    text_norm = _norm(given_text)
+    box_holds = bool(box_norm) and (
+        box_norm == text_norm
+        or (text_norm in box_norm and all(
+            token.strip(".,:;!?") in (
+                "type", "a", "message", "write", "msg", "")
+            for token in box_norm.replace(
+                text_norm, " ", 1).split())))
+    in_thread = not box_holds and thread_contains(
+        screen, given_text) and \
         _header_proves(screen.get("header_text"), name, number,
                        exclude_text=given_text)
     # Phase 19 item 4 (D4): the verify step checks the sent text
@@ -1702,8 +1973,9 @@ def _action_verify(draft_id, text, _reader=None):
                 "observed_in_thread", state.get("draft_id"),
                 disclosure="included" if disclosure_ok else "missing",
                 platform=platform)
-            from .abuse_guard import record_outbound
-            record_outbound("message", name, given_text)
+            if state.get("abuse_recorded") is not True:
+                from .abuse_guard import record_outbound
+                record_outbound("message", name, given_text)
             _clear_state()
             return _ok({"action": "verify",
                         "platform": platform,
@@ -1715,13 +1987,22 @@ def _action_verify(draft_id, text, _reader=None):
                         "delivery_note": "seen in the thread; "
                         "delivered and read are not proven",
                         "recipient": name})
+        if box_holds:
+            return _ok({"action": "verify",
+                        "platform": platform,
+                        "draft_id": state.get("draft_id"),
+                        "outcome": "pending",
+                        "reason": "the compose box still holds "
+                                  "the exact text, so it has not "
+                                  "been sent yet - tap send, then "
+                                  "verify again"})
         _record_receipt(name, number, "unverified",
                         "message_not_in_thread", state.get("draft_id"),
                         platform=platform)
         _clear_state()
         return _fail("the message was not seen in the thread — "
-                     "the send did not land, or it has not been "
-                     "tapped yet. Outcome: unverified",
+                     "the send did not land, or it has not "
+                     "been tapped yet. Outcome: unverified",
                      outcome="unverified",
                      platform=platform,
                      draft_id=state.get("draft_id"))
@@ -1739,8 +2020,9 @@ def _action_verify(draft_id, text, _reader=None):
             "observed_in_thread", state.get("draft_id"),
             disclosure="included" if disclosure_ok else "missing",
             platform=platform)
-        from .abuse_guard import record_outbound
-        record_outbound("message", name, given_text)
+        if state.get("abuse_recorded") is not True:
+            from .abuse_guard import record_outbound
+            record_outbound("message", name, given_text)
         _clear_state()
         return _ok({"action": "verify",
                     "platform": platform,
@@ -1760,8 +2042,12 @@ def _action_verify(draft_id, text, _reader=None):
         who = ("VYUK pressed Enter" if pressed
                else "you said 'press Enter'")
         return _fail("%s, but the message was not seen in the "
-                     "thread — the send did not land. Outcome: "
-                     "unverified" % who,
+                     "thread — %s Outcome: unverified"
+                     % (who,
+                        "the compose box still holds the exact "
+                        "text, so it has not been sent yet."
+                        if box_holds else
+                        "the send did not land."),
                      outcome="unverified",
                      platform=platform,
                      draft_id=state.get("draft_id"))
@@ -1829,7 +2115,7 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
             else webbrowser.open(link)
     except Exception as exc:  # noqa: BLE001 — the opener never raises
         opened = False
-        open_error = str(exc)
+        open_error = _clean_echo(exc)
     else:
         open_error = ""
     if opened is not True:
@@ -1842,7 +2128,7 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
         return _fail("the thread could not be read - the screen "
                      "could not be read back, so nothing is claimed "
                      "about %s's messages" % name)
-    if (_header_is_group(screen.get("header_text"))
+    if (_header_is_group(screen.get("header_text"), name)
             or _header_title_conflicts(
                 screen.get("header_text"), name)):
         return _fail("the open conversation is a group chat, not "
@@ -1860,13 +2146,32 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
         return _fail("the conversation pane could not be read on "
                      "its own, so nothing is read aloud as %s's "
                      "messages" % name)
-    text = str(screen.get("pane_text")).strip()
+    text = _clean_thread_text(screen.get("pane_text")).strip()
+    box_text = _clean_thread_text(screen.get("box_text")).strip()
+    if box_text:
+        kept_lines = text.splitlines()
+        if kept_lines and _norm(kept_lines[-1]) == _norm(
+                box_text):
+            kept_lines.pop()
+            text = "\n".join(kept_lines).strip()
+        elif text and _norm(text).endswith(_norm(box_text)):
+            cut = len(text) - len(box_text)
+            if cut > 0 and text[cut - 1] in " \n":
+                text = text[:cut].strip()
+    header_norms = {_norm(line) for line in str(
+        screen.get("header_text") or "").splitlines() if line.strip()}
+    kept = [line for line in text.splitlines()
+            if _norm(line) not in header_norms]
+    if kept:
+        text = "\n".join(kept).strip()
     for header_line in str(
             screen.get("header_text") or "").splitlines():
-        header_line = header_line.strip()
-        if header_line and _norm(text).startswith(
-                _norm(header_line)):
-            text = text[len(header_line):].lstrip(" \n")
+        tokens = _norm(header_line).split()
+        words = text.split(None, len(tokens)) if tokens else []
+        if (len(words) > len(tokens)
+                and _norm(" ".join(words[:len(tokens)]))
+                == _norm(header_line)):
+            text = words[-1].strip()
     truncated = len(text) > _READ_MAX_CHARS
     if truncated:
         text = text[-_READ_MAX_CHARS:]

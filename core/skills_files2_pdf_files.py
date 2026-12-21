@@ -885,6 +885,12 @@ def _dropfiles_blob(paths: list[str]) -> bytes:
     list from the struct start) = 20, pt = (0, 0), fNC = FALSE,
     fWide = TRUE — then each path as UTF-16-LE with a NUL
     terminator, and one final extra NUL ending the list."""
+    if not isinstance(paths, (list, tuple)) or not paths \
+            or len(paths) > 1000:
+        raise ValueError(
+            "clipboard file paths must be a list of 1 to 1000 paths")
+    if sum(len(p) for p in paths if isinstance(p, str)) > 4000000:
+        raise ValueError("clipboard file paths are too large in total")
     header = struct.pack(
         "<IiiII",
         _DROPFILES_HEADER_SIZE,  # pFiles
@@ -894,7 +900,8 @@ def _dropfiles_blob(paths: list[str]) -> bytes:
     )
     blob = bytearray(header)
     for path in paths:
-        if not isinstance(path, str) or not path or "\x00" in path:
+        if not isinstance(path, str) or not path or "\x00" in path \
+                or len(path) > 32768:
             raise ValueError(
                 "a clipboard file path must be non-empty text "
                 "without NUL characters")

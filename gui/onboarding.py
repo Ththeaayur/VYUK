@@ -245,7 +245,7 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         # that onboarded before the choice existed and for the
         # Settings "Compare all three brain options" button. The
         # welcome/mic/voice pages are built but never visited.
-        self.choice_only = bool(choice_only)
+        self.choice_only = choice_only is True
         self._initial_choice = initial_choice
         # UX-safe batch: no more unconditional fixed size. The
         # dialog is resizable, its pages scroll when the dialog is
@@ -628,9 +628,10 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         if self.choice_only:
             self.btn_skip.setText(self._wizard_chrome("not_now"))
             self.pages.setCurrentWidget(self._choice_page)
-            if self._initial_choice in ("local", "cloud", "both"):
-                # Reopening the choice shows the current one picked.
-                self._select_choice(self._initial_choice)
+            _initial = self._initial_choice.strip().lower() \
+                if isinstance(self._initial_choice, str) else ""
+            if _initial in ("local", "cloud", "both"):
+                self._select_choice(_initial)
         elif not choice_only:
             self._back_pressed = False
             self._resume_done_steps = frozenset(
@@ -658,8 +659,10 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         t = QLabel(title)
+        t.setTextFormat(Qt.TextFormat.PlainText)
         t.setObjectName("pageTitle")
         b = QLabel(body)
+        b.setTextFormat(Qt.TextFormat.PlainText)
         b.setObjectName("muted")
         b.setWordWrap(True)
         layout.addWidget(t)
@@ -678,6 +681,8 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         or None until the user clicks a card."""
         return self.brain_choice
     def _select_choice(self, choice: str):
+        if choice not in ("local", "cloud", "both"):
+            return
         self.brain_choice = choice
         for name, card in self.choice_cards.items():
             card.set_selected(name == choice)
@@ -692,11 +697,11 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
 
             eff = local_assets.effective_model()
             tier = local_assets.MODEL_TIERS.get(eff.get("tier") or "")
-            if tier:
+            gb = float(tier["gb"]) if isinstance(tier, dict) else 0
+            if tier and gb == gb and 0 < gb <= 100:
                 return (
                     "about %g GB for the on-PC brain, plus "
-                    "smaller ears and voice downloads"
-                    % float(tier["gb"]))
+                    "smaller ears and voice downloads" % gb)
         except Exception:
             pass
         return "a few GB for the on-PC brain, plus smaller ears and voice downloads"
@@ -812,6 +817,8 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         return None
 
     def _select_profile(self, profile: str):
+        if profile not in ("assistant", "desktop", "full"):
+            return
         self.profile_choice = profile
         for name, card in self.profile_cards.items():
             card.set_selected(name == profile)
@@ -832,6 +839,10 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         except Exception:  # noqa: BLE001 — the raw name stands
             pass
         cards = getattr(self, "theme_cards", {}) or {}
+        if not isinstance(theme_name, str) \
+                or not theme_name.strip() or len(theme_name) > 80 \
+                or any(not ch.isprintable() for ch in theme_name):
+            return
         if cards and theme_name not in cards:
             return
         self.theme_choice = theme_name

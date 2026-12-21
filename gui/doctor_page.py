@@ -109,8 +109,8 @@ def _category_check_counts() -> dict:
 
 
 def _redact_report_text(text: str) -> str:
-    if not text:
-        return text
+    if not isinstance(text, str) or not text:
+        return ""
     from voice_assistant.core.gui_facade import (
         feedback_report as _fr)
     return _fr.redact_user_words(str(text))["redacted"]
@@ -171,6 +171,10 @@ class _RepairWorker(QThread):
         except Exception as exc:  # noqa: BLE001 — a repair that
             # raises reports, never crashes the page
             result = {"ok": False, "evidence": f"repair raised. {plain_error_text(exc)}"}
+        if not isinstance(result, dict):
+            result = {"ok": False,
+                      "evidence": "the repair returned an "
+                                  "unreadable result"}
         self.done.emit(dict(result))
 
 
@@ -703,12 +707,13 @@ class DoctorPage(QWidget):
                 return
             lines = []
             for name in sorted(entries):
-                status = harness.status(name) or {}
+                status = harness.status(name)
+                status = status if isinstance(status, dict) else {}
                 lines.append(
                     f"{name}: {status.get('state', 'unknown')} "
                     f"(licence: {status.get('licence', 'unknown')}; "
                     f"permissions: "
-                    f"{', '.join(status.get('permissions') or []) or 'none'})")
+                    f"{', '.join(str(x) for x in status.get('permissions')[:20]) if isinstance(status.get('permissions'), (list, tuple)) else 'none'})")
             self.ext_label.setText("\n".join(lines))
         except Exception:  # noqa: BLE001
             try:
@@ -734,7 +739,9 @@ class DoctorPage(QWidget):
                 self.ext_result.setText(f"{verb} cancelled.")
                 return
             result = fn(name)
-            if result.get("ok"):
+            if not isinstance(result, dict):
+                result = {"ok": False, "reason": "unreadable result"}
+            if result.get("ok") is True:
                 self.ext_result.setText(
                     f"{verb} succeeded: {name} is now "
                     f"{result.get('state', 'unknown')}.")
@@ -815,36 +822,41 @@ class DoctorPage(QWidget):
         verbatim lines (the old behaviour), never a guess.
         """
         if not isinstance(status, dict):
-            return "\n".join(lines or [])
-        if not status.get("configured"):
+            if isinstance(lines, (list, tuple)):
+                return "\n".join(str(line) for line in lines[:50])
+            return str(lines or "")
+        if status.get("configured") is not True:
             summary = ["Resilience wiring: not yet configured in this session."]
-            if status.get("tripped"):
+            if status.get("tripped") is True:
                 summary.append("Control is paused: "
                                + (status.get("trip_reason")
                                   or "failsafe tripped"))
             return "\n".join(summary)
-        if status.get("tripped"):
+        if status.get("tripped") is True:
             summary = ["Resilience wiring: TRIPPED — "
                        + (status.get("trip_reason")
                           or "failsafe tripped")]
         else:
             summary = ["Resilience wiring: healthy"]
         summary.append("Safe mode: "
-                       + ("engaged" if status.get("safe_mode")
+                       + ("engaged" if status.get("safe_mode") is True
                           else "not engaged"))
-        fences = status.get("fences") or []
+        fences = status.get("fences")
+        fences = fences if isinstance(fences, (list, tuple)) else []
         # Fix round (F-04, parent wording 2026-11-26): the summary
         # card speaks in plain words — the numbers stay live.
         summary.append(f"Safety guards on: {len(fences)}")
-        libraries = status.get("libraries") or []
+        libraries = status.get("libraries")
+        libraries = libraries if isinstance(libraries, (list, tuple)) else []
         summary.append(f"Libraries protected: {len(libraries)}")
-        owed = status.get("owed_reads") or {}
+        owed = status.get("owed_reads")
+        owed = owed if isinstance(owed, dict) else {}
         if owed:
             summary.append(
                 f"Licence checks waiting on you: {len(owed)}")
-        proof = status.get("field_proof") or ""
-        if proof:
-            summary.append(proof)
+        proof = status.get("field_proof")
+        if isinstance(proof, str) and proof.strip():
+            summary.append(" ".join(proof.split())[:300])
         return "\n".join(summary)
 
     def _sync_resilience_details(self):
@@ -881,8 +893,10 @@ class DoctorPage(QWidget):
                 return
             gate = self._resilience_gate()
             result = gate.rearm_resilience(approved=True, human=True)
-            if result.get("rearmed"):
-                if result.get("failsafe_still_tripped"):
+            if not isinstance(result, dict):
+                result = {"rearmed": False, "reason": "unreadable result"}
+            if result.get("rearmed") is True:
+                if result.get("failsafe_still_tripped") is True:
                     self.resilience_result.setText(
                         "Re-armed, but the failsafe is still tripped — "
                         "control stays paused until the failsafe is reset.")
@@ -914,8 +928,10 @@ class DoctorPage(QWidget):
                 return
             gate = self._resilience_gate()
             result = gate.reset_failsafe(approved=True, human=True)
-            if result.get("reset"):
-                if result.get("wiring_still_tripped"):
+            if not isinstance(result, dict):
+                result = {"reset": False, "reason": "unreadable result"}
+            if result.get("reset") is True:
+                if result.get("wiring_still_tripped") is True:
                     self.resilience_result.setText(
                         "Failsafe reset, but the wiring latch is still "
                         "tripped — control stays paused until re-arm.")
@@ -948,13 +964,18 @@ class DoctorPage(QWidget):
                 return
             gate = self._resilience_gate()
             result = gate.undo_last(approved=True)
-            skipped = result.get("skipped_non_undoable") or []
+            if not isinstance(result, dict):
+                result = {"undone": False, "reason": "unreadable result"}
+            if not isinstance(result, dict):
+                result = {"undone": False, "reason": "unreadable result"}
+            skipped = result.get("skipped_non_undoable")
+            skipped = skipped if isinstance(skipped, (list, tuple)) else []
             note = ""
             if skipped:
                 note = (" (skipped changes that cannot be taken back: "
-                        + ", ".join(s.get("id", "?") for s in skipped)
+                        + ", ".join(str(s.get("id", "?")) if isinstance(s, dict) else "?" for s in skipped[:20])
                         + ")")
-            if result.get("undone"):
+            if result.get("undone") is True:
                 self.resilience_result.setText(
                     f"Undone: {result.get('id')} "
                     f"({result.get('class')}).{note}")
@@ -1155,7 +1176,7 @@ class DoctorPage(QWidget):
         _partial = 0 < len(_cats) < len(_CATEGORY_ORDER)
         _scope = ("selected categories only: " + ", ".join(
             _CATEGORY_LABELS[c] for c in _cats)) if _partial else ""
-        if not payload.get("ok"):
+        if payload.get("ok") is not True:
             self.hero_number.setText("—")
             self.hero_title.setText("Doctor couldn't run")
             self.hero_title.setStyleSheet(
@@ -1200,6 +1221,10 @@ class DoctorPage(QWidget):
         n_pass = _n(_hero.get("PASS"))
         n_warn = _n(_hero.get("WARN"))
         n_fail = _n(_hero.get("FAIL"))
+        _counts = payload.get("counts")
+        if isinstance(_counts, dict):
+            if payload.get("check_counts"):
+                n_pass = min(n_pass, _n(_counts.get("PASS")))
         findings = payload.get("findings")
         if not isinstance(findings, list):
             findings = []
@@ -1396,6 +1421,8 @@ class DoctorPage(QWidget):
         label = str(finding.get("label", ""))
         status = str(finding.get("status", ""))
         detail = str(finding.get("detail", ""))
+        if status not in ("WARN", "FAIL"):
+            return None
         # Missing dependency — pip install the named requirement,
         # bounded to the declared set (R-P4-A). Required deps
         # FAIL; optional ones WARN and the repair is offered as
@@ -1555,7 +1582,10 @@ class DoctorPage(QWidget):
             return self._NO_REPAIR_REASONS[label]
         best = ""
         for key, reason in self._NO_REPAIR_REASONS.items():
-            if label.startswith(key) and len(key) > len(best):
+            if (label.startswith(key)
+                    and (len(label) == len(key)
+                         or not label[len(key)].isalnum())
+                    and len(key) > len(best)):
                 best = key
         if best:
             return self._NO_REPAIR_REASONS[best]
@@ -1806,6 +1836,12 @@ class DoctorPage(QWidget):
             _note = ("" if _recorded else
                      " (the download could not be recorded "
                      "in the ledger)")
+            if spec.get("spec") not in set(
+                    self._pip_repair_specs().values()):
+                return {"ok": False,
+                        "evidence": "that package is outside "
+                                    "VYUK's declared dependency "
+                                    "set, so no repair ran"}
             try:
                 proc = subprocess.run(
                     [sys.executable, "-m", "pip", "install",
@@ -1874,7 +1910,10 @@ class DoctorPage(QWidget):
         tool call. The backup keeps the corrupt file for
         inspection; a failed back-up removes nothing."""
         try:
-            from voice_assistant import doctor as _doctor
+            try:
+                from voice_assistant import doctor as _doctor
+            except ImportError:
+                import doctor as _doctor
             store = _doctor._receipt_store_path()
         except Exception as exc:  # noqa: BLE001
             return {"ok": False,
@@ -1897,9 +1936,24 @@ class DoctorPage(QWidget):
             backup = store.with_name(
                 store.name + f".bak-{stamp}-{_n}")
         try:
-            shutil.copy2(store, backup)
-            if backup.stat().st_size != store.stat().st_size:
+            import hashlib as _hashlib
+            import os as _os
+            _before = _hashlib.sha256(
+                store.read_bytes()).hexdigest()
+            _fd = _os.open(backup, _os.O_WRONLY | _os.O_CREAT
+                           | _os.O_EXCL, 0o600)
+            try:
+                with _os.fdopen(_fd, "wb") as _out:
+                    _out.write(store.read_bytes())
+            except Exception:
+                raise
+            if _hashlib.sha256(
+                    backup.read_bytes()).hexdigest() != _before:
                 raise OSError("the back-up copy is incomplete")
+            if _hashlib.sha256(
+                    store.read_bytes()).hexdigest() != _before:
+                raise OSError("the store changed during the "
+                              "back-up, so it was not removed")
             store.unlink()
         except Exception as exc:  # noqa: BLE001
             _left = ""
@@ -1964,7 +2018,7 @@ class DoctorPage(QWidget):
             self._verify_base = None
         else:
             base = result_label.text()
-        if not isinstance(payload, dict) or not payload.get("ok"):
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
             _err = ""
             if isinstance(payload, dict):
                 _err = " ".join(str(
@@ -1991,6 +2045,19 @@ class DoctorPage(QWidget):
                 base + "\nVerification inconclusive: the "
                 f"re-check of {spec['verify_check']} produced "
                 f"no verdict ({_when})")
+            return
+        _bad_counts = 0
+        if isinstance(_counts, dict):
+            for _k in ("WARN", "FAIL"):
+                _v = _counts.get(_k)
+                if isinstance(_v, int) and not isinstance(_v, bool):
+                    _bad_counts += max(0, _v)
+        if _bad_counts and not _findings:
+            result_label.setText(
+                base + "\nVerification inconclusive: the "
+                f"re-check counts report {_bad_counts} "
+                f"warning/failure verdict(s) but no finding "
+                f"was returned ({_when})")
             return
         new = None
         for f in _findings:
@@ -2056,7 +2123,7 @@ class DoctorPage(QWidget):
             button.setEnabled(True)
             button.setText(spec["verb"])
             return
-        if not started:
+        if started is not True:
             # A download is already running — the same path
             # Connect uses refuses a second one. The card stays
             # PENDING: it re-verifies when the running download
@@ -2103,7 +2170,10 @@ class DoctorPage(QWidget):
                 "Download ended without a result line — "
                 "re-checking what is on disk.")
         elif (_low.startswith(("error", "failed", "failure"))
-                or " error" in _low or "paused" in _low
+                or (" error" in _low
+                    and "no error" not in _low
+                    and "0 error" not in _low)
+                or "paused" in _low
                 or "cancelled" in _low or "canceled" in _low):
             result_label.setText(f"Download ended: {last[:160]}")
         else:
@@ -2150,14 +2220,15 @@ class DoctorPage(QWidget):
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
-            _private = bool(_private_mode.private_mode_on())
+            _private = _private_mode.private_mode_on() is not False
         except Exception:  # noqa: BLE001 — a broken read reads private
             _private = True
         if _private:
             self.export_result.setText(
                 "Export is blocked while private mode is on.")
             return
-        if not self._last_report_text:
+        if not isinstance(self._last_report_text, str) \
+                or not self._last_report_text.strip():
             self.export_result.setText(
                 "Run the checks first — there is no report to "
                 "export yet.")
@@ -2172,20 +2243,34 @@ class DoctorPage(QWidget):
             initial="vyuk-doctor-report.txt")
         if not path:
             return
+        _tmp = None
         try:
+            if not isinstance(path, str) or not path.strip():
+                raise ValueError("no export file was chosen")
+            if os.path.isdir(path):
+                raise ValueError("the chosen export path is a folder")
             _redacted = _redact_report_text(self._last_report_text)
-            _replaced = os.path.exists(path)
+            _replaced = os.path.lexists(path)
             _tmp = f"{path}.vyuk-tmp"
-            with open(_tmp, "w", encoding="utf-8") as fh:
+            if os.path.islink(_tmp):
+                os.unlink(_tmp)
+            _fd = os.open(
+                _tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(_fd, "w", encoding="utf-8") as fh:
                 fh.write(_redacted)
             os.replace(_tmp, path)
+            _tmp = None
             _kind = ("Report" if getattr(
-                self, "_last_report_ok", False)
+                self, "_last_report_ok", False) is True
                 else "Partial report from a failed run")
             _scope = getattr(self, "_last_report_scope", "")
+            _scope = " ".join(_scope.split())[:120] \
+                if isinstance(_scope, str) else ""
             if _scope:
                 _kind += f" ({_scope})"
             _stamp = getattr(self, "_last_report_stamp", "")
+            _stamp = " ".join(_stamp.split())[:80] \
+                if isinstance(_stamp, str) else ""
             _when = f" (run {_stamp})" if _stamp else ""
             _over = " It replaced the existing file." if _replaced else ""
             self.export_result.setText(
@@ -2193,7 +2278,8 @@ class DoctorPage(QWidget):
                 f"secrets, emails and paths redacted.{_over}")
         except Exception as exc:  # noqa: BLE001
             try:
-                os.unlink(f"{path}.vyuk-tmp")
+                if _tmp:
+                    os.unlink(_tmp)
             except Exception:  # noqa: BLE001
                 pass
             self.export_result.setText(f"Export failed. {plain_error_text(exc)}")
@@ -2212,14 +2298,15 @@ class DoctorPage(QWidget):
         try:
             from voice_assistant.core.gui_facade import (
                 private_mode as _private_mode)
-            _private = bool(_private_mode.private_mode_on())
+            _private = _private_mode.private_mode_on() is not False
         except Exception:  # noqa: BLE001 — a broken read reads private
             _private = True
         if _private:
             self.export_result.setText(
                 "Diagnostics are blocked while private mode is on.")
             return
-        if not self._last_report_text:
+        if not isinstance(self._last_report_text, str) \
+                or not self._last_report_text.strip():
             self.export_result.setText(
                 "Run the checks first — there is no Doctor summary "
                 "to send yet.")

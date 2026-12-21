@@ -132,19 +132,25 @@ def _destination(path: str, kind: str) -> Path | str:
     """Where a capture lands: the explicit path (never clobbering —
     a taken name gets a _1, _2… suffix) or the house default,
     data/screenshots/screenshot_<kind>_<timestamp>.png."""
-    if path and str(path).strip():
-        dest = Path(str(path)).expanduser()
+    if path is not None and not isinstance(path, str):
+        return "Could not save the screenshot: the path was not text."
+    if path and path.strip():
+        dest = Path(path).expanduser()
         if not dest.is_absolute():
             dest = (Path.cwd() / dest)
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             return f"Could not create the folder {dest.parent}: {e}"
-        if dest.exists():
+        if dest.is_dir() and not dest.is_symlink():
+            return (f"Could not save the screenshot to {dest}: "
+                    "that path is a folder, not a file.")
+        if dest.exists() or dest.is_symlink():
             counter = 1
             while True:
                 candidate = dest.with_name(f"{dest.stem}_{counter}{dest.suffix}")
-                if not candidate.exists():
+                if not candidate.exists() \
+                        and not candidate.is_symlink():
                     dest = candidate
                     break
                 counter += 1
@@ -157,7 +163,7 @@ def _destination(path: str, kind: str) -> Path | str:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     dest = out_dir / f"screenshot_{kind}_{stamp}.png"
     counter = 1
-    while dest.exists():
+    while dest.exists() or dest.is_symlink():
         dest = out_dir / f"screenshot_{kind}_{stamp}_{counter}.png"
         counter += 1
     return dest
@@ -192,7 +198,12 @@ def _grab_and_save(box, path: str, kind: str):
     fmt = _SAVE_FORMATS.get(dest.suffix.lower(), "PNG")
     try:
         to_save = image.convert("RGB") if fmt in ("JPEG", "BMP") else image
-        to_save.save(dest, fmt)
+        with open(dest, "xb") as handle:
+            to_save.save(handle, fmt)
+    except FileExistsError:
+        return (f"Could not save the screenshot to {dest}: "
+                "that file appeared while capturing, and an "
+                "existing file is never overwritten.")
     except Exception as e:  # noqa: BLE001
         return f"Could not save the screenshot to {dest}: {e}"
     try:
@@ -203,15 +214,45 @@ def _grab_and_save(box, path: str, kind: str):
         file_bytes = dest.stat().st_size
     except Exception as e:  # noqa: BLE001
         return f"The screenshot was saved to {dest} but couldn't be read back to verify it: {e}"
+    if tuple(actual_size) != tuple(image.size) or file_bytes <= 0:
+        return (f"The screenshot saved to {dest} did not verify: "
+                f"it reads back as {actual_size[0]}x"
+                f"{actual_size[1]} and {_human_size(file_bytes)}, "
+                f"not the captured {image.size[0]}x"
+                f"{image.size[1]} frame.")
     return dest, actual_size, file_bytes
 
 
 def _coerce_int(value, label: str):
-    """int(value) or an error string naming the field."""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return f"A screenshot needs whole numbers — {label} wasn't one: {value!r}."
+    """A whole number, or an error string naming the field.
+    Bools, fractions and infinities are not whole numbers;
+    an integral float or digit string is."""
+    parsed = None
+    if isinstance(value, bool):
+        parsed = None
+    elif isinstance(value, int):
+        parsed = value if abs(value) <= 1_000_000_000 else None
+    elif isinstance(value, float):
+        if value == value and value not in (float("inf"),
+                                            float("-inf")) \
+                and float(value).is_integer() \
+                and abs(value) <= 1_000_000_000:
+            parsed = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if len(text) <= 11 and text.lstrip("+-").isdigit():
+            candidate = int(text)
+            if abs(candidate) <= 1_000_000_000:
+                parsed = candidate
+    if parsed is None:
+        try:
+            shown = repr(value)
+        except Exception:  # noqa: BLE001
+            shown = f"<{type(value).__name__} value>"
+        shown = " ".join(shown.split())[:120]
+        return (f"A screenshot needs whole numbers — {label} "
+                f"wasn't one: {shown}.")
+    return parsed
 
 
 def _capture_allowed() -> str | None:
@@ -233,8 +274,11 @@ def _capture_allowed() -> str | None:
             "screenshot_save")
     except Exception as e:  # noqa: BLE001 — a broken guard refuses
         return f"Capture refused: the capture guard could not run ({e})."
-    if not _allowed:
-        return f"Capture refused: {_why}"
+    if _allowed is not True:
+        why = " ".join(str(_why).split())[:300] \
+            if isinstance(_why, str) and _why.strip() \
+            else "the capture was not confirmed"
+        return f"Capture refused: {why}"
     return None
 
 

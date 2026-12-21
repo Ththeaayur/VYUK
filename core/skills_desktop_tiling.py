@@ -59,8 +59,19 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 
+_HIDDEN_CHARS = frozenset(chr(c) for c in (0x00ad, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff))
+
+
 def _is_windows() -> bool:
     return sys.platform.startswith("win")
+
+
+def _win32_flag(value):
+    if value is True or (type(value) is int and value != 0):
+        return True
+    if value is False or (type(value) is int and value == 0):
+        return False
+    return None
 
 
 _NOT_WINDOWS = "this system is not Windows, so nothing was changed."
@@ -133,13 +144,22 @@ def _rect_close(actual: dict, wanted: dict,
                 tolerance: int = _TILE_TOLERANCE) -> bool:
     """True when every field of the read-back rect is within the
     tolerance of the cell the window was sent to."""
+    def _valid(rect):
+        return (isinstance(rect, dict)
+                and all(type(rect.get(f)) is int
+                        and abs(rect[f]) <= 1000000
+                        for f in ("left", "top", "width", "height"))
+                and rect["width"] > 0 and rect["height"] > 0)
+
+    if not _valid(actual) or not _valid(wanted):
+        return False
     return all(abs(actual[f] - wanted[f]) <= tolerance
                for f in ("left", "top", "width", "height"))
 
 
 def _clean_tile_title(title) -> str:
     text = "".join(
-        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
         for ch in str(title or ""))
     return " ".join(text.split())[:200]
 
@@ -158,10 +178,28 @@ def _open_windows() -> list[dict]:
         user32 = ctypes.windll.user32
         windows = []
         skipped = 0
-        for hwnd, title in _enum_windows():
+        seen_hwnds = set()
+        raw_windows = _enum_windows()
+        if not isinstance(raw_windows, (list, tuple)):
+            return []
+        for entry in raw_windows:
             try:
-                minimized = bool(user32.IsIconic(hwnd))
-                maximized = bool(user32.IsZoomed(hwnd))
+                hwnd, title = entry
+            except Exception:
+                skipped += 1
+                continue
+            if type(hwnd) is not int or hwnd <= 0 \
+                    or not isinstance(title, str):
+                skipped += 1
+                continue
+            if hwnd in seen_hwnds:
+                continue
+            seen_hwnds.add(hwnd)
+            try:
+                minimized = _win32_flag(user32.IsIconic(hwnd))
+                maximized = _win32_flag(user32.IsZoomed(hwnd))
+                if minimized is None or maximized is None:
+                    raise ValueError("window state unreadable")
             except Exception:  # noqa: BLE001 — one bad window skips, not all
                 skipped += 1
                 continue
@@ -191,7 +229,10 @@ def _work_area() -> dict | None:
         rect = wintypes.RECT()
         ok = ctypes.windll.user32.SystemParametersInfoW(
             _SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
-        if not ok:
+        if _win32_flag(ok) is not True:
+            return None
+        if (rect.right - rect.left < 80
+                or rect.bottom - rect.top < 80):
             return None
         return {"left": rect.left, "top": rect.top,
                 "width": rect.right - rect.left,
@@ -214,19 +255,33 @@ def _place_window(win: dict, cell: dict) -> dict | None:
 
         user32 = ctypes.windll.user32
         hwnd = win["hwnd"]
-        if win.get("minimized") or win.get("maximized"):
+        if type(hwnd) is not int or hwnd <= 0:
+            return None
+        if (win.get("minimized") is True
+                or win.get("maximized") is True):
             user32.ShowWindow(hwnd, _SW_RESTORE)
-        if not user32.SetWindowPos(hwnd, 0, cell["left"], cell["top"],
-                                   cell["width"], cell["height"],
-                                   _SWP_NOZORDER):
+            if (_win32_flag(user32.IsIconic(hwnd)) is not False
+                    or _win32_flag(user32.IsZoomed(hwnd))
+                    is not False):
+                return None
+        if _win32_flag(user32.SetWindowPos(
+                hwnd, 0, cell["left"], cell["top"],
+                cell["width"], cell["height"],
+                _SWP_NOZORDER)) is not True:
             return None
         try:
-            if user32.IsIconic(hwnd):
+            if _win32_flag(user32.IsIconic(hwnd)) is not False:
+                return None
+            if _win32_flag(user32.IsZoomed(hwnd)) is not False:
                 return None
         except Exception:  # noqa: BLE001
             return None
         actual = wintypes.RECT()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(actual)):
+        if _win32_flag(user32.GetWindowRect(
+                hwnd, ctypes.byref(actual))) is not True:
+            return None
+        if (actual.right - actual.left <= 0
+                or actual.bottom - actual.top <= 0):
             return None
         return {"left": actual.left, "top": actual.top,
                 "width": actual.right - actual.left,
@@ -247,26 +302,67 @@ def tile_windows(layout: str = "grid") -> str:
                 "Use one of: grid, columns, rows.")
     if not _is_windows():
         return f"Tiling windows needs Windows — {_NOT_WINDOWS}"
-    windows = _open_windows()
-    skipped = sum(w.get("skipped", 0) for w in windows)
-    windows = [w for w in windows if w.get("hwnd") is not None]
+    raw_windows = _open_windows()
+    windows = []
+    skipped = 0
+    seen_hwnds = set()
+    if isinstance(raw_windows, (list, tuple)):
+        for entry in raw_windows:
+            if not isinstance(entry, dict):
+                skipped += 1
+                continue
+            count = entry.get("skipped", 0)
+            if type(count) is int and count > 0:
+                skipped += count
+            entry_hwnd = entry.get("hwnd")
+            if entry_hwnd is None:
+                continue
+            if type(entry_hwnd) is not int or entry_hwnd <= 0:
+                skipped += 1
+                continue
+            if entry_hwnd in seen_hwnds:
+                continue
+            seen_hwnds.add(entry_hwnd)
+            title = entry.get("title")
+            windows.append({
+                **entry,
+                "title": _clean_tile_title(title)
+                if isinstance(title, str) else "a window"})
     if not windows:
         return ("No open windows to tile — nothing visible with a "
                 "title is open right now.")
     area = _work_area()
-    if area is None:
+    if not (isinstance(area, dict)
+            and all(type(area.get(k)) is int
+                    and abs(area[k]) <= 1000000
+                    for k in ("left", "top", "width", "height"))
+            and area["width"] >= 80 and area["height"] >= 80):
         return ("I couldn't read the primary monitor's work area, "
                 "so no windows were moved.")
     total = len(windows)
     chosen = windows[:_MAX_TILE]
     count = len(chosen)
     cells = _cells(area, count, wanted)
+    if any(cell["width"] < 80 or cell["height"] < 60
+           for cell in cells):
+        return (f"The primary monitor's work area "
+                f"({area['width']}x{area['height']}) is too "
+                f"small to tile {count} window(s) in {wanted} "
+                "at a usable size, so no windows were moved.")
     placed = 0
     restored = 0
     restored_kinds = set()
     problems = []
     for win, cell in zip(chosen, cells):
         actual = _place_window(win, cell)
+        if actual is not None and not (
+                isinstance(actual, dict)
+                and all(type(actual.get(f)) is int
+                        and abs(actual[f]) <= 1000000
+                        for f in ("left", "top", "width", "height"))
+                and actual["width"] > 0
+                and actual["height"] > 0):
+            actual = None
         if actual is not None:
             # B-24: a minimised window counts as "restored" only
             # when its placement actually succeeded — the old code
@@ -274,11 +370,12 @@ def tile_windows(layout: str = "grid") -> str:
             # move then failed. (_place_window returning a rect
             # means the restore + move ran; a rect off its tile is
             # still a restored window, just a misplaced one.)
-            if win.get("minimized") or win.get("maximized"):
+            if (win.get("minimized") is True
+                    or win.get("maximized") is True):
                 restored += 1
-                if win.get("minimized"):
+                if win.get("minimized") is True:
                     restored_kinds.add("minimized")
-                if win.get("maximized"):
+                if win.get("maximized") is True:
                     restored_kinds.add("maximized")
             if _rect_close(actual, cell):
                 placed += 1
@@ -300,9 +397,10 @@ def tile_windows(layout: str = "grid") -> str:
         shape = f"{count} rows"
     if placed == count:
         lines = [f"Tiled {count} window{'s' if count != 1 else ''} "
-                 f"in {shape}."]
+                 f"in {shape} on the primary monitor."]
     else:
-        lines = [f"Tiled {placed} of {count} windows in {shape}."]
+        lines = [f"Tiled {placed} of {count} windows in {shape} "
+                 "on the primary monitor."]
     lines.extend(problems)
     if restored:
         kinds = " or ".join(sorted(restored_kinds))
@@ -722,19 +820,36 @@ def _detect_clipboard_kind(user32) -> str:
     branches can be exercised anywhere. Returns one of:
     files / text / empty / other / unavailable. The clipboard is
     opened and closed here; nothing is read or changed."""
-    if not user32.OpenClipboard(None):
+    def _flag(value):
+        return value is True or (
+            isinstance(value, int)
+            and not isinstance(value, bool) and value != 0)
+
+    try:
+        if not _flag(user32.OpenClipboard(None)):
+            return "unavailable"
+    except Exception:
         return "unavailable"
     try:
-        if user32.IsClipboardFormatAvailable(_CF_HDROP):
+        if _flag(user32.IsClipboardFormatAvailable(_CF_HDROP)):
             return "files"
-        if (user32.IsClipboardFormatAvailable(_CF_UNICODETEXT)
-                or user32.IsClipboardFormatAvailable(_CF_TEXT)):
+        if (_flag(user32.IsClipboardFormatAvailable(_CF_UNICODETEXT))
+                or _flag(user32.IsClipboardFormatAvailable(_CF_TEXT))):
             return "text"
-        if user32.CountClipboardFormats() == 0:
+        count = user32.CountClipboardFormats()
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 0:
+            return "unavailable"
+        if count == 0:
             return "empty"
         return "other"
+    except Exception:
+        return "unavailable"
     finally:
-        user32.CloseClipboard()
+        try:
+            user32.CloseClipboard()
+        except Exception:
+            pass
 
 
 def _clipboard_file_paths():
@@ -758,7 +873,8 @@ def _clipboard_file_paths():
         if not handle:
             return None
         count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
-        if count > 100000:
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 0 or count > 100000:
             return None
         paths = []
         for index in range(min(count, 1000)):
@@ -779,7 +895,7 @@ def _summarise_paths(paths, total=None) -> str:
         paths = []
     paths = [p for p in paths if isinstance(p, str) and p]
     if isinstance(total, bool) or not isinstance(total, int) \
-            or total < len(paths):
+            or total < len(paths) or total > 100000:
         total = len(paths)
     shown = paths[:_MAX_CLIP_PATHS]
     lines = [f"The clipboard holds {total} "

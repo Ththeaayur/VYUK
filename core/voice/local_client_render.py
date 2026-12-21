@@ -285,9 +285,15 @@ def _is_probable_hallucination(text: str, rms: float) -> bool:
     stated plainly: a bare app name spoken QUIETLY is dropped
     ("Notepad" alone, peak RMS under twice the floor); say it
     with a verb ("open Notepad") and it always dispatches."""
+    if not isinstance(text, str) or not text:
+        return False
+    if isinstance(rms, bool) or not isinstance(rms, (int, float)):
+        return False
+    if rms != rms or rms in (float("inf"), float("-inf")):
+        return False
     if rms >= 2.0 * _vad_threshold():
         return False
-    normalised = re.sub(r"[^a-z0-9]+", " ", (text or "").lower())
+    normalised = re.sub(r"[^a-z0-9]+", " ", text.lower())
     normalised = " ".join(normalised.split())
     if normalised in _HALLUCINATION_PHRASES:
         return True
@@ -305,7 +311,7 @@ def _is_probable_hallucination(text: str, rms: float) -> bool:
     return (
         _has_repeated_phrase(words)
         or _is_bare_app_noun_list(normalised, text or "")
-        or _is_bare_word_list(text or "")
+        or _is_bare_word_list(text)
     )
 
 

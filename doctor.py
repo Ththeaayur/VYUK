@@ -13,6 +13,7 @@ dependency check already reported — counted once, there).
 """
 
 import importlib
+import math
 import importlib.util
 import os
 import py_compile
@@ -36,6 +37,19 @@ _counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
 # per-check tally the CHECK_SUMMARY line prints.
 _CHECK_SEVERITY = {"PASS": 0, "WARN": 1, "FAIL": 2}
 _check_outcomes: dict[str, str] = {}
+
+
+def _valid_count(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _finite_reading(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _check_summary_counts() -> dict:
@@ -282,7 +296,7 @@ def check_process_load():
     size (rotates at 1 MB, newest 2,000 lines — core/perf.py)."""
     from core import perf  # noqa: PLC0415 — function-level, same as the other checks' imports
     load = perf.process_load(cpu_interval=0.1)
-    if not load.get("psutil_available"):
+    if not isinstance(load, dict) or load.get("psutil_available") is not True:
         report("WARN", "VYUK process load",
                "psutil is not installed — own-process CPU/RSS cannot be read",
                "pip install 'psutil>=5.9.0'  (or: pip install -r requirements.txt)")
@@ -292,11 +306,13 @@ def check_process_load():
     mc = load.get("machine_cpu_percent")
     mm = load.get("machine_mem_percent")
     bits = []
-    if isinstance(rss, (int, float)):
+    rss, cpu, mc, mm = (_finite_reading(rss), _finite_reading(cpu),
+                        _finite_reading(mc), _finite_reading(mm))
+    if rss is not None and rss >= 0:
         bits.append(f"this process RSS {rss:.0f} MB")
-    if isinstance(cpu, (int, float)):
+    if cpu is not None and cpu >= 0:
         bits.append(f"this process CPU {cpu:.0f}%")
-    if isinstance(mc, (int, float)) and isinstance(mm, (int, float)):
+    if mc is not None and mm is not None and 0 <= mc and 0 <= mm <= 100:
         bits.append(f"machine CPU {mc:.0f}%, memory {mm:.0f}% full")
     if bits:
         report("PASS", "VYUK process load", "; ".join(bits) +
@@ -305,7 +321,13 @@ def check_process_load():
         report("WARN", "VYUK process load",
                "psutil is present but no load reading came back usable",
                "reinstall psutil; the check is report-only")
-    size = perf.log_size_bytes()
+    size = _valid_count(perf.log_size_bytes())
+    if size is None:
+        report("WARN", "Activity log",
+               "the activity log size could not be read as a "
+               "valid byte count",
+               "reinstall psutil; the check is report-only")
+        return
     report("PASS" if size <= perf.LOG_MAX_BYTES else "WARN",
            "Activity log",
            f"data/activity.log is {size / 1024.0:.0f} KB"
@@ -321,9 +343,15 @@ def check_compile():
         for i, path in enumerate(files):
             try:
                 py_compile.compile(str(path), cfile=str(Path(tmp) / f"{i}.pyc"), doraise=True)
-            except py_compile.PyCompileError as e:
-                bad.append((path, str(e).splitlines()[-1] if str(e) else "compile error"))
-    if not bad:
+            except (py_compile.PyCompileError, OSError, ValueError) as e:
+                bad.append((path, type(e).__name__))
+    if not files:
+        report("FAIL", "Syntax check",
+               "no .py files were found to compile, so nothing "
+               "was actually checked",
+               "doctor.py belongs in the main VYUK folder — "
+               "re-extract the package")
+    elif not bad:
         report("PASS", "Syntax check", f"all {len(files)} .py files compile")
     for path, err in bad:
         report("FAIL", f"Syntax check: {path.relative_to(ROOT)}", err,
@@ -345,7 +373,9 @@ _DEPS = [
 def check_deps():
     for import_name, pip_name, required in _DEPS:
         try:
-            found = importlib.util.find_spec(import_name) is not None
+            spec = importlib.util.find_spec(import_name)
+            found = spec is not None and bool(
+                getattr(spec, "origin", None))
         except Exception:  # noqa: BLE001 — find_spec raises if a parent package is missing
             found = False
         if found:
@@ -406,7 +436,10 @@ def _classify_import_error(exc, platform=None):
         if "windll" in text:
             return "WARN"
     text = f"{type(exc).__name__}: {exc}".lower()
-    if any(k in text for k in ("platform plugin", "no display", "display", "libgl", "egl", "xcb", "qt.qpa")):
+    if any(k in text for k in ("platform plugin", "no display",
+                               "could not connect to display",
+                               "cannot open display", "libgl", "egl",
+                               "xcb", "qt.qpa")):
         return "WARN"
     return "FAIL"
 
@@ -450,6 +483,14 @@ def tool_count_verdict(declared_count, registered_count, floor=_TOOL_COUNT_FLOOR
     v5.51 (X-1): the wording is plain on purpose — the numbers
     are unchanged (suites pin them), the jargon ("registry
     collapsed", "declarations") is gone."""
+    declared_count = _valid_count(declared_count)
+    registered_count = _valid_count(registered_count)
+    floor = _valid_count(floor)
+    if declared_count is None or registered_count is None or floor is None:
+        return ("WARN",
+                "the tool counts came back in an unreadable "
+                "shape, so the loaded tool set cannot be "
+                "verified from here")
     if registered_count < floor:
         return ("WARN",
                 f"only {registered_count} of VYUK's tools loaded "
@@ -481,7 +522,15 @@ def check_tool_registry():
         report("FAIL", "Tool registry", f"could not load core.funnel.tools_registry ({type(e).__name__}: {e})",
                "open core/funnel/tools_registry.py — the registry is built at import time")  # Phase 4 S1c INTENTIONAL: shim deleted; home is core/funnel/tools_registry.py
         return
-    missing_handlers = [n for n, t in table.items() if not callable(t.get("handler"))]
+    if not isinstance(table, dict) or not isinstance(declarations, (list, tuple)):
+        report("FAIL", "Tool registry",
+               "the registry returned an unreadable shape, so "
+               "its tools cannot be verified",
+               "open core/funnel/tools_registry.py — the registry is built at import time")
+        return
+    missing_handlers = [str(n) for n, t in table.items()
+                        if not isinstance(t, dict)
+                        or not callable(t.get("handler"))]
     if missing_handlers:
         report("FAIL", "Tool registry", f"these tools have nothing attached to run them: {', '.join(missing_handlers)}",  # v5.51 (X-1): plain words
                "check the register() calls in core/funnel/tools_registry.py (_register_default_tools / _register_extended_tools / _register_control_tools)")  # Phase 4 S1c INTENTIONAL: shim deleted; home is core/funnel/tools_registry.py
@@ -514,7 +563,10 @@ def check_pack_registrations():
     try:
         handlers = importlib.import_module("voice_assistant.core.funnel.tools_handlers")  # Phase 3 F3: tools_handlers moved to core/funnel/
         importlib.import_module("voice_assistant.core.funnel.tools_registry")  # Phase 4 S1c INTENTIONAL: shim deleted; home is core/funnel/tools_registry.py
-        failures = list(getattr(handlers, "PACK_REGISTRATION_FAILURES", []))
+        raw_failures = getattr(handlers, "PACK_REGISTRATION_FAILURES", [])
+        failures = list(raw_failures) if isinstance(
+            raw_failures, (list, tuple)) else [{"pack": "?",
+            "item": "unreadable failure list", "error": type(raw_failures).__name__}]
     except Exception as e:  # noqa: BLE001 — registry check reports this
         report("WARN", "Pack registrations",
                f"could not read the registration failure list ({type(e).__name__}: {e})",
@@ -525,7 +577,9 @@ def check_pack_registrations():
         return
     detail = "; ".join(
         f"{f.get('pack', '?')}:{f.get('item', f.get('module', '?'))} "
-        f"({f.get('error', '?')})" for f in failures)
+        f"({f.get('error', '?')})" if isinstance(f, dict)
+        else f"unreadable failure entry ({type(f).__name__})"
+        for f in failures[:20])
     report("WARN", "Pack registrations",
            f"{len(failures)} pack registration(s) failed, those tools are missing: {detail}",
            "open the named pack module — its register_all raised during core.funnel.tools_registry import; the '[Tools]' lines printed at import time carry the same error")  # Phase 4 S1c INTENTIONAL: shim deleted; home is core/funnel/tools_registry.py
@@ -541,7 +595,7 @@ def check_brain():
         report("FAIL", "Brain", f"could not load core.config ({type(e).__name__}: {e})",
                "open core/config.py — AppConfig must define brain_engine")
         return
-    engine = (getattr(cfg, "brain_engine", "local") or "local").strip().lower()
+    engine = str(getattr(cfg, "brain_engine", "local") or "local").strip().lower()
     # v5.54.1 (field fix): report the STORED brain beside the
     # live one. The field flip — "it keeps switching back to
     # local" — was undiagnosable without opening .env: a save
@@ -589,27 +643,47 @@ def check_brain():
         report("PASS", "Stored brain",
                f"stored brain is {stored}, matching the running "
                "brain")
+    if engine not in ("local", "gemini"):
+        report("WARN", "Brain",
+               f"the stored brain engine {engine!r} is not a "
+               "recognised engine, so which brain will run "
+               "cannot be verified from here",
+               "pick Local or Gemini again in Settings")
+        return
     if engine != "local":
-        if getattr(cfg, "api_key", ""):
+        if str(getattr(cfg, "api_key", "") or "").strip():
             report("PASS", "Brain", "Gemini brain selected and an API key is set")
         else:
             report("WARN", "Brain", "Gemini brain selected but no Gemini API key is set (the local brain still usable)",
                    "paste a key in Settings, or switch the brain to Local in Settings (see core/config.py BRAIN_ENGINE)")
         return
-    backend = (getattr(cfg, "local_backend", "builtin") or "builtin").strip().lower()
+    backend = str(getattr(cfg, "local_backend", "builtin") or "builtin").strip().lower()
     if backend == "ollama":
         host = getattr(cfg, "ollama_host", "http://127.0.0.1:11434")
         model = getattr(cfg, "ollama_model", "qwen2.5:7b")
         try:
             import json
             import urllib.request
-            with urllib.request.urlopen(f"{host}/api/tags", timeout=2) as resp:
-                names = [m.get("name", "") for m in json.loads(resp.read().decode("utf-8")).get("models", [])]
+            with urllib.request.urlopen(
+                    f"{str(host).rstrip('/')}/api/tags", timeout=2) as resp:
+                payload = json.loads(resp.read(1_000_001).decode("utf-8"))
+            models = payload.get("models") if isinstance(payload, dict) else None
+            names = [str(m.get("name") or "") for m in models
+                     if isinstance(m, dict)] if isinstance(models, list) else []
         except Exception as e:  # noqa: BLE001
             report("FAIL", "Brain", f"local brain (Ollama backend) selected but Ollama is not reachable at {host} ({type(e).__name__})",
                    f"install Ollama (https://ollama.com), start it, then run: ollama pull {model} — or switch BRAIN_ENGINE back to gemini in .env")
             return
-        report("PASS", "Brain", f"local brain — Ollama reachable at {host}, {len(names)} model(s): {', '.join(names) or 'none pulled yet'}")
+        if model in names:
+            report("PASS", "Brain", f"local brain — Ollama reachable at {host}, model {model} is pulled ({len(names)} model(s) total)")
+        else:
+            report("WARN", "Brain",
+                   f"Ollama is reachable at {host} but the "
+                   f"configured model {model} is not pulled "
+                   f"({len(names)} model(s) present), so the "
+                   "local brain cannot answer yet",
+                   f"run: ollama pull {model} — or pick a pulled "
+                   "model in Settings")
         return
     # Built-in backend (v1.8): in-process llama.cpp on auto-downloaded assets.
     try:
@@ -634,7 +708,7 @@ def check_brain():
         eff = None
         model_file = getattr(cfg, "local_model_file", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
         eff_why = ""
-    if assets.model_ready():
+    if assets.model_ready() is True:
         # v4.0: say when the ready brain is the copy bundled with the
         # install (the resolved path is the install's, not data/'s) —
         # and name the file that will actually load, which for a
@@ -669,7 +743,7 @@ def check_brain():
         if last_error:
             report("WARN", "Brain", f"last pack download failed: {last_error}",
                    "decode the error in TROUBLESHOOTING.md §18 — and if you ask for help, send this exact line; it is the useful part")
-    if assets.kokoro_ready():
+    if assets.kokoro_ready() is True:
         report("PASS", "Voice (Kokoro)", "Kokoro voice files ready")
     else:
         report("WARN", "Voice (Kokoro)", "Kokoro voice files not downloaded yet — they download automatically at launch",
@@ -681,7 +755,7 @@ def check_brain():
     # model's weights are actually ready on this machine.
     try:
         stt = assets.effective_whisper_model()
-        stt_ready = assets.whisper_ready()
+        stt_ready = assets.whisper_ready() is True
         stt_why = ("your pick" if stt.get("source") == "your pick"
                    else f"auto — {stt['ram_gb']:.0f} GB RAM"
                    if stt.get("ram_gb") else "auto — RAM unknown, small fallback")
@@ -715,10 +789,10 @@ def check_brain():
         if not handler_ok:
             handler_note = ("; this llama-cpp build has no Qwen2.5-VL "
                             "handler, so frame describes use OCR")
-        if vstat["ready"]:
+        if vstat.get("ready") is True:
             report("PASS", "Local vision (VLM)",
                    f"Qwen2.5-VL-3B + mmproj ready — the local brain can describe frames{handler_note}")
-        elif not vstat["allowed"]:
+        elif vstat.get("allowed") is not True:
             report("PASS", "Local vision (VLM)",
                    f"not provisioned — a Quality-tier extra (this PC resolves to the {(vstat['tier'] or 'custom')} tier); screens are read with OCR")
         else:
@@ -750,10 +824,11 @@ def check_brain():
     # Offline pack storage (v2.0): the pack is OPTIONAL — the app
     # works instantly on the cloud brain without a byte of it.
     try:
-        pack_total = assets.storage_report().get("total_bytes", 0)
+        pack_total = _valid_count(
+            assets.storage_report().get("total_bytes", 0)) or 0
     except Exception:  # noqa: BLE001 — accounting must never break the doctor
         pack_total = 0
-    if pack_total > 0 and assets.model_ready():
+    if pack_total > 0 and assets.model_ready() is True:
         report("PASS", "Offline pack", f"Offline pack on disk: {assets.format_bytes(pack_total)}")
     elif pack_total > 0:
         report("WARN", "Offline pack", f"Offline pack on disk: {assets.format_bytes(pack_total)} — the brain model isn't finished yet; downloads resume where they left off",
@@ -778,22 +853,35 @@ def check_memory_profile():
         report("WARN", "VYUK memory", f"could not resolve the effective brain tier ({type(e).__name__}: {e})",
                "open core/voice/local_assets.py — effective_model() resolves the tier")
         return
-    ram = eff.get("ram_gb")
+    if not isinstance(eff, dict):
+        report("WARN", "VYUK memory",
+               "the effective brain tier came back in an "
+               "unreadable shape, so it cannot be verified",
+               "open core/voice/local_assets.py — effective_model() resolves the tier")
+        return
+    ram = _finite_reading(eff.get("ram_gb"))
+    if ram is not None and not 0 < ram <= 4096:
+        ram = None
     why = {"your pick": "your pick",
            "already downloaded": "already downloaded"}.get(
                eff.get("source") or "",
                f"auto — {ram:.0f} GB RAM" if ram else "auto — RAM unknown, Balanced fallback")
-    tier_name = (eff.get("tier") or "custom").capitalize()
+    tier_name = str(eff.get("tier") or "custom").capitalize()
     try:
-        on_disk = assets.model_path().stat().st_size
-    except OSError:
+        _mp = assets.model_path()
+        on_disk = (_mp.stat().st_size
+                   if not _mp.is_symlink() and _mp.is_file()
+                   else 0)
+    except (OSError, AttributeError, TypeError, ValueError):
         on_disk = 0
     if on_disk:
         weights_gb = on_disk / 1_000_000_000
         disk_txt = f"model on disk {assets.format_bytes(on_disk)}"
     else:
         tier = assets.MODEL_TIERS.get(eff.get("tier") or "") or {}
-        weights_gb = float(tier.get("gb") or 0)
+        weights_gb = _finite_reading(tier.get("gb")) or 0.0
+        if weights_gb < 0:
+            weights_gb = 0.0
         disk_txt = "model not downloaded yet"
     est = weights_gb + 0.8
     served_txt = ""
@@ -823,7 +911,8 @@ def check_config():
                 if line.strip().startswith("GEMINI_API_KEY="):
                     key = line.split("=", 1)[1].strip().strip('"').strip("'")
         key = key or os.environ.get("GEMINI_API_KEY", "")
-    if key:
+    key = str(key or "").strip()
+    if key and key.lower() not in ("<redacted>", "your-api-key", "changeme"):
         report("PASS", "API key", f"GEMINI_API_KEY is set (via {source})")
     else:
         report("WARN", "API key", "GEMINI_API_KEY is not set — fine for the default local brain (v2.7); only the opt-in Gemini cloud brain needs a key",
@@ -877,23 +966,38 @@ def check_cloud_doors():
                "re-run Doctor after reinstalling; the key test in "
                "Settings is the same probe")
         return
-    rest, live = result["rest"], result["live"]
-    detail = (f"REST: {rest['status']} ({rest['kind']}) — "
-              f"{rest['detail']} Live: {live['status']} "
-              f"({live['kind']}) — {live['detail']} "
-              f"Key tier: {result['tier']} ({result['tier_note']})")
-    if rest["status"] == "pass" and live["status"] == "pass":
+    if not isinstance(result, dict):
+        report("WARN", "Cloud doors (REST + Live)",
+               "the cloud diagnostic returned an unreadable "
+               "result, so neither door is verified",
+               "re-run Doctor; the key test in Settings is the same probe")
+        return
+    rest, live = result.get("rest"), result.get("live")
+    if not isinstance(rest, dict) or not isinstance(live, dict):
+        report("WARN", "Cloud doors (REST + Live)",
+               "the cloud diagnostic returned an unreadable "
+               "result, so neither door is verified",
+               "re-run Doctor; the key test in Settings is the same probe")
+        return
+    detail = (f"REST: {rest.get('status')} ({rest.get('kind')}) — "
+              f"{rest.get('detail')} Live: {live.get('status')} "
+              f"({live.get('kind')}) — {live.get('detail')} "
+              f"Key tier: {result.get('tier')} ({result.get('tier_note')})")
+    if rest.get("status") == "pass" and live.get("status") == "pass":
         report("PASS", "Cloud doors (REST + Live)", detail)
-    elif rest["kind"] == "network" or live["kind"] == "network":
+    elif (rest.get("kind") == "network" or live.get("kind") == "network") and not (
+            rest.get("status") == "fail" and rest.get("kind") not in ("network", "quota")
+            or live.get("status") == "fail" and live.get("kind") not in ("network", "quota")):
         report("WARN", "Cloud doors (REST + Live)", detail,
                "check this PC's internet connection (on campus or "
                "office networks the system proxy is the usual "
                "suspect), then re-run Doctor")
-    elif rest["kind"] == "quota" or live["kind"] == "quota":
+    elif rest.get("kind") == "quota" or live.get("kind") == "quota":
         report("WARN", "Cloud doors (REST + Live)", detail,
                "wait for the quota window, or turn on billing for "
                "the key's project in Google AI Studio")
-    elif live["status"] == "unknown":
+    elif (live.get("status") == "unknown"
+            or rest.get("status") == "unknown"):
         report("WARN", "Cloud doors (REST + Live)", detail,
                "Google did not say whether this model supports "
                "Live — try connecting; the exact reply lands in "
@@ -982,13 +1086,49 @@ def check_price_table_freshness():
                "freshness question doesn't arise")
         return
     try:
-        table = json.loads(table_path.read_text(encoding="utf-8"))
+        def _no_dupes(pairs):
+            out = {}
+            for _k, _v in pairs:
+                if _k in out:
+                    raise ValueError("duplicate key")
+                out[_k] = _v
+            return out
+        table = json.loads(table_path.read_text(encoding="utf-8"),
+                           object_pairs_hook=_no_dupes)
     except Exception as exc:  # noqa: BLE001 — unreadable: stale
         report("WARN", "BYOK price table",
                "the price table could not be read (%s: %s) — its "
                "freshness cannot be proven, so cost figures are "
                "untrusted until it is repaired."
                % (type(exc).__name__, str(exc).strip()),
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json")
+        return
+    if not isinstance(table, dict):
+        report("WARN", "BYOK price table",
+               "the price table is not a readable table, so "
+               "its freshness cannot be proven",
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json")
+        return
+    providers = table.get("providers")
+    rates_ok = isinstance(providers, dict) and bool(providers)
+    if rates_ok:
+        for _prov in providers.values():
+            if not isinstance(_prov, dict):
+                rates_ok = False
+                break
+            _rates = [_prov.get(_k) for _k in
+                      ("rate_in_per_m", "rate_out_per_m")]
+            if any(_finite_reading(_r) is None or _r < 0
+                   for _r in _rates) or not any(_rates):
+                rates_ok = False
+                break
+    if not rates_ok:
+        report("WARN", "BYOK price table",
+               "the price table has no usable provider rates, "
+               "so cost figures are untrusted until it is "
+               "repaired",
                "re-check the providers' price pages and rebuild "
                "core/byok_price_table.json")
         return
@@ -1005,6 +1145,14 @@ def check_price_table_freshness():
                "core/byok_price_table.json with a checked_date")
         return
     age = (date.today() - checked_date).days
+    if age < 0:
+        report("WARN", "BYOK price table",
+               "the price table checked date %s is in the "
+               "future, so its freshness cannot be proven"
+               % checked,
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json with a checked_date")
+        return
     if age > 90:
         report("WARN", "BYOK price table",
                "the price table was last checked %s (%d days ago) "
@@ -1069,16 +1217,29 @@ def check_oauth_codes():
 def check_data():
     data_dir = ROOT / "data"
     try:
+        if data_dir.is_symlink():
+            raise OSError("data is a link, not a folder")
         data_dir.mkdir(parents=True, exist_ok=True)
         probe = data_dir / ".doctor_probe"
-        probe.write_text("ok", encoding="utf-8")
+        if probe.is_symlink() or probe.exists():
+            raise OSError("the doctor probe path already exists")
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, b"ok")
+        finally:
+            os.close(fd)
         probe.unlink()
     except Exception as e:  # noqa: BLE001
         report("FAIL", "Data directory", f"{data_dir} is not writable ({e})",
                "fix folder permissions — core/config.py stores assistant.db here and core/funnel/tools_registry.py appends activity.log here")  # Phase 4 S1c INTENTIONAL: shim deleted; home is core/funnel/tools_registry.py
         return
     log = data_dir / "activity.log"
-    extra = (f"activity.log exists ({len(log.read_text(encoding='utf-8', errors='replace').splitlines())} lines)" if log.exists() else "activity.log will be created on the first tool call")
+    try:
+        extra = (f"activity.log exists ({log.stat().st_size} bytes)"
+                 if log.is_file() and not log.is_symlink()
+                 else "activity.log will be created on the first tool call")
+    except OSError:
+        extra = "activity.log state could not be read"
     report("PASS", "Data directory", f"data/ is writable; {extra}")
 
 
@@ -1100,7 +1261,23 @@ def check_state_files():
         if not candidate.exists():
             continue
         try:
-            _json.loads(candidate.read_text(encoding="utf-8"))
+            if candidate.is_symlink() or not candidate.is_file():
+                raise ValueError("not a plain file")
+            def _no_dupes(pairs):
+                out = {}
+                for _k, _v in pairs:
+                    if _k in out:
+                        raise ValueError("duplicate key")
+                    out[_k] = _v
+                return out
+            with candidate.open("rb") as _fh:
+                _raw = _fh.read(1_000_001)
+            if len(_raw) > 1_000_000:
+                raise ValueError("state file too large")
+            parsed = _json.loads(_raw.decode("utf-8"),
+                                 object_pairs_hook=_no_dupes)
+            if not isinstance(parsed, (dict, list)):
+                raise ValueError("not a state object")
             found.append(name)
         except Exception:  # noqa: BLE001 — named, not fatal
             unreadable.append(name)
@@ -1109,7 +1286,10 @@ def check_state_files():
     if unreadable:
         detail += (f"; unreadable (will be recreated empty on "
                    f"next use): {', '.join(unreadable)}")
-    report("PASS", "Tool state files", detail)
+    report("WARN" if unreadable else "PASS",
+           "Tool state files", detail,
+           "the unreadable state will be recreated empty on "
+           "next use; anything it held is lost" if unreadable else "")
 
 
 # Receipt store (core/tool_receipts.py, data/tool_receipts.jsonl):
@@ -1181,7 +1361,8 @@ def scan_receipt_store(path):
         "size_bytes": 0, "lines": 0, "blank_lines": 0,
         "attempts": 0, "outcomes": 0, "dispatched_marks": 0,
         "corrupt": [], "corrupt_count": 0,
-        "malformed": {"non-object": 0, "unknown-type": 0},
+        "malformed": {"non-object": 0, "unknown-type": 0,
+                      "duplicate-key": 0, "bad-id": 0},
         "outcome_status": {}, "unknown_attempts": 0,
         "oldest": None, "newest": None,
     }
@@ -1191,6 +1372,8 @@ def scan_receipt_store(path):
     result["exists"] = True
     try:
         result["size_bytes"] = p.stat().st_size
+        if p.is_symlink() or not p.is_file():
+            raise OSError("not a plain file")
         raw = p.read_text(encoding="utf-8")
     except Exception as exc:  # noqa: BLE001 — unreadable is a verdict, not a crash
         result["error"] = type(exc).__name__
@@ -1203,7 +1386,22 @@ def scan_receipt_store(path):
             result["blank_lines"] += 1
             continue
         try:
-            rec = _json.loads(line)
+            def _no_dupes(pairs):
+                out = {}
+                for _k, _v in pairs:
+                    if _k in out:
+                        raise ValueError("duplicate key")
+                    out[_k] = _v
+                return out
+            rec = _json.loads(line, object_pairs_hook=_no_dupes)
+        except ValueError as exc:
+            if str(exc) == "duplicate key":
+                result["malformed"]["duplicate-key"] += 1
+                continue
+            result["corrupt_count"] += 1
+            if len(result["corrupt"]) < 5:
+                result["corrupt"].append((lineno, type(exc).__name__))
+            continue
         except Exception as exc:  # noqa: BLE001 — a bad line is data, not a crash
             result["corrupt_count"] += 1
             if len(result["corrupt"]) < 5:
@@ -1218,16 +1416,20 @@ def scan_receipt_store(path):
             continue
         # Timestamps are metadata, never content.
         ts = rec.get("created_at")
-        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+        ts = _finite_reading(ts)
+        if ts is not None and 0 <= ts <= 4102444800:
             if result["oldest"] is None or ts < result["oldest"]:
                 result["oldest"] = ts
             if result["newest"] is None or ts > result["newest"]:
                 result["newest"] = ts
-        rid = str(rec.get("receipt_id", ""))
+        rid = rec.get("receipt_id")
+        if not isinstance(rid, str) or not rid.strip():
+            result["malformed"]["bad-id"] += 1
+            continue
         if rtype == "attempt":
             result["attempts"] += 1
             attempts[rid] = {"status": "attempted",
-                             "dispatched": bool(rec.get("dispatched", True))}
+                             "dispatched": rec.get("dispatched", True) is True}
         elif rtype == "dispatched":
             result["dispatched_marks"] += 1
             if rid in attempts:
@@ -1240,8 +1442,13 @@ def scan_receipt_store(path):
                 result["outcome_status"].get(key, 0) + 1)
             if rid in attempts:
                 attempts[rid]["status"] = str(status)
-                attempts[rid]["dispatched"] = bool(
-                    rec.get("dispatched", True))
+                if str(status) == "unknown":
+                    attempts[rid]["dispatched"] = (
+                        attempts[rid]["dispatched"]
+                        or rec.get("dispatched", True) is True)
+                else:
+                    attempts[rid]["dispatched"] = (
+                        rec.get("dispatched", True) is True)
     for att in attempts.values():
         if att["dispatched"] and (att["status"] in ("attempted", "unknown")
                                   or att["status"] == "cancelled"):
@@ -1392,7 +1599,12 @@ def check_write_proof():
                f"({type(exc).__name__}: {exc})",
                "fix core/write_proof.py, then re-run the doctor")
         return
-    if verdict.get("passed"):
+    if not isinstance(verdict, dict):
+        report("FAIL", "Write proof",
+               "the proof returned an unreadable verdict",
+               "fix core/write_proof.py, then re-run the doctor")
+        return
+    if verdict.get("passed") is True:
         report("PASS", "Write proof", verdict.get("detail", ""))
     else:
         report("FAIL", "Write proof", verdict.get("detail", ""),
@@ -1419,8 +1631,17 @@ def check_presence(platform=None):
         report("WARN", "Presence", f"auto-start state could not be read ({e})",
                "core/presence.py reads the Windows Run key (HKCU\\...\\Run, value 'VYUK') — if this persists, report it as a bug")
         return
-    label = {True: "enabled", False: "disabled", None: "not Windows"}[state]
-    report("PASS", "Presence", f"auto-start {label}")
+    if state is True:
+        report("PASS", "Presence", "auto-start enabled")
+    elif state is False:
+        report("PASS", "Presence", "auto-start disabled")
+    elif state is None:
+        report("PASS", "Presence", "auto-start not Windows")
+    else:
+        report("WARN", "Presence",
+               "auto-start state came back in an unreadable shape",
+               "core/presence.py reads the Windows Run key; "
+               "if this persists, report it as a bug")
 
 
 def check_watchers(platform=None):
@@ -1440,10 +1661,15 @@ def check_watchers(platform=None):
         report("FAIL", "Watchers", f"watcher_health() raised ({type(e).__name__}: {e})",
                "open core/watchers.py — watcher_health() must never raise")
         return
-    if not health.get("psutil"):
+    if not isinstance(health, dict):
+        report("FAIL", "Watchers",
+               "watcher_health() returned an unreadable shape",
+               "open core/watchers.py — watcher_health() must never raise")
+        return
+    if health.get("psutil") is not True:
         report("WARN", "Watchers", "engine imports, but psutil is not installed — battery, disk and drive watchers stay off (downloads, network and idle still work)",
                "pip install 'psutil>=5.9.0'  (or: pip install -r requirements.txt)")
-    elif health.get("battery_present"):
+    elif health.get("battery_present") is True:
         # v5.57.1 (item 4): the battery line used to unpack
         # health["battery"] blindly — a snapshot that reports a
         # battery without a well-shaped reading crashed the whole
@@ -1451,9 +1677,10 @@ def check_watchers(platform=None):
         # A malformed reading is a WARN about an optional watcher,
         # never a check crash.
         battery = health.get("battery")
-        if (isinstance(battery, (tuple, list)) and len(battery) >= 2
-                and isinstance(battery[0], (int, float))):
-            percent, charging = battery[0], bool(battery[1])
+        percent = _finite_reading(battery[0]) if (
+            isinstance(battery, (tuple, list)) and len(battery) >= 2) else None
+        if percent is not None and 0 <= percent <= 100 and isinstance(battery[1], bool):
+            charging = battery[1]
             report("PASS", "Watchers", f"psutil available; battery detected at {percent}% ({'charging' if charging else 'not charging'})")
         else:
             report("WARN", "Watchers", "psutil reports a battery, but its reading came back in an unexpected shape — the battery watcher stays off",
@@ -1464,11 +1691,13 @@ def check_watchers(platform=None):
     load = health.get("load")
     # v5.57.1 (item 4): same shape guard as the battery line —
     # formatting a malformed load value crashed the check.
-    if (isinstance(load, (tuple, list)) and len(load) >= 2
-            and isinstance(load[0], (int, float))
-            and isinstance(load[1], (int, float))):
+    load_values = [_finite_reading(v) for v in load[:2]] if (
+        isinstance(load, (tuple, list)) and len(load) >= 2) else []
+    if len(load_values) == 2 and all(
+            v is not None and 0 <= v <= 100 for v in load_values):
+        load = load_values
         report("PASS", "Watchers", f"load probe live: processor {load[0]:.0f}%, memory {load[1]:.0f}% full — the heavy-load watcher can run")
-    elif health.get("psutil"):
+    elif health.get("psutil") is True:
         report("WARN", "Watchers", "the load probe returned nothing usable — the heavy-load watcher stays off",
                "psutil is present but cpu/memory reads failed; reinstall psutil")
     # Ambient light (v5.45, N12): an opt-in watcher — the doctor
@@ -1481,7 +1710,7 @@ def check_watchers(platform=None):
     # running in this process — a not-yet-started engine is not a
     # failure and must not WARN. FAIL semantics above are unchanged.
     try:
-        if health.get("engine_running"):
+        if health.get("engine_running") is True:
             probes_state = health.get("probes") or {}
             # Platform-expected probes that must have succeeded at
             # least once: on Windows the ctypes/ConsentStore-backed
@@ -1498,7 +1727,7 @@ def check_watchers(platform=None):
                     _state = probes_state.get(_name)
                     if _state is None and _name == "idle_seconds":
                         _state = probes_state.get("idle")
-                    _ever = bool(_state.get("ever_succeeded")) if isinstance(_state, dict) else False
+                    _ever = _state.get("ever_succeeded") is True if isinstance(_state, dict) else False
                     if not _ever:
                         report("WARN", "Watchers", f"engine is running but the '{_name}' probe has never succeeded — that watcher has been silent since start",
                                "open core/watchers.py — check the probe for this watcher (Windows API / ConsentStore access may be blocked)")
@@ -1508,7 +1737,8 @@ def check_watchers(platform=None):
                 _poll = float(health.get("poll_seconds") or getattr(watchers, "POLL_SECONDS", 30) or 30)
             except Exception:  # noqa: BLE001
                 _poll = 30.0
-            if _age is not None and _poll > 0 and float(_age) > 3 * _poll:
+            _age = _finite_reading(_age)
+            if _age is not None and _age >= 0 and 0 < _poll <= 3600 and _age > 3 * _poll:
                 report("WARN", "Watchers", f"engine heartbeat is stale — last tick was {float(_age):.0f}s ago (poll interval {_poll:.0f}s)",
                        "the watcher thread may be stuck — restart VYUK; if it persists, report the Watchers lines from the log")
     except Exception:  # noqa: BLE001 — live-engine extras must never break the doctor
@@ -1524,6 +1754,17 @@ def _tool_payload_verdict(count: int, budget: int,
     the fitted full list no longer exists, so the verdict
     measures offered sets only): FAIL only when an offered
     set busts the budget."""
+    values = [_valid_count(v) for v in (
+        count, budget, assistant_size, desktop_size, prompt_size)]
+    if (any(v is None for v in values) or budget == 0
+            or budget > 262_144 or count == 0
+            or assistant_size == 0 or desktop_size == 0):
+        return ("FAIL", "Tool payload",
+                "the offered tool sets could not be measured "
+                "in valid byte counts, so the payload is "
+                "unverified",
+                "the registry itself is broken — see the "
+                "module-import and registry checks above")
     if assistant_size + prompt_size > budget:
         return ("FAIL", "Tool payload",
                 f"{count} tools; assistant offered set is "
@@ -1595,11 +1836,21 @@ def check_tool_router():
         import json as _json
 
         decls = toolbox_mod.router_declarations(tools_mod.tools)
-        size = len(_json.dumps(decls))
+        size = len(_json.dumps(decls).encode("utf-8"))
         probe = toolbox_mod.use_toolbox(
             action="describe", tool="habit_track")
-        ok = (len(decls) >= 50 and size <= 60_000
-              and "habit_track" in probe)
+        probe_text = probe if isinstance(probe, str) else ""
+        names = [d.get("name") for d in decls] if isinstance(
+            decls, list) else []
+        ok = (isinstance(decls, list) and len(decls) >= 50
+              and all(isinstance(n, str) and n.strip()
+                      for n in names)
+              and len(set(names)) == len(names)
+              and names.count("use_toolbox") == 1
+              and size <= 60_000
+              and "habit_track" in probe_text
+              and "unknown" not in probe_text.lower()
+              and "not found" not in probe_text.lower())
     except Exception as e:  # noqa: BLE001
         report("FAIL", "Tool router", f"could not build the routed tool set ({type(e).__name__}: {e})",
                "the session falls back to the desktop set — see the Tool payload check; the router module is broken")
@@ -1611,7 +1862,8 @@ def check_tool_router():
         # count by exactly the dispatcher. Label what the number
         # actually counts: offered declarations, split honestly.
         _resident = len([d for d in decls
-                         if d.get("name") != "use_toolbox"])
+                         if not isinstance(d, dict)
+                         or d.get("name") != "use_toolbox"])
         report("PASS", "Tool router",
                f"{len(decls)} offered declarations "
                f"({_resident} resident tools + use_toolbox), "
@@ -1632,12 +1884,21 @@ def check_piper_voice():
     try:
         la = importlib.import_module("voice_assistant.core.voice.local_assets")  # Phase 3 V2: local_assets moved to core/voice/
         voice, _cfg = la.piper_paths()
-        ready = la.piper_ready()
+        ready = la.piper_ready() is True
     except Exception as e:  # noqa: BLE001
         report("FAIL", "Fallback voice (Piper)", f"could not resolve the Piper voice ({type(e).__name__}: {e})",
                "the local_assets module is broken — Piper is skipped in the voice chain")
         return
-    if ready:
+    _voice_path = Path(str(voice)) if voice else None
+    _cfg_path = Path(str(_cfg)) if _cfg else None
+    if (ready and _voice_path is not None
+            and not _voice_path.is_symlink()
+            and _voice_path.is_file()
+            and _voice_path.stat().st_size > 0
+            and _cfg_path is not None
+            and not _cfg_path.is_symlink()
+            and _cfg_path.is_file()
+            and _cfg_path.stat().st_size > 0):
         report("PASS", "Fallback voice (Piper)", f"amy-medium voice resolved at {voice}")
     else:
         report("WARN", "Fallback voice (Piper)", "the Piper fallback voice isn't provisioned yet",
@@ -1656,7 +1917,12 @@ def check_ocr_engine():
         report("FAIL", "OCR engine", f"could not resolve the OCR engine ({type(e).__name__}: {e})",
                "the local_assets module is broken — OCR is unavailable")
         return
-    if path is not None:
+    _ocr_path = Path(str(path)) if path else None
+    if (_ocr_path is not None and not _ocr_path.is_symlink()
+            and _ocr_path.is_file()
+            and _ocr_path.stat().st_size > 0
+            and (os.access(_ocr_path, os.X_OK)
+                 or _ocr_path.suffix.lower() == ".exe")):
         report("PASS", "OCR engine", f"Tesseract resolved at {path}")
     else:
         report("WARN", "OCR engine", "no Tesseract engine found (bundled, provisioned, or PATH)",
@@ -1685,19 +1951,46 @@ def check_capability_probes():
                f"the probe module could not run ({type(e).__name__}: {e})",
                "open core/health/capability_probes.py — the probes live there")
         return
+    if not isinstance(results, (list, tuple)) or not results:
+        report("WARN", "Capability probes",
+               "no capability probe results came back, so "
+               "nothing was actually probed",
+               "open core/health/capability_probes.py — the probes live there")
+        return
     level = {"ok": "PASS", "fail": "FAIL", "absent": "WARN"}
     for r in results:
+        if not isinstance(r, dict):
+            report("WARN", "Capability probe — unknown",
+                   "a probe result came back in an unreadable shape",
+                   "open core/health/capability_probes.py — the probes live there")
+            continue
         fix = ("the capability is staged but does not work — "
                "reinstalling VYUK re-stages it; if it still "
                "fails, send this line with your logs"
-               if r["status"] == "fail" else "")
-        report(level.get(r["status"], "WARN"),
-               f"Capability probe — {r['capability']}",
-               r["detail"], fix)
+               if r.get("status") == "fail" else "")
+        report(level.get(r.get("status"), "WARN"),
+               f"Capability probe — {r.get('capability') or 'unknown'}",
+               r.get("detail") or "no detail returned", fix)
 
 
 _CDP_PORT = 9222  # core/browser._DEFAULT_CDP_PORT, kept literal so the
 # doctor never has to import the browser stack just to probe it.
+
+
+def _cdp_is_chrome(port: int = _CDP_PORT) -> bool:
+    try:
+        import json as _json
+        import urllib.request
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{int(port)}/json/version",
+                timeout=0.5) as resp:
+            payload = _json.loads(resp.read(65537).decode("utf-8"))
+        browser = str(payload.get("Browser") or "") if isinstance(
+            payload, dict) else ""
+        return browser.startswith(("Chrome/", "Chromium/",
+                                   "HeadlessChrome/"))
+    except Exception:
+        return False
 
 
 def _cdp_port_reachable(port: int = _CDP_PORT) -> bool:
@@ -1753,9 +2046,18 @@ def check_real_chrome(platform=None):
     is installed but its debug port is closed or when no Chrome is
     found at all — absence is degraded, not broken, and is never
     reported as "browser tools are unavailable"."""
-    if _cdp_port_reachable():
+    if _cdp_is_chrome():
         report("PASS", "Real Chrome (CDP)",
                "your Chrome answered on its debug port (localhost:9222) — browser tools can attach")
+        return
+    if _cdp_port_reachable():
+        report("WARN", "Real Chrome (CDP)",
+               "something answered on localhost:9222 but it "
+               "did not identify as Chrome, so browser tools "
+               "cannot be verified to attach",
+               "start Chrome with --remote-debugging-port=9222 "
+               "(and a non-standard user-data-dir), or free "
+               "port 9222 from the other program")
         return
     found = _find_chrome_binary(platform)
     if found:
@@ -1766,6 +2068,23 @@ def check_real_chrome(platform=None):
         report("WARN", "Real Chrome (CDP)",
                "no Chrome found on this machine",
                "browser tools attach to your own Chrome; nothing is downloaded — install Chrome and start it with --remote-debugging-port=9222 to attach")
+
+
+def _valid_extension_origins(value):
+    if not isinstance(value, (list, tuple)):
+        return []
+    out = []
+    for origin in value:
+        if not isinstance(origin, str):
+            continue
+        text = origin.strip()
+        prefix = "chrome-extension://"
+        if not text.startswith(prefix) or not text.endswith("/"):
+            continue
+        ident = text[len(prefix):-1]
+        if len(ident) == 32 and all("a" <= ch <= "p" for ch in ident):
+            out.append(text)
+    return out
 
 
 def check_browser_host(platform=None, home=None):
@@ -1794,6 +2113,34 @@ def check_browser_host(platform=None, home=None):
     config."""
     import json as _json
 
+    def _read_json(path):
+        try:
+            if path.is_symlink() or not path.is_file():
+                return None
+            with path.open("rb") as _fh:
+                raw = _fh.read(65_537)
+            if len(raw) > 65_536:
+                return None
+            def _no_dupes(pairs):
+                out = {}
+                for _k, _v in pairs:
+                    if _k in out:
+                        raise ValueError("duplicate key")
+                    out[_k] = _v
+                return out
+            return _json.loads(raw.decode("utf-8"),
+                               object_pairs_hook=_no_dupes)
+        except Exception:  # noqa: BLE001 — absent/corrupt: missing
+            return None
+
+    def _launcher_ok(value):
+        if not isinstance(value, str) or not value.strip():
+            return False
+        _lp = Path(value.strip())
+        return (_lp.is_absolute()
+                and _lp.name in ("host_launcher",
+                                 "host_launcher.exe"))
+
     plat = _effective_platform(platform)
     if plat not in ("darwin", "win32"):
         report("PASS", "Browser host",
@@ -1816,22 +2163,22 @@ def check_browser_host(platform=None, home=None):
         missing = []
         origins = []
         for browser, path in manifests.items():
-            try:
-                data = _json.loads(path.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001 — absent/corrupt: missing
-                data = None
-            found = ((data or {}).get("allowed_origins") or []
-                     if isinstance(data, dict) else [])
-            if found:
-                origins.extend(str(o) for o in found if str(o).strip())
+            data = _read_json(path)
+            found = _valid_extension_origins(
+                data.get("allowed_origins")) if isinstance(data, dict) else []
+            manifest_ok = isinstance(data, dict) and (
+                data.get("name") == _host
+                and data.get("type") == "stdio"
+                and _launcher_ok(data.get("path")))
+            if found and manifest_ok:
+                origins.extend(found)
             else:
                 missing.append(f"{browser} manifest ({path})")
-        try:
-            cfg = _json.loads(config.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 — absent/corrupt: missing
-            cfg = None
+        cfg = _read_json(config)
         python_path = (cfg or {}).get("python_path") if isinstance(cfg, dict) else None
-        if not python_path:
+        if (not isinstance(python_path, str)
+                or not Path(python_path).name.startswith("python")
+                or not Path(python_path).is_file()):
             missing.append(f"launcher config ({config})")
         if not missing:
             report("PASS", "Browser host",
@@ -1845,14 +2192,13 @@ def check_browser_host(platform=None, home=None):
                _fix)
         return
     manifest = ROOT / "browser_extension" / f"{_host}.json"
-    try:
-        data = _json.loads(manifest.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — absent/corrupt: unregistered
-        data = None
-    origins = ((data or {}).get("allowed_origins") or []
-               if isinstance(data, dict) else [])
-    origins = [str(o) for o in origins if str(o).strip()]
-    if origins:
+    data = _read_json(manifest)
+    origins = _valid_extension_origins(
+        data.get("allowed_origins")) if isinstance(data, dict) else []
+    manifest_ok = isinstance(data, dict) and (
+        data.get("name") == _host and data.get("type") == "stdio"
+        and _launcher_ok(data.get("path")))
+    if origins and manifest_ok:
         report("PASS", "Browser host",
                "host registered — manifest carries "
                f"{', '.join(sorted(set(origins)))}")
@@ -1887,6 +2233,11 @@ def check_mcp_servers():
         report("FAIL", "MCP toolbox servers", f"could not read the MCP server config ({type(e).__name__}: {e})",
                "the mcp_client module is broken — MCP tools are unavailable")
         return
+    if not isinstance(servers, dict) or not isinstance(errors, dict):
+        report("FAIL", "MCP toolbox servers",
+               "the MCP config returned an unreadable shape",
+               "the mcp_client module is broken — MCP tools are unavailable")
+        return
     if errors.get("__file__"):
         report("WARN", "MCP toolbox servers", errors["__file__"],
                "fix mcp_servers.json; the built-in defaults still apply")
@@ -1899,21 +2250,59 @@ def check_mcp_servers():
             report("WARN", f"MCP server — {name}", errors[name],
                    "fix the entry in mcp_servers.json")
             continue
-        if not cfg.get("enabled", True):
+        if not isinstance(cfg, dict):
+            report("WARN", f"MCP server — {name}",
+                   "the entry is not a readable server config",
+                   "fix the entry in mcp_servers.json")
+            continue
+        if cfg.get("enabled", True) is False:
             report("PASS", f"MCP server — {name}",
                    "disabled in mcp_servers.json — it stays off until you enable it")
             continue
+        if cfg.get("enabled", True) is not True:
+            report("WARN", f"MCP server — {name}",
+                   "the enabled flag is not a plain true/false, "
+                   "so whether it runs cannot be verified",
+                   "fix the entry in mcp_servers.json")
+            continue
         if cfg.get("transport") == "stdio":
             cmd = cfg.get("command", "")
-            if _shutil.which(cmd):
+            if not isinstance(cmd, str) or not cmd.strip():
+                report("WARN", f"MCP server — {name}",
+                       "configured for stdio but no command is named",
+                       "fix the command in mcp_servers.json")
+                continue
+            if (not cmd.strip().startswith(("./", ".\\", "../",
+                                            "..\\"))
+                    and _shutil.which(cmd)):
                 report("PASS", f"MCP server — {name}",
                        f"configured; '{cmd}' found — it connects the first time a tool needs it")
             else:
                 report("WARN", f"MCP server — {name}",
                        f"configured, but '{cmd}' was not found on PATH, so it cannot start",
                        "install the server package, or fix the command in mcp_servers.json")
-        else:
+        elif cfg.get("transport") in ("http", "sse", "streamable-http", "remote"):
+            _url = cfg.get("url")
+            if (not isinstance(_url, str)
+                    or not _url.strip().lower().startswith(
+                        ("http://", "https://"))
+                    or len(_url.strip().split("://", 1)[-1]
+                           .split("/", 1)[0]) < 1):
+                report("WARN", f"MCP server — {name}",
+                       "configured for a remote transport but no "
+                       "usable server URL is named, so it cannot "
+                       "connect",
+                       "fix the url in mcp_servers.json")
+                continue
             auth = cfg.get("auth")
+            if auth is not None and not (
+                    isinstance(auth, dict) and auth):
+                report("WARN", f"MCP server — {name}",
+                       "the auth entry is not a readable "
+                       "machine-to-machine auth config, so "
+                       "whether it can sign in cannot be verified",
+                       "fix the auth entry in mcp_servers.json")
+                continue
             warning = cfg.get("cleartext_loopback_warning")
             if warning:
                 # Gate C (P1-8): the loopback-cleartext warning
@@ -1926,6 +2315,11 @@ def check_mcp_servers():
                         if auth else "no auth configured")
                 report("PASS", f"MCP server — {name}",
                        f"configured (remote); {note} — it connects the first time a tool needs it")
+        else:
+            report("WARN", f"MCP server — {name}",
+                   f"the transport {cfg.get('transport')!r} is "
+                   "not recognised, so it cannot be verified",
+                   "fix the transport in mcp_servers.json")
 
 
 def check_home_assistant():
@@ -1946,13 +2340,29 @@ def check_home_assistant():
         report("FAIL", "Home Assistant", f"could not read the Home Assistant client status ({type(e).__name__}: {e})",
                "the homeassistant module is broken — the dormant client is unavailable")
         return
-    if not status["configured"]:
+    if not isinstance(status, dict) or not isinstance(
+            status.get("configured"), bool):
+        report("FAIL", "Home Assistant",
+               "the Home Assistant status came back in an "
+               "unreadable shape",
+               "the homeassistant module is broken — the dormant client is unavailable")
+        return
+    if status["configured"] is False:
         report("PASS", "Home Assistant",
                "not configured — no instance; the client is dormant (D10: nothing connected yet)",
                "to enable: run a Home Assistant instance on your LAN and configure its URL + long-lived access token")
         return
+    host = status.get("host")
+    if not isinstance(host, str) or not host.strip():
+        report("FAIL", "Home Assistant",
+               "the Home Assistant status claims an instance is "
+               "configured but names no host, so it cannot be "
+               "verified",
+               "open core/homeassistant.py — a configured "
+               "status must name its host")
+        return
     report("PASS", "Home Assistant",
-           f"configured for {status['host']} — dormant until used (no background connection)")
+           f"configured for {_flat(host, 120)} — dormant until used (no background connection)")
 
 
 def _probe_input_peak(sd, index, seconds=1.2):
@@ -2045,7 +2455,10 @@ def check_microphone(platform=None):
         report("FAIL", "Microphone", f"could not list audio devices ({type(e).__name__}: {e})",
                "the OS audio stack is not answering — check the audio service/drivers, then re-run the doctor")
         return
-    if not any(int(d.get("max_input_channels", 0) or 0) > 0 for d in devices):
+    def _channels(device):
+        value = device.get("max_input_channels") if isinstance(device, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    if not any(_channels(d) > 0 for d in devices):
         report("FAIL", "Microphone", "no input-capable audio device on this machine",
                "connect a microphone (or re-enable the disabled one in the OS sound settings), then re-run the doctor")
         return
@@ -2097,6 +2510,13 @@ def check_microphone(platform=None):
     except Exception as e:  # noqa: BLE001
         report("FAIL", "Microphone", f"'{label}' would not open for listening ({type(e).__name__}: {e})",
                "another app may be holding the microphone exclusively, or the device rejects 16 kHz input — close other audio apps, check the OS sound settings, then re-run the doctor")
+        return
+    peak = _finite_reading(peak)
+    if peak is None or peak < 0:
+        report("FAIL", "Microphone",
+               f"'{label}' opened but its level reading came "
+               "back unreadable, so hearing cannot be verified",
+               "check the OS sound settings, then re-run the doctor")
         return
     _note_suffix = (f" (stream note: {probe_note})"
                     if probe_note else "")
@@ -2156,7 +2576,8 @@ def check_microphone(platform=None):
         snapshot = local_client_mod._noise_floor_snapshot()
     except Exception:  # noqa: BLE001 — the floor line must never crash the doctor
         snapshot = None
-    if snapshot is None:
+    if not isinstance(snapshot, dict) or _finite_reading(
+            snapshot.get("noise_floor_rms")) is None:
         report("WARN", "Adaptive VAD floor",
                "no session yet — no live noise-floor estimate is available to this doctor run",
                "the floor is estimated while VYUK listens; run the doctor from a process that has had a session, or just start VYUK in the room — a standalone doctor run honestly has no floor to show")
@@ -2177,17 +2598,16 @@ def mic_drop_verdict(count, stream_ran):
     no stream behind it is never dressed up as a healthy zero:
     that case is a WARN saying so plainly. Drops are WARN, never
     FAIL — speech still flows, it just may have gaps."""
-    if not stream_ran or count is None:
+    if stream_ran is not True or count is None:
         return ("WARN",
                 "no microphone stream has run yet, so there is "
                 "nothing to count — this is not a healthy zero")
-    try:
-        n = int(count)
-    except (TypeError, ValueError):
+    n = _valid_count(count)
+    if n is None:
         return ("WARN",
                 "no microphone stream has run yet, so there is "
                 "nothing to count — this is not a healthy zero")
-    if n <= 0:
+    if n == 0:
         return ("PASS",
                 "microphone stream held — no drops this session")
     return ("WARN",
@@ -2209,13 +2629,21 @@ def _last_logged_mic_drops(log_path=None):
     path = Path(log_path) if log_path else (ROOT / "data"
                                             / "activity.log")
     try:
-        lines = path.read_text(encoding="utf-8",
-                               errors="replace").splitlines()
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as _fh:
+            _fh.seek(0, 2)
+            _size = _fh.tell()
+            _fh.seek(max(0, _size - 1_000_000))
+            text = _fh.read(1_000_001).decode(
+                "utf-8", errors="replace")
     except Exception:  # noqa: BLE001 — no log yet is a normal state
         return None
     found = None
-    for line in lines:
-        match = _re.search(r"dropped (\d+) mic chunk", line)
+    for line in text.splitlines():
+        match = _re.match(
+            r"\[Audio\] Mic queue full: dropped (\d{1,9}) "
+            r"mic chunk\(s\) this session", line.strip())
         if match:
             found = int(match.group(1))
     return found
@@ -2250,7 +2678,9 @@ def check_mic_drops(audio=None):
     count, stream_ran = None, False
     if mgr is not None:
         try:
-            count = int(mgr.get_mic_drop_count())
+            count = _valid_count(mgr.get_mic_drop_count())
+            if count is None:
+                raise ValueError("unreadable drop count")
             stream_ran = bool(
                 getattr(mgr, "_in_stream", None) is not None
                 or count > 0)
@@ -2264,7 +2694,7 @@ def check_mic_drops(audio=None):
                "microphone in Settings")
         return
     logged = _last_logged_mic_drops()
-    if logged is not None:
+    if logged:
         report("WARN", "Microphone drops",
                f"the last finished session saved a count of "
                f"{logged} dropped chunk"
@@ -2321,16 +2751,21 @@ def check_world():
         report("FAIL", "Your world", f"is_connected() raised ({type(e).__name__}: {e})",
                "open core/google_services.py — is_connected() reads data/google_token.json and must never raise")
         return
-    if connected and not missing:
+    if connected is True and not missing:
         # D3: the old sentence said VYUK can "read your calendar
         # and mail" — mail reading is NOT in the free product
         # (no gmail.readonly scope, deliberately). Calendar read
         # + send mail + add events is what a connected account
         # actually grants.
         report("PASS", "Your world", "Google connected — VYUK can read your calendar, send mail and add events, only with your approval")
-    elif connected and missing:
+    elif connected is True and missing:
         report("WARN", "Your world", f"a Google token is saved, but the Google libraries are not installed ({', '.join(missing)}) — calendar/mail tools can't run until they're installed",
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
+    elif connected is not False:
+        report("WARN", "Your world",
+               "the Google connection state came back in an "
+               "unreadable shape, so it cannot be verified",
+               "open Settings → Your world and check the connection")
     elif missing:
         report("WARN", "Your world", f"Google libraries not installed ({', '.join(missing)}) — the calendar/mail tools stay unavailable until they're installed",
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
@@ -2380,26 +2815,48 @@ def check_secrets_storage(platform=None):
     # S2: the backends actually stored, best-effort — a file
     # that is absent or unreadable simply contributes nothing.
     stored: set[str] = set()
+    plaintext_stored = []
     for _name in ("google_token.json", "gemini_token.json"):
         try:
-            _raw = (ROOT / "data" / _name).read_text(encoding="utf-8")
+            _path = ROOT / "data" / _name
+            if _path.is_symlink():
+                plaintext_stored.append(f"{_name} (a link)")
+                continue
+            _raw = _path.read_text(encoding="utf-8")[:1_000_001]
             _b = store.envelope_backend(_raw)
-            if _b:
+            if isinstance(_b, str) and _b:
                 stored.add(_b)
+            elif _raw.strip():
+                plaintext_stored.append(_name)
         except OSError:
-            pass  # absent/unreadable token file — nothing stored
+            pass
     try:
         _env = ROOT / ".env"
-        if _env.is_file():
+        if _env.is_symlink():
+            plaintext_stored.append(".env (a link)")
+        elif _env.is_file():
             for _line in _env.read_text(
                     encoding="utf-8").splitlines():
                 _line = _line.strip()
                 if not _line or _line.startswith("#") or "=" not in _line:
                     continue
-                _value = _line.split("=", 1)[1]
+                _key, _value = _line.split("=", 1)
+                _key = _key.strip().removeprefix("export ").strip()
+                _value = _value.strip().strip('"').strip("'")
                 _b = store.envelope_backend(_value)
-                if _b:
+                if isinstance(_b, str) and _b:
                     stored.add(_b)
+                elif _value and _value != "MOVED-TO-OS-VAULT":
+                    _segments = set(_key.upper().replace(
+                        "-", "_").split("_"))
+                    if (_segments & {"KEY", "SECRET", "PASSWORD",
+                                    "PASSWD", "TOKEN", "DSN",
+                                    "COOKIE", "WEBHOOK", "PRIVATE",
+                                    "CREDENTIAL", "CREDENTIALS"}
+                            and not _segments & {"BUDGET", "LIMIT",
+                                                 "COUNT", "MAX",
+                                                 "PUBLIC"}):
+                        plaintext_stored.append(f".env {_key}")
     except OSError:
         pass  # unreadable .env — stored detail is best-effort
 
@@ -2442,6 +2899,15 @@ def check_secrets_storage(platform=None):
                "keys in .env can be read by anyone who can read those "
                f"files{token_clause}",
                fix)
+    elif plaintext_stored:
+        report("WARN", "Secrets at rest",
+               f"secrets backend now: {backend} — but "
+               f"{', '.join(plaintext_stored[:5])} still hold(s) "
+               "a secret with no protection envelope, so it "
+               "can be read by anyone who can read the file",
+               "re-save the affected secrets (reconnect Google, or "
+               "re-enter the key in Settings) so they are stored "
+               "protected")
     elif "none-plaintext" in stored:
         report("WARN", "Secrets at rest",
                f"secrets backend now: {backend} — but some stored "
@@ -2451,9 +2917,26 @@ def check_secrets_storage(platform=None):
                "re-save the affected secrets (reconnect Google, or "
                "re-enter the key in Settings) so they are stored "
                "protected")
+    elif stored - {"keyring", "dpapi", "machine-key",
+                   "none-plaintext"}:
+        report("WARN", "Secrets at rest",
+               f"secrets backend now: {backend} — but stored "
+               f"envelopes name an unrecognised backend "
+               f"({', '.join(sorted(stored))}), so their "
+               f"protection cannot be verified",
+               "re-save the affected secrets (reconnect Google, "
+               "or re-enter the key in Settings) so they are "
+               "stored protected")
+    elif backend not in ("keyring", "dpapi", "machine-key"):
+        report("WARN", "Secrets at rest",
+               f"the secrets backend name {backend!r} is not "
+               "recognised, so protection cannot be verified",
+               "open core/secrets_store.py — active_backend_name() "
+               "must name a real backend")
     else:
-        detail = (f"secrets backend: {backend} — the Google token and "
-                  "the secret .env keys are stored protected")
+        detail = (f"secrets backend: {backend} — no plaintext "
+                  "secret was found in the token files or the "
+                  "secret .env keys checked")
         if stored:
             detail += (" (stored envelopes use: "
                        + ", ".join(sorted(stored)) + ")")
@@ -2520,28 +3003,43 @@ def check_data_egress():
     try:
         cfg = importlib.import_module(
             "voice_assistant.core.config").config
-        engine = (getattr(cfg, "brain_engine", "local")
-                  or "local").strip().lower()
-        provider = (getattr(cfg, "cloud_provider", "gemini")
-                    or "gemini").strip().lower()
+        engine = str(getattr(cfg, "brain_engine", "local")
+                     or "local").strip().lower()
+        provider = str(getattr(cfg, "cloud_provider", "gemini")
+                       or "gemini").strip().lower()
         if engine == "local":
-            backend = (getattr(cfg, "local_backend", "builtin")
-                       or "builtin").strip().lower()
+            backend = str(getattr(cfg, "local_backend", "builtin")
+                          or "builtin").strip().lower()
             selected = f"local (backend: {backend})"
+        elif engine != "gemini":
+            selected = "unknown (unrecognised brain engine)"
         elif provider == "groq":
             selected = "cloud-text / Groq"
         elif provider in ("openai", "claude", "xai", "mistral",
                           "deepseek"):
             selected = "cloud-text / your own key"
-        else:
+        elif provider == "gemini":
             selected = "cloud Gemini Live"
+        else:
+            selected = "unknown (unrecognised cloud provider)"
     except Exception:  # noqa: BLE001 — selection is a nicety
         selected = "unknown (config unreadable)"
-    for mode, sentence in data_egress_lines():
-        marker = " [currently selected]" if mode.startswith(
-            selected.split(" (")[0]) else ""
+    _selected_mode = {
+        "cloud Gemini Live": 0, "cloud-text / Groq": 1,
+        "cloud-text / your own key": 2}.get(selected)
+    if selected.startswith("local"):
+        _selected_mode = 3
+    for _index, (mode, sentence) in enumerate(data_egress_lines()):
+        marker = (" [currently selected]"
+                  if _index == _selected_mode else "")
         report("PASS", f"What leaves the machine — {mode}",
                f"{sentence}{marker}")
+    if _selected_mode is None:
+        report("WARN", "What leaves the machine — selected mode",
+               f"the configured brain mode is {selected}, so "
+               f"which line above applies cannot be verified",
+               "open Settings and pick a brain mode, then "
+               "re-run Doctor")
 
 
 def check_integrity():
@@ -2564,12 +3062,27 @@ def check_integrity():
                f"could not run the integrity check ({type(e).__name__}: {e})",
                "open core/health/integrity.py — verify_install_tree() must never raise; the signed manifest is install_manifest.json at the package root")
         return
-    if result.get("ok"):
+    if not isinstance(result, dict):
+        report("WARN", "Install-tree integrity",
+               "the integrity check returned an unreadable result",
+               "open core/health/integrity.py — verify_install_tree() must never raise")
+        return
+    problems_raw = result.get("problems", [])
+    problems = [str(p) for p in problems_raw] if isinstance(
+        problems_raw, (list, tuple)) else ["unreadable problem list"]
+    checked = _valid_count(result.get("checked"))
+    if result.get("ok") is True and not problems and checked:
         report("PASS", "Install-tree integrity",
-               f"{result.get('checked', 0)} program files match "
+               f"{checked} program files match "
                f"the signed install manifest")
     else:
-        problems = [str(p) for p in result.get("problems", [])]
+        if not problems:
+            report("WARN", "Install-tree integrity",
+                   "the integrity check verified no program "
+                   "files, so the tree cannot be confirmed",
+                   "regenerate + re-sign the manifest at "
+                   "release time (packaging/gen_install_manifest.py)")
+            return
         shown = "; ".join(problems[:3])
         if len(problems) > 3:
             shown += f"; … and {len(problems) - 3} more"
@@ -2598,7 +3111,10 @@ def check_learning():
         report("FAIL", "Learning", f"extract_candidates() raised ({type(e).__name__}: {e})",
                "open core/learning.py — extract_candidates() is pure pattern matching and must never raise")
         return
-    keys = {c.get("key") for c in candidates if isinstance(c, dict)}
+    if not isinstance(candidates, (list, tuple)):
+        candidates = []
+    keys = {str(c.get("key")) for c in candidates
+            if isinstance(c, dict) and c.get("key")}
     kinds = {c.get("kind") for c in candidates if isinstance(c, dict)}
     if "name" in kinds and "likes" in kinds:
         report("PASS", "Learning", f"extractor live — probe sentence yielded {len(candidates)} candidate(s): {', '.join(sorted(keys))}")
@@ -2610,11 +3126,28 @@ def check_learning():
 def check_assets():
     assets = ROOT / "gui" / "assets"
     expected = ["vyuk_icon.png", "wake.wav", "sent.wav", "done.wav", "error.wav"]
-    missing = [name for name in expected if not (assets / name).exists()]
+    missing = []
+    for name in expected:
+        path = assets / name
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+                missing.append(name)
+            else:
+                with path.open("rb") as _fh:
+                    _head = _fh.read(12)
+                if name.endswith(".png") and not _head.startswith(
+                        b"\x89PNG\r\n\x1a\n"):
+                    missing.append(name)
+                elif name.endswith(".wav") and not (
+                        _head[:4] == b"RIFF"
+                        and _head[8:12] == b"WAVE"):
+                    missing.append(name)
+        except OSError:
+            missing.append(name)
     if not missing:
-        report("PASS", "GUI assets", "vyuk_icon.png + 4 earcon wavs present in gui/assets/")
+        report("PASS", "GUI assets", "vyuk_icon.png + 4 earcon wavs present and non-empty in gui/assets/")
     else:
-        report("FAIL", "GUI assets", f"missing: {', '.join(missing)}",
+        report("FAIL", "GUI assets", f"missing or not valid media: {', '.join(missing)}",
                "restore the file(s) in gui/assets/ (re-extract the package) — the tray icon needs vyuk_icon.png and gui/sounds.py silently skips missing earcon wavs")
 
 
@@ -2633,8 +3166,8 @@ def check_platform_backend():
         platform_pkg = importlib.import_module(
             "voice_assistant.core.platform")
         backend = platform_pkg.get_backend()
-        name = getattr(backend, "name", "") or "?"
-        requested = getattr(backend, "requested_platform", "") or "?"
+        name = str(getattr(backend, "name", "") or "?").strip().lower()
+        requested = str(getattr(backend, "requested_platform", "") or "?")[:80]
     except Exception as e:  # noqa: BLE001
         report("FAIL", "Platform backend",
                f"could not resolve the platform backend ({type(e).__name__}: {e})",
@@ -2688,7 +3221,31 @@ def check_macos_permissions(platform=None):
                "permission_inventory() must answer without "
                "prompting for any grant")
         return
+    if not isinstance(items, (list, tuple)) or not items:
+        report("WARN", "macOS permissions (TCC)",
+               "the permission inventory returned no grants, "
+               "so none were actually checked",
+               "open core/macos_permissions.py — "
+               "permission_inventory() must answer without prompting")
+        return
+    _seen_labels = {str(i.get("label", "")).strip()
+                    for i in items if isinstance(i, dict)}
+    for _expected in ("Accessibility", "Screen Recording",
+                      "Microphone"):
+        if _expected not in _seen_labels:
+            report("WARN", f"TCC grant — {_expected}",
+                   "the permission inventory did not report "
+                   "this grant, so it was not checked",
+                   "open core/macos_permissions.py — "
+                   "permission_inventory() must answer without "
+                   "prompting")
     for item in items:
+        if not isinstance(item, dict):
+            report("WARN", "TCC grant — unknown",
+                   "a grant entry came back in an unreadable shape",
+                   "open core/macos_permissions.py — "
+                   "permission_inventory() must answer without prompting")
+            continue
         label = f"TCC grant — {item.get('label', '?')}"
         detail = item.get("detail", "")
         state = item.get("state")
@@ -2724,10 +3281,19 @@ def check_failure_clusters():
                "the live failure log could not be read, so no clusters were mined",
                "a missing or unreadable audit-chain store is normal on a fresh install")
         return
-    clusters = mined.get("clusters", []) if isinstance(mined, dict) else []
-    if not isinstance(clusters, list):
-        clusters = []
-    clusters = [c for c in clusters if isinstance(c, dict)]
+    if not isinstance(mined, dict) or not isinstance(
+            mined.get("clusters"), list):
+        report("WARN", "Failure clusters",
+               "the trace miner returned an unreadable result, "
+               "so no clusters were verified",
+               "this is a wiring problem in doctor.py itself — please report it with this line")
+        return
+    clusters = mined["clusters"]
+    if any(not isinstance(c, dict) for c in clusters):
+        report("WARN", "Failure clusters",
+               "the trace miner returned unreadable cluster entries",
+               "this is a wiring problem in doctor.py itself — please report it with this line")
+        return
     if not clusters:
         report("PASS", "Failure clusters",
                "no failure clusters mined from the live log")
@@ -2787,7 +3353,15 @@ def main(argv=None) -> int:
     # No flag means every check, as before.
     _only = None
     _only_checks = []
-    _args = list(argv) if argv is not None else []
+    if argv is None:
+        _args = []
+    elif isinstance(argv, (list, tuple)) and all(
+            isinstance(a, str) for a in argv):
+        _args = list(argv)
+    else:
+        print("error: arguments must be a list of strings",
+              file=sys.stderr)
+        return 2
     _i = 0
     while _i < len(_args):
         if _args[_i] in ("--only", "--check"):
@@ -2891,6 +3465,7 @@ def main(argv=None) -> int:
     # not change).
     _cc = _check_summary_counts()
     print(f"CHECK_SUMMARY: {_cc['PASS']} PASS · {_cc['WARN']} WARN · {_cc['FAIL']} FAIL")
+    _CURRENT_CHECK_NAME = None
     if _counts["FAIL"]:
         print(f"Result: FAIL ({_scope}) — fix the [FAIL] lines above (each one names its file).")
         return 1

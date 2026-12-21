@@ -116,20 +116,41 @@ def _inspected_scroll_point(words):
 def _phrase_centres(words, phrase: str):
     """Centres of every place the phrase's words appear consecutively
     (case-insensitive), as (x, y) screen pixels."""
-    target = (phrase or "").strip().lower().split()
-    if not target or not words:
+    if not isinstance(phrase, str) \
+            or not isinstance(words, (list, tuple)):
         return []
+    target = phrase.strip().casefold().split()
+    if not target or len(target) > 50:
+        return []
+    clean_words = []
+    for word in words[:20000]:
+        if not isinstance(word, dict) \
+                or not isinstance(word.get("text"), str):
+            clean_words.append(None)
+            continue
+        if not all(type(word.get(k)) is int
+                   and abs(word[k]) <= 1000000
+                   for k in ("left", "top", "right", "bottom")) \
+                or word["right"] <= word["left"] \
+                or word["bottom"] <= word["top"]:
+            clean_words.append(None)
+            continue
+        clean_words.append(word)
     n = len(target)
     centres = []
-    for i in range(len(words) - n + 1):
-        span = words[i:i + n]
-        if [w["text"] for w in span] != target:
+    for i in range(len(clean_words) - n + 1):
+        span = clean_words[i:i + n]
+        if any(w is None for w in span):
+            continue
+        if [w["text"].casefold() for w in span] != target:
             continue
         left = min(w["left"] for w in span)
         top = min(w["top"] for w in span)
         right = max(w["right"] for w in span)
         bottom = max(w["bottom"] for w in span)
         centres.append(((left + right) // 2, (top + bottom) // 2))
+        if len(centres) >= 100:
+            break
     return centres
 
 
@@ -233,6 +254,11 @@ def type_clipboard() -> str:
             if text is None and known_chars:
                 return ("Could not read the clipboard \u2014 another "
                         "app may be holding it, so nothing was typed.")
+            if text is not None and len(text) < min(
+                    known_chars, _TYPE_CLIPBOARD_CAP):
+                return ("The clipboard changed while it was being "
+                        "read, so nothing was typed — copy the text "
+                        "again and retry.")
     except Exception:
         total = None
         text = None

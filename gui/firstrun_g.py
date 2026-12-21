@@ -61,7 +61,7 @@ class BootCheck:
 
     def line(self) -> str:
         """The rendered line: 'LINK · Ready' or 'LINK · FAULT: …'."""
-        if self.ok:
+        if self.ok is True:
             if self.detail:
                 return f"{self.name} · Ready — {self.detail}"
             return f"{self.name} · Ready"
@@ -74,8 +74,13 @@ def _brain_choice(settings_get=None, config_obj=None) -> str | None:
     try:
         if settings_get is not None:
             value = settings_get("setup/brain_choice")
-            if isinstance(value, str) and value.strip():
-                return value.strip().lower()
+            if isinstance(value, str):
+                cleaned = "".join(
+                    ch for ch in value if ch.isprintable()
+                    and ch not in "\u200b\u200c\u200d\ufeff")
+                cleaned = cleaned.strip().lower()
+                if cleaned in ("local", "cloud", "both"):
+                    return cleaned
     except Exception:  # noqa: BLE001 — unreadable reads as unset
         pass
     try:
@@ -98,7 +103,12 @@ def _key_present(config_obj=None) -> bool:
     try:
         if config_obj is not None:
             key = getattr(config_obj, "api_key", "")
-            return isinstance(key, str) and bool(key.strip())
+            if not isinstance(key, str):
+                return False
+            visible = "".join(
+                ch for ch in key if ch.isprintable()
+                and ch not in "\u200b\u200c\u200d\ufeff")
+            return bool(visible.strip())
     except Exception:  # noqa: BLE001 — unreadable reads as absent
         pass
     return False
@@ -109,13 +119,22 @@ def _mic_inputs(audio_inputs=None) -> list:
     unavailable. The caller may inject a list for tests."""
     if audio_inputs is not None:
         if isinstance(audio_inputs, (list, tuple)):
-            return list(audio_inputs)
+            return [item for item in audio_inputs
+                    if item is not None and item is not False
+                    and not (isinstance(item, str)
+                             and not item.strip())][:64]
         return []
     try:
         from voice_assistant.core.gui_facade import audio_manager
 
         devs = audio_manager.get_devices() or {}
-        return list(devs.get("inputs", []) or [])
+        raw = devs.get("inputs", []) if isinstance(devs, dict) else []
+        if not isinstance(raw, (list, tuple)):
+            return []
+        return [item for item in raw
+                if item is not None and item is not False
+                and not (isinstance(item, str)
+                         and not item.strip())][:64]
     except Exception:  # noqa: BLE001 — no enumeration, no claim
         return []
 
@@ -127,14 +146,19 @@ def _voice_ready(config_obj=None) -> bool:
     try:
         from voice_assistant.core.gui_facade import local_assets
 
-        if local_assets.voice_ready():
+        if local_assets.voice_ready() is True:
             return True
     except Exception:  # noqa: BLE001 — fall through to the name
         pass
     try:
         if config_obj is not None:
             name = getattr(config_obj, "voice_name", "")
-            return isinstance(name, str) and bool(name.strip())
+            if not isinstance(name, str):
+                return False
+            visible = "".join(
+                ch for ch in name if ch.isprintable()
+                and ch not in "\u200b\u200c\u200d\ufeff")
+            return bool(visible.strip())
     except Exception:  # noqa: BLE001 — unreadable reads as unready
         pass
     return False
@@ -227,8 +251,12 @@ class FirstRunProgress:
 
     def __post_init__(self):
         if isinstance(self.stages, (list, tuple)) and self.stages \
-                and all(isinstance(s, str) and s
-                        for s in self.stages):
+                and len(self.stages) <= 32 \
+                and all(isinstance(s, str) and s.strip()
+                        and len(s) <= 64
+                        and all(ch.isprintable() for ch in s)
+                        for s in self.stages) \
+                and len(set(self.stages)) == len(self.stages):
             self.stages = tuple(self.stages)
         else:
             self.stages = FIRST_RUN_STAGES
@@ -236,14 +264,16 @@ class FirstRunProgress:
     def _state(self, stage: str) -> str:
         try:
             value = self.store.get(f"firstrun/stage/{stage}", "open")
-        except Exception:  # noqa: BLE001 — unreadable reads as open
+        except Exception:
             return "open"
+        if isinstance(value, str):
+            value = value.strip().lower()
         return value if value in ("done", "skipped") else "open"
 
     def _set(self, stage: str, value: str) -> None:
         try:
             self.store[f"firstrun/stage/{stage}"] = value
-        except Exception:  # noqa: BLE001 — a broken store keeps memory only
+        except Exception:
             pass
 
     def mark_done(self, stage: str) -> None:
@@ -251,7 +281,8 @@ class FirstRunProgress:
             self._set(stage, "done")
 
     def skip_stage(self, stage: str) -> None:
-        if stage in self.stages:
+        if stage in self.stages \
+                and self._state(stage) != "done":
             self._set(stage, "skipped")
 
     def state(self, stage: str) -> str:
@@ -434,16 +465,18 @@ except Exception:  # pragma: no cover - Qt absent
 def resolve_coach_target(window, target_id: str):
     """Map a coach-mark target id to a real widget on the window,
     or None when it does not resolve. Never guesses a widget."""
-    if window is None:
+    if window is None or not isinstance(target_id, str):
         return None
     if target_id == "orb":
-        return getattr(window, "visualizer", None)
+        target = getattr(window, "visualizer", None)
+        return target if target else None
     if target_id == "chat-composer":
         widget = getattr(window, "input_cmd", None)
         if widget is not None:
             return widget
     if target_id == "voice-chip":
-        return getattr(window, "voice_chip", None)
+        target = getattr(window, "voice_chip", None)
+        return target if target else None
     try:
         found = window.findChildren(QWidget)
         for widget in found:
@@ -523,9 +556,12 @@ def run_coach_sequence(window, settings_get, settings_set,
         state["outcome"] = "no-targets"
         return state
 
-    live = {"index": 0, "current": None}
+    live = {"index": 0, "current": None, "done": False}
 
     def _finish(outcome):
+        if live["done"]:
+            return
+        live["done"] = True
         if live["current"] is not None:
             try:
                 live["current"].close()
@@ -567,20 +603,34 @@ def run_coach_sequence(window, settings_get, settings_set,
         return overlay
 
     def _next():
+        if live["done"]:
+            return state["outcome"]
         if live["index"] >= len(steps) - 1:
             _finish("finished")
             return "finished"
         live["index"] += 1
-        _show(live["index"])
+        try:
+            _show(live["index"])
+        except Exception:
+            _finish("error")
+            return "error"
         return "next"
 
     def _back():
+        if live["done"]:
+            return state["outcome"]
         if live["index"] > 0:
             live["index"] -= 1
-            _show(live["index"])
+            try:
+                _show(live["index"])
+            except Exception:
+                _finish("error")
+                return "error"
         return "back"
 
     def _dismiss():
+        if live["done"]:
+            return state["outcome"]
         _finish("dismissed")
         return "dismissed"
 

@@ -52,18 +52,27 @@ def memory_facts_view(query: str = "", category: str = ALL_CATEGORIES,
     the total fact count, and the shown count.
     """
     store = store if store is not None else _default_store()
-    # One get_all_facts() result: with no query the shown facts
-    # ARE all facts, so a second call would just re-read the store.
     all_facts = store.get_all_facts()
+    if not isinstance(all_facts, list):
+        raise ValueError("memory store did not return a fact list")
+    all_facts = [f for f in all_facts if isinstance(f, dict)]
     facts = all_facts if not query else store.search_facts(query)
+    if not isinstance(facts, list):
+        raise ValueError("memory search did not return a fact list")
+    facts = [f for f in facts if isinstance(f, dict)]
     total = len(all_facts)
-    cats = sorted({str(f.get("category") or "general")
-                   for f in all_facts})
+
+    def _cat(fact):
+        value = fact.get("category")
+        text = value.strip().lower() if isinstance(value, str) else ""
+        return text or "general"
+
+    cats = sorted({_cat(f) for f in all_facts})
     if category in (ALL_CATEGORIES, "all"):
         shown = list(facts)
     else:
-        shown = [f for f in facts
-                 if str(f.get("category") or "general") == category]
+        wanted = str(category or "").strip().lower()
+        shown = [f for f in facts if _cat(f) == wanted]
     return {"facts": shown, "categories": cats, "total": total,
             "shown": len(shown)}
 

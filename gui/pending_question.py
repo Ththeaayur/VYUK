@@ -96,10 +96,14 @@ def interrupted_pending_questions(summaries):
         if not isinstance(summary, dict):
             continue
         pending = summary.get("pending_question")
-        if not isinstance(pending, dict) or not pending.get("question"):
+        if not isinstance(pending, dict):
+            continue
+        question = pending.get("question")
+        if not isinstance(question, str) or not question.strip():
             continue
         task_id = summary.get("task_id")
-        if not task_id:
+        if task_id is None or isinstance(task_id, bool) or \
+                (isinstance(task_id, str) and not task_id.strip()):
             continue
         out.append((str(task_id), dict(pending)))
     return out

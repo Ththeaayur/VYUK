@@ -22,14 +22,21 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from .health.updater_paths import _flatten_text
+from .version import canonical_version
+
 
 def _human_bytes(n) -> str:
     """Plain-words byte count, mirroring
     core/health/updater_stage._human_bytes (kept local so this
     voice module stays Qt-free and import-light). Never raises."""
     try:
+        if isinstance(n, bool):
+            return "unknown"
         value = float(int(n))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return "unknown"
+    if value != value or value in (float("inf"), float("-inf")):
         return "unknown"
     if value < 0:
         value = 0.0
@@ -51,17 +58,17 @@ def _progress_numbers(snap: dict):
     ETA are computed ONLY from started_at + downloaded, honestly:
     no speed before 1 s has elapsed or 0 bytes have landed, no
     ETA without a known total or a positive speed."""
-    downloaded = 0
-    try:
-        downloaded = max(0, int(snap.get("downloaded") or 0))
-    except (TypeError, ValueError):
-        downloaded = 0
-    total = snap.get("total")
-    try:
-        total = None if total is None else max(0, int(total))
-    except (TypeError, ValueError):
-        total = None
-    pct = (100.0 * downloaded / total) if total else None
+    def bounded(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return min(max(0, number), 10 ** 15)
+    downloaded = bounded(snap.get("downloaded")) or 0
+    total = bounded(snap.get("total"))
+    pct = min(100.0, 100.0 * downloaded / total) if total else None
     speed = eta = None
     started_at = snap.get("started_at")
     if started_at and downloaded > 0:
@@ -105,11 +112,13 @@ def check_update_download_progress() -> str:
         snap = _updater.download_progress()
     except Exception as exc:  # noqa: BLE001
         return ("I couldn't read the update download progress "
-                f"just now ({exc}).")
+                f"just now ({_flatten_text(str(exc), 300)}).")
     if not isinstance(snap, dict):
         return "No update download is running."
-    state = str(snap.get("state") or "idle")
-    version = str(snap.get("version") or "").strip()
+    state = snap.get("state") if snap.get("state") in (
+        "idle", "downloading", "paused", "cancelled", "done",
+        "error") else "error"
+    version = canonical_version(snap.get("version")) or ""
     dl, total, pct, speed, eta = _progress_numbers(snap)
     if state == "idle":
         return ("No update download is running — nothing has "
@@ -161,24 +170,29 @@ def check_for_updates(result: dict | None = None) -> str:
         result = _updater.check()
     if not isinstance(result, dict):
         result = {"state": "error"}
-    state = str(result.get("state") or "error")
-    current = str(result.get("current_version") or "").strip()
+    state = result.get("state") if result.get("state") in (
+        "available", "up_to_date", "not_offered", "revoked",
+        "untrusted", "no_feed", "error") else "error"
+    current = canonical_version(result.get("current_version")) or ""
     if state == "available":
-        version = str(result.get("version") or "").strip()
-        notes = str(result.get("notes") or "").strip()
+        version = canonical_version(result.get("version")) or ""
+        notes = _flatten_text(result.get("notes")).strip()
         line = (f"Yes — VYUK {version} is available"
                 + (f" (you have {current})" if current else "")
                 + ".")
         if result.get("applies") is False:
-            minimum = str(result.get("min_version") or "").strip()
+            minimum = canonical_version(
+                result.get("min_version")) or "a newer version"
             line += (f" It needs version {minimum} first, so "
                      "install that one before this one.")
-        if result.get("manual_install"):
-            message = str(result.get("message") or "").strip()
+        if result.get("manual_install") is True:
+            message = _flatten_text(
+                result.get("message"), 1000).strip()
             if message:
                 line += f" {message}"
             else:
-                url = str(result.get("download_url") or "").strip()
+                url = _flatten_text(
+                    result.get("download_url"), 2048).strip()
                 line += (" This installed copy cannot update "
                          "itself in place. Download the new "
                          f"installer from {url} and run it to "
@@ -191,16 +205,16 @@ def check_for_updates(result: dict | None = None) -> str:
                 + (f" — VYUK {current} is the latest build."
                    if current else "."))
     if state == "not_offered":
-        version = str(result.get("version") or "").strip()
-        reason = str(result.get("message") or "").strip()
+        version = canonical_version(result.get("version")) or ""
+        reason = _flatten_text(result.get("message"), 1000).strip()
         line = f"VYUK {version} exists" if version else "A new version exists"
         line += " but it isn't offered to this install yet"
         if reason:
             line += f" ({reason})"
         return line + "."
     if state == "revoked":
-        version = str(result.get("version") or "").strip()
-        reason = str(result.get("message") or "").strip()
+        version = canonical_version(result.get("version")) or ""
+        reason = _flatten_text(result.get("message"), 1000).strip()
         line = (f"VYUK {version} was pulled back" if version
                 else "The latest version was pulled back")
         if reason:
@@ -213,7 +227,7 @@ def check_for_updates(result: dict | None = None) -> str:
                 "signed properly.")
     if state == "no_feed":
         return "No update feed is configured for this build, so I can't check."
-    message = str(result.get("message") or "").strip()
+    message = _flatten_text(result.get("message"), 1000).strip()
     return ("I couldn't check for updates"
             + (f": {message}" if message else "."))
 

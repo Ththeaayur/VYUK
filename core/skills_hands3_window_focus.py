@@ -18,6 +18,37 @@ from pathlib import Path
 _MAX_FOCUS_WINDOWS = 12
 
 
+_HIDDEN_CHARS = frozenset(chr(c) for c in (0x00ad, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff))
+
+
+def _clean_focus_text(text) -> str:
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        try:
+            text = str(text)
+        except Exception:
+            return type(text).__name__
+        if len(text) > 1000:
+            text = text[:1000]
+    cleaned = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
+        for ch in text)
+    return " ".join(cleaned.split())[:200]
+
+
+def _match_key(text) -> str:
+    import unicodedata
+
+    cleaned = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127
+        and not 128 <= ord(ch) <= 159
+        and ch not in _HIDDEN_CHARS else " "
+        for ch in str(text or ""))
+    return " ".join(
+        unicodedata.normalize("NFC", cleaned).casefold().split())
+
+
 def focus_window_by_text(text: str, title_hint: str = "") -> str:
     """Bring forward the window whose on-screen text contains `text`.
 
@@ -49,8 +80,14 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
     if title_hint is not None and not isinstance(title_hint, str):
         return "The title hint must be text - nothing was focused."
     phrase = (text or "").strip()
-    if not phrase:
+    if not phrase or not _match_key(phrase):
         return "Tell me what text to look for inside a window."
+    if len(phrase) > 200:
+        return ("That phrase is too long to search window "
+                "contents for — give a shorter phrase.")
+    if title_hint and len(title_hint.strip()) > 200:
+        return ("That title hint is too long — give a shorter "
+                "part of the title.")
     if not _is_windows():
         return (f"Searching windows by their contents uses Windows "
                 f"APIs — {_NOT_WINDOWS}")
@@ -65,61 +102,107 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
 
         user32 = _user32()
         original = _foreground_hwnd()
-        windows = _enum_windows()
-        hint = (title_hint or "").strip().lower()
+        raw_windows = _enum_windows()
+        windows = []
+        seen_hwnds = set()
+        if isinstance(raw_windows, (list, tuple)):
+            for entry in raw_windows:
+                try:
+                    entry_hwnd, entry_title = entry
+                except Exception:
+                    continue
+                if type(entry_hwnd) is not int or entry_hwnd <= 0:
+                    continue
+                if not isinstance(entry_title, str):
+                    continue
+                if entry_hwnd in seen_hwnds:
+                    continue
+                seen_hwnds.add(entry_hwnd)
+                windows.append((entry_hwnd, entry_title))
+        hint = _match_key(title_hint)
         monitors = _monitors()
         frame, frame_err = _grab_desktop_frame()
         if frame_err:
-            return frame_err
+            return _clean_focus_text(frame_err)
         checked = skipped_minimised = skipped_no_rect = 0
         skipped_denylisted = 0
+        skipped_unreadable = 0
+        unchecked_remain = False
         occluded_total = 0
         matches = []  # (hwnd, title, trusted centres)
         front_rects = []  # rects of non-minimised windows in front
         try:
             from .capture_guard import window_capture_block
-        except Exception:  # noqa: BLE001 — a broken guard never blocks
-            window_capture_block = None
+        except Exception:  # noqa: BLE001
+            return ("The sensitive-window guard could not be "
+                    "loaded, so no window contents were read "
+                    "and nothing was focused.")
+        examined = 0
         for hwnd, title in windows:
-            if checked >= _MAX_FOCUS_WINDOWS:
+            if checked >= _MAX_FOCUS_WINDOWS or examined >= 200:
+                unchecked_remain = True
                 break
+            examined += 1
             try:
-                if user32.IsIconic(hwnd):
+                iconic = user32.IsIconic(hwnd)
+                if iconic is True or (
+                        type(iconic) is int and iconic != 0):
                     skipped_minimised += 1
                     continue
-            except Exception:  # noqa: BLE001 — as before, an
-                pass  # unreadable iconic state is not minimised
+                if iconic is not False and not (
+                        type(iconic) is int and iconic == 0):
+                    skipped_unreadable += 1
+                    continue
+            except Exception:  # noqa: BLE001
+                skipped_unreadable += 1
+                continue
             rect = _window_rect(hwnd)
             if rect is None:
                 skipped_no_rect += 1
                 continue
-            if hint and hint not in (title or "").lower():
+            if hint and hint not in _match_key(title):
                 # Scoped out by title, but still in front: its
                 # pixels can hide a later candidate's text.
                 front_rects.append(rect)
                 continue
-            if window_capture_block is not None:
-                # B-02: a sensitive window (password manager,
-                # authenticator, banking, private browsing) is
-                # never OCR'd — its text is not read at all. Its
-                # rect still counts as "in front": its pixels can
-                # hide a later candidate's text.
-                blocked = window_capture_block(
-                    _process_name_of(hwnd), title)
-                if blocked is not None:
-                    skipped_denylisted += 1
-                    front_rects.append(rect)
-                    continue
+            # B-02: a sensitive window (password manager,
+            # authenticator, banking, private browsing) is
+            # never OCR'd — its text is not read at all. Its
+            # rect still counts as "in front": its pixels can
+            # hide a later candidate's text.
+            blocked = window_capture_block(
+                _process_name_of(hwnd), title)
+            if blocked:
+                skipped_denylisted += 1
+                front_rects.append(rect)
+                continue
             checked += 1
             words, err = _ocr_words_in_rect(frame, rect, monitors)
             if err:
-                return err
-            centres = _phrase_centres(words, phrase)
+                return _clean_focus_text(err)
+            raw_centres = _phrase_centres(words, phrase)
+            centres = []
+            if isinstance(raw_centres, (list, tuple)):
+                for centre in raw_centres:
+                    try:
+                        centre_x, centre_y = centre
+                    except Exception:
+                        continue
+                    if type(centre_x) is not int \
+                            or type(centre_y) is not int:
+                        continue
+                    if abs(centre_x) > 1000000 \
+                            or abs(centre_y) > 1000000:
+                        continue
+                    if (centre_x, centre_y) not in centres:
+                        centres.append((centre_x, centre_y))
             left, top, right, bottom = rect
-            trusted = [(x, y) for x, y in centres
+            inside = [(x, y) for x, y in centres
+                       if left <= x < right and top <= y < bottom]
+            trusted = [(x, y) for x, y in inside
                        if not any(l <= x < r and t <= y < b
                                   for l, t, r, b in front_rects)]
-            occluded_total += len(centres) - len(trusted)
+            occluded_total += len(inside) - len(trusted)
             if trusted:
                 matches.append((hwnd, title, trusted))
             front_rects.append(rect)
@@ -130,47 +213,80 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
         if skipped_no_rect:
             tail += (f" {skipped_no_rect} window(s) couldn't be "
                      "measured and weren't checked.")
+        if skipped_unreadable:
+            tail += (f" {skipped_unreadable} window(s) could not "
+                     "be checked because their minimised state "
+                     "could not be read.")
         if skipped_denylisted:
             tail += (f" {skipped_denylisted} window(s) on the "
                      "sensitive-window denylist (password managers, "
                      "banking, private browsing) weren't read at all.")
         if hint:
-            tail += (f" Only windows with '{title_hint.strip()}' in "
+            tail += (f" Only windows with '{_clean_focus_text(title_hint)}' in "
                      "the title were checked.")
         if occluded_total:
             tail += (f" {occluded_total} match(es) hidden behind a "
                      "window in front weren't trusted.")
-        if len(windows) > _MAX_FOCUS_WINDOWS and \
-                checked >= _MAX_FOCUS_WINDOWS:
-            tail += (f" Only the first {_MAX_FOCUS_WINDOWS} windows "
-                     "were checked.")
+        if unchecked_remain and checked >= _MAX_FOCUS_WINDOWS:
+            tail += (f" Only {_MAX_FOCUS_WINDOWS} windows were "
+                     "checked; more windows were left unchecked.")
+        elif unchecked_remain:
+            tail += " More windows were left unchecked."
         if not matches:
             return (f"Checked {checked} window(s) by their on-screen "
-                    f"text — none shows '{phrase}'.{tail} OCR can "
+                    f"text — none shows '{_clean_focus_text(phrase)}'.{tail} OCR can "
                     "also miss small or stylised text.")
         if len(matches) > 1:
             listing = "; ".join(
-                f"'{title}' at about ({centres[0][0]}, {centres[0][1]})"
+                f"'{_clean_focus_text(title)}' at about "
+                f"({centres[0][0]}, {centres[0][1]})"
                 for _hwnd, title, centres in matches)
-            return (f"'{phrase}' matches {len(matches)} windows: "
+            return (f"'{_clean_focus_text(phrase)}' matches "
+                    f"{len(matches)} windows: "
                     f"{listing}. I didn't bring any of them forward "
                     "— say the exact window title, or a more "
-                    "specific phrase, so the right window is used.")
+                    f"specific phrase, so the right window is used.{tail}")
         hwnd, title, centres = matches[0]
-        user32.ShowWindow(hwnd, 9)  # SW_RESTORE — the ONLY activation
+        title = _clean_focus_text(title)
+        try:
+            iconic = user32.IsIconic(hwnd)
+            if iconic is True or (
+                    type(iconic) is int and iconic != 0):
+                user32.ShowWindow(hwnd, 9)
+        except Exception:  # noqa: BLE001
+            pass
         user32.SetForegroundWindow(hwnd)
         try:
             fg = user32.GetForegroundWindow()
         except Exception:  # noqa: BLE001
             fg = None
-        if fg != hwnd:
+        still_iconic = None
+        try:
+            iconic = user32.IsIconic(hwnd)
+            if iconic is True or (
+                    type(iconic) is int and iconic != 0):
+                still_iconic = True
+            elif iconic is False or (
+                    type(iconic) is int and iconic == 0):
+                still_iconic = False
+        except Exception:  # noqa: BLE001
+            still_iconic = None
+        if type(fg) is int and fg == hwnd and still_iconic is True:
+            return (f"'{_clean_focus_text(phrase)}' is visible "
+                    f"in '{title}', but that window is still "
+                    "minimised, so it is not in front of you.")
+        if type(fg) is int and fg == hwnd and still_iconic is None:
+            return (f"Sent focus to '{title}', but its "
+                    "minimised state could not be read back to "
+                    "confirm it is in front of you.")
+        if type(fg) is not int or fg != hwnd:
             holder = _foreground_hwnd()
             holder_name = ((_title_of(holder) if holder
                             else "") or "another window")
-            return (f"'{phrase}' is visible in '{title}' at about "
+            return (f"'{_clean_focus_text(phrase)}' is visible in '{title}' at about "
                     f"({centres[0][0]}, {centres[0][1]}), but Windows "
                     "refused to bring that window forward — focus "
-                    f"stayed on '{holder_name}'. Click it or its "
+                    f"stayed on '{_clean_focus_text(holder_name)}'. Click it or its "
                     "taskbar button to switch.")
         activated = True
         # v5.48 (programme item 22): this focus was verified
@@ -186,15 +302,18 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
             pass
         x, y = centres[0]
         if len(centres) > 1:
-            rest = "; ".join(f"({cx}, {cy})" for cx, cy in centres[1:])
+            rest = "; ".join(
+                f"({cx}, {cy})" for cx, cy in centres[1:6])
+            extra = (f" and {len(centres) - 6} more"
+                     if len(centres) > 6 else "")
             more = (f" (and {len(centres) - 1} more place(s) in the "
-                    f"same window: {rest})")
+                    f"same window: {rest}{extra})")
         else:
             more = ""
-        return (f"Brought '{title}' to the front — '{phrase}' is on "
-                f"its screen at about ({x}, {y}){more}.")
+        return (f"Brought '{title}' to the front — '{_clean_focus_text(phrase)}' is on "
+                f"its screen at about ({x}, {y}){more}.{tail}")
     except Exception as e:  # noqa: BLE001
-        return f"Could not search the windows: {e}"
+        return f"Could not search the windows: {_clean_focus_text(e)}"
     finally:
         if not activated and user32 is not None:
             _restore_foreground(user32, original)
@@ -383,7 +502,7 @@ _CHEATSHEET_APPS_LINE = ("Chrome, Edge, Firefox, VS Code, Notepad, "
 def _process_name_of(hwnd):
     """Exe basename (lowercase) of one window's process, or None.
     Windows only; best-effort, never raises."""
-    if not _is_windows():
+    if not _is_windows() or type(hwnd) is not int or hwnd <= 0:
         return None
     try:
         import ctypes
@@ -391,18 +510,27 @@ def _process_name_of(hwnd):
 
         user32 = _user32()
         pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
+        thread_id = user32.GetWindowThreadProcessId(
+            hwnd, ctypes.byref(pid))
+        if type(thread_id) is not int or thread_id <= 0 \
+                or type(pid.value) is not int \
+                or not 0 < pid.value <= 0xFFFFFFFF:
             return None
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
-        if not handle:
+        if type(handle) is not int or handle <= 0:
             return None
         try:
             size = wintypes.DWORD(1024)
             buf = ctypes.create_unicode_buffer(1024)
-            if not kernel32.QueryFullProcessImageNameW(
-                    handle, 0, buf, ctypes.byref(size)):
+            queried = kernel32.QueryFullProcessImageNameW(
+                handle, 0, buf, ctypes.byref(size))
+            if queried is not True and not (
+                    type(queried) is int and queried != 0):
+                return None
+            if type(size.value) is not int \
+                    or not 0 < size.value <= 1024 \
+                    or not isinstance(buf.value, str):
                 return None
             return Path(buf.value).name.lower() or None
         finally:
@@ -445,9 +573,10 @@ def hotkey_cheatsheet() -> str:
         title = _foreground_title() or ""
     except Exception:  # noqa: BLE001
         title = ""
-    key = exe if exe in _APP_SHORTCUTS else None
+    key = exe if isinstance(exe, str) \
+        and exe in _APP_SHORTCUTS else None
     if key is None and title:
-        lowered = title.lower()
+        lowered = _match_key(title)
         for fragment, candidate in _TITLE_HINTS:
             if fragment in lowered:
                 key = candidate
@@ -457,7 +586,8 @@ def hotkey_cheatsheet() -> str:
         return (f"Shortcuts for {display} (the app in focus), from "
                 "VYUK's built-in cheat sheet — most apps let "
                 "you remap these:\n" + _format_shortcuts(pairs))
-    who = title or exe or "that app"
+    who = _clean_focus_text(title) or _clean_focus_text(exe) \
+        or "that app"
     return (f"The app in focus ('{who}') isn't in my built-in cheat "
             f"sheet, which covers {_CHEATSHEET_APPS_LINE} — so here "
             "are the general Windows shortcuts instead:\n"

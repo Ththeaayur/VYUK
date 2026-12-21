@@ -1199,6 +1199,8 @@ class AudioDevicesMicMixin:
                 drained += 1
             except queue.Empty:
                 break
+            except Exception:  # noqa: BLE001
+                break
         return drained
 
     def set_mic_consumer_active(self, active: bool) -> None:
@@ -1208,8 +1210,8 @@ class AudioDevicesMicMixin:
         session consumer activates, preventing idle pre-connect audio from
         overflowing `mic_queue` or registering phantom speech drops.
         """
-        active_flag = bool(active)
-        was_active = bool(getattr(self, "_mic_consumer_active", True))
+        active_flag = active is True
+        was_active = getattr(self, "_mic_consumer_active", True) is True
         self._mic_consumer_active = active_flag
         if was_active == active_flag:
             return
@@ -1218,12 +1220,19 @@ class AudioDevicesMicMixin:
             self.mic_drop_count = 0
 
     def prepend_mic_chunks(self, chunks) -> int:
-        items = [bytes(chunk) for chunk in (chunks or []) if chunk]
+        if isinstance(chunks, (bytes, bytearray, str)) or chunks is None:
+            return 0
+        try:
+            items = [bytes(chunk)[:1000000] for chunk in chunks
+                     if isinstance(chunk, (bytes, bytearray)) and chunk]
+        except TypeError:
+            return 0
         if not items:
             return 0
         mic_queue = self.mic_queue
         with mic_queue.mutex:
-            room = mic_queue.maxsize - len(mic_queue.queue)
+            room = (len(items) if mic_queue.maxsize <= 0
+                    else mic_queue.maxsize - len(mic_queue.queue))
             if room <= 0:
                 return 0
             kept = items[-room:]
@@ -1239,7 +1248,9 @@ class AudioDevicesMicMixin:
         The single binning/scaling shared by the mic and playback
         paths (bins of len(rfft)//16, energy * 8.0 clamped to 1.0),
         so the two spectra are visually comparable."""
-        fft_vals = np.abs(np.fft.rfft(raw_float_mono))
+        fft_vals = np.abs(np.fft.rfft(
+            np.nan_to_num(np.asarray(raw_float_mono, dtype=np.float64),
+                          nan=0.0, posinf=0.0, neginf=0.0)))
         n = len(fft_vals)
         if n >= 16:
             band_size = n // 16
@@ -1288,11 +1299,20 @@ class AudioDevicesMicMixin:
                 or not math.isfinite(float(gain)):
             gain = 1.0
         gain = min(4.0, max(0.0, float(gain)))
-        if gain == 1.0:
-            gained = np.asarray(indata, dtype=np.int16)
+        raw_in = np.asarray(indata)
+        if raw_in.ndim == 1:
+            raw_in = raw_in.reshape(-1, 1)
+        if raw_in.ndim != 2:
+            raise ValueError("mic frame is not a 2-D block")
+        if raw_in.size == 0:
+            return
+        if gain == 1.0 and raw_in.dtype.kind in "iu":
+            gained = np.clip(raw_in, -32768, 32767).astype(np.int16)
         else:
             gained = np.clip(
-                indata.astype(np.float32) * gain,
+                np.nan_to_num(raw_in.astype(np.float32),
+                              nan=0.0, posinf=32767.0, neginf=-32768.0)
+                * gain,
                 -32768.0, 32767.0,
             ).astype(np.int16)
 
@@ -1300,6 +1320,8 @@ class AudioDevicesMicMixin:
         raw_float = gained.astype(np.float32) * (1.0 / 32768.0)
         flat = raw_float.ravel()
         rms = float(np.sqrt(np.dot(flat, flat) / flat.size)) if flat.size else 0.0
+        if not math.isfinite(rms):
+            rms = 0.0
         self.mic_level = min(1.0, rms * 5.0)
 
         # Mic health (v5.37): keep the rolling ~3 s of post-gain
@@ -1334,7 +1356,8 @@ class AudioDevicesMicMixin:
         self._mic_ring_buffer.append(gained.copy())
 
         # Put audio to transmission queue if not muted and a consumer is active
-        if not self.is_muted and getattr(self, "_mic_consumer_active", True):
+        if getattr(self, "is_muted", False) is not True and \
+                getattr(self, "_mic_consumer_active", True) is True:
             pcm_bytes = gained.tobytes()
             try:
                 self.mic_queue.put_nowait(pcm_bytes)
@@ -1346,6 +1369,20 @@ class AudioDevicesMicMixin:
 
     def get_recent_mic_audio(self, seconds: float = 2.0) -> list[np.ndarray]:
         """Returns the most recent audio chunks up to the requested duration."""
-        chunks_needed = int((seconds * self.sample_rate_in) / self.chunk_size)
+        if isinstance(seconds, bool):
+            return []
+        try:
+            span = float(seconds)
+            rate = float(self.sample_rate_in)
+            chunk = float(self.chunk_size)
+        except (TypeError, ValueError):
+            return []
+        if not (math.isfinite(span) and math.isfinite(rate)
+                and math.isfinite(chunk)) or span <= 0 or rate <= 0 \
+                or chunk <= 0:
+            return []
         buffer_copy = list(self._mic_ring_buffer)
-        return buffer_copy[-chunks_needed:] if buffer_copy else []
+        if not buffer_copy:
+            return []
+        chunks_needed = max(1, int((span * rate) / chunk))
+        return buffer_copy[-min(chunks_needed, len(buffer_copy)):]

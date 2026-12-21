@@ -12,6 +12,34 @@ from typing import Any, Optional
 
 from . import anticipation  # sibling module used by this family
 
+
+def _strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError(f"non-finite JSON number {value}")
+
+
+def _loads_strict(raw):
+    return json.loads(raw, object_pairs_hook=_strict_object,
+                      parse_constant=_reject_constant)
+
+
+def _clean_echo(value):
+    text = str(value or "")
+    hidden = ("\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+              "\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062"
+              "\u2063\u2064\u2066\u2067\u2068\u2069\ufeff")
+    text = "".join(ch for ch in text if ch not in hidden)
+    return " ".join(text.split())
+
+
 # Field-check fix #15 (T10): the anticipation routine store used to be
 # in-memory only — a routine created with plan_routine() vanished on
 # restart. It is now persisted to data/anticipation_routines.json, a
@@ -89,7 +117,7 @@ def _load_routine_entries() -> list:
             raw = handle.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             return []
-        data = json.loads(raw.decode("utf-8"))
+        data = _loads_strict(raw.decode("utf-8"))
     except Exception:
         return []
     if not isinstance(data, list):
@@ -97,6 +125,8 @@ def _load_routine_entries() -> list:
     entries = []
     for item in data[:1000]:
         if not isinstance(item, dict):
+            continue
+        if set(item) - {"name", "trigger", "actions"}:
             continue
         name = item.get("name")
         trigger = item.get("trigger")
@@ -132,7 +162,7 @@ def _save_routines(store: anticipation.RoutineStore) -> bool:
                 with open(path, "rb") as handle:
                     raw = handle.read(1024 * 1024 + 1)
                 usable = len(raw) <= 1024 * 1024 and isinstance(
-                    json.loads(raw.decode("utf-8")), list)
+                    _loads_strict(raw.decode("utf-8")), list)
             except Exception:
                 usable = False
             if not usable:
@@ -293,6 +323,8 @@ def routine_store() -> anticipation.RoutineStore:
 def plan_routine(name: str, trigger: str, actions) -> anticipation.RoutinePlan:
     """Create + plan a PF-14 routine: planned steps, never
     executed. Execution needs run_routine() with an executor."""
+    if not isinstance(actions, (list, tuple)):
+        raise ValueError("routine actions must be a list of steps")
     routine = anticipation.Routine(name=name, trigger=trigger,
                                         actions=list(actions))
     routine_store().create(routine)
@@ -308,7 +340,7 @@ def run_routine(name: str, executor=None) -> anticipation.RoutineResult:
     are not tool calls, and this layer invents no mapping."""
     routine = routine_store().get(name)
     if routine is None:
-        raise KeyError(f"no routine named {name!r}")
+        raise KeyError(f"no routine named {_clean_echo(name)[:200]!r}")
     return anticipation.RoutineRunner(executor=executor).run(routine)
 
 
@@ -411,15 +443,29 @@ def _parse_explicit_step(step: str):
     # the plan world's step shape, as one string.
     if text.startswith("{"):
         try:
-            parsed = json.loads(text)
-        except ValueError:
-            return None, None, None  # not JSON at all: prose
+            parsed = _loads_strict(text)
+        except ValueError as exc:
+            if "duplicate JSON key" in str(exc) \
+                    or "non-finite JSON number" in str(exc):
+                return None, None, (
+                    f"the step is a JSON object but is not usable "
+                    f"({exc}) — write it as {{\"tool\": "
+                    "\"<tool name>\", \"args\": {...}}")
+            return None, None, None
         if not isinstance(parsed, dict):
             return None, None, None
-        tool = parsed.get("tool")
-        if not isinstance(tool, str) or not tool.strip():
+        unknown = sorted(set(parsed) - {"tool", "args"})
+        if unknown:
             return None, None, (
-                "the step is a JSON object but names no tool — "
+                "the step is a JSON object with unknown field(s) "
+                f"{', '.join(repr(k) for k in unknown)} — write it "
+                "as {\"tool\": \"<tool name>\", \"args\": {...}}")
+        tool = parsed.get("tool")
+        if not isinstance(tool, str) or not tool.strip() \
+                or any(ch.isspace() for ch in tool.strip()) \
+                or _clean_echo(tool) != tool.strip():
+            return None, None, (
+                "the step is a JSON object but names no usable tool — "
                 "write it as {\"tool\": \"<tool name>\", "
                 "\"args\": {...}}")
         args = parsed.get("args", {})
@@ -440,7 +486,7 @@ def _parse_explicit_step(step: str):
     if not rest:
         return first, {}, None
     try:
-        args = json.loads(rest)
+        args = _loads_strict(rest)
     except ValueError as exc:
         return None, None, (
             f"the step names tool {first!r} but its arguments "
@@ -564,15 +610,17 @@ def _format_routine_result(result, resolutions) -> str:
     stopped at that step. `resolutions` is the (step, tool,
     args) list the run recorded, in order."""
     planned = list(result.planned_steps)
-    lines = [f"Running routine '{result.routine_name}' "
+    routine_name = _clean_echo(result.routine_name)[:200]
+    lines = [f"Running routine '{routine_name}' "
              f"({len(planned)} step(s)):"]
-    resolved = {step: tool for step, tool, _args in resolutions}
     for index, step in enumerate(planned):
-        label = f"Step {index + 1}/{len(planned)}: {step!r}"
-        if resolved.get(step) is not None:
-            label += f" → {resolved[step]}"
+        label = f"Step {index + 1}/{len(planned)}: {_clean_echo(step)[:200]!r}"
+        if index < len(resolutions):
+            label += f" → {_clean_echo(resolutions[index][1])[:200]}"
         if result.status == "failed" and index == result.failed_step_index:
-            lines.append(f"  ✗ {label} — halted: {result.error}")
+            lines.append(
+                f"  ✗ {label} — halted: "
+                f"{_clean_echo(result.error)[:500]}")
         elif index < len(result.executed_steps):
             lines.append(f"  ✓ {label}")
         elif result.status == "plan-only":
@@ -584,7 +632,7 @@ def _format_routine_result(result, resolutions) -> str:
             # reads as a step that vanished).
             lines.append(f"  · {label} — did not run")
     if result.status == "completed":
-        lines.append(f"Routine '{result.routine_name}' completed: "
+        lines.append(f"Routine '{routine_name}' completed: "
                      f"{len(result.executed_steps)} of {len(planned)} "
                      "steps ran.")
     elif result.status == "failed":
@@ -592,7 +640,7 @@ def _format_routine_result(result, resolutions) -> str:
         lines.append(f"Routine stopped at step {failed} of "
                      f"{len(planned)}. Steps after it did not run.")
     else:  # plan-only
-        lines.append(f"Routine '{result.routine_name}' is planned "
+        lines.append(f"Routine '{routine_name}' is planned "
                      "only — nothing ran (no executor).")
     return "\n".join(lines)
 
@@ -608,10 +656,10 @@ def run_anticipation_routine(name: str) -> str:
     exist is an honest refusal, not a raise."""
     routine = routine_store().get(name)
     if routine is None:
-        return (f"No anticipation routine named {name!r} — check "
+        return (f"No anticipation routine named {_clean_echo(name)[:200]!r} — check "
                 "the name (routines are listed by the routines "
                 "listing).")
-    key = routine.name.strip().lower()
+    key = _clean_echo(routine.name).casefold()
     with _ANTICIPATION_RUN_LOCK:
         if key in _ANTICIPATION_RUNNING:
             return (f"Anticipation routine {routine.name!r} is already "

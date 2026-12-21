@@ -104,6 +104,20 @@ _TRAILING_HOLD_WORDS = {
     "y", "pero", "porque", "entonces",
     "e", "ma", "perché", "perche", "allora",
     "mas", "porque", "então", "entao",
+    "to", "the", "a", "an", "my", "your", "his", "her",
+    "their", "our", "for", "with", "about", "into",
+    "onto", "by", "at", "on", "in", "of", "from",
+    "called", "named", "is", "are", "was", "were",
+    "be", "been", "being", "am", "will", "would",
+    "can", "could", "should", "shall", "may", "might",
+    "must", "do", "does", "did", "have", "has", "had",
+    "how", "what", "when", "where", "who", "why",
+    "which", "many", "much", "more", "most", "very",
+    "really", "just", "also", "than", "as", "if",
+    "per", "via", "over", "under", "between", "after",
+    "before", "during", "until", "against", "without",
+    "within", "along", "across", "behind", "beyond",
+    "plus", "except", "but", "near",
 }
 _TRAILING_HOLD_SUFFIXES = (
     "けど", "けれど", "そして", "それで", "あの", "えっと",
@@ -115,7 +129,7 @@ def find_smartturn_weights(
         explicit: str | os.PathLike | None = None) -> Path | None:
     """Locate an operator-supplied SmartTurn ONNX. Never downloads."""
     candidates: list[Path] = []
-    if explicit:
+    if isinstance(explicit, (str, os.PathLike)) and str(explicit):
         candidates.append(Path(explicit))
     env = config_spec.env("VYUK_SMART_TURN_ONNX").strip()
     if env:
@@ -153,11 +167,11 @@ def prepare_turn_audio(pcm_bytes: bytes,
             f"SmartTurn takes 16 kHz PCM, got {sample_rate}")
     if not isinstance(pcm_bytes, (bytes, bytearray)):
         raise ValueError("pcm_bytes must be bytes of int16 PCM")
-    raw = bytes(pcm_bytes)
-    if len(raw) % 2 != 0:
+    if len(pcm_bytes) % 2 != 0:
         raise ValueError("pcm_bytes must hold whole int16 samples")
-    audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     target = int(SMARTTURN_MAX_SECONDS * SMARTTURN_SAMPLE_RATE)
+    raw = bytes(pcm_bytes[-target * 2:])
+    audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     if audio.size > target:
         return audio[-target:]
     if audio.size < target:
@@ -279,6 +293,7 @@ class SmartTurnDetector:
         self._session = None
         self._audio_input: str | None = None
         self._error: str | None = None
+        self._run_failures = 0
         if self.weights_path is None:
             self._error = ("no SmartTurn ONNX found (see "
                            "find_smartturn_weights)")
@@ -339,10 +354,14 @@ class SmartTurnDetector:
         try:
             out = self._session.run(
                 None, {self._audio_input: audio.reshape(1, -1)})
-            prob = float(np.asarray(out[0], dtype=np.float32).reshape(-1)[0])
+            flat = np.asarray(out[0], dtype=np.float32).reshape(-1)
+            if flat.size == 0:
+                raise ValueError("ONNX run returned an empty probability")
+            prob = float(flat[0])
             if not math.isfinite(prob):
                 raise ValueError("non-finite endpoint probability")
             prob = min(1.0, max(0.0, prob))
+            self._run_failures = 0
             return {
                 "decision": "endpoint" if prob >= 0.5 else "hold",
                 "probability": prob,
@@ -351,8 +370,10 @@ class SmartTurnDetector:
                 "features": {"endpoint_probability": prob},
             }
         except Exception as e:  # noqa: BLE001
-            self._session = None
+            self._run_failures = getattr(self, "_run_failures", 0) + 1
             self._error = f"ONNX run failed: {e}"
+            if self._run_failures >= 3:
+                self._session = None
             return {
                 "decision": "unknown",
                 "probability": None,
@@ -411,6 +432,13 @@ class EndOfTurnDetector:
                     + str(result.get("reason") or "unknown")
                     + "); " + fallback["reason"])
                 return fallback
+            if (result["decision"] == "hold"
+                    and _sane_silence(trailing_silence_s)
+                    >= HEURISTIC_HOLD_MAX_SILENCE_S):
+                result = dict(
+                    result, decision="endpoint",
+                    reason=("silence >= 4.0 s, SmartTurn hold "
+                            "overridden"))
             if (result["decision"] == "endpoint"
                     and _sane_silence(trailing_silence_s) < HEURISTIC_MIN_SILENCE_S):
                 result = dict(result, decision="hold",

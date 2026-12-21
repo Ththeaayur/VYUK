@@ -352,9 +352,12 @@ def knowledge_prompt_lines(query: str, limit: int = 5,
     result = knowledge_search(query, limit=limit, db_path=db_path)
     lines = []
     for item in result.get("results", []):
+        stale_note = (
+            " (file changed since indexing; passage may be "
+            "out of date)" if item.get("stale_changed") else "")
         lines.append(
             f"[{item.get('doc_id', '')}] {item.get('title', '')}: "
-            f"{item.get('passage', '')} "
+            f"{item.get('passage', '')}{stale_note} "
             f"(source: {item.get('source', '')}; "
             f"licence: {item.get('licence', '')})"
         )

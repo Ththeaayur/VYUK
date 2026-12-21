@@ -48,6 +48,34 @@ _TECHNICAL = (
 )
 
 
+_HIDDEN = frozenset(
+    "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+    "\u2060\u2066\u2067\u2068\u2069\ufeff")
+
+
+def clean_display_text(text, *, limit=240, multiline=False):
+    if not isinstance(text, str):
+        return ""
+    kept = "".join(
+        ch for ch in text
+        if ch not in _HIDDEN
+        and (ch in "\n\t" or (ch.isprintable() and ord(ch) >= 32)))
+    if multiline:
+        cleaned = "\n".join(
+            " ".join(line.split()) for line in kept.splitlines())
+    else:
+        cleaned = " ".join(kept.split())
+    if limit and len(cleaned) > limit:
+        cleaned = cleaned[:max(0, limit - 1)].rstrip() + "\u2026"
+    return cleaned
+
+
+def clean_count(value, *, cap=999999999):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, min(value, cap))
+
+
 def plain_display_text(text):
     original = str(text or "")
     low = original.lower()

@@ -71,6 +71,8 @@ def _parse_report(text: str):
     line carries the counts; if it is missing, counts fall back
     to the parsed finding lines.
     """
+    if not isinstance(text, str):
+        return {"PASS": 0, "WARN": 0, "FAIL": 0}, []
     counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
     summary = None
     findings = []
@@ -121,6 +123,9 @@ def _parse_check_counts(text: str):
     the line is absent (an old cached report) — the caller falls
     back to the verdict counts.
     """
+    if not isinstance(text, str):
+        return None
+    found = None
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("--- doctor diagnostics"):
@@ -129,10 +134,10 @@ def _parse_check_counts(text: str):
             sm = re.search(r"(\d+)\s+PASS.*?(\d+)\s+WARN.*?(\d+)\s+FAIL",
                            line)
             if sm:
-                return {"PASS": int(sm.group(1)),
-                        "WARN": int(sm.group(2)),
-                        "FAIL": int(sm.group(3))}
-    return None
+                found = {"PASS": int(sm.group(1)),
+                         "WARN": int(sm.group(2)),
+                         "FAIL": int(sm.group(3))}
+    return found
 
 
 class _DoctorWorker(QThread):
@@ -167,8 +172,20 @@ class _DoctorWorker(QThread):
         categories when both are given."""
         super().__init__(parent)
         self._proc = None
-        self._categories = (list(categories) if categories else None)
-        self._checks = (list(checks) if checks else None)
+        def _names(value):
+            if isinstance(value, str):
+                value = [value]
+            if not isinstance(value, (list, tuple)):
+                return None
+            names = []
+            for item in value:
+                if isinstance(item, str) and item.strip() and item.strip() not in names:
+                    names.append(item.strip())
+            return names or None
+        _cats = _names(categories)
+        self._categories = ([c.lower() for c in _cats]
+                            if _cats else None)
+        self._checks = _names(checks)
 
     def stop(self):
         """Ask the worker to stop: flag the interruption and kill
@@ -286,7 +303,7 @@ class _DoctorWorker(QThread):
                         "check_counts": _parse_check_counts(text),
                         "findings": findings}
             err_lines = (err or "").strip().splitlines()
-            tail = (err_lines[-1] if err_lines
+            tail = (" ".join(err_lines[-1].split())[:200] if err_lines
                     else f"exit code {self._proc.returncode}")
             return {"ok": False,
                     "error": f"the check runner stopped early: {tail}",
@@ -309,10 +326,23 @@ class _DoctorWorker(QThread):
             # the same selection the subprocess path takes — one
             # check for a verification, categories for a run.
             if self._checks:
+                known = {c.__name__ for c in checks}
+                unknown = [n for n in self._checks if n not in known]
+                if unknown:
+                    return {"ok": False,
+                            "error": "the selected checks matched no "
+                                     "Doctor check: " + ", ".join(unknown)}
                 checks = [c for c in checks
                           if c.__name__ in self._checks]
             elif self._categories:
                 _cats = getattr(doctor_mod, "_CHECK_CATEGORIES", {})
+                unknown = [n for n in self._categories
+                           if n not in set(_cats.values())]
+                if unknown:
+                    return {"ok": False,
+                            "error": "the selected categories matched "
+                                     "no Doctor check: "
+                                     + ", ".join(unknown)}
                 checks = [c for c in checks
                           if _cats.get(c.__name__) in self._categories]
             if not checks:
@@ -345,6 +375,10 @@ class _DoctorWorker(QThread):
                     # the fallback too — a hanging check cannot be
                     # cut off mid-call, but nothing starts after it.
                     if self.isInterruptionRequested():
+                        try:
+                            doctor_mod._CURRENT_CHECK_NAME = None
+                        except Exception:
+                            pass
                         return {"ok": False,
                                 "error": "the checks were stopped "
                                          "before they finished"}
@@ -386,8 +420,18 @@ class _DoctorWorker(QThread):
                             "restart VYUK and run Doctor again; "
                             "if it keeps happening, contact "
                             "vyuk.support@gmail.com")
+            try:
+                doctor_mod._CURRENT_CHECK_NAME = None
+            except Exception:
+                pass
             text = buf.getvalue()
             counts, findings = _parse_report(text)
+            if not sum(counts.values()):
+                return {"ok": False,
+                        "error": "the checks produced no "
+                                 "verdicts, so nothing was "
+                                 "actually checked",
+                        "text": text}
             # Fix round (F-P4-02): the fallback runs the checks
             # in-process, so there is no CHECK_SUMMARY line to
             # parse — the per-check counts come straight from the

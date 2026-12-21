@@ -64,11 +64,20 @@ def _publish_noise_floor_snapshot(noise_floor, effective, base,
     doctor.py (which runs without a live session) can report the
     LAST KNOWN floor honestly instead of inventing one."""
     global _LAST_NOISE_FLOOR_SNAPSHOT
+    def _num(value):
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)):
+            return None
+        number = float(value)
+        return number if math.isfinite(number) and number >= 0 else None
+    if isinstance(samples, bool) or not isinstance(samples, int) \
+            or samples < 0:
+        samples = 0
     _LAST_NOISE_FLOOR_SNAPSHOT = {
-        "noise_floor_rms": noise_floor,
-        "effective_threshold_rms": effective,
-        "config_floor_rms": base,
-        "samples": int(samples),
+        "noise_floor_rms": _num(noise_floor),
+        "effective_threshold_rms": _num(effective),
+        "config_floor_rms": _num(base),
+        "samples": samples,
         "updated_at": time.time(),
     }
 def _noise_floor_snapshot() -> dict[str, Any] | None:
@@ -107,8 +116,8 @@ class NoiseFloorEstimator:
         self.window_s = _sane_positive(window_s, VAD_NOISE_WINDOW_S, 60.0)
         self.multiplier = _sane_positive(
             multiplier, VAD_NOISE_MULTIPLIER, 20.0)
-        self.cap_factor = _sane_positive(
-            cap_factor, VAD_NOISE_CAP_FACTOR, 20.0)
+        self.cap_factor = max(1.0, _sane_positive(
+            cap_factor, VAD_NOISE_CAP_FACTOR, 20.0))
         self._samples: deque[tuple[float, float]] = deque(maxlen=5000)
         # GAPS-25 (V-7a): a new estimator is a new listening
         # period — it starts with NO floor from the previous
@@ -126,7 +135,10 @@ class NoiseFloorEstimator:
         """Records one chunk RMS unless it belongs to an utterance.
         Returns the current floor estimate (or None). Never raises:
         a garbage sample is simply not recorded."""
-        if in_utterance:
+        if in_utterance and not (
+                isinstance(in_utterance, str)
+                and in_utterance.strip().lower()
+                in ("false", "no", "0", "off")):
             return self.noise_floor()
         if isinstance(rms, bool):
             return self.noise_floor()
@@ -134,7 +146,7 @@ class NoiseFloorEstimator:
             value = float(rms)
         except (TypeError, ValueError):
             return self.noise_floor()
-        if not math.isfinite(value) or value < 0:
+        if not math.isfinite(value) or value < 0 or value > 40000.0:
             return self.noise_floor()
         if isinstance(now, bool):
             return self.noise_floor()
@@ -143,6 +155,8 @@ class NoiseFloorEstimator:
         except (TypeError, ValueError):
             return self.noise_floor()
         if not math.isfinite(ts):
+            return self.noise_floor()
+        if now is not None and ts > time.monotonic() + self.window_s:
             return self.noise_floor()
         if self._samples and ts < self._samples[-1][0]:
             return self.noise_floor()
@@ -153,16 +167,26 @@ class NoiseFloorEstimator:
         # Publish on every accepted sample: the snapshot always
         # carries the effective threshold this floor implies.
         base = _vad_threshold()
-        floor = self.noise_floor()
+        floor = self.noise_floor(now=ts)
         effective = base if floor is None else min(
             max(base, floor * self.multiplier), base * self.cap_factor)
         _publish_noise_floor_snapshot(floor, effective, base,
                                       len(self._samples))
         return floor
 
-    def noise_floor(self) -> float | None:
+    def noise_floor(self, now: float | None = None) -> float | None:
         """~The 10th percentile of the window's RMS values, or
         None until VAD_NOISE_MIN_SAMPLES samples have arrived."""
+        if now is not None and not isinstance(now, bool):
+            try:
+                stamp = float(now)
+            except (TypeError, ValueError):
+                stamp = None
+            if stamp is not None and math.isfinite(stamp) \
+                    and stamp <= time.monotonic() + self.window_s:
+                cutoff = stamp - self.window_s
+                while self._samples and self._samples[0][0] < cutoff:
+                    self._samples.popleft()
         if len(self._samples) < VAD_NOISE_MIN_SAMPLES:
             return None
         values = sorted(v for _ts, v in self._samples)
@@ -172,20 +196,21 @@ class NoiseFloorEstimator:
     def sample_count(self) -> int:
         return len(self._samples)
 
-    def effective_threshold(self, config_floor=None) -> float:
+    def effective_threshold(self, config_floor=None,
+                            now: float | None = None) -> float:
         """max(config floor, floor x multiplier), capped at
         cap_factor x the config floor (see the section header).
         With no trusted floor yet, the config floor rules alone."""
         if config_floor is None:
             base = _vad_threshold()
+        elif isinstance(config_floor, bool) or not isinstance(
+                config_floor, (int, float)):
+            base = _vad_threshold()
         else:
-            try:
-                base = float(config_floor)
-            except (TypeError, ValueError):
-                base = _vad_threshold()
+            base = float(config_floor)
             if not math.isfinite(base) or base <= 0:
                 base = _vad_threshold()
-        floor = self.noise_floor()
+        floor = self.noise_floor(now=now)
         if floor is None:
             return base
         return min(max(base, floor * self.multiplier),
@@ -198,9 +223,14 @@ def _effective_vad_threshold(estimator=None) -> float:
     if estimator is None:
         return _vad_threshold()
     try:
-        return float(estimator.effective_threshold())
+        value = float(estimator.effective_threshold(
+            now=time.monotonic()))
     except Exception:  # noqa: BLE001
         return _vad_threshold()
+    if not math.isfinite(value) or value <= 0 \
+            or value > 32767:
+        return _vad_threshold()
+    return value
 POST_PLAYBACK_GUARD_MS = 250   # config.barge_in_guard_ms's default
 BARGE_IN_SUSTAIN_MS = 150      # config.barge_in_sustain_ms's default
 def _barge_in_guard_s() -> float:

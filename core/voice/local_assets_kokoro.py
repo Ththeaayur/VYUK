@@ -3,6 +3,7 @@ from pathlib import Path
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_model).
 from .local_assets_model import (
     _bundled_child,
+    _regular_size,
     _size,
 )
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_piperwake).
@@ -72,8 +73,8 @@ def download_kokoro_paths() -> tuple[Path, Path]:
 def kokoro_ready() -> bool:
     model, voices = kokoro_paths()
     return (
-        _size(model) > MIN_KOKORO_MODEL_BYTES
-        and _size(voices) > MIN_KOKORO_VOICES_BYTES
+        _regular_size(model) > MIN_KOKORO_MODEL_BYTES
+        and _regular_size(voices) > MIN_KOKORO_VOICES_BYTES
     )
 
 

@@ -366,6 +366,8 @@ class ActionTrace(QWidget):
     def append_step(self, kind, text):
         """Append one trace row (kind is uppercased in the row)."""
         label = QLabel(f"{str(kind).upper()} › {text}")
+        from PySide6.QtCore import Qt
+        label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         self._layout.addWidget(label)
         self._rows.append(label)

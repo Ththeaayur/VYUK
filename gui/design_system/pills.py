@@ -29,8 +29,12 @@ class StatusPill(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         self._glyph = QLabel()
+        from PySide6.QtCore import Qt as _Qt
+        self._glyph.setTextFormat(_Qt.TextFormat.PlainText)
         self._glyph.setAccessibleName("")
         self._label = QLabel(text)
+        from PySide6.QtCore import Qt
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
         self.setAccessibleName(str(text or ""))
         self._label.setStyleSheet("color: %s;" % TEXT)
         layout.addWidget(self._glyph)

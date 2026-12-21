@@ -50,8 +50,9 @@ here, not on the child.
 import html
 import math
 import time
+import unicodedata
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget)
@@ -101,7 +102,11 @@ _UNSET = object()
 def _flat_text(value, limit=120):
     if not isinstance(value, str):
         return ""
-    text = " ".join(value.split())
+    cleaned = "".join(
+        " " if unicodedata.category(ch) == "Cc" else ch
+        for ch in value
+        if unicodedata.category(ch) not in ("Cf", "Cs"))
+    text = " ".join(cleaned.split())
     if len(text) > limit:
         text = text[: max(0, limit - 1)] + "…"
     return text
@@ -210,6 +215,9 @@ _HOLD_MS = 350  # press-and-hold without move -> push-to-talk. Under
 # the first half of a double-click.
 _MINI_BODY_FRAC = 0.80  # body radius as a fraction of the widget half
 _MINI_TICK_S = 0.033  # the mini's nominal tick, for _tick()
+_VALID_STATES = frozenset({
+    "IDLE", "LISTENING", "SPEAKING", "THINKING", "CONNECTING",
+    "DISCONNECTED", "ERROR"})
 
 
 class _AuraMiniCanvas(OrbStateMixin, OrbPaintMixin, QWidget):
@@ -557,6 +565,7 @@ class MiniOrb(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(SIZE, SIZE)
         self.setObjectName("miniOrb")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         # Wave 3 (H-01): the HUD panel sits to the right of the
         # orb and is hidden while collapsed, so the collapsed orb
@@ -627,6 +636,9 @@ class MiniOrb(QWidget):
         self._hud_expanded = False
         self._hud_has_content = False
         self._hud_pre_expand_pos = None
+        self._hud_fit_pending = False
+        self._hud_restore_pending = False
+        self._hud_fired_label = None
         self._watching = False
         self._nudge_label = ""
         self._flash_gen = 0
@@ -737,6 +749,9 @@ class MiniOrb(QWidget):
         self._press_window = None
         self._dragging = False
         self._holding = False
+        self._key_press = False
+        self._key_id = None
+        self._pointer_candidate_at = None
         self._double_click_fired = False
         # Wave 1 (T-05): the two timers that disambiguate the press.
         # _hold_timer fires _HOLD_MS after a press that neither moved
@@ -787,7 +802,7 @@ class MiniOrb(QWidget):
                 tip_parts.append(pretty)
                 name_parts.append(pretty)
             visualizer = getattr(self, "visualizer", None)
-            if visualizer is not None and visualizer.is_muted():
+            if visualizer is not None and visualizer.is_muted() is True:
                 tip_parts.append("muted")
                 name_parts.append("muted")
             if visualizer is not None \
@@ -799,6 +814,19 @@ class MiniOrb(QWidget):
                     "VYUK \u2014 " + "; ".join(tip_parts)))
             self.setAccessibleName(
                 "VYUK mini orb \u2014 " + "; ".join(name_parts))
+            desc_parts = []
+            for attr, prefix in (("_hud_heard_label", "Heard"),
+                                 ("_hud_step_label", "Step"),
+                                 ("_hud_timer_label", "Timer")):
+                label = getattr(self, attr, None)
+                text = _flat_text(label.text(), 160) \
+                    if label is not None else ""
+                if text:
+                    desc_parts.append("%s: %s" % (prefix, text))
+            desc_parts.append(
+                "Hold Space to talk. Arrow keys move the orb. "
+                "Menu key opens actions. Escape cancels.")
+            self.setAccessibleDescription(" ".join(desc_parts))
         except Exception:
             pass
 
@@ -808,13 +836,19 @@ class MiniOrb(QWidget):
                 status.strip().upper().replace("-", " ").split())
         else:
             normalised = ""
-        self._state = normalised or "UNKNOWN"
+        self._state = normalised if normalised in _VALID_STATES \
+            else "UNKNOWN"
         try:
             self.visualizer.set_state(
                 "DISCONNECTED" if self._state == "UNKNOWN"
                 else self._state)
         except Exception:
-            pass
+            self._state = "UNKNOWN"
+            try:
+                self.visualizer.state = "DISCONNECTED"
+                self.visualizer._apply_timer_rate()
+            except Exception:
+                pass
         self._refresh_status_text()
         self._apply_opacity()
 
@@ -836,7 +870,11 @@ class MiniOrb(QWidget):
             self.visualizer.nudge_waiting = self.nudge_waiting
             self._nudge_label = (
                 _flat_text(label, 80) if self.nudge_waiting else "")
-            if self.nudge_waiting and not was_waiting:
+            if self.nudge_waiting and (
+                    not was_waiting
+                    or self._nudge_label != getattr(
+                        self, "_announced_nudge_label", None)):
+                self._announced_nudge_label = self._nudge_label
                 announce(
                     "VYUK: something waits"
                     + (": %s" % self._nudge_label
@@ -849,8 +887,14 @@ class MiniOrb(QWidget):
 
     def set_watching(self, on):
         try:
+            was = getattr(self, "_watching", False) is True
             self._watching = on is True
             self.visualizer.watching = self._watching
+            if self._watching != was:
+                announce(
+                    "VYUK is watching your screen" if self._watching
+                    else "VYUK stopped watching your screen",
+                    widget=self)
             self._refresh_status_text()
             self.visualizer.update()
         except Exception:
@@ -904,6 +948,12 @@ class MiniOrb(QWidget):
             frac = _valid_frac(progress)
             self.visualizer.hud_progress = frac
             self.visualizer.hud_timer_frac = _valid_frac(timer_frac)
+            if self.visualizer.hud_timer_frac is not None or (
+                    isinstance(timer_label, str)
+                    and _flat_text(timer_label)):
+                self.visualizer.hud_timer_fired = False
+                self._hud_fired_label = None
+                self._hud_fired_clear_timer.stop()
             self._hud_has_content = bool(
                 self._hud_heard_label.text()
                 or self._hud_step_label.text()
@@ -918,12 +968,13 @@ class MiniOrb(QWidget):
                 self.visualizer.hud_timer_frac)
             changed = signature != getattr(self, "_hud_signature", None)
             self._hud_signature = signature
-            if progress is None or frac is not None:
+            if progress is None or _valid_frac(progress) is not None:
                 self._hud_track_job(frac)
             if self._hud_expanded and not self._hud_has_content:
                 self.collapse_hud()
             elif self._hud_expanded and changed:
                 self._hud_collapse_timer.start(_HUD_SHOW_MS)
+            self._refresh_status_text()
             self.visualizer.update()
         except Exception:
             pass
@@ -936,7 +987,8 @@ class MiniOrb(QWidget):
                 self._hud_job_ended_at = now
             return
         if frac < 1.0:
-            if self._hud_job_started_at is None:
+            if self._hud_job_started_at is None \
+                    or self._hud_job_ended_at is not None:
                 self._hud_job_started_at = now
                 self._hud_job_ended_at = None
             elif (not self._hud_expanded
@@ -949,17 +1001,27 @@ class MiniOrb(QWidget):
 
     def set_hud_timer_fired(self, label=""):
         try:
+            line = _hud_line(label) if isinstance(label, str) else ""
+            line = _flat_text(line, 80)
+            already = self.visualizer.hud_timer_fired is True and \
+                getattr(self, "_hud_fired_label", None) == line
             self.visualizer.hud_timer_frac = None
             self.visualizer.hud_timer_fired = True
-            line = _hud_line(label) if isinstance(label, str) else ""
+            self._hud_fired_label = line
             if line:
                 self._hud_timer_label.setText(
                     "Timer %s \u2014 done" % line)
                 self._hud_has_content = True
                 self._hud_signature = None
-            self._hud_fired_clear_timer.start(5000)
+            if not already:
+                self._hud_fired_clear_timer.start(5000)
+                announce(
+                    "VYUK: Timer %s done" % line if line
+                    else "VYUK: Timer done",
+                    assertive=True, widget=self)
             if line or self._hud_has_content:
                 self.expand_hud()
+            self._refresh_status_text()
             self.visualizer.update()
         except Exception:
             pass
@@ -967,21 +1029,28 @@ class MiniOrb(QWidget):
     def _clear_hud_timer_fired(self):
         try:
             self.visualizer.hud_timer_fired = False
+            self._hud_fired_label = None
             self.visualizer.update()
         except Exception:
             pass
 
     def expand_hud(self):
         try:
+            if not self._hud_expanded and not self._hud_has_content:
+                return
             if not self._hud_expanded:
                 self._hud_expanded = True
-                rects = self._screen_rects()
-                fitted = _clamp_pos_rect(
-                    (self.pos().x(), self.pos().y()), rects,
-                    _HUD_EXPANDED_WIDTH, SIZE)
-                if fitted != (self.pos().x(), self.pos().y()):
-                    self._hud_pre_expand_pos = self.pos()
-                    self.move(QPoint(*fitted))
+                self._hud_restore_pending = False
+                if getattr(self, "_press_global", None) is not None:
+                    self._hud_fit_pending = True
+                else:
+                    rects = self._screen_rects()
+                    fitted = _clamp_pos_rect(
+                        (self.pos().x(), self.pos().y()), rects,
+                        _HUD_EXPANDED_WIDTH, SIZE)
+                    if fitted != (self.pos().x(), self.pos().y()):
+                        self._hud_pre_expand_pos = self.pos()
+                        self.move(QPoint(*fitted))
                 self.setFixedSize(_HUD_EXPANDED_WIDTH, SIZE)
                 self._hud_panel.show()
             self._hud_collapse_timer.start(_HUD_SHOW_MS)
@@ -997,10 +1066,35 @@ class MiniOrb(QWidget):
             self._hud_collapse_timer.stop()
             self._hud_panel.hide()
             self.setFixedSize(SIZE, SIZE)
-            if self._hud_pre_expand_pos is not None:
+            self._hud_fit_pending = False
+            if getattr(self, "_press_global", None) is not None:
+                if self._hud_pre_expand_pos is not None:
+                    self._hud_restore_pending = True
+            elif self._hud_pre_expand_pos is not None:
                 self.move(self._hud_pre_expand_pos)
                 self._hud_pre_expand_pos = None
+                self._heal_position()
+            else:
+                self._heal_position()
             self.update()
+        except Exception:
+            pass
+
+    def _apply_hud_pending_position(self):
+        try:
+            if getattr(self, "_hud_restore_pending", False):
+                self._hud_restore_pending = False
+                if self._hud_pre_expand_pos is not None:
+                    self.move(self._hud_pre_expand_pos)
+                    self._hud_pre_expand_pos = None
+                self._heal_position()
+            elif getattr(self, "_hud_fit_pending", False):
+                self._hud_fit_pending = False
+                before = self.pos()
+                self._heal_position()
+                if self.pos() != before \
+                        and self._hud_pre_expand_pos is None:
+                    self._hud_pre_expand_pos = before
         except Exception:
             pass
 
@@ -1023,11 +1117,14 @@ class MiniOrb(QWidget):
             self.visualizer.hud_progress = None
             self.visualizer.hud_timer_frac = None
             self.visualizer.hud_timer_fired = False
+            self._hud_fired_label = None
+            self._hud_fired_clear_timer.stop()
             self._hud_has_content = False
             self._hud_signature = None
             self._hud_job_started_at = None
             self._hud_job_ended_at = None
             self.collapse_hud()
+            self._refresh_status_text()
         except Exception:  # noqa: BLE001
             pass
 
@@ -1060,13 +1157,13 @@ class MiniOrb(QWidget):
         stills, and draws its slash badge."""
         try:
             self.visualizer.set_muted(muted is True)
-            self._refresh_status_text()
         except Exception:
             pass
+        self._refresh_status_text()
 
     def is_muted(self) -> bool:
         try:
-            return bool(self.visualizer.is_muted())
+            return self.visualizer.is_muted() is True
         except Exception:  # noqa: BLE001
             return False
 
@@ -1084,9 +1181,9 @@ class MiniOrb(QWidget):
     def set_private_mode(self, on: bool):
         try:
             self.visualizer.set_private_mode(on is True)
-            self._refresh_status_text()
         except Exception:
             pass
+        self._refresh_status_text()
 
     def set_reduced_motion(self, reduced: bool):
         try:
@@ -1113,6 +1210,7 @@ class MiniOrb(QWidget):
             generation = self._flash_gen
             self._flash_active = True
             self.setToolTip(html.escape("VYUK \u2014 " + text))
+            announce("VYUK: " + text, widget=self)
 
             def _restore(gen=generation):
                 if getattr(self, "_flash_gen", None) != gen:
@@ -1125,20 +1223,24 @@ class MiniOrb(QWidget):
             pass
 
     def set_pointer_target(self, target):
+        old = getattr(self, "pointer_target", None)
         if target is not None and not isinstance(target, dict):
-            return
+            target = None
         self.pointer_target = dict(target) if target else None
         if self.pointer_target:
-            title = _flat_text(self.pointer_target.get("title"), 80) \
-                or "a window"
-            self.flash_status_note("Watching %s" % title)
-        else:
+            if self.pointer_target != old:
+                title = _flat_text(
+                    self.pointer_target.get("title"), 80) or "a window"
+                self.flash_status_note("Watching %s" % title)
+        elif old:
             self.flash_status_note("No longer watching")
 
     def set_pointer_candidate(self, candidate):
         if candidate is not None and not isinstance(candidate, dict):
-            return
+            candidate = None
         self.pointer_candidate = dict(candidate) if candidate else None
+        self._pointer_candidate_at = (
+            time.monotonic() if self.pointer_candidate else None)
 
     def _window_under_centre(self):
         """The window under the orb's centre, or None. The orb's
@@ -1167,8 +1269,14 @@ class MiniOrb(QWidget):
         if not isinstance(a, dict) or not isinstance(b, dict):
             return False
         ha, hb = a.get("handle"), b.get("handle")
-        if ha is not None and hb is not None:
-            return ha == hb
+
+        def _valid_handle(value):
+            return (isinstance(value, int)
+                    and not isinstance(value, bool) and value != 0) \
+                or (isinstance(value, str) and bool(value.strip()))
+
+        if _valid_handle(ha) and _valid_handle(hb):
+            return type(ha) is type(hb) and ha == hb
         return (str(a.get("title") or "") == str(b.get("title") or "")
                 and (a.get("left"), a.get("top"), a.get("width"),
                      a.get("height"))
@@ -1233,6 +1341,19 @@ class MiniOrb(QWidget):
             pass
 
     def _restore_position(self):
+        try:
+            self._restore_position_inner()
+        except Exception:
+            try:
+                screen = QGuiApplication.primaryScreen()
+                if screen is not None:
+                    avail = screen.availableGeometry()
+                    self.move(avail.right() - SIZE - 24,
+                              avail.bottom() - SIZE - 24)
+            except Exception:
+                pass
+
+    def _restore_position_inner(self):
         pos = qsettings_get("mini_orb/pos")
         point = None
         if isinstance(pos, QPoint):
@@ -1247,6 +1368,24 @@ class MiniOrb(QWidget):
             y = _valid_number(pos[1])
             if x is not None and y is not None:
                 point = QPoint(int(x), int(y))
+        elif isinstance(pos, dict):
+            x = _valid_number(pos.get("x"))
+            y = _valid_number(pos.get("y"))
+            if x is not None and y is not None:
+                point = QPoint(int(x), int(y))
+        elif isinstance(pos, str):
+            parts = pos.replace(";", ",").split(",")
+            if len(parts) == 2:
+                try:
+                    x = _valid_number(float(parts[0].strip()))
+                    y = _valid_number(float(parts[1].strip()))
+                except ValueError:
+                    x = y = None
+                if x is not None and y is not None:
+                    point = QPoint(int(x), int(y))
+        if point is not None and (
+                abs(point.x()) > 100000 or abs(point.y()) > 100000):
+            point = None
         if point is not None and self._on_screen(point):
             self.move(point)
             return
@@ -1316,22 +1455,68 @@ class MiniOrb(QWidget):
         if not hasattr(self, "_hold_timer"):
             return
         was_holding = self._holding
+        was_dragging = self._dragging
         self._press_global = None
         self._press_window_pos = None
         self._dragging = False
         self._holding = False
+        self._key_press = False
+        self._key_id = None
         self._double_click_fired = False
         self._press_window = None
         self._hold_timer.stop()
         self._tap_timer.stop()
+        if was_dragging:
+            self._hud_pre_expand_pos = None
+            self._hud_fit_pending = False
+            self._hud_restore_pending = False
+            before = self.pos()
+            self._heal_position()
+            if self.pos() == before:
+                qsettings_set_noted("mini_orb/pos", self.pos())
         if was_holding:
             self._fire(self.on_ptt_release)
+        if not was_dragging:
+            self._apply_hud_pending_position()
 
     def hideEvent(self, event):  # noqa: N802 (Qt naming)
         self._cancel_press()
         super().hideEvent(event)
 
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):  # noqa: N802 (Qt naming)
+        self._cancel_press()
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.hasFocus():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pen = QPen(QColor(TEAL_TRIPLE[0]))
+            pen.setWidth(2)
+            painter.setPen(pen)
+            painter.drawRoundedRect(
+                self.rect().adjusted(1, 1, -2, -2), 14, 14)
+
+    def changeEvent(self, event):  # noqa: N802 (Qt naming)
+        super().changeEvent(event)
+        try:
+            if event.type() == QEvent.Type.ActivationChange \
+                    and not self.isActiveWindow():
+                self._cancel_press()
+        except Exception:
+            pass
+
     def mousePressEvent(self, event):  # noqa: N802 (Qt naming)
+        if event.button() == Qt.MouseButton.LeftButton \
+                and getattr(self, "_key_press", False):
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             # A press landing while a tap is pending is the second
             # press of a double-click (the synthetic / manual path
@@ -1339,12 +1524,18 @@ class MiniOrb(QWidget):
             # instead, handled below; both funnel to
             # _fire_double_click, which fires once). No hold timer:
             # a double-click never talks.
+            if self._holding or self._dragging:
+                self._cancel_press()
             if self._tap_timer.isActive():
                 self._tap_timer.stop()
                 self._hold_timer.stop()
                 self._press_global = event.globalPosition().toPoint()
                 self._press_window_pos = self.pos()
                 self._dragging = False
+                self._holding = False
+                self._key_press = False
+                self._key_id = None
+                self._double_click_fired = False
                 self._fire_double_click()
                 event.accept()
                 return
@@ -1363,7 +1554,13 @@ class MiniOrb(QWidget):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):  # noqa: N802 (Qt naming)
+        if event.button() == Qt.MouseButton.LeftButton \
+                and getattr(self, "_key_press", False):
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._holding or self._dragging:
+                self._cancel_press()
             # Qt delivers the second press of a double-click here,
             # INSTEAD of mousePressEvent. Cancel the pending tap
             # (no talk turn) and the hold timer (no PTT), open the
@@ -1379,6 +1576,9 @@ class MiniOrb(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):  # noqa: N802 (Qt naming)
+        if getattr(self, "_key_press", False):
+            event.accept()
+            return
         if self._press_global is not None and not (
                 event.buttons() & Qt.MouseButton.LeftButton):
             self._cancel_press()
@@ -1399,6 +1599,9 @@ class MiniOrb(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):  # noqa: N802 (Qt naming)
+        if getattr(self, "_key_press", False):
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._press_global is not None:
             was_drag = self._dragging
             was_holding = self._holding
@@ -1411,13 +1614,14 @@ class MiniOrb(QWidget):
             self._hold_timer.stop()
             event.accept()
             if was_holding:
-                # PTT release ends the turn.
                 self._fire(self.on_ptt_release)
+                self._apply_hud_pending_position()
             elif was_double:
-                # Open already fired on the double-click press.
-                pass
+                self._apply_hud_pending_position()
             elif was_drag:
                 self._hud_pre_expand_pos = None
+                self._hud_fit_pending = False
+                self._hud_restore_pending = False
                 self._heal_position()
                 qsettings_set_noted("mini_orb/pos", self.pos())
                 # Wave 2 (P-01): a drag that ended over a DIFFERENT
@@ -1427,8 +1631,7 @@ class MiniOrb(QWidget):
                 self._maybe_pointer_candidate()
                 self._press_window = None
             else:
-                # Quick press-release: a tap — unless a second
-                # press lands inside the double-click interval.
+                self._apply_hud_pending_position()
                 self._tap_timer.start(
                     QApplication.doubleClickInterval())
             return
@@ -1581,6 +1784,13 @@ class MiniOrb(QWidget):
         # Neither row exists without a candidate/target, so the menu
         # never offers to watch nothing.
         pointer_added = False
+        candidate_at = getattr(self, "_pointer_candidate_at", None)
+        if isinstance(self.pointer_candidate, dict) \
+                and self.pointer_candidate \
+                and candidate_at is not None \
+                and not 0.0 <= time.monotonic() - candidate_at <= 30.0:
+            self.pointer_candidate = None
+            self._pointer_candidate_at = None
         if isinstance(self.pointer_candidate, dict) \
                 and self.pointer_candidate:
             title = _flat_text(
@@ -1592,7 +1802,7 @@ class MiniOrb(QWidget):
                     lambda _checked=False: self._fire(
                         self.on_pointer_confirm))
             pointer_added = True
-        elif isinstance(self.pointer_target, dict) \
+        if isinstance(self.pointer_target, dict) \
                 and self.pointer_target:
             title = _flat_text(
                 self.pointer_target.get("title"), 80) or "this window"
@@ -1617,11 +1827,17 @@ class MiniOrb(QWidget):
                 menu.addSeparator()
         return menu
 
-    def contextMenuEvent(self, event):  # noqa: N802 (Qt naming)
+    def _open_context_menu(self, global_pos):
+        had_focus = self.hasFocus()
         self._cancel_press()
         menu = self.build_context_menu()
-        menu.exec(event.globalPos())
+        menu.exec(global_pos)
         menu.deleteLater()
+        if had_focus and self.isVisible():
+            self.setFocus()
+
+    def contextMenuEvent(self, event):  # noqa: N802 (Qt naming)
+        self._open_context_menu(event.globalPos())
         event.accept()
 
     # ------------------------------------------------------- Wave 2: drop
@@ -1642,14 +1858,21 @@ class MiniOrb(QWidget):
         return paths
 
     def dragEnterEvent(self, event):
-        if self._drop_paths(event):
+        if getattr(self, "_press_global", None) is not None:
+            event.ignore()
+            return
+        if callable(self.on_drop_files) and self._drop_paths(event):
             event.acceptProposedAction()
             return
         super().dragEnterEvent(event)
 
     def dropEvent(self, event):
+        if getattr(self, "_press_global", None) is not None:
+            event.ignore()
+            return
         paths = self._drop_paths(event)
-        if paths:
+        if paths and callable(self.on_drop_files):
+            self._tap_timer.stop()
             event.acceptProposedAction()
             if len(paths) > 50:
                 self.flash_status_note(
@@ -1660,6 +1883,90 @@ class MiniOrb(QWidget):
             event.accept()
             return
         super().dropEvent(event)
+
+    def keyPressEvent(self, event):  # noqa: N802 (Qt naming)
+        arrows = {
+            Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+            Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
+        if event.isAutoRepeat() and event.key() not in arrows:
+            event.accept()
+            return
+        modifiers = event.modifiers()
+        plain = not modifiers & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier)
+        if event.key() == Qt.Key.Key_Escape and plain:
+            self._cancel_press()
+            event.accept()
+            return
+        if not plain:
+            super().keyPressEvent(event)
+            return
+        if event.key() == Qt.Key.Key_Menu or (
+                event.key() == Qt.Key.Key_F10
+                and modifiers & Qt.KeyboardModifier.ShiftModifier):
+            self._open_context_menu(
+                self.mapToGlobal(QPoint(SIZE // 2, SIZE // 2)))
+            event.accept()
+            return
+        if event.key() in arrows:
+            if self._press_global is None:
+                self._tap_timer.stop()
+                step = 50 if modifiers & \
+                    Qt.KeyboardModifier.ShiftModifier else 10
+                dx, dy = arrows[event.key()]
+                self._hud_pre_expand_pos = None
+                self._hud_fit_pending = False
+                self._hud_restore_pending = False
+                self.move(self.pos() + QPoint(dx * step, dy * step))
+                self._heal_position()
+                qsettings_set_noted("mini_orb/pos", self.pos())
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return,
+                           Qt.Key.Key_Enter) and not modifiers & \
+                Qt.KeyboardModifier.ShiftModifier:
+            if self._press_global is None:
+                self._tap_timer.stop()
+                self._press_global = self.mapToGlobal(
+                    QPoint(SIZE // 2, SIZE // 2))
+                self._press_window_pos = self.pos()
+                self._dragging = False
+                self._holding = False
+                self._key_press = True
+                self._key_id = event.key()
+                self._double_click_fired = False
+                self._press_window = self._window_under_centre()
+                self._hold_timer.start(_HOLD_MS)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):  # noqa: N802 (Qt naming)
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return,
+                           Qt.Key.Key_Enter) \
+                and getattr(self, "_key_press", False) \
+                and event.key() == getattr(self, "_key_id", None):
+            was_holding = self._holding
+            self._press_global = None
+            self._press_window_pos = None
+            self._dragging = False
+            self._holding = False
+            self._key_press = False
+            self._key_id = None
+            self._double_click_fired = False
+            self._press_window = None
+            self._hold_timer.stop()
+            event.accept()
+            self._fire(
+                self.on_ptt_release if was_holding else self.on_click)
+            self._apply_hud_pending_position()
+            return
+        super().keyReleaseEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)

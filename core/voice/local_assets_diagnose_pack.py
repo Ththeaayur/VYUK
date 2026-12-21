@@ -225,9 +225,9 @@ def pack_progress() -> dict:
     cache walk.
     """
     ready = {
-        "ears": whisper_ready(),
-        "voice": voice_ready(),
-        "brain": brain_ready(),
+        "ears": whisper_ready() is True,
+        "voice": voice_ready() is True,
+        "brain": brain_ready() is True,
     }
     with _progress_lock:
         assets = {key: dict(rec) for key, rec in _progress_assets.items()}
@@ -265,12 +265,20 @@ def pack_progress() -> dict:
     # file's own size once it clears its readiness floor.
     per_asset: dict[str, tuple[int, int | None, str | None]] = {}
     for key in _ASSET_STAGE:
-        rec = assets.get(key) or {}
-        done = max(int(rec.get("done") or 0), disk_done[key])
-        total = rec.get("total")
+        rec = assets.get(key)
+        if not isinstance(rec, dict):
+            rec = {}
+        done = max(_prog._clean_bytes(rec.get("done")),
+                   _prog._clean_bytes(disk_done[key]))
+        total = _prog._clean_bytes(rec.get("total")) or None
         if not total and final_size.get(key, 0) > _ASSET_FLOORS.get(key, 0):
-            total = final_size[key]
-        per_asset[key] = (done, int(total) if total else None, rec.get("state"))
+            total = _prog._clean_bytes(final_size[key]) or None
+        if total:
+            done = min(done, total)
+        rec_state = rec.get("state")
+        per_asset[key] = (done, total,
+                          rec_state if isinstance(rec_state, str)
+                          else None)
 
     stages = []
     overall_done = 0
@@ -306,11 +314,14 @@ def pack_progress() -> dict:
         stage_error = None
         stage_via = None
         for key in keys:
-            rec = assets.get(key) or {}
-            if stage_error is None and rec.get("error"):
-                stage_error = rec["error"]
-            if rec.get("via"):
-                stage_via = rec["via"]
+            rec = assets.get(key)
+            if not isinstance(rec, dict):
+                continue
+            if stage_error is None and isinstance(
+                    rec.get("error"), str) and rec["error"].strip():
+                stage_error = _prog._trim_error(rec["error"])
+            if isinstance(rec.get("via"), str) and rec["via"].strip():
+                stage_via = _prog._trim_error(rec["via"])
         if ready[stage]:
             stage_error = None  # landed since — the failure is history
         stages.append({
@@ -379,6 +390,8 @@ def format_bytes(num_bytes: int) -> str:
         num_bytes = 0
     if num_bytes < 0:
         num_bytes = 0
+    if num_bytes > (1 << 62):
+        num_bytes = 1 << 62
     if num_bytes >= 1_000_000_000:
         return f"{one(num_bytes / 1_000_000_000)} GB"
     if num_bytes >= 1_000_000:
@@ -392,8 +405,10 @@ def _tree_bytes(root: Path) -> tuple[int, int]:
     """(total bytes, *.part bytes) under `root`; missing dir = (0, 0)."""
     total = 0
     partial = 0
-    if root.is_dir():
+    if root.is_dir() and not root.is_symlink():
         for path in root.rglob("*"):
+            if path.is_symlink():
+                continue
             if path.is_file():
                 size = _size(path)
                 total += size
@@ -474,6 +489,10 @@ def remove_offline_pack() -> str:
                         pass
                 failed += 1
     bundled = bundled_assets_dir() is not None
+    try:
+        _prog.clear_brain_consent()
+    except Exception:  # noqa: BLE001 — a stale record re-asks at worst
+        pass
     if failed and freed <= 0:
         return ("Couldn't remove the offline pack \u2014 "
                 f"{failed} item(s) could not be deleted, so the "
@@ -493,11 +512,4 @@ def remove_offline_pack() -> str:
     if bundled:
         message += (" The copy bundled with the install is part of the "
                     "app and stays.")
-    # Session-design Fix C: the pack is gone, so the consent goes
-    # with it — the next run asks again instead of silently
-    # re-downloading gigabytes the user chose to remove.
-    try:
-        _prog.clear_brain_consent()
-    except Exception:  # noqa: BLE001 — a stale record re-asks at worst
-        pass
     return message

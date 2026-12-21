@@ -15,8 +15,23 @@ import time
 from pathlib import Path
 
 
+_HIDDEN_CHARS = frozenset(chr(c) for c in (0x00ad, 0x061c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff))
+
+
 def _is_windows() -> bool:
     return sys.platform.startswith("win")
+
+
+def _win32_flag(value):
+    if value is True or (type(value) is int and value != 0):
+        return True
+    if value is False or (type(value) is int and value == 0):
+        return False
+    return None
+
+
+def _win32_ok(value) -> bool:
+    return _win32_flag(value) is True
 
 
 # ---------------------------------------------------------------------------
@@ -49,9 +64,12 @@ def _foreground_hwnd():
     if not _is_windows():
         return None
     try:
-        return _user32().GetForegroundWindow() or None
+        hwnd = _user32().GetForegroundWindow()
     except Exception:  # noqa: BLE001
         return None
+    if type(hwnd) is int and hwnd > 0:
+        return hwnd
+    return None
 
 
 def _title_of(hwnd) -> str:
@@ -61,7 +79,7 @@ def _title_of(hwnd) -> str:
 
         raw = _window_title(_user32(), hwnd) or ""
         text = "".join(
-            ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+            ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
             for ch in str(raw))
         return " ".join(text.split())[:200]
     except Exception:  # noqa: BLE001
@@ -70,16 +88,21 @@ def _title_of(hwnd) -> str:
 
 def _window_rect(hwnd):
     """(left, top, right, bottom) of a window, or None."""
-    if not _is_windows() or not hwnd:
+    if not _is_windows() or type(hwnd) is not int or hwnd <= 0:
         return None
     try:
         import ctypes
         from ctypes import wintypes
 
         rect = wintypes.RECT()
-        if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
+        if not _win32_ok(
+                _user32().GetWindowRect(hwnd, ctypes.byref(rect))):
             return None
-        return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        result = (int(rect.left), int(rect.top),
+                  int(rect.right), int(rect.bottom))
+        if result[2] <= result[0] or result[3] <= result[1]:
+            return None
+        return result
     except Exception:  # noqa: BLE001
         return None
 
@@ -165,20 +188,34 @@ def _monitor_for_window(hwnd, monitors):
             info.cbSize = ctypes.sizeof(MONITORINFOEX)
             if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
                 for m in monitors:
-                    if m["device"] == info.szDevice:
+                    if not isinstance(m, dict):
+                        continue
+                    if (m.get("device") == info.szDevice
+                            and m.get("left") == info.rcMonitor.left
+                            and m.get("top") == info.rcMonitor.top
+                            and m.get("right") == info.rcMonitor.right
+                            and m.get("bottom")
+                            == info.rcMonitor.bottom):
                         return m
     except Exception:  # noqa: BLE001 — fall through to containment
         pass
+    usable = [m for m in monitors if isinstance(m, dict)
+              and all(type(m.get(k)) is int for k in
+                      ("left", "top", "right", "bottom"))
+              and m["right"] > m["left"]
+              and m["bottom"] > m["top"]]
+    if not usable:
+        return None
     rect = _window_rect(hwnd)
     if rect is not None:
         cx, cy = _centre(rect)
-        for m in monitors:
+        for m in usable:
             if m["left"] <= cx < m["right"] and m["top"] <= cy < m["bottom"]:
                 return m
-    for m in monitors:
-        if m["primary"]:
+    for m in usable:
+        if m.get("primary") is True:
             return m
-    return monitors[0]
+    return usable[0]
 
 
 def _pick_window(title_substring: str):
@@ -191,26 +228,44 @@ def _pick_window(title_substring: str):
             title_substring, str):
         return None, ("Give part of the window's title as text so "
                       "I know which window to use.")
-    needle = (title_substring or "").strip().lower()
+    needle = _match_key(title_substring)
     if not needle:
         return None, "Give part of the window's title so I know which window to use."
-    windows = _enum_windows()
+    raw_windows = _enum_windows()
+    windows = []
+    seen_hwnds = set()
+    if isinstance(raw_windows, (list, tuple)):
+        for entry in raw_windows:
+            try:
+                entry_hwnd, entry_title = entry
+            except Exception:
+                continue
+            if type(entry_hwnd) is not int or entry_hwnd <= 0:
+                continue
+            if not isinstance(entry_title, str):
+                continue
+            if entry_hwnd in seen_hwnds:
+                continue
+            seen_hwnds.add(entry_hwnd)
+            windows.append((entry_hwnd, entry_title))
     exact = [(h, t) for h, t in windows
-             if str(t or "").strip().lower() == needle]
-    partial = [(h, t) for h, t in windows if needle in t.lower()]
+             if _match_key(t) == needle]
+    partial = [(h, t) for h, t in windows
+               if needle in _match_key(t)]
     candidates = exact if exact else partial
     if not candidates:
-        return None, f"No window found with title containing '{title_substring}'."
+        return None, (f"No window found with title containing "
+                      f"'{_clean_spec(title_substring)}'.")
     if len(candidates) > 1:
         def _clean(t):
             text = "".join(
-                ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+                ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
                 for ch in str(t or ""))
             return " ".join(text.split())[:200]
 
         listing = "; ".join(f"'{_clean(t)}'" for _h, t in candidates[:8])
         extra = f" (and {len(candidates) - 8} more)" if len(candidates) > 8 else ""
-        return None, (f"'{title_substring}' matches {len(candidates)} windows: "
+        return None, (f"'{_clean_spec(title_substring)}' matches {len(candidates)} windows: "
                       f"{listing}{extra}. Say the exact title so the wrong "
                       "window is never used.")
     return candidates[0], ""
@@ -222,6 +277,27 @@ def _pick_window(title_substring: str):
 
 _SNAP_POSITIONS = ("left", "right", "top-left", "top-right",
                    "bottom-left", "bottom-right", "maximise")
+
+
+def _valid_monitor(mon) -> bool:
+    if not isinstance(mon, dict):
+        return False
+    if type(mon.get("index")) is not int or mon["index"] < 1:
+        return False
+    if not isinstance(mon.get("device"), str):
+        return False
+    fields = ("left", "top", "right", "bottom", "width", "height",
+              "work_left", "work_top", "work_right", "work_bottom")
+    if not all(type(mon.get(k)) is int
+               and abs(mon[k]) <= 1000000 for k in fields):
+        return False
+    return (mon["right"] > mon["left"]
+            and mon["bottom"] > mon["top"]
+            and mon["width"] > 0 and mon["height"] > 0
+            and mon["left"] - 16 <= mon["work_left"]
+            < mon["work_right"] <= mon["right"] + 16
+            and mon["top"] - 16 <= mon["work_top"]
+            < mon["work_bottom"] <= mon["bottom"] + 16)
 
 
 def _snap_rect(position: str, mon: dict):
@@ -265,18 +341,30 @@ def window_snap(position: str) -> str:
         if not monitors:
             return "Could not read the monitor list, so I can't place the window exactly."
         mon = _monitor_for_window(hwnd, monitors)
+        if not _valid_monitor(mon):
+            return "Could not tell which monitor the window is on, or read its geometry, so it was not snapped."
         SW_MAXIMIZE, SW_RESTORE = 3, 9
         if pos == "maximise":
+            try:
+                if _win32_flag(user32.IsIconic(hwnd)) is True:
+                    user32.ShowWindow(hwnd, SW_RESTORE)
+            except Exception:  # noqa: BLE001
+                pass
             user32.ShowWindow(hwnd, SW_MAXIMIZE)
             zoomed = None
+            iconic = None
             try:
-                zoomed = bool(user32.IsZoomed(hwnd))
+                zoomed = _win32_flag(user32.IsZoomed(hwnd))
             except Exception:  # noqa: BLE001
                 zoomed = None
-            if zoomed is False:
+            try:
+                iconic = _win32_flag(user32.IsIconic(hwnd))
+            except Exception:  # noqa: BLE001
+                iconic = None
+            if zoomed is False or iconic is True:
                 return (f"Sent maximise to '{title}', but it does not "
                         "appear maximised — the app may refuse resizing.")
-            if zoomed is None:
+            if zoomed is None or iconic is None:
                 # B-04: the old code only treated False as failure,
                 # so a verification that never ran (None) fell
                 # through to "Maximised ..." — success requires the
@@ -287,18 +375,47 @@ def window_snap(position: str) -> str:
                         "relying on it.")
             return (f"Maximised '{title}' on monitor {mon['index']} "
                     f"({mon['width']}×{mon['height']}).")
+        left, top, right, bottom = _snap_rect(pos, mon)
+        if right - left < 80 or bottom - top < 60:
+            return (f"Monitor {mon['index']} is too small to snap "
+                    f"'{title}' to the {pos} at a usable size, so "
+                    "it was not snapped.")
         # A maximised or minimised window must be restored before
         # SetWindowPos geometry means anything.
         try:
-            if user32.IsZoomed(hwnd) or user32.IsIconic(hwnd):
+            zoomed = _win32_flag(user32.IsZoomed(hwnd))
+            iconic = _win32_flag(user32.IsIconic(hwnd))
+            if zoomed is None or iconic is None:
+                return (f"Could not read whether '{title}' is "
+                        "minimised or maximised, so it was not "
+                        "snapped.")
+            if zoomed or iconic:
                 user32.ShowWindow(hwnd, SW_RESTORE)
+                zoomed = _win32_flag(user32.IsZoomed(hwnd))
+                iconic = _win32_flag(user32.IsIconic(hwnd))
+                if zoomed is not False or iconic is not False:
+                    return (f"'{title}' could not be restored "
+                            "from its minimised or maximised "
+                            "state, so it was not snapped.")
         except Exception:  # noqa: BLE001
-            pass
-        left, top, right, bottom = _snap_rect(pos, mon)
+            return (f"Could not read whether '{title}' is "
+                    "minimised or maximised, so it was not "
+                    "snapped.")
         SWP_NOZORDER = 0x0004
-        if not user32.SetWindowPos(hwnd, 0, left, top,
-                                   right - left, bottom - top, SWP_NOZORDER):
+        if not _win32_ok(user32.SetWindowPos(
+                hwnd, 0, left, top, right - left, bottom - top,
+                SWP_NOZORDER)):
             return f"Windows refused to move '{title}'."
+        try:
+            if _win32_flag(user32.IsIconic(hwnd)) is not False:
+                return (f"I asked Windows to snap '{title}' to "
+                        f"the {pos} of monitor {mon['index']}, "
+                        "but it is still minimised, so the snap "
+                        "did not take.")
+        except Exception:  # noqa: BLE001
+            return (f"I asked Windows to snap '{title}' to the "
+                    f"{pos} of monitor {mon['index']}, but its "
+                    "minimised state could not be read back.")
         actual = _window_rect(hwnd)
         if actual is None:
             # B-05: the old code skipped the mismatch check entirely
@@ -324,7 +441,7 @@ def window_snap(position: str) -> str:
                 f"({right}, {bottom}) on the {mon['width']}×{mon['height']} "
                 "screen.")
     except Exception as e:  # noqa: BLE001
-        return f"Could not snap the window: {e}"
+        return f"Could not snap the window: {_clean_spec(e)}"
 
 
 # ---------------------------------------------------------------------------
@@ -333,9 +450,21 @@ def window_snap(position: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _match_key(text) -> str:
+    import unicodedata
+
+    cleaned = "".join(
+        ch if ord(ch) >= 32 and ord(ch) != 127
+        and not 128 <= ord(ch) <= 159
+        and ch not in _HIDDEN_CHARS else " "
+        for ch in str(text or ""))
+    return " ".join(
+        unicodedata.normalize("NFC", cleaned).casefold().split())
+
+
 def _clean_spec(spec) -> str:
     text = "".join(
-        ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+        ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
         for ch in str(spec or ""))
     return " ".join(text.split())[:200]
 
@@ -344,31 +473,68 @@ def _resolve_monitor(spec: str, monitors, current):
     """(monitor, error): 'next' cycles, a number picks by index,
     'main'/'primary' picks the main screen, anything else is a
     fragment matched against device names."""
-    text = spec.strip().lower() if isinstance(spec, str) else ""
+    text = _match_key(spec) if isinstance(spec, str) else ""
+    usable = []
+    used_indices = set()
+    if isinstance(monitors, (list, tuple)):
+        for entry in monitors:
+            if not isinstance(entry, dict):
+                continue
+            if not isinstance(entry.get("device"), str):
+                continue
+            if not all(type(entry.get(k)) is int for k in
+                       ("width", "height")):
+                continue
+            if entry["width"] <= 0 or entry["height"] <= 0:
+                continue
+            index = entry.get("index")
+            if type(index) is not int or index < 1 \
+                    or index in used_indices:
+                index = 1
+                while index in used_indices:
+                    index += 1
+            used_indices.add(index)
+            usable.append({**entry, "index": index})
+    if not usable:
+        return None, "Could not read the monitor list."
+    monitors = usable
+    current_index = current.get("index") if isinstance(
+        current, dict) else None
+    positions = [m["index"] for m in monitors]
+    if current_index not in positions:
+        current_pos = 0
+    else:
+        current_pos = positions.index(current_index)
+    if isinstance(spec, str) and spec.strip() and not text:
+        return None, ("That monitor name has no visible "
+                      "characters, so nothing was moved.")
     if not text or text == "next":
-        return monitors[current["index"] % len(monitors)], ""
+        return monitors[(current_pos + 1) % len(monitors)], ""
+    if text in ("previous", "prev", "back"):
+        return monitors[(current_pos - 1) % len(monitors)], ""
     if text in ("main", "primary"):
         for m in monitors:
-            if m["primary"]:
+            if m.get("primary") is True:
                 return m, ""
         return monitors[0], ""
+    listing = "; ".join(
+        f"{m['index']}: {_clean_spec(m['device'])} "
+        f"({m['width']}x{m['height']})"
+        for m in monitors[:20])
+    if len(monitors) > 20:
+        listing += f"; and {len(monitors) - 20} more"
     if text.isascii() and text.isdigit() and len(text) <= 9:
         idx = int(text)
-        if 1 <= idx <= len(monitors):
-            return monitors[idx - 1], ""
-        listing = "; ".join(
-            f"{m['index']}: {m['device']} ({m['width']}×{m['height']})"
-            for m in monitors)
+        for m in monitors:
+            if m["index"] == idx:
+                return m, ""
         return None, (f"There is no monitor {idx} — this PC has "
                       f"{len(monitors)} monitor(s): {listing}.")
     matches = [m for m in monitors
-               if text in m["device"].lower()
+               if text in _match_key(m["device"])
                or text == f"monitor {m['index']}"]
     if len(matches) == 1:
         return matches[0], ""
-    listing = "; ".join(
-        f"{m['index']}: {m['device']} ({m['width']}×{m['height']})"
-        for m in monitors)
     if not matches:
         return None, (f"No monitor matches "
                       f"'{_clean_spec(spec)}'. Monitors: {listing}.")
@@ -397,26 +563,45 @@ def move_window_to_monitor(monitor: str = "next") -> str:
             return "Could not read the monitor list, so the window was not moved."
         if len(monitors) < 2:
             m = monitors[0]
-            return (f"There's only one monitor connected ({m['device']}, "
+            if not _valid_monitor(m):
+                return "Could not tell which monitor the window is on, or read its geometry, so it was not moved."
+            return (f"There's only one monitor connected ({_clean_spec(m['device'])}, "
                     f"{m['width']}×{m['height']}), so '{title}' has "
                     "nowhere to move to.")
         current = _monitor_for_window(hwnd, monitors)
+        if not _valid_monitor(current):
+            return "Could not tell which monitor the window is on, or read its geometry, so it was not moved."
         target, err = _resolve_monitor(monitor, monitors, current)
         if target is None:
             return err
+        if not _valid_monitor(target):
+            return "Could not tell which monitor the window is on, or read its geometry, so it was not moved."
         if target["index"] == current["index"]:
-            return f"'{title}' is already on monitor {target['index']} ({target['device']})."
+            return f"'{title}' is already on monitor {target['index']} ({_clean_spec(target['device'])})."
         rect = _window_rect(hwnd)
         if rect is None:
             return f"Could not read the position of '{title}', so it was not moved."
         was_zoomed = False
         try:
-            was_zoomed = bool(user32.IsZoomed(hwnd))
-            if was_zoomed or user32.IsIconic(hwnd):
+            zoomed = _win32_flag(user32.IsZoomed(hwnd))
+            iconic = _win32_flag(user32.IsIconic(hwnd))
+            if zoomed is None or iconic is None:
+                return (f"Could not read whether '{title}' is "
+                        "minimised or maximised, so it was not "
+                        "moved.")
+            was_zoomed = zoomed
+            if was_zoomed or iconic:
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                if (_win32_flag(user32.IsZoomed(hwnd)) is not False
+                        or _win32_flag(user32.IsIconic(hwnd))
+                        is not False):
+                    return (f"'{title}' could not be restored "
+                            "from its minimised or maximised "
+                            "state, so it was not moved.")
                 rect = _window_rect(hwnd) or rect
         except Exception:  # noqa: BLE001
-            was_zoomed = False
+            return (f"Could not read whether '{title}' is "
+                    "minimised or maximised, so it was not moved.")
         wl, wt, wr, wb = rect
         win_w, win_h = max(40, wr - wl), max(40, wb - wt)
         cur_w = max(1, current["work_right"] - current["work_left"])
@@ -434,11 +619,19 @@ def move_window_to_monitor(monitor: str = "next") -> str:
         new_t = min(max(new_t, target["work_top"]),
                     target["work_bottom"] - new_h)
         SWP_NOZORDER = 0x0004
-        if not user32.SetWindowPos(hwnd, 0, new_l, new_t,
-                                   new_w, new_h, SWP_NOZORDER):
+        if not _win32_ok(user32.SetWindowPos(
+                hwnd, 0, new_l, new_t, new_w, new_h,
+                SWP_NOZORDER)):
             return f"Windows refused to move '{title}'."
+        maximised_there = False
         if was_zoomed:
             user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE on the new screen
+            try:
+                maximised_there = (
+                    _win32_flag(user32.IsZoomed(hwnd)) is True
+                    and _win32_flag(user32.IsIconic(hwnd)) is False)
+            except Exception:  # noqa: BLE001
+                maximised_there = False
         actual = _window_rect(hwnd)
         if actual is None:
             # B-05: same shape as the snap branch — a failed
@@ -448,6 +641,16 @@ def move_window_to_monitor(monitor: str = "next") -> str:
                     f"{target['index']}, but its position couldn't be "
                     "read back to confirm it landed there — check the "
                     "window before relying on it.")
+        try:
+            if _win32_flag(user32.IsIconic(hwnd)) is not False:
+                return (f"I asked Windows to move '{title}' to "
+                        f"monitor {target['index']}, but it is "
+                        "still minimised, so the move did not "
+                        "take.")
+        except Exception:  # noqa: BLE001
+            return (f"I asked Windows to move '{title}' to "
+                    f"monitor {target['index']}, but its "
+                    "minimised state could not be read back.")
         acx, acy = _centre(actual)
         if not (target["left"] <= acx < target["right"]
                 and target["top"] <= acy < target["bottom"]):
@@ -456,12 +659,14 @@ def move_window_to_monitor(monitor: str = "next") -> str:
                     f"{target['index']}, but it actually sits at "
                     f"({al}, {at})–({ar}, {ab}), which is not on "
                     "that screen — the move did not take.")
-        note = " and maximised there" if was_zoomed else ""
+        note = (" and maximised there" if maximised_there
+                else " but it could not be maximised there again"
+                if was_zoomed else "")
         return (f"Moved '{title}' from monitor {current['index']} to "
-                f"monitor {target['index']} ({target['device']}, "
+                f"monitor {target['index']} ({_clean_spec(target['device'])}, "
                 f"{target['width']}×{target['height']}){note}.")
     except Exception as e:  # noqa: BLE001
-        return f"Could not move the window: {e}"
+        return f"Could not move the window: {_clean_spec(e)}"
 
 
 # ---------------------------------------------------------------------------
@@ -493,10 +698,28 @@ def window_pin_toggle_all() -> str:
         SWP_FLAGS = 0x0002 | 0x0001 | 0x0010  # NOMOVE | NOSIZE | NOACTIVATE
         pinned = []
         unreadable = []
-        for hwnd, title in _enum_windows():
+        raw_windows = _enum_windows()
+        entries = []
+        seen_hwnds = set()
+        if isinstance(raw_windows, (list, tuple)):
+            for entry in raw_windows:
+                try:
+                    entry_hwnd, entry_title = entry
+                except Exception:
+                    continue
+                if type(entry_hwnd) is not int or entry_hwnd <= 0:
+                    continue
+                if entry_hwnd in seen_hwnds:
+                    continue
+                seen_hwnds.add(entry_hwnd)
+                entries.append((entry_hwnd, entry_title))
+        for hwnd, title in entries:
             try:
                 style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
-                if not style and not user32.IsWindow(hwnd):
+                if type(style) is not int:
+                    raise RuntimeError("window style unreadable")
+                if not style and not _win32_ok(
+                        user32.IsWindow(hwnd)):
                     raise RuntimeError("window gone")
             except Exception:  # noqa: BLE001
                 unreadable.append(title)
@@ -514,7 +737,7 @@ def window_pin_toggle_all() -> str:
                     "pinned above the other windows.")
         def _clean(t):
             text = "".join(
-                ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+                ch if ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) <= 159 and ch not in _HIDDEN_CHARS else " "
                 for ch in str(t or ""))
             return " ".join(text.split())[:200]
 
@@ -522,15 +745,17 @@ def window_pin_toggle_all() -> str:
         for hwnd, title in pinned:
             title = _clean(title)
             try:
-                ok = user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0,
-                                         0, 0, SWP_FLAGS)
+                ok = _win32_ok(user32.SetWindowPos(
+                    hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS))
             except Exception:
                 refused.append(title)
                 continue
             still = None
             try:
-                still = bool(user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
-                             & _WS_EX_TOPMOST)
+                style_now = user32.GetWindowLongW(
+                    hwnd, _GWL_EXSTYLE)
+                if type(style_now) is int:
+                    still = bool(style_now & _WS_EX_TOPMOST)
             except Exception:  # noqa: BLE001
                 still = None
             if ok and still is False:
@@ -574,7 +799,7 @@ def window_pin_toggle_all() -> str:
             return "No always-on-top windows could be unpinned."
         return " ".join(lines)
     except Exception as e:  # noqa: BLE001
-        return f"Could not unpin the windows: {e}"
+        return f"Could not unpin the windows: {_clean_spec(e)}"
 
 
 # ---------------------------------------------------------------------------

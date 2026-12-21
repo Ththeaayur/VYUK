@@ -424,6 +424,7 @@ def _grab_selection() -> str:
                 "the clipboard holds too much text to save and "
                 "restore safely, so the selection was not read")
     sentinel = "\u200b__visor_selection_probe__"
+    grabbed = None
     try:
         placed_excluded = False
         try:
@@ -447,7 +448,6 @@ def _grab_selection() -> str:
 
         control.press_hotkey("ctrl+c")
         time.sleep(0.3)
-        grabbed = None
         try:
             from .desktop.desktop_clipboard import (
                 clipboard_text_chars, read_clipboard_text_prefix)
@@ -467,16 +467,42 @@ def _grab_selection() -> str:
             return ""
         return grabbed[:20000]
     finally:
-        if snapshot is not None:
-            try:
-                from .desktop.desktop_clipboard import (
-                    _restore_snapshot)
+        still_ours = False
+        try:
+            from .desktop.desktop_clipboard import (
+                clipboard_text_chars, read_clipboard_text_prefix)
 
-                _restore_snapshot(snapshot)
-            except Exception:  # noqa: BLE001
-                pass
+            known_chars = clipboard_text_chars()
+            if known_chars is not None:
+                cap = max(len(sentinel),
+                          len(grabbed) if isinstance(
+                              grabbed, str) else 0)
+                current = read_clipboard_text_prefix(cap + 1)
+                still_ours = current == sentinel or (
+                    isinstance(grabbed, str) and grabbed
+                    and current is not None
+                    and (current == grabbed
+                         or (known_chars > len(grabbed)
+                             and current[:len(grabbed)]
+                             == grabbed)))
+            else:
+                current = pyperclip.paste()
+                still_ours = current == sentinel or (
+                    isinstance(grabbed, str) and grabbed
+                    and current == grabbed)
+        except Exception:  # noqa: BLE001
+            still_ours = False
+        if snapshot is not None:
+            if still_ours:
+                try:
+                    from .desktop.desktop_clipboard import (
+                        _restore_snapshot)
+
+                    _restore_snapshot(snapshot)
+                except Exception:  # noqa: BLE001
+                    pass
             snapshot.clear()
-        elif previous is not None:
+        elif previous is not None and still_ours:
             restored = False
             try:
                 from .desktop.desktop_clipboard import (

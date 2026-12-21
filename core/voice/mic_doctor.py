@@ -49,6 +49,7 @@ testable without a microphone.
 """
 from __future__ import annotations
 
+import math
 import time
 
 # A meter peak at/above this during the prompted test counts as
@@ -59,6 +60,20 @@ METER_FLAT = 0.002
 LEVEL_NEAR_ZERO = 0.02
 
 
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _clean_note(note):
+    if not isinstance(note, str):
+        return None
+    flat = " ".join(note.split())[:300]
+    return flat or None
+
+
 def classify_stream_flags(flags: dict | None) -> str | None:
     """Rung 4: classify a capture stream's status flags into a
     plain-words note, or None when nothing is wrong. Accepts
@@ -66,23 +81,23 @@ def classify_stream_flags(flags: dict | None) -> str | None:
     timestamp_error) and the PortAudio-shaped pair her
     sounddevice callback actually surfaces (input_overflow /
     input_underflow) — the mapping is stated, not hidden."""
-    if not flags:
+    if not isinstance(flags, dict) or not flags:
         return None
-    if flags.get("silent_buffer"):
+    if flags.get("silent_buffer") is True:
         return ("the stream is being handed silent buffers by "
                 "the host (a host-side silence, not a quiet room)")
-    if flags.get("timestamp_error"):
+    if flags.get("timestamp_error") is True:
         return ("the stream's timestamps are erroring "
                 "(a driver / host-API fault)")
-    if flags.get("discontinuity"):
+    if flags.get("discontinuity") is True:
         return ("the stream reports discontinuities "
                 "(buffers are being dropped or the device "
                 "glitched)")
-    if flags.get("input_overflow"):
+    if flags.get("input_overflow") is True:
         return ("the stream reports input overflow "
                 "(the PC is not draining the microphone fast "
                 "enough — buffers are being lost)")
-    if flags.get("input_underflow"):
+    if flags.get("input_underflow") is True:
         return ("the stream reports input underflow "
                 "(the device is not delivering buffers on time)")
     return None
@@ -97,10 +112,16 @@ def soundcard_default_microphone() -> dict | None:
         import soundcard  # lazy (INV-12)
 
         default = soundcard.default_microphone()
-        choices = [str(getattr(m, "name", m))
-                   for m in soundcard.all_microphones()]
-        return {"name": str(getattr(default, "name", default)),
-                "choices": choices}
+        name = " ".join(str(getattr(default, "name", "") or "").split())[:200]
+        if not name:
+            return None
+        choices = []
+        for mic in list(soundcard.all_microphones())[:100]:
+            choice = " ".join(
+                str(getattr(mic, "name", "") or "").split())[:200]
+            if choice:
+                choices.append(choice)
+        return {"name": name, "choices": choices}
     except Exception:  # noqa: BLE001 — the rung is a cross-check
         return None
 
@@ -125,6 +146,24 @@ def diagnose(*, endpoint: dict | None = None,
     driver for a Settings toggle (voice-control batch,
     2026-11-16, §10 P1). "unknown" never changes the verdict.
     """
+    endpoint = endpoint if isinstance(endpoint, dict) else None
+    volume = volume if isinstance(volume, dict) else None
+    meter_peak = _finite_number(meter_peak)
+    if meter_peak is not None and not 0.0 <= meter_peak <= 1.0:
+        meter_peak = None
+    stream_hearing = stream_hearing if isinstance(stream_hearing, bool) else None
+    stream_note = _clean_note(stream_note)
+    settings_known = (
+        endpoint is not None
+        and str(endpoint.get("state_name") or "").strip().lower() == "active"
+        and volume is not None
+        and volume.get("mute") is False
+        and (_finite_number(volume.get("level")) or 0.0) >= LEVEL_NEAR_ZERO)
+    settings_clause = (
+        "the endpoint settings are clean (present, unmuted, volume up)"
+        if settings_known else
+        "the endpoint settings were not fully probed, so a mute, "
+        "a zero level, or a missing endpoint is not ruled out")
     if os_state is not None:
         if isinstance(os_state, dict):
             os_s = str(os_state.get("state", "") or "").strip().lower()
@@ -142,7 +181,7 @@ def diagnose(*, endpoint: dict | None = None,
                     "toggle; it gates every desktop app, not just "
                     "VYUK)."}
     if endpoint is not None:
-        state = endpoint.get("state_name", "")
+        state = str(endpoint.get("state_name") or "").strip().lower()
         if state == "disabled":
             return {"verdict": "endpoint_disabled", "sentence":
                     "Windows says the default microphone is "
@@ -161,15 +200,14 @@ def diagnose(*, endpoint: dict | None = None,
                     "unplugged. Fix: check its cable / jack, or "
                     "pick another default in Settings > Sound > "
                     "Input."}
-    if volume is not None and volume.get("mute"):
+    if volume is not None and volume.get("mute") is True:
         return {"verdict": "os_muted", "sentence":
                 "The default microphone is muted at the Windows "
                 "level. Fix: Settings > Sound > Input — unmute "
                 "it (some headsets also have a physical mute "
                 "switch on the cable or earcup)."}
-    if (volume is not None
-            and volume.get("level") is not None
-            and float(volume["level"]) < LEVEL_NEAR_ZERO):
+    level = _finite_number(volume.get("level")) if volume is not None else None
+    if level is not None and level < LEVEL_NEAR_ZERO:
         return {"verdict": "level_zero", "sentence":
                 "The default microphone's Windows volume is at "
                 "zero. Fix: Settings > Sound > Input — raise "
@@ -190,8 +228,7 @@ def diagnose(*, endpoint: dict | None = None,
         if meter_peak <= METER_FLAT:
             return {"verdict": "hardware_or_driver", "sentence":
                     "Windows hears nothing at its own meter "
-                    "either, and the endpoint settings are clean "
-                    "(present, unmuted, volume up) — that "
+                    f"either, and {settings_clause} — that "
                     "points at the hardware or its driver: "
                     "check the cable and any headset mute "
                     "switch, try another jack / USB port, or "
@@ -208,10 +245,10 @@ def diagnose(*, endpoint: dict | None = None,
             # inconclusive, not healthy.
             extra = f" Her stream reports {stream_note}." \
                 if stream_note else ""
-            if stream_hearing:
+            if stream_hearing is True:
                 return {"verdict": "ok", "sentence":
-                        "Sound is reaching Windows and the endpoint "
-                        "settings are clean — the meter moved only "
+                        f"Sound is reaching Windows and {settings_clause} "
+                        "— the meter moved only "
                         "a little, so the voice was quiet; speak "
                         "closer or raise the input volume if she "
                         "still misses soft speech." + extra}
@@ -223,16 +260,15 @@ def diagnose(*, endpoint: dict | None = None,
                     "stays inconclusive, check the input volume "
                     "in Settings > Sound > Input." + extra}
         return {"verdict": "ok", "sentence":
-                "Sound is reaching Windows and the endpoint "
-                "settings are clean."}
+                f"Sound is reaching Windows and {settings_clause}."}
     if stream_note:
         return {"verdict": "stream_fault", "sentence":
                 f"Her stream reports a fault: {stream_note}. "
-                "The endpoint settings themselves read clean."}
+                f"Also, {settings_clause}."}
     if endpoint is not None or volume is not None:
-        return {"verdict": "settings_ok_unprobed", "sentence":
-                "The endpoint settings read clean (present, "
-                "unmuted, volume up). The meter leg did not "
+        return {"verdict": "settings_ok_unprobed" if settings_known else "unprobed", "sentence":
+                f"{settings_clause[0].upper() + settings_clause[1:]}. "
+                "The meter leg did not "
                 "run, so an app-side fault and a dead device "
                 "can't be separated from here."}
     return {"verdict": "unprobed", "sentence":
@@ -253,15 +289,19 @@ def poll_meter_peak(seconds: float = 3.0,
     meter = mmdevice.endpoint_meter(device)
     if meter is None:
         return None
-    peak = 0.0
-    deadline = time.monotonic() + max(0.1, float(seconds))
+    span = _finite_number(seconds)
+    span = min(30.0, max(0.1, span)) if span is not None else 3.0
+    gap = _finite_number(interval)
+    gap = min(1.0, max(0.01, gap)) if gap is not None else 0.1
+    peak = None
+    deadline = time.monotonic() + span
     while True:
-        value = mmdevice.meter_peak(meter)
-        if value is not None and value > peak:
-            peak = value
+        value = _finite_number(mmdevice.meter_peak(meter))
+        if value is not None and 0.0 <= value <= 1.0:
+            peak = value if peak is None else max(peak, value)
         if time.monotonic() >= deadline:
             return peak
-        time.sleep(max(0.01, float(interval)))
+        time.sleep(gap)
 
 
 def run_diagnosis(meter_seconds: float = 0.0,
@@ -315,9 +355,10 @@ def run_diagnosis(meter_seconds: float = 0.0,
             volume = mmdevice.endpoint_volume(device)
     except Exception:  # noqa: BLE001 — probes never break a caller
         endpoint = volume = None
-    if meter_seconds and meter_seconds > 0:
+    meter_span = _finite_number(meter_seconds)
+    if meter_span is not None and meter_span > 0:
         try:
-            meter_peak = poll_meter_peak(meter_seconds)
+            meter_peak = poll_meter_peak(meter_span)
         except Exception:  # noqa: BLE001
             meter_peak = None
     verdict = diagnose(endpoint=endpoint, volume=volume,

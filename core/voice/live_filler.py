@@ -145,6 +145,7 @@ class FillerBridge:
             gap = FILLER_GAP_S
         if not math.isfinite(gap) or gap <= 0:
             gap = FILLER_GAP_S
+        gap = min(gap, 10.0)
         self._gap_s = gap
         self._cache: dict[str, bytes | None] = {}
         self._last_voice_at: float | None = None
@@ -152,6 +153,7 @@ class FillerBridge:
         self._tools_since: float | None = None
         self._fired_phrase: str | None = None
         self._attempted_this_turn = False
+        self._enqueue_attempts = 0
         self._last_phrase: str | None = None
         self._phrase_index = 0
         self._epoch = 0
@@ -193,6 +195,7 @@ class FillerBridge:
         stamp = self._stamp(at)
         self._model_audio_at = stamp if stamp is not None else self._stamp(None)
         self._tools_since = None
+        self._enqueue_attempts = 0
         if self._fired_phrase is not None:
             self._cut_filler()
         self._fired_phrase = None
@@ -206,6 +209,7 @@ class FillerBridge:
         done, the tools are what is waited on now."""
         self._epoch += 1
         self._model_audio_at = None
+        self._enqueue_attempts = 0
         if self._tools_since is None:
             self._tools_since = self._stamp(at)
 
@@ -228,6 +232,7 @@ class FillerBridge:
         self._tools_since = None
         self._fired_phrase = None
         self._attempted_this_turn = False
+        self._enqueue_attempts = 0
 
     def reset(self) -> None:
         """Per-turn state cleared (turn complete / session end).
@@ -239,12 +244,14 @@ class FillerBridge:
         self._tools_since = None
         self._fired_phrase = None
         self._attempted_this_turn = False
+        self._enqueue_attempts = 0
 
     # -- the decision ------------------------------------------------
     def _waiting_since(self) -> float | None:
-        if self._tools_since is not None:
-            return self._tools_since
-        return self._last_voice_at
+        stamps = [stamp for stamp in
+                  (self._tools_since, self._last_voice_at)
+                  if stamp is not None]
+        return max(stamps) if stamps else None
 
     def due(self, now: float | None = None) -> bool:
         """Pure predicate (tests drive this directly): the turn
@@ -277,13 +284,13 @@ class FillerBridge:
         am = self.audio_manager
         if am is None:
             return False
-        if bool(getattr(am, "is_muted", False)):
+        if getattr(am, "is_muted", False) is True:
             return False
-        if bool(getattr(am, "playback_paused", False)):
+        if getattr(am, "playback_paused", False) is True:
             return False
         # Never talk over her own still-draining reply: the
         # previous turn's audio must have finished first.
-        if bool(getattr(am, "is_playing", False)):
+        if getattr(am, "is_playing", False) is True:
             return False
         return True
 
@@ -362,23 +369,36 @@ class FillerBridge:
         am_now = self.audio_manager
         if am_now is None:
             return None
-        if bool(getattr(am_now, "is_muted", False)):
+        if getattr(am_now, "is_muted", False) is True:
             return None
-        if bool(getattr(am_now, "playback_paused", False)):
+        if getattr(am_now, "playback_paused", False) is True:
             return None
-        if bool(getattr(am_now, "is_playing", False)):
+        if getattr(am_now, "is_playing", False) is True:
             return None
         am = self.audio_manager
+        pcm = bytes(pcm)[:192000]
+        pcm = pcm[:len(pcm) - len(pcm) % 2]
+        if not pcm:
+            return None
         try:
-            blocks = am.enqueue_playback(bytes(pcm))
+            blocks = am.enqueue_playback(pcm)
             if isinstance(blocks, bool) or not isinstance(blocks, (int, float)) \
                     or not math.isfinite(float(blocks)) or blocks <= 0:
+                self._enqueue_attempts += 1
+                if self._enqueue_attempts < 3:
+                    self._attempted_this_turn = False
                 return None
-            begin = getattr(am, "begin_sentence", None)
-            if callable(begin):
-                begin(blocks, 1, 1, phrase)
         except Exception:  # noqa: BLE001 — enqueue fault is "no filler"
+            self._enqueue_attempts += 1
+            if self._enqueue_attempts < 3:
+                self._attempted_this_turn = False
             return None
+        begin = getattr(am, "begin_sentence", None)
+        if callable(begin):
+            try:
+                begin(blocks, 1, 1, phrase)
+            except Exception:  # noqa: BLE001
+                pass
         self._render_available = True
         self._fired_phrase = phrase
         self._last_phrase = phrase

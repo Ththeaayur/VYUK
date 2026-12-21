@@ -2,6 +2,7 @@
 # from core/voice/local_client.py. INTENTIONAL: imports below are the
 # subset of the old module's import block that this group's code uses.
 import asyncio
+import math
 import time
 import numpy as np
 from ..config import config
@@ -45,8 +46,14 @@ class LocalLiveSessionMicMixin:
         the honest statistic — the whole-utterance mean diluted
         a loud word inside a mostly-silent utterance below the
         gate and dropped genuine speech as a hallucination."""
+        if not isinstance(pcm, (bytes, bytearray, memoryview)):
+            return 0.0
+        raw = bytes(pcm)
+        raw = raw[:len(raw) - len(raw) % 2]
+        if not raw:
+            return 0.0
         try:
-            samples = np.frombuffer(pcm, dtype=np.int16)
+            samples = np.frombuffer(raw, dtype=np.int16)
         except Exception:  # noqa: BLE001 — garbage PCM reads as silence
             return 0.0
         if samples.size == 0:
@@ -71,18 +78,36 @@ class LocalLiveSessionMicMixin:
         so a typed conversation (send_text) also holds the session
         open — only genuine silence counts. A timeout of 0 (the
         default) disables the feature entirely."""
+        raw_timeout = getattr(config, "listen_timeout_s", 0.0)
+        if isinstance(raw_timeout, bool):
+            return False
         try:
-            timeout = float(getattr(config, "listen_timeout_s", 0.0))
+            timeout = float(raw_timeout)
         except (TypeError, ValueError):
             return False
-        if timeout != timeout or timeout <= 0:  # NaN or disabled
+        if timeout != timeout or timeout in (
+                float("inf"), float("-inf")) or timeout <= 0:
             return False
-        if self._speaking or self._turn_tasks:
+        if getattr(self, "_speaking", False) is True:
             return False
-        last = max(self._last_utterance_at,
-                   self._last_brain_activity,
-                   self._last_stt_activity)
-        return (time.monotonic() - last) >= timeout
+        try:
+            if self._turn_tasks:
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+        now = time.monotonic()
+        stamps = []
+        for name in ("_last_utterance_at", "_last_brain_activity",
+                     "_last_stt_activity"):
+            value = getattr(self, name, 0.0)
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)):
+                continue
+            stamp = float(value)
+            if math.isfinite(stamp):
+                stamps.append(min(stamp, now))
+        last = max(stamps) if stamps else 0.0
+        return (now - last) >= timeout
 
     async def _mic_loop(self, audio_manager):
         """The local engine's mic loop — now a thin wrapper over the

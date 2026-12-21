@@ -14,10 +14,22 @@ MAX_TEXT_CHARS = 1000
 MAX_TIMER_MS = 15000
 
 
+_FORMAT_CHARS = frozenset(
+    "\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067"
+    "\u2068\u2069\u206a\u206b\u206c\u206d\u206e\u206f\ufeff")
+
+
 def _plain_text(text):
     if not isinstance(text, str):
         return ""
-    return " ".join(text.split())
+    clean = "".join(
+        ch for ch in text
+        if ch not in _FORMAT_CHARS
+        and not 0x7f <= ord(ch) <= 0x9f
+        and not 0xd800 <= ord(ch) <= 0xdfff
+        and not 0xe0000 <= ord(ch) <= 0xe007f)
+    return " ".join(clean.split())
 
 
 def display_text(text):
@@ -45,6 +57,7 @@ class HudToast(QWidget):
         self._shown_at = None
         self._lifetime_ms = 0
         self._hover_started = None
+        self._hover_shifted_ms = 0
         if len(self._full_text) > MAX_TEXT_CHARS:
             self._full_text = (
                 self._full_text[:MAX_TEXT_CHARS - 1].rstrip() + "…")
@@ -67,7 +80,7 @@ class HudToast(QWidget):
         self._timer.setSingleShot(True)
         self._timer.setInterval(timer_ms(self._full_text, self._attention))
         self._timer.timeout.connect(self.dismiss)
-        self._animate = animate
+        self._animate = animate is True
         self._animation = None
         self.on_dismiss = None
         if parent is not None:
@@ -126,6 +139,9 @@ class HudToast(QWidget):
         event.accept()
 
     def enterEvent(self, event):
+        if self._dismissed or not self.isVisible():
+            super().enterEvent(event)
+            return
         self._timer.stop()
         if self._hover_started is None:
             self._hover_started = time.monotonic()
@@ -135,23 +151,44 @@ class HudToast(QWidget):
         if self._hover_started is not None:
             hovered = time.monotonic() - self._hover_started
             self._hover_started = None
-            if self._shown_at is not None and self._lifetime_ms:
-                shift = min(hovered, self._lifetime_ms / 1000)
-                self._shown_at += shift
+            if self._shown_at is not None and self._lifetime_ms \
+                    and hovered > 0:
+                elapsed_ms = (time.monotonic()
+                              - self._shown_at) * 1000
+                room_ms = max(0, min(
+                    self._lifetime_ms - self._hover_shifted_ms,
+                    elapsed_ms))
+                shift_ms = min(hovered * 1000, room_ms)
+                self._hover_shifted_ms += shift_ms
+                self._shown_at += shift_ms / 1000
         self.restart()
         super().leaveEvent(event)
 
     def set_theme(self, resolved: dict) -> None:
         try:
+            if not isinstance(resolved, dict):
+                resolved = {}
             surface = resolved.get("surface_l2", SURFACE_L2)
+            if not isinstance(surface, str) or not (
+                    len(surface) in (4, 7, 9)
+                    and surface.startswith("#")
+                    and all(ch in "0123456789abcdefABCDEF"
+                            for ch in surface[1:])):
+                surface = SURFACE_L2
+            text_color = resolved.get("text", TEXT)
+            if not isinstance(text_color, str) or not (
+                    len(text_color) in (4, 7, 9)
+                    and text_color.startswith("#")
+                    and all(ch in "0123456789abcdefABCDEF"
+                            for ch in text_color[1:])):
+                text_color = TEXT
             border = AMBER if self._attention else LINE_STRONG
             self.setStyleSheet(
                 "background-color: %s; border: 1px solid %s; color: %s;"
                 " padding: 10px 14px;"
                 % (surface,
                    readable_on(border, surface, floor=3.0),
-                   readable_on(
-                       resolved.get("text", TEXT), surface))
+                   readable_on(text_color, surface))
             )
         except Exception:
             pass
@@ -194,11 +231,16 @@ class HudToast(QWidget):
         self.move(x, y)
 
     def show_at_parent_corner(self):
+        if self._dismissed:
+            return False
+        if self._shown_at is not None and self.isVisible():
+            return True
         if not self._full_text:
             self.dismiss()
             return False
         parent = self.parentWidget()
-        if parent is not None and not parent.isVisible():
+        if parent is not None and (
+                not parent.isVisible() or parent.isMinimized()):
             self.dismiss()
             return False
         self._place()

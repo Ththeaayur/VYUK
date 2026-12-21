@@ -325,7 +325,10 @@ class WatcherEngineLifecycleMixin:
             return None
 
     def _record_held(self, kind, message, reason):
-        entry = (kind, message, reason)
+        if not isinstance(kind, str) \
+                or not isinstance(message, str):
+            return
+        entry = (kind, message[:1000], str(reason)[:80])
         if entry in self._held_recorded:
             return
         while len(self._held_recorded) >= 100:
@@ -363,7 +366,15 @@ class WatcherEngineLifecycleMixin:
         # suppression). Alarms are exempt and never travel this
         # path. With no quiet window set the gate allows, so a
         # default install's notices are unchanged.
+        if not isinstance(kind, str) or not kind.strip() \
+                or not isinstance(message, str) \
+                or not message.strip() \
+                or not isinstance(out, list):
+            return False
+        kind = kind.strip().lower()
+        message = " ".join(message.split())[:1000]
         if kind != "alarm":
+            _allowed = True
             try:
                 try:
                     from . import w7_wiring as _w7
@@ -371,17 +382,28 @@ class WatcherEngineLifecycleMixin:
                     from voice_assistant.core import w7_wiring as _w7
                 _allowed, _reason = _w7.quiet_gate_for_watchers(
                     self._now_fn())
-                if not _allowed:
-                    self._record_held(kind, message, "quiet hours")
-                    return False
             except Exception:  # noqa: BLE001 — a gate failure must not silence notices
-                pass
-        now = self._now_fn()
+                _allowed = True
+            if _allowed is not True:
+                self._record_held(kind, message, "quiet hours")
+                return False
+        try:
+            now = self._now_fn()
+        except Exception:
+            return False
+        if not isinstance(now, datetime):
+            return False
         key = (kind, message)
         with self._emit_lock:
+            def _age(at):
+                try:
+                    return (now - at).total_seconds()
+                except Exception:
+                    return None
+
             stale = [k for k, at in self._last_emitted.items()
-                     if not 0 <= (now - at).total_seconds()
-                     < SUPPRESS_SECONDS]
+                     if _age(at) is None
+                     or not 0 <= _age(at) < SUPPRESS_SECONDS]
             for k in stale:
                 del self._last_emitted[k]
             while len(self._last_emitted) >= 500:
@@ -391,12 +413,12 @@ class WatcherEngineLifecycleMixin:
                 return False
             self._emit_times = [
                 at for at in self._emit_times
-                if 0 <= (now - at).total_seconds()
-                < EMIT_FLOOD_WINDOW_SECONDS]
+                if _age(at) is not None
+                and 0 <= _age(at) < EMIT_FLOOD_WINDOW_SECONDS]
             self._priority_emit_times = [
                 at for at in self._priority_emit_times
-                if 0 <= (now - at).total_seconds()
-                < EMIT_FLOOD_WINDOW_SECONDS]
+                if _age(at) is not None
+                and 0 <= _age(at) < EMIT_FLOOD_WINDOW_SECONDS]
             if kind in PRIORITY_KINDS:
                 flood = (len(self._priority_emit_times)
                          >= EMIT_FLOOD_LIMIT)

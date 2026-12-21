@@ -108,7 +108,7 @@ def find_silero_weights(explicit: str | os.PathLike | None = None) -> Path | Non
     no-weights state, not an error.
     """
     candidates: list[Path] = []
-    if explicit:
+    if isinstance(explicit, (str, os.PathLike)) and str(explicit):
         candidates.append(Path(explicit))
     env = config_spec.env("VYUK_SILERO_VAD_ONNX").strip()
     if env:
@@ -185,7 +185,9 @@ class EnergyVAD:
     def rms(self, frame: np.ndarray) -> float:
         try:
             raw = np.asarray(frame)
-            if raw.dtype.kind == "c":
+            if raw.dtype.kind not in "fiu" or raw.ndim not in (1, 2):
+                return 0.0
+            if raw.ndim == 2 and 1 not in raw.shape:
                 return 0.0
             arr = raw.astype(np.float64).reshape(-1)
         except (TypeError, ValueError):
@@ -243,6 +245,7 @@ class SileroVAD:
         self.weights_path = find_silero_weights(weights)
         self._session = None
         self._error: str | None = None
+        self._run_failures = 0
         self._h = np.zeros(SILERO_STATE_SHAPE, dtype=np.float32)
         self._c = np.zeros(SILERO_STATE_SHAPE, dtype=np.float32)
         if self.weights_path is None:
@@ -277,7 +280,7 @@ class SileroVAD:
             return None
         try:
             raw = np.asarray(frame_16k_float)
-            if raw.dtype.kind == "c":
+            if raw.dtype.kind not in "fiu" or raw.ndim != 1:
                 return None
             arr = raw.astype(np.float32).reshape(-1)
         except (TypeError, ValueError):
@@ -307,15 +310,20 @@ class SileroVAD:
                         "ONNX run returned state with the wrong shape")
                 self._h = next_h
                 self._c = next_c
-            prob = float(np.asarray(out[0], dtype=np.float32).reshape(-1)[0])
+            flat = np.asarray(out[0], dtype=np.float32).reshape(-1)
+            if flat.size == 0:
+                raise ValueError("ONNX run returned an empty probability")
+            prob = float(flat[0])
             if not math.isfinite(prob):
-                self._session = None
-                self._error = "ONNX run returned a non-finite probability"
-                return None
+                raise ValueError(
+                    "ONNX run returned a non-finite probability")
+            self._run_failures = 0
             return min(1.0, max(0.0, prob))
         except Exception as e:  # noqa: BLE001
-            self._session = None
+            self._run_failures = getattr(self, "_run_failures", 0) + 1
             self._error = f"ONNX run failed: {e}"
+            if self._run_failures >= 3:
+                self._session = None
             return None
 
     def is_speech(self, frame_16k_float: np.ndarray) -> bool:

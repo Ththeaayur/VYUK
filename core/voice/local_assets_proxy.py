@@ -46,6 +46,13 @@ _DOWNLOAD_TIMEOUT_S = 60                 # per socket operation, not total
 
 
 def _human_size(num_bytes: int) -> str:
+    if isinstance(num_bytes, bool):
+        num_bytes = 0
+    try:
+        num_bytes = int(num_bytes)
+    except (TypeError, ValueError, OverflowError):
+        num_bytes = 0
+    num_bytes = min(max(num_bytes, 0), 1 << 62)
     if num_bytes >= 1_000_000_000:
         return f"{num_bytes / 1_000_000_000:.1f} GB"
     if num_bytes >= 1_000_000:
@@ -202,8 +209,19 @@ def zip_bomb_refusal(infos, archive_bytes: int) -> str | None:
     bomb verdict, so surprises here degrade to None."""
     try:
         members = list(infos)
-        total = sum(int(getattr(info, "file_size", 0) or 0)
-                    for info in members)
+        sizes = []
+        for info in members:
+            size = getattr(info, "file_size", 0) or 0
+            if isinstance(size, bool) or not isinstance(size, int) \
+                    or size < 0:
+                return ("Refused: this archive has an unreadable "
+                        "member size - nothing was extracted")
+            sizes.append(size)
+        total = sum(sizes)
+        if isinstance(archive_bytes, bool) \
+                or not isinstance(archive_bytes, int) \
+                or archive_bytes < 0:
+            archive_bytes = 0
         count = len(members)
         if archive_bytes and archive_bytes > 0:
             ratio = total / archive_bytes
@@ -239,8 +257,17 @@ def _tier_sha256(dest: Path) -> str | None:
     verification (the size floors still apply)."""
     found = model_tier_for(dest.name)
     if found:
-        return found[1].get("sha256") or None
-    return DOWNLOAD_SHA256.get(dest.name) or None
+        value = found[1].get("sha256")
+    else:
+        value = next((pin for name, pin in DOWNLOAD_SHA256.items()
+                      if name.casefold() == dest.name.casefold()), None)
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    if len(value) != 64 or any(c not in "0123456789abcdef"
+                                for c in value):
+        return None
+    return value
 
 
 _INTEGRITY_PREFIX = "INTEGRITY::"
@@ -269,9 +296,12 @@ def _known_download_bytes(dest: Path) -> int | None:
     if found:
         try:
             gb = float(found[1].get("gb") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
-        return int(gb * 1_000_000_000) if gb > 0 else None
+        if gb != gb or abs(gb) == float("inf") or gb <= 0 \
+                or gb > 100000:
+            return None
+        return int(gb * 1_000_000_000)
     try:
         from . import local_assets_vlm as _vlm
 
@@ -281,7 +311,8 @@ def _known_download_bytes(dest: Path) -> int | None:
         }
         for rel, size, _sha in _vlm.GRANITE_FILES:
             known[Path(rel).name] = size
-        value = known.get(dest.name)
+        value = next((size for name, size in known.items()
+                      if name.casefold() == dest.name.casefold()), None)
         return int(value) if value and int(value) > 0 else None
     except Exception:  # noqa: BLE001 — unknown size: header gate decides
         return None
@@ -307,27 +338,119 @@ def _preflight_refusal(dest: Path, required_bytes: int) -> str | None:
             str(dest.parent), int(required_bytes))
     except Exception:  # noqa: BLE001 — unreadable preflight: open
         return None
-    if verdict.get("error"):
+    if not isinstance(verdict, dict) or verdict.get("error"):
         return None
-    if verdict.get("ok"):
+    if verdict.get("ok") is True:
         return None
     try:
         free = int(verdict.get("free") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        free = 0
+    if isinstance(verdict.get("free"), bool) or free < 0:
         free = 0
     return _rp.preflight_refusal_text(
         str(dest.parent), int(required_bytes), free)
+
+
+def _clean_label(label) -> str:
+    cleaned = "".join(
+        " " if ord(c) < 32 or ord(c) == 127 else c
+        for c in str(label or "file")
+        if not (0x202A <= ord(c) <= 0x202E
+                or 0x2066 <= ord(c) <= 0x2069
+                or ord(c) in (0x200B, 0x200C, 0x200D, 0xFEFF)))
+    text = " ".join(cleaned.split())
+    return text[:80] or "file"
+
+
+def _parse_content_length(value) -> int | None:
+    if value is None:
+        return 0
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return 0
+    if not text.isascii() or not text.isdigit() or len(text) > 18:
+        return None
+    return int(text)
+
+
+def _parse_content_range(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text.lower().startswith("bytes "):
+        return None
+    span, sep, total_text = text[6:].strip().partition("/")
+    start_text, dash, end_text = span.partition("-")
+    if not sep or not dash:
+        return None
+    start_text, end_text, total_text = (
+        start_text.strip(), end_text.strip(), total_text.strip())
+    if not (start_text.isascii() and start_text.isdigit()
+            and end_text.isascii() and end_text.isdigit()
+            and len(start_text) <= 18 and len(end_text) <= 18
+            and len(total_text) <= 18):
+        return None
+    if total_text == "*":
+        total = None
+    elif total_text.isascii() and total_text.isdigit():
+        total = int(total_text)
+    else:
+        return None
+    start, end = int(start_text), int(end_text)
+    if end < start or (total is not None and end >= total):
+        return None
+    return start, end, total
+
+
+def _usable_download_url(url) -> bool:
+    if not isinstance(url, str) or not url or len(url) > 8192:
+        return False
+    if any(ord(c) <= 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme.lower() not in ("http", "https"):
+            return False
+        if not parts.hostname:
+            return False
+        _port = parts.port
+    except Exception:  # noqa: BLE001 — a garbled address is unusable
+        return False
+    return True
 
 
 _ACTIVE_DOWNLOADS = {}
 _ACTIVE_DOWNLOADS_GUARD = threading.Lock()
 
 
+def _safe_progress(progress_cb):
+    if not callable(progress_cb):
+        return lambda _line: None
+
+    def emit(line):
+        try:
+            progress_cb(line)
+        except Exception:
+            pass
+
+    return emit
+
+
 def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
                   label: str,
                   cancel_event: threading.Event | None = None,
                   progress_asset: str | None = None) -> str | None:
-    key = str(dest)
+    label = _clean_label(label)
+    if not _usable_download_url(url):
+        return f"The {label} download address is not usable."
+    if not isinstance(dest, (str, os.PathLike)) or not str(dest):
+        return f"The {label} download destination is not usable."
+    dest = Path(dest)
+    progress_cb = _safe_progress(progress_cb)
+    key = os.path.normcase(os.path.abspath(str(dest)))
     with _ACTIVE_DOWNLOADS_GUARD:
         lock = _ACTIVE_DOWNLOADS.get(key)
         if lock is None:
@@ -391,6 +514,8 @@ def _download_file_inner(url: str, dest: Path,
     the usual error plumbing.
     """
     from . import local_assets as _la  # INTENTIONAL: facade-at-call-time for batch-3 progress names
+    label = _clean_label(label)
+    progress_cb = _safe_progress(progress_cb)
     # Gate C (P2-2): the power/network policy, enforced at this
     # download entry point — every asset download in the tree
     # funnels through here (ensure_* paths and the toolbox
@@ -436,7 +561,10 @@ def _download_file_inner(url: str, dest: Path,
                 return _refusal
     opener, proxy_desc = _build_opener(url)
     if proxy_desc:
-        progress_cb(f"Downloading via proxy {proxy_desc}")
+        try:
+            progress_cb(f"Downloading via proxy {proxy_desc}")
+        except Exception:
+            pass
     result = _download_once(url, dest, progress_cb, label,
                             cancel_event, progress_asset, opener)
     integrity = _integrity_error(result)
@@ -455,10 +583,13 @@ def _download_file_inner(url: str, dest: Path,
     mirror = _mirror_variant(url)
     if mirror is None:
         return result
-    progress_cb(
-        f"{label}: huggingface.co didn't answer — "
-        "retrying via the hf-mirror.com mirror…"
-    )
+    try:
+        progress_cb(
+            f"{label}: huggingface.co didn't answer — "
+            "retrying via the hf-mirror.com mirror…"
+        )
+    except Exception:
+        pass
     mirror_opener, _mirror_desc = _build_opener(mirror)
     retry = _download_once(mirror, dest, progress_cb, label,
                            cancel_event, progress_asset, mirror_opener)
@@ -501,17 +632,42 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
     happens here, before download_file ever needs its mirror
     fallback. `_range_retried` latches the single retry."""
     from . import local_assets as _la  # INTENTIONAL: facade-at-call-time for batch-3 progress names
+    label = _clean_label(label)
+    progress_cb = _safe_progress(progress_cb)
+    if not _usable_download_url(url):
+        return f"The {label} download address is not usable."
     if opener is None:
         opener, _desc = _build_opener(url)
     part = dest.with_suffix(dest.suffix + ".part")
 
     def cancelled() -> bool:
-        return cancel_event is not None and cancel_event.is_set()
+        try:
+            return cancel_event is not None \
+                and cancel_event.is_set() is True
+        except Exception:
+            return False
 
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if cancelled():
             return "CANCELLED"
+        try:
+            part_stat = part.lstat()
+        except FileNotFoundError:
+            part_stat = None
+        if part_stat is not None:
+            import stat as _stat
+
+            if part.is_symlink() or not _stat.S_ISREG(part_stat.st_mode):
+                err_text = (
+                    f"The {label} download could not start because "
+                    "its saved partial file is not a regular file. "
+                    "Remove it and download again.")
+                if progress_asset:
+                    _la._progress_update(
+                        progress_asset, done=0, state="error",
+                        error=err_text)
+                return _INTEGRITY_PREFIX + err_text
         existing = _size(part)
         headers = {"User-Agent": "VYUK/local-assets"}
         if existing > 0:
@@ -525,23 +681,49 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                     final_url = str(geturl() or url)
                 except Exception:
                     final_url = url
-            status = getattr(resp, "status", 200) or 200
-            length = resp.headers.get("Content-Length") if resp.headers else None
-            try:
-                length_val = int(length) if length else 0
-            except ValueError:
-                length_val = 0
+            status = getattr(resp, "status", 200)
+            if isinstance(status, bool) or not isinstance(status, int) \
+                    or status not in (200, 206):
+                return (f"The {label} download did not finish. "
+                        "The server sent an unexpected reply.")
+            length = resp.headers.get("Content-Length") \
+                if resp.headers else None
+            length_val = _parse_content_length(length)
+            if length_val is None:
+                return (f"The {label} download did not finish. "
+                        "The server sent an unreadable size.")
+            parsed_range = None
+            if status == 206:
+                parsed_range = _parse_content_range(
+                    resp.headers.get("Content-Range")
+                    if resp.headers else None)
+                if parsed_range is None:
+                    if existing > 0 and not _range_retried:
+                        try:
+                            part.unlink()
+                        except OSError:
+                            pass
+                        progress_cb(
+                            f"{label}: the saved partial download "
+                            "can't be resumed - starting this file "
+                            "fresh.")
+                        return _download_once(
+                            url, dest, progress_cb, label,
+                            cancel_event, progress_asset, opener,
+                            _range_retried=True)
+                    return (f"The {label} download did not finish. "
+                            "The server sent an unreadable resume "
+                            "range.")
+                range_start, range_end, range_total = parsed_range
+                segment = range_end - range_start + 1
+                if range_total is None or range_end + 1 != range_total \
+                        or (length_val and length_val != segment):
+                    return (f"The {label} download did not finish. "
+                            "The server sent only part of the file.")
+                length_val = segment
 
-            if existing > 0 and status == 206:
-                range_header = resp.headers.get("Content-Range") \
-                    if resp.headers else None
-                range_start = None
-                if isinstance(range_header, str) and \
-                        range_header.strip().lower().startswith("bytes "):
-                    start_text = range_header.strip()[6:].split(
-                        "-", 1)[0].strip()
-                    if start_text.isdigit():
-                        range_start = int(start_text)
+            if status == 206:
+                range_start = parsed_range[0]
                 if range_start != existing:
                     if not _range_retried:
                         try:
@@ -562,8 +744,8 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                 # we already have plus what this response will send.
                 downloaded = existing
                 total = existing + length_val if length_val else 0
-                prefix = "Resuming"
-                mode = "ab"
+                prefix = "Resuming" if existing else "Downloading"
+                mode = "ab" if existing else "wb"
                 if total > 0:
                     progress_cb(f"Resuming {label} — {int(downloaded * 100 / total)}%")
                 else:
@@ -578,6 +760,22 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                 prefix = "Downloading"
                 mode = "wb"
 
+            _known_cap = _known_download_bytes(dest)
+            if total > 0 and _known_cap and total > (
+                    int(_known_cap * 1.25) + 1024 * 1024):
+                err_text = (
+                    f"The {label} download arrived larger "
+                    "than expected, so the bad file was "
+                    "removed. Download it again.")
+                if progress_asset:
+                    _la._progress_update(
+                        progress_asset, done=downloaded,
+                        state="error", error=err_text)
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+                return _INTEGRITY_PREFIX + err_text
             if progress_asset:
                 # The response headers are open: the total (when the
                 # server declared one) and the resumed byte count are
@@ -611,7 +809,7 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             else:
                 last_pct = -2
             last_mb_step = downloaded // (10 * 1024 * 1024)
-            first_chunk = not (existing > 0 and status == 206)
+            first_chunk = mode == "wb"
             content_type = resp.headers.get("Content-Type", "") \
                 if getattr(resp, "headers", None) else ""
             pending = None
@@ -637,6 +835,10 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                     _la._progress_update(progress_asset, done=downloaded,
                                          state="paused")
                 return "CANCELLED"
+            known_cap = _known_download_bytes(dest)
+            hard_cap = total if total > 0 else (
+                int(known_cap * 1.25) + 1024 * 1024
+                if known_cap else 0)
             with open(part, mode) as out:
                 while True:
                     if pending is not None:
@@ -653,6 +855,21 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                         break
                     out.write(chunk)
                     downloaded += len(chunk)
+                    if hard_cap and downloaded > hard_cap:
+                        err_text = (
+                            f"The {label} download arrived larger "
+                            "than expected, so the bad file was "
+                            "removed. Download it again.")
+                        if progress_asset:
+                            _la._progress_update(
+                                progress_asset, done=downloaded,
+                                state="error", error=err_text)
+                        out.close()
+                        try:
+                            part.unlink()
+                        except OSError:
+                            pass
+                        return _INTEGRITY_PREFIX + err_text
                     if progress_asset and (
                         downloaded - tracked >= 262144 or downloaded >= total
                     ):
@@ -680,8 +897,19 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
             if progress_asset:
                 _la._progress_update(progress_asset, done=downloaded, state="paused")  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
             return "CANCELLED"
+        if total > 0 and downloaded > total:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            err_text = (f"The {label} download arrived larger "
+                        "than expected, so the bad file was "
+                        "removed. Download it again.")
+            if progress_asset:
+                _la._progress_update(progress_asset, done=downloaded,
+                                 state="error", error=err_text)
+            return _INTEGRITY_PREFIX + err_text
         if total > 0 and downloaded != total:
-            # Short read: keep the .part so the next attempt resumes.
             err_text = (f"The {label} download stopped before "
                         "it finished. It will resume next "
                         "time.")

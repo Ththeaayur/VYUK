@@ -130,6 +130,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 __all__ = [
@@ -338,6 +339,27 @@ def _landing_default_capture():
     return _capture_screen_bytes()
 
 
+def _landing_fold(value) -> str:
+    text = value if isinstance(value, str) else ""
+    text = unicodedata.normalize("NFKC", text)
+    for src, dst in (("\u2018", "'"), ("\u2019", "'"),
+                     ("\u201c", '"'), ("\u201d", '"'),
+                     ("\u2010", "-"), ("\u2011", "-"),
+                     ("\u2012", "-"), ("\u2013", "-"),
+                     ("\u2014", "-"), ("-", " ")):
+        text = text.replace(src, dst)
+    return " ".join(text.split()).casefold()
+
+
+def _landing_echo(value, cap=120) -> str:
+    text = value if isinstance(value, str) else str(value or "")
+    text = "".join(ch for ch in text
+                   if unicodedata.category(ch) not in ("Cc", "Cf"))
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap].rstrip() + "..."
+    return text
+
 def _landing_normalised_contains(text: str, target: str) -> bool:
     """True when the target text appears in the vision read.
 
@@ -346,9 +368,22 @@ def _landing_normalised_contains(text: str, target: str) -> bool:
     still counts. The target itself is never shortened: a
     partial match is not a landing.
     """
-    norm = " ".join(str(text or "").split()).casefold()
-    want = " ".join(str(target or "").split()).casefold()
-    return bool(want) and want in norm
+    norm = _landing_fold(text)
+    want = _landing_fold(target).strip(" .,;:!?")
+    if not want:
+        return False
+    start = 0
+    while True:
+        idx = norm.find(want, start)
+        if idx < 0:
+            return False
+        before = norm[idx - 1] if idx > 0 else ""
+        after_at = idx + len(want)
+        after = norm[after_at] if after_at < len(norm) else ""
+        if not (want[0].isalnum() and before.isalnum()) \
+                and not (want[-1].isalnum() and after.isalnum()):
+            return True
+        start = idx + 1
 
 
 def _landing_leading_yes_no(text: str):
@@ -359,23 +394,66 @@ def _landing_leading_yes_no(text: str):
     — "maybe", "the screen shows…", an empty reply — is
     inconclusive, never a guess.
     """
-    first = (str(text or "").strip().strip("\"'").split() or [""])[0]
+    cleaned = str(text or "").replace("\u2019", "'")
+    words = cleaned.strip().strip("\"'").split()
+    first = (words or [""])[0]
     first = first.strip(".,;:!?").casefold()
+    if first not in ("yes", "no"):
+        return None
+    rest = " " + " ".join(words[1:]).casefold() + " "
     if first == "yes":
-        return "yes"
-    if first == "no":
-        return "no"
-    return None
+        markers = (" but ", " however", " actually",
+                   "nothing opened", "nothing happened",
+                   "nothing changed", "did not", "didn't",
+                   "not opened", "not landed", "not really",
+                   "not at all", "failed to", "never appeared",
+                   "never opened", "still closed", "unchanged",
+                   "no change", "does not appear", "isn't open",
+                   "is not open", "was not ", "were not ",
+                   "cannot see", "can't see", "not visible",
+                   "no dialog", "no window", "no popup",
+                   "no sign of", "is missing", "not there",
+                   "isn't there", "nothing is visible",
+                   "nothing visible", "hasn't opened",
+                   "has not opened", "hasn't appeared",
+                   "still not", "not present", "is absent",
+                   "didn't appear", "not shown", "window closed",
+                   "it closed", "it failed", "has failed")
+    else:
+        markers = (" but ", " however", " actually",
+                   "it opened", "it landed", "is open",
+                   "did land", "did open", "has opened",
+                   "now open", "is visible", "appeared",
+                   "it worked", "is there", "everything opened",
+                   "click landed", "it succeeded", "now visible",
+                   "is showing", "window opened", "has landed",
+                   "opened successfully", "dialog is open")
+    if any(marker in rest for marker in markers):
+        return None
+    return first
 
 
 def _landing_question(kind: str, target: str) -> str:
     """The one yes/no question the describe leg is asked."""
+    shown = _landing_echo(target)
     if kind == "drag_file":
-        return (f"Is {target}? Answer yes or no first, then one "
+        return (f"Is {shown}? Answer yes or no first, then one "
                 "short sentence.")
-    return (f"Did clicking '{target}' open, activate, or select it? "
+    return (f"Did clicking '{shown}' open, activate, or select it? "
             "Answer yes or no first, then one short sentence.")
 
+
+def _landing_reason_detail(result):
+    if not isinstance(result, dict):
+        return "vision read failed", ""
+    reason = result.get("reason")
+    detail = result.get("detail")
+    reason = _landing_echo(reason, 120) \
+        if isinstance(reason, str) and reason.strip() \
+        else "vision read failed"
+    detail = _landing_echo(detail, 200) \
+        if isinstance(detail, str) and detail.strip() else ""
+    return reason, detail
 
 def hands_landing_check(kind: str, target: str, base_message: str, *,
                         capture=None, describe=None,
@@ -455,14 +533,25 @@ def hands_landing_check(kind: str, target: str, base_message: str, *,
         except Exception as exc:  # noqa: BLE001 — status is a record
             return unverified(
                 base, f"vision status could not be read ({exc})")
-        leg_status = (status or {}).get(leg) or {}
-        if not leg_status.get("ready"):
-            missing = "; ".join(leg_status.get("missing")
-                                or ["weights not on disk"])
+        leg_status = status.get(leg) if isinstance(status, dict) \
+            else None
+        if not isinstance(leg_status, dict):
+            leg_status = {}
+        if leg_status.get("ready") is not True:
+            raw_missing = leg_status.get("missing")
+            if isinstance(raw_missing, (list, tuple)):
+                parts = [_landing_echo(item, 80)
+                         for item in raw_missing[:5]
+                         if isinstance(item, str) and item.strip()]
+            elif isinstance(raw_missing, str) and raw_missing.strip():
+                parts = [_landing_echo(raw_missing, 80)]
+            else:
+                parts = []
+            missing = "; ".join(parts or ["weights not on disk"])
             return unverified(
                 base, f"{leg} not ready — {missing}")
-        describe_fn = backend.describe
-        read_fn = backend.read_page
+        describe_fn = getattr(backend, "describe", None)
+        read_fn = getattr(backend, "read_page", None)
     else:
         describe_fn = describe
         read_fn = read_page
@@ -483,10 +572,8 @@ def hands_landing_check(kind: str, target: str, base_message: str, *,
             result = read_fn(image)
         except Exception as exc:  # noqa: BLE001 — read is a record
             return unverified(base, f"vision read failed ({exc})")
-        if not isinstance(result, dict) or not result.get("ok"):
-            reason = (result or {}).get("reason") \
-                or "vision read failed"
-            detail = (result or {}).get("detail") or ""
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            reason, detail = _landing_reason_detail(result)
             return unverified(
                 base, "vision could not read the screen "
                 f"({reason}{': ' + detail if detail else ''})")
@@ -494,12 +581,14 @@ def hands_landing_check(kind: str, target: str, base_message: str, *,
                                         target):
             return verified(
                 base + " Vision check: the text is on screen.",
-                f"vision read confirms {target!r} present")
+                f"vision read confirms {_landing_echo(target)!r} "
+                "present")
         verb = "typing" if kind == "type" else "paste"
         return Outcome(
             False,
             base + " Vision check: the text is not on screen — "
-            f"the {verb} did not land (looked for {target!r}).",
+            f"the {verb} did not land (looked for "
+            f"{_landing_echo(target)!r}).",
             "landing: text absent from vision read",
             _LANDING_FAILED_KIND)
     if describe_fn is None:
@@ -509,9 +598,8 @@ def hands_landing_check(kind: str, target: str, base_message: str, *,
         result = describe_fn(image, _landing_question(kind, target))
     except Exception as exc:  # noqa: BLE001 — describe is a record
         return unverified(base, f"vision describe failed ({exc})")
-    if not isinstance(result, dict) or not result.get("ok"):
-        reason = (result or {}).get("reason") or "vision read failed"
-        detail = (result or {}).get("detail") or ""
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        reason, detail = _landing_reason_detail(result)
         return unverified(
             base, "vision could not read the screen "
             f"({reason}{': ' + detail if detail else ''})")
@@ -520,12 +608,12 @@ def hands_landing_check(kind: str, target: str, base_message: str, *,
         return verified(
             base + " Vision check: the landing is confirmed "
             "on screen.",
-            f"vision confirms {target!r}")
+            f"vision confirms {_landing_echo(target)!r}")
     if verdict == "no":
         return Outcome(
             False,
             base + " Vision check: the screen shows it did not "
-            f"land (looked for {target!r}).",
+            f"land (looked for {_landing_echo(target)!r}).",
             "landing: vision says not landed",
             _LANDING_FAILED_KIND)
     return unverified(
@@ -710,7 +798,13 @@ def clipboard_equals(expected: str):
     """
     if expected is None:
         expected = ""
-    expected = str(expected)
+    if not isinstance(expected, str):
+        return (False,
+                "the expected clipboard text was not given as text")
+    if len(expected) > 1000000:
+        return (False,
+                "the expected clipboard text is over the "
+                "1000000-character clipboard cap")
     try:
         from .desktop.desktop_clipboard import (
             clipboard_text_chars, read_clipboard_text_prefix)
@@ -785,7 +879,9 @@ def _clipboard_files_windows():
             if not handle:
                 return []
             count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
-            if count > 100000:
+            if isinstance(count, bool) \
+                    or not isinstance(count, int) or count < 0 \
+                    or count > 100000:
                 return None
             paths = []
             for index in range(min(count, 1000)):
@@ -826,12 +922,15 @@ def _clipboard_files_xclip():
         from urllib.parse import unquote, urlparse
 
         paths = []
-        for line in (completed.stdout or "").splitlines():
+        for line in (completed.stdout or "").splitlines()[:1001]:
             line = line.strip()
-            if not line:
+            if not line or line.startswith("#"):
                 continue
             parsed = urlparse(line)
             if parsed.scheme and parsed.scheme != "file":
+                continue
+            if parsed.netloc and parsed.netloc.lower() not in (
+                    "localhost",):
                 continue
             raw = unquote(parsed.path or line)
             if raw:
@@ -849,7 +948,8 @@ def clipboard_files_equal(expected_path):
     when it holds different files, no files, or cannot be read
     back at all. Never raises, never re-acts.
     """
-    if expected_path is None or str(expected_path) == "":
+    if not isinstance(expected_path, (str, Path)) \
+            or str(expected_path) == "":
         return False, "no file path to look for on the clipboard"
     try:
         wanted = str(Path(str(expected_path)).expanduser().resolve())
@@ -864,11 +964,18 @@ def clipboard_files_equal(expected_path):
     if found is None:
         return (False,
                 "no file-list read-back available on this system")
+    if not isinstance(found, (list, tuple)) or any(
+            not isinstance(p, str) or not p for p in found):
+        return False, "could not read the clipboard file list"
     try:
         have = [str(Path(p).expanduser().resolve()) for p in found]
     except Exception as exc:  # noqa: BLE001 — unreadable entry
         return False, "could not read the clipboard file list: %s" % exc
-    if have == [wanted]:
+    if _sys.platform.startswith("win"):
+        matches = [h.casefold() for h in have] == [wanted.casefold()]
+    else:
+        matches = have == [wanted]
+    if matches:
         return True, "%s is on the clipboard as a file" % wanted
     if not have:
         return False, "the clipboard holds no files"
@@ -1424,14 +1531,23 @@ def window_topmost(hwnd):
             return (None,
                     "no window read-back available on this system "
                     "(not Windows)")
+        if type(hwnd) is not int or hwnd <= 0:
+            return (None,
+                    "could not read the window style: the "
+                    "window handle is not a whole number")
         user32 = ctypes.windll.user32
         _GWL_EXSTYLE = -20
         _WS_EX_TOPMOST = 0x00000008
-        if not user32.IsWindow(int(hwnd)):
+        exists = user32.IsWindow(hwnd)
+        if exists is not True and not (
+                type(exists) is int and exists != 0):
             return (None,
                     "could not read the window style: the "
                     "window may no longer exist")
-        style = user32.GetWindowLongW(int(hwnd), _GWL_EXSTYLE)
+        style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+        if type(style) is not int:
+            return (None,
+                    "could not read the window style")
         return (bool(style & _WS_EX_TOPMOST),
                 "window style reads %s topmost"
                 % ("with" if style & _WS_EX_TOPMOST else "without"))

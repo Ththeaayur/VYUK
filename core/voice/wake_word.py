@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import unicodedata
 import time
 from collections.abc import Callable
 
@@ -67,19 +68,30 @@ WAKE_POLL_S = 0.06
 
 
 def _normalize_wake_phrase(phrase) -> str:
+    if not isinstance(phrase, str):
+        return ""
+    phrase = unicodedata.normalize("NFC", phrase)
+    phrase = "".join(ch for ch in phrase if ch not in
+                     "\u200b\u200c\u200d\ufeff\u202a\u202b"
+                     "\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
     tokens = []
-    for token in str(phrase or "").lower().split():
+    for token in phrase.lower().replace("-", " ").split():
         if token.strip(".,!?;:\"(){}<>") == "[unk]":
             return ""
-        token = token.strip(".,!?;:\"()[]{}<>")
+        token = token.strip(".,!?;:\"'()[]{}<>")
         if token:
             tokens.append(token)
-    if not tokens:
+    if not tokens or len(tokens) > 6:
         return ""
-    return " ".join(tokens)
+    joined = " ".join(tokens)
+    return joined if len(joined) <= 64 else ""
 
 
 def _match_tokens(tokens: list[str], wake_words: list[str]) -> str | None:
+    if isinstance(wake_words, str):
+        wake_words = [wake_words]
+    elif not isinstance(wake_words, (list, tuple)):
+        return None
     phrases = []
     for phrase in wake_words:
         normalized = _normalize_wake_phrase(phrase)
@@ -112,12 +124,18 @@ def _match_tokens(tokens: list[str], wake_words: list[str]) -> str | None:
 def _match_wake_phrase(text: str, wake_words: list[str]) -> str | None:
     if not text:
         return None
+    if not isinstance(text, str):
+        return None
+    text = unicodedata.normalize("NFC", text)
+    text = "".join(ch for ch in text if ch not in
+                   "\u200b\u200c\u200d\ufeff\u202a\u202b"
+                   "\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
     tokens = []
-    for token in str(text).lower().split():
+    for token in text.lower().replace("-", " ").split():
         if token == "[unk]":
             tokens.append(token)
             continue
-        token = token.strip(".,!?;:\"()[]{}<>")
+        token = token.strip(".,!?;:\"'()[]{}<>")
         if token:
             tokens.append(token)
     if not tokens:
@@ -141,8 +159,19 @@ def _match_from_result(result: dict, wake_words: list[str]) -> str | None:
     if not isinstance(result, dict):
         return None
     raw_text = result.get("text")
-    text = raw_text.lower() if isinstance(raw_text, str) else ""
-    tokens = text.split()
+    text = unicodedata.normalize("NFC", raw_text) \
+        if isinstance(raw_text, str) else ""
+    text = "".join(ch for ch in text if ch not in
+                   "\u200b\u200c\u200d\ufeff\u202a\u202b"
+                   "\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+    tokens = []
+    for token in text.lower().replace("-", " ").split():
+        if token == "[unk]":
+            tokens.append(token)
+            continue
+        token = token.strip(".,!?;: \"()[]{}<>")
+        if token:
+            tokens.append(token)
     if not tokens:
         return None
     return _match_tokens(tokens, wake_words)
@@ -155,21 +184,29 @@ def _result_word_confidences(result: dict) -> list[tuple[str, float | None]]:
     "result" array (older decoders, "[unk]"-only finals) yields
     an empty list. Pure — never raises on odd shapes."""
     pairs: list[tuple[str, float | None]] = []
-    try:
-        entries = result.get("result") or []
-    except AttributeError:
+    if not isinstance(result, dict):
         return pairs
-    for entry in entries:
+    entries = result.get("result")
+    if not isinstance(entries, (list, tuple)):
+        return pairs
+    for entry in entries[:100]:
         if not isinstance(entry, dict):
             continue
-        word = str(entry.get("word") or "")
+        raw_word = entry.get("word")
+        if not isinstance(raw_word, str):
+            continue
+        word = " ".join(raw_word.split())[:64]
+        word = "".join(ch for ch in word if ch.isprintable()
+                       and ch not in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\ufeff")
         if not word:
             continue
         conf = entry.get("conf")
-        try:
-            conf = float(conf) if conf is not None else None
-        except (TypeError, ValueError):
+        if isinstance(conf, bool) or not isinstance(conf, (int, float)):
             conf = None
+        else:
+            conf = float(conf)
+            if not math.isfinite(conf) or conf < 0 or conf > 1:
+                conf = None
         pairs.append((word, conf))
     return pairs
 
@@ -200,8 +237,16 @@ def _log_wake_confidences(result: dict, source: str = "final") -> None:
     base for sizing any future partial-firing policy. A result
     carrying no word array still logs its text, so an empty line
     is never mistaken for missing data."""
-    text = str((result or {}).get("text") or "").strip()
-    pairs = _result_word_confidences(result or {})
+    if not isinstance(result, dict):
+        return
+    raw_text = result.get("text")
+    text = " ".join(raw_text.split())[:200] \
+        if isinstance(raw_text, str) else ""
+    text = "".join(ch for ch in text if ch.isprintable()
+                   and ch not in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\ufeff")
+    source = " ".join(str(source or "final").split())[:20] \
+        or "final"
+    pairs = _result_word_confidences(result)
     if pairs:
         detail = " ".join(
             f"{word}={conf:.2f}" if conf is not None else f"{word}=?"
@@ -222,14 +267,28 @@ def _match_partial_text(partial: str, wake_words: list[str]) -> str | None:
     word — the supernova trap), and a mere prefix ("via", "hey
     via") or a phrase embedded in more speech never matches:
     unlike finals, a partial gets no span search at all."""
-    text = " ".join((partial or "").strip().lower().split())
+    if not isinstance(partial, str):
+        return None
+    cleaned = unicodedata.normalize("NFC", partial)
+    cleaned = "".join(ch for ch in cleaned if ch not in
+                      "\u200b\u200c\u200d\ufeff\u202a\u202b"
+                      "\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+    text = " ".join(token.strip(".,!?;: \"'()[]{}<>")
+                    for token in cleaned.strip()
+                    .lower().replace("-", " ").split())
+    text = " ".join(text.split())
     if not text:
         return None
     if "[unk]" in text.split():
         return None
+    if isinstance(wake_words, str):
+        wake_words = [wake_words]
+    elif not isinstance(wake_words, (list, tuple)):
+        return None
     for phrase in wake_words:
-        if text == _normalize_wake_phrase(phrase):
-            return _normalize_wake_phrase(phrase)
+        normalized = _normalize_wake_phrase(phrase)
+        if normalized and text == normalized:
+            return normalized
     return None
 
 
@@ -434,10 +493,12 @@ class WakeWordDetector:
                 words = []
             self.wake_phrase_alt_error = ""
         normalized_words = []
-        for word in words:
+        for word in words[:64]:
             normalized = _normalize_wake_phrase(word)
             if normalized and normalized not in normalized_words:
                 normalized_words.append(normalized)
+            if len(normalized_words) >= 16:
+                break
         self.wake_words = normalized_words
         # Sensitivity (v5.17, A6) — legacy chain only. The base
         # values are the pre-v5.17 literals (SR energy 300,
@@ -610,16 +671,27 @@ class WakeWordDetector:
                 seconds=2.5)
         except Exception:
             return []
+        if not isinstance(chunks, (list, tuple)):
+            return []
         idx = next(
             (i for i, chunk in enumerate(chunks) if chunk is marker),
             None,
         )
         if idx is None:
             return []
-        return [
-            np.asarray(chunk, dtype=np.int16).tobytes()
-            for chunk in chunks[idx + 1:idx + 1 + int(max_chunks)]
-        ]
+        out = []
+        for chunk in chunks[idx + 1:idx + 1 + int(max_chunks)]:
+            if isinstance(chunk, (bytes, bytearray)):
+                out.append(bytes(chunk[:len(chunk) - len(chunk) % 2]))
+                continue
+            try:
+                arr = np.asarray(chunk)
+            except Exception:
+                continue
+            if arr.dtype.kind not in "iu" or arr.ndim != 1:
+                continue
+            out.append(arr.astype(np.int16).tobytes())
+        return out
 
     _lock_creation_lock = threading.Lock()
 
@@ -705,6 +777,9 @@ class WakeWordDetector:
         """Manually trigger wake-word activation."""
         if not self.enabled:
             return False
+        if time.monotonic() < getattr(self, "_cooldown_until", 0.0):
+            return False
+        self._cooldown_until = time.monotonic() + _WAKE_REFRACTORY_S
         self._note_wake_fire()
         if self.on_wake:
             try:
@@ -954,6 +1029,12 @@ class WakeWordDetector:
             except Exception:
                 time.sleep(0.2)
                 continue
+            if isinstance(level, bool) \
+                    or not isinstance(level, (int, float)) \
+                    or not math.isfinite(float(level)) or level < 0:
+                time.sleep(WAKE_POLL_S)
+                continue
+            level = float(level)
             energy_history.append(level)
             if len(energy_history) > 30:
                 energy_history.pop(0)

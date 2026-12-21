@@ -91,6 +91,8 @@ class LocalLiveSessionBuiltinMixin:
         MAX_TOOL_REPAIRS per turn (one shared _RepairBudget); past
         the cap the turn ends with TOOL_SHAPE_FALLBACK instead of
         looping."""
+        if not isinstance(user_text, str):
+            user_text = ""
         user_msg = {"role": "user", "content": user_text}
         self._history.append(user_msg)
         self._history = self._history[-HISTORY_CAP:]
@@ -100,8 +102,9 @@ class LocalLiveSessionBuiltinMixin:
         # minus the reply (512 tokens) and a safety margin (128).
         # See the section comment above _est_tokens for the overflow
         # this fixes (the legacy protocol alone was ~11,400 tokens).
-        total_budget = local_assets.effective_n_ctx() - 512 - 128
-        _msg_cap = max(2000, int(total_budget * 0.5 * 3.2))
+        total_budget = max(
+            256, local_assets.effective_n_ctx() - 512 - 128)
+        _msg_cap = max(200, int(total_budget * 0.5 * 3.2))
         if isinstance(user_text, str) and len(user_text) > _msg_cap:
             user_msg = {"role": "user", "content":
                         user_text[:_msg_cap]
@@ -201,23 +204,55 @@ class LocalLiveSessionBuiltinMixin:
         turn_allowance = min(480, total_budget // 4)
         assembly_target = total_budget - turn_allowance
         protocol_budget = max(
-            300, assembly_target - _est_tokens(system, model=self._llama) - 192)
+            0, 300 if assembly_target >= 1024 else 0,
+            assembly_target - _est_tokens(system, model=self._llama) - 192)
         system += _render_tool_protocol(protocol_budget,
                                         query=user_text,
                                         model=self._llama)
 
-        window = self._history[-(HISTORY_WINDOW + 1):-1]
+        window = [
+            {"role": str(m.get("role") or "user"),
+             "content": m.get("content")}
+            for m in self._history[-(HISTORY_WINDOW + 1):-1]
+            if isinstance(m, dict)
+            and isinstance(m.get("content"), str)
+        ]
         messages = (
             [{"role": "system", "content": system}]
             + window
             + [user_msg]
         )
-        while (len(window) > 2
-               and _est_tokens("".join(m["content"] for m in messages),
-                               model=self._llama)
-               > assembly_target):
+
+        def _assembled_tokens():
+            return _est_tokens(
+                "".join(m["content"] for m in messages),
+                model=self._llama)
+
+        while window and _assembled_tokens() > assembly_target:
             window.pop(0)
             messages.pop(1)
+        for _ in range(4):
+            excess = _assembled_tokens() - assembly_target
+            if excess <= 0:
+                break
+            cut = int(excess * 3.2) + 64
+            if len(system) > 200:
+                system = system[:max(0, len(system) - cut)] \
+                    + "\n[context trimmed to fit]"
+                messages[0] = {"role": "system", "content": system}
+            elif len(user_msg["content"]) > 200:
+                user_msg = {
+                    "role": "user",
+                    "content": user_msg["content"][
+                        :max(0, len(user_msg["content"]) - cut)]
+                    + "\n[message trimmed to fit the on-device "
+                      "brain context]",
+                }
+                messages[-1] = user_msg
+                if self._history:
+                    self._history[-1] = user_msg
+            else:
+                break
 
         loop = asyncio.get_running_loop()
         if self._llama is None:

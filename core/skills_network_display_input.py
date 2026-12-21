@@ -243,9 +243,27 @@ def _find_windows(title_substring: str):
         return [], "That needs part of a window's title, e.g. 'Chrome'."
     from .desktop.control import _enum_windows  # Phase 3 D4a: control hub moved to core/desktop/
 
-    matches = [(h, t) for h, t in _enum_windows() if needle in t.lower()]
+    raw_windows = _enum_windows()
+    matches = []
+    seen_hwnds = set()
+    if isinstance(raw_windows, (list, tuple)):
+        for entry in raw_windows:
+            try:
+                entry_hwnd, entry_title = entry
+            except Exception:
+                continue
+            if type(entry_hwnd) is not int or entry_hwnd <= 0:
+                continue
+            if not isinstance(entry_title, str):
+                continue
+            if entry_hwnd in seen_hwnds:
+                continue
+            seen_hwnds.add(entry_hwnd)
+            if needle in entry_title.lower():
+                matches.append((entry_hwnd, entry_title))
     if not matches:
-        return [], f"No window found with title containing '{title_substring}'."
+        return [], (f"No window found with title containing "
+                    f"'{_clean_window_title(title_substring)}'.")
     return matches, ""
 
 
@@ -285,7 +303,7 @@ def _pick_window(title_substring: str):
 
     titles = "; ".join(f"'{_clean(t)}'" for _h, t in matches[:8])
     extra = f" (and {len(matches) - 8} more)" if len(matches) > 8 else ""
-    return None, (f"'{title_substring}' matches {len(matches)} windows: "
+    return None, (f"'{_clean(title_substring)}' matches {len(matches)} windows: "
                   f"{titles}{extra}. Say the exact title so the wrong "
                   "window is never changed.")
 
@@ -315,11 +333,15 @@ def window_always_on_top(title_substring: str, on: bool = True) -> str:
         user32 = ctypes.windll.user32
         insert_after = -1 if on else -2  # HWND_TOPMOST / HWND_NOTOPMOST
         SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE = 0x0002, 0x0001, 0x0010
-        if not user32.SetWindowPos(hwnd, insert_after, 0, 0, 0, 0,
-                                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE):
+        changed = user32.SetWindowPos(
+            hwnd, insert_after, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        if changed is not True and not (
+                type(changed) is int and changed != 0):
             return f"Windows refused to change the layering of '{title}'."
     except Exception as e:  # noqa: BLE001
-        return f"Could not change the window's layering: {e}"
+        return (f"Could not change the window's layering: "
+                f"{_clean_window_title(e)}")
     # R1b: read the topmost style back — the SetWindowPos call
     # succeeding does not prove the style took.
     from . import tool_outcome as _outcome  # R1b: seam wiring
@@ -482,6 +504,11 @@ def paste_text(text: str) -> str:
     """Put text on the clipboard and paste it (Ctrl+V) wherever the cursor is."""
     if not isinstance(text, str) or not text.strip():
         return "Nothing to paste: no text was given."
+    if "\x00" in text or any(
+            0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return ("Nothing to paste: the text contains a NUL or "
+                "broken character, which would cut the pasted "
+                "text short, so nothing was pasted.")
     content = text
     # H20 (v5.45): a paste IS typing — the shared password rule in
     # core/input_guard runs before the keystroke is injected, the
@@ -491,12 +518,21 @@ def paste_text(text: str) -> str:
 
         _blocked = input_guard.typing_blocked_reason()
     except Exception:  # noqa: BLE001
-        _blocked = None
+        return ("Nothing was pasted: the password-field check "
+                "could not run, so pasting was refused rather "
+                "than risk typing into a password field.")
     if _blocked:
         return _blocked
     original_len = len(content)
     content = content[:5000]
-    collapsed = " ".join(content[:400].split())
+    collapsed = " ".join(
+        "".join(
+            ch for ch in content[:400]
+            if not (ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F
+                    or 0x202A <= ord(ch) <= 0x202E
+                    or 0x2066 <= ord(ch) <= 0x2069
+                    or ord(ch) in (0x200B, 0x200C, 0x200D,
+                                   0xFEFF))).split())
     try:
         from .confirm_gate import _looks_like_secret
         from .distribution_hardening import (
@@ -508,7 +544,8 @@ def paste_text(text: str) -> str:
             or _contains_secret_shaped(content)
         collapsed = scrubbed
     except Exception:
-        secret_shaped = False
+        secret_shaped = True
+        collapsed = ""
     history_note = ""
     placed_excluded = False
     if secret_shaped:
@@ -533,6 +570,11 @@ def paste_text(text: str) -> str:
                     "clipboard sync.")
         except Exception as e:
             return f"Could not reach the clipboard to paste: {e}"
+    if secret_shaped and not placed_excluded and not history_note:
+        history_note = (
+            " Clipboard-history exclusion is not available on "
+            "this system, so it may be in clipboard history and "
+            "cloud clipboard sync.")
     pyperclip = None
     try:
         if not placed_excluded:
@@ -558,16 +600,27 @@ def paste_text(text: str) -> str:
             from .desktop.desktop_clipboard import (
                 read_clipboard_text_prefix)
 
-            current = read_clipboard_text_prefix(len(content))
+            current = read_clipboard_text_prefix(len(content) + 1)
         else:
             current = pyperclip.paste()
-        if isinstance(current, str) and current != content:
+        if not isinstance(current, str):
+            return ("The paste did not happen: the clipboard "
+                    "could not be read back after the text was "
+                    "placed, so pressing Ctrl+V might have "
+                    "pasted the wrong content. The text is on "
+                    "the clipboard — press Ctrl+V yourself to "
+                    "use it.")
+        if current != content:
             return ("The paste did not happen: another app changed "
                     "the clipboard after the text was placed, so "
                     "pressing Ctrl+V would have pasted the wrong "
                     "content.")
     except Exception:
-        pass
+        return ("The paste did not happen: the clipboard could "
+                "not be read back after the text was placed, "
+                "so pressing Ctrl+V might have pasted the "
+                "wrong content. The text is on the clipboard "
+                "— press Ctrl+V yourself to use it.")
     try:
         from .desktop.control import press_hotkey  # Phase 3 D4a: control hub moved to core/desktop/
 
@@ -581,7 +634,8 @@ def paste_text(text: str) -> str:
     except Exception as e:  # noqa: BLE001
         return f"The text is on the clipboard, but pasting failed: {e} — press Ctrl+V to use it."
     preview = ("(preview hidden \u2014 it looks like a secret)"
-               if secret_shaped else collapsed[:40])
+               if secret_shaped or not collapsed
+               else collapsed[:40])
     # R1b: the clipboard write is verified (R1a paste-back), but the
     # ctrl+v landing cannot be read back — mark it honestly
     # unverified.

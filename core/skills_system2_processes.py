@@ -116,6 +116,20 @@ _SEARCH_MATCH_CAP = 40
 _SEARCH_SIZE_CAP = 2 * 1024 * 1024  # skip files larger than 2 MB
 
 
+def _clean_search_echo(value, cap=300):
+    text = "".join(
+        ch for ch in str(value)
+        if ch not in "\u200b\u200c\u200d\u200e\u200f\ufeff"
+        and not "\u202a" <= ch <= "\u202e"
+        and not "\u2066" <= ch <= "\u2069"
+        and (ch >= " " or ch in "\t\n\r")
+        and not "\x7f" <= ch <= "\x9f")
+    text = " ".join(text.split())
+    if len(text) > cap:
+        text = text[:cap - 3] + "..."
+    return text
+
+
 def search_file_contents(query: str, folder: str = "",
                          extensions: str = "", max_matches: int = 40) -> str:
     """Ranked keyword search across the user's text files: every
@@ -159,15 +173,20 @@ def search_file_contents(query: str, folder: str = "",
     if not _check["allowed"]:
         return _check["reason"]
     if not root.is_dir():
-        return f"Couldn't search — that folder doesn't exist: {root}"
+        return ("Couldn't search — that folder doesn't exist: "
+                + _clean_search_echo(root))
     if extensions is not None and not isinstance(extensions, str):
         return "The file extensions must be given as text."
+    ignored_exts = []
     if (extensions or "").strip():
         exts = set()
         for part in extensions.split(","):
-            part = part.strip().lower().lstrip(".")
-            if part and part.replace("_", "").isalnum():
-                exts.add(f".{part}")
+            cleaned = part.strip().lower().lstrip(".")
+            if cleaned and cleaned.replace("_", "").isalnum():
+                exts.add(f".{cleaned}")
+            elif part.strip():
+                ignored_exts.append(
+                    _clean_search_echo(part, 40))
         if not exts:
             return ("Those file extensions could not be read - "
                     "give them like 'txt,md'.")
@@ -259,10 +278,10 @@ def search_file_contents(query: str, folder: str = "",
                     match_lines += 1
                     if best is None or line_terms > best[0]:
                         best = (line_terms, lineno,
-                                " ".join(line.split())[:120])
+                                _clean_search_echo(line, 120))
             if best is None:
                 continue
-            shown_rel = " ".join(str(rel).split())
+            shown_rel = _clean_search_echo(rel)
             hit = (-matched_terms, -match_lines, str(rel).lower(),
                    f"{shown_rel}:{best[1]} — {best[2]}")
             if matched_terms == len(terms):
@@ -282,7 +301,12 @@ def search_file_contents(query: str, folder: str = "",
         1 for hit in ranked if -hit[0] < len(terms))
     matches = [hit[3] for hit in ranked]
 
-    notes = [f"scanned {scanned} file(s) under {root}"]
+    shown_root = _clean_search_echo(root)
+    notes = [f"scanned {scanned} file(s) under {shown_root}"]
+    if ignored_exts:
+        notes.append(
+            "ignored unreadable extension(s): "
+            + ", ".join(ignored_exts[:5]))
     if hit_scan_cap:
         notes.append(f"stopped at the {_SEARCH_FILE_CAP}-file scan cap — "
                      "not everything was searched")
@@ -306,9 +330,7 @@ def search_file_contents(query: str, folder: str = "",
             f"skipped {skipped_link} linked file(s), never "
             "followed outside the searched folder")
     summary = "; ".join(notes) + "."
-    shown_query = " ".join(needle_raw.split())
-    if len(shown_query) > 120:
-        shown_query = shown_query[:117] + "..."
+    shown_query = _clean_search_echo(needle_raw, 120)
     if not matches:
         return f"No matches for '{shown_query}' — {summary}"
     head = (f"Found {len(matches)} match(es) for '{shown_query}' "
